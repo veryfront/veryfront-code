@@ -32,7 +32,14 @@ describe("executor persistence", () => {
     }
   });
   it("rejects unserializable data and payloads that leave no room for framing", () => {
-    for (const value of [undefined, 1n, "é".repeat(EXECUTOR_MAX_FRAME_BYTES / 2)]) {
+    const framingReserveBytes = 2_048;
+    const quoteBytes = 2;
+    const largestAdmitted = "é".repeat(
+      (EXECUTOR_MAX_FRAME_BYTES - framingReserveBytes - quoteBytes) / 2,
+    );
+    assert(executorPersistenceJson(largestAdmitted) === largestAdmitted);
+    const intoReserve = "é".repeat((EXECUTOR_MAX_FRAME_BYTES - framingReserveBytes) / 2);
+    for (const value of [undefined, 1n, intoReserve]) {
       assertThrows(
         () => executorPersistenceJson(value),
         TypeError,
