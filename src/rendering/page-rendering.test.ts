@@ -160,15 +160,22 @@ describe("rendering/page-rendering", () => {
 
     const { pageBundle, serverModuleCode } = await prepareMDXPageBundles(pageInfo, "/project");
 
-    assert(serverModuleCode.includes("file:///project/components/Marker.tsx"));
+    assertStringIncludes(serverModuleCode, `"@/components/Marker.tsx"`);
     assertEquals(serverModuleCode.includes("/_veryfront/fs/"), false);
 
     assert(pageBundle.clientModuleCode?.includes("/_veryfront/fs/"));
     assertEquals(pageBundle.compiledCode, serverModuleCode);
   });
 
-  it("resolves hosted MDX relative imports through the project alias resolver", async () => {
-    for (const path of ["/project/pages/probe.mdx", "pages/probe.mdx"]) {
+  it("resolves MDX relative imports through the project alias resolver", async () => {
+    for (
+      const [path, isLocalProject] of [
+        ["/project/pages/probe.mdx", false],
+        ["pages/probe.mdx", false],
+        ["/project/pages/probe.mdx", true],
+        ["pages/probe.mdx", true],
+      ] as const
+    ) {
       for (
         const specifier of [
           "@/lib/Counter",
@@ -182,7 +189,7 @@ describe("rendering/page-rendering", () => {
         );
         pageInfo.entity.path = path;
         const { serverModuleCode } = await prepareMDXPageBundles(pageInfo, "/project", {
-          isLocalProject: false,
+          isLocalProject,
         });
         assertStringIncludes(serverModuleCode, `"@/lib/${specifier.split("/").at(-1)}"`);
       }
@@ -196,6 +203,14 @@ describe("rendering/page-rendering", () => {
       Error,
       "within the project directory",
     );
+  });
+
+  it("loads a local project's MDX imports from outside the project directly", async () => {
+    const pageInfo = createMDXPageInfo('import Value from "../../outside.ts";\n\n<Value />');
+    const { serverModuleCode } = await prepareMDXPageBundles(pageInfo, "/project", {
+      isLocalProject: true,
+    });
+    assertStringIncludes(serverModuleCode, '"file:///outside.ts"');
   });
 
   it("preserves a precompiled browser bundle without leaking it into SSR", async () => {
@@ -215,7 +230,7 @@ describe("rendering/page-rendering", () => {
     });
 
     assertEquals(pageBundle.clientModuleCode, precompiledModule);
-    assert(serverModuleCode.includes("file:///project/components/Marker.tsx"));
+    assertStringIncludes(serverModuleCode, `"@/components/Marker.tsx"`);
     assertEquals(serverModuleCode.includes("/_veryfront/fs/"), false);
   });
 

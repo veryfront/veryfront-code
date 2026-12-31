@@ -15,7 +15,7 @@ import { flattenRouteParams } from "#veryfront/routing";
 import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
 import { isMdxSyntaxError } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { markProjectComponentDiagnostic } from "#veryfront/errors/tenant-classification.ts";
-import { dirname, resolve } from "#veryfront/compat/path";
+import { dirname, resolve, toFileUrl } from "#veryfront/compat/path";
 import { toCanonicalProjectRelativePath } from "#veryfront/utils/project-relative-path.ts";
 import { replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
 import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
@@ -288,6 +288,35 @@ function rethrowPageCompileError(error: unknown): never {
   throw error;
 }
 
+/**
+ * Resolve an MDX page's relative import from the page's own folder. A project
+ * file becomes the project alias, so the module loader compiles it and the
+ * files it imports. Only a local project may import a file outside its folder,
+ * which the runtime then loads directly.
+ */
+function resolvePageImport(
+  specifier: string,
+  pagePath: string,
+  projectDir: string,
+  hosted: boolean,
+): string | null {
+  if (!specifier.startsWith("./") && !specifier.startsWith("../")) return null;
+  const { path: importPath, suffix } = splitSpecifierSuffix(specifier);
+  const target = resolve(dirname(resolve(projectDir, pagePath)), importPath);
+  try {
+    toCanonicalProjectRelativePath(projectDir, pagePath, "MDX page");
+    const projectPath = toCanonicalProjectRelativePath(projectDir, target, "MDX import");
+    if (frameworkSourceKeyOf(projectPath) !== null) {
+      throw RENDER_ERROR.create({ detail: "MDX relative import must refer to a project file" });
+    }
+    assertContainedProjectAliasPath(projectPath);
+    return `@/${projectPath}${suffix}`;
+  } catch (error) {
+    if (hosted) throw error;
+    return `${toFileUrl(target).href}${suffix}`;
+  }
+}
+
 export async function prepareMDXPageBundles(
   pageInfo: EntityInfo,
   projectDir: string,
@@ -313,31 +342,15 @@ export async function prepareMDXPageBundles(
       "server",
       undefined,
       options?.studioEmbed,
-      hosted ? true : undefined,
+      true,
     ).catch(rethrowPageCompileError),
     options?.abortSignal,
   );
 
-  if (hosted) {
-    // Hosted project files live in the project adapter. Resolve only authored
-    // relative imports to the same project alias consumed by the SSR loader.
-    ssrBundle.compiledCode = await replaceSpecifiers(ssrBundle.compiledCode, (specifier) => {
-      if (!specifier.startsWith("./") && !specifier.startsWith("../")) return null;
-      const sourcePath = toCanonicalProjectRelativePath(projectDir, path, "MDX page");
-      const sourceDir = dirname(resolve(projectDir, sourcePath));
-      const { path: importPath, suffix } = splitSpecifierSuffix(specifier);
-      const projectPath = toCanonicalProjectRelativePath(
-        projectDir,
-        resolve(sourceDir, importPath),
-        "MDX import",
-      );
-      if (frameworkSourceKeyOf(projectPath) !== null) {
-        throw RENDER_ERROR.create({ detail: "MDX relative import must refer to a project file" });
-      }
-      assertContainedProjectAliasPath(projectPath);
-      return `@/${projectPath}${suffix}`;
-    });
-  }
+  ssrBundle.compiledCode = await replaceSpecifiers(
+    ssrBundle.compiledCode,
+    (specifier) => resolvePageImport(specifier, path, projectDir, hosted),
+  );
 
   const pageBundle = ssrBundle as PageBundle;
 
