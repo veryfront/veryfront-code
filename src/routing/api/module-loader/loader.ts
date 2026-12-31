@@ -1516,6 +1516,8 @@ function createImportMapPlugin(options: {
   config?: VeryfrontConfig;
   /** Resolve a mapping onto React as an import of its own, for the renderer's React. */
   linksReact?: boolean;
+  /** Link mapped zod npm specifiers into the worker bundle. */
+  linksZod?: boolean;
 }): Plugin {
   const {
     projectDir,
@@ -1525,6 +1527,7 @@ function createImportMapPlugin(options: {
     denoImports,
     config,
     linksReact = false,
+    linksZod = false,
   } = options;
   const configuredImports = authoredImports(config?.resolve?.importMap?.imports);
   const importMapEntries = new Set([
@@ -1542,6 +1545,7 @@ function createImportMapPlugin(options: {
     setup(build) {
       build.onResolve({ filter: /.*/ }, (args) => {
         if (NPM_REACT_SPECIFIER.test(args.path) && linksReact) return undefined;
+        if (/^npm:zod(?:[@/]|$)/.test(args.path) && linksZod) return undefined;
         if (args.path.startsWith("node:")) {
           // The dependency store plugin decides which built-ins its modules may import.
           if (args.namespace === DEPENDENCY_NAMESPACE) return undefined;
@@ -1580,6 +1584,10 @@ function createImportMapPlugin(options: {
         if (!resolvedPath) return undefined;
 
         if (linksReact && build.resolve && NPM_REACT_SPECIFIER.test(resolvedPath)) {
+          return build.resolve(resolvedPath, { resolveDir: projectDir, kind: args.kind });
+        }
+
+        if (linksZod && build.resolve && /^npm:zod(?:[@/]|$)/.test(resolvedPath)) {
           return build.resolve(resolvedPath, { resolveDir: projectDir, kind: args.kind });
         }
 
@@ -2721,20 +2729,8 @@ function buildTranspiledModuleSourceUncached(options: {
       const allDeps = renderDependencies
         ? new Map(Object.entries(renderDependencies))
         : await readProjectDependencies(projectDir, sourceSnapshot);
-      // Filter out framework-managed packages from user deps. These are already
-      // handled by the framework's own external/rewrite logic and should not be
-      // treated as user npm packages.
-      //
-      // `zod` is kept as a user dep on every runtime — Node, the Deno source-run,
-      // AND the compiled binary — so a handler's own `import { z } from "zod"` is
-      // rewritten to a resolvable specifier. Excluding it left a bare `import "zod"`
-      // in the temp handler that Deno cannot resolve → "not a dependency and not in
-      // import map" → 500. (The Node path already always-resolves zod via
-      // getNodeExternalPackagesToResolve.) On the compiled binary, keeping zod in
-      // userDeps routes it through the native-CommonJS bundle plugin (or the ESM
-      // file:// rewrite) like any other npm package, so its import resolves from
-      // the project's node_modules. zod is still force-externalized
-      // below, never bundled inline.
+      // Host builds resolve zod with the framework. Worker builds link the
+      // project's version from the store when no installed package provides it.
       const userDeps = getUserDependencies(allDeps);
 
       // Always externalize user npm dependencies. The bundled handler is loaded
@@ -2832,7 +2828,7 @@ function buildTranspiledModuleSourceUncached(options: {
         // as `import { Worker } from "worker-package"` and emit invalid ESM.
         inject: [ROUTE_RUNTIME_SHIM_SPECIFIER],
         external: [
-          "zod",
+          ...(linkStoredDependencies ? [] : ["zod"]),
           "node:*",
           ...NODE_BUILTINS,
           "veryfront",
@@ -2890,6 +2886,7 @@ function buildTranspiledModuleSourceUncached(options: {
             denoImports,
             config,
             linksReact: workerRender,
+            linksZod: linkStoredDependencies,
           }),
           createProjectAliasPlugin(
             sourceSnapshot,
@@ -2908,6 +2905,7 @@ function buildTranspiledModuleSourceUncached(options: {
             projectDir,
             sourceSnapshot,
             declaredDependencies: allDeps,
+            linkZod: linkStoredDependencies,
             ...(!linkStoredDependencies ? { packages: new Set(["react", "react-dom"]) } : {}),
             allowedHosts,
             lockfile: createLockfileManager(projectDir),
