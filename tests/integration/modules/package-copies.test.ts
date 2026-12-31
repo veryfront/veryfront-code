@@ -186,6 +186,9 @@ describe("modules/package-copies", () => {
     // An empty module: the magic number and the version.
     await writeFile(`${folder}/empty.wasm`, new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
     assertEquals(Object.keys(await import(toFileUrl(`${folder}/empty.wasm`).href)), []);
+    const file = `${folder}/source.mjs`;
+    await writeTextFile(file, 'import source wasm from "./empty.wasm"; export { wasm };');
+    assertEquals((await import(toFileUrl(file).href)).wasm instanceof WebAssembly.Module, true);
   });
 
   it("keeps the bytes of a module that isn't text", async () => {
@@ -212,20 +215,36 @@ describe("modules/package-copies", () => {
     await assertRejects(() => load(first!, toFileUrl(file).href), Error, "no known project");
   });
 
-  it("names a package that projects share, once", async () => {
+  async function sharedWarning(address: string): Promise<string> {
     start();
     const { warn } = console;
     const lines: string[] = [];
     console.warn = (...parts: unknown[]) => void lines.push(parts.map(String).join(" "));
     try {
-      for (const project of [first!, second!]) await load(project, "npm:yaml@2.9.0");
+      for (const project of [first!, second!]) await load(project, address);
     } finally {
       console.warn = warn;
     }
     const named = lines.filter((line) => line.includes("shared by all projects"));
     assertEquals(named.length, 1, lines.join("\n"));
-    assertMatch(named[0]!, /yaml/);
-    assertEquals(named[0]!.includes(id), false);
+    return named[0]!;
+  }
+
+  it("names a shared server package in the Deno npm cache without its version or path", async () => {
+    const dir = `${await makeTempDir()}/npm/registry.npmjs.org/@example/shared/2.0.0`;
+    await mkdir(dir, { recursive: true });
+    const file = `${dir}/index.mjs`;
+    await writeTextFile(file, "export const state = {};");
+    const warning = await sharedWarning(toFileUrl(file).href);
+    assertMatch(warning, /@example\/shared/);
+    assertEquals(warning.includes("2.0.0"), false);
+    assertEquals(warning.includes(dir), false);
+  });
+
+  it("names a package that projects share, once", async () => {
+    const warning = await sharedWarning("npm:yaml@2.9.0");
+    assertMatch(warning, /yaml/);
+    assertEquals(warning.includes(id), false);
   });
 
   it("refuses a package for a module of no known project", async () => {

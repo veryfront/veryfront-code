@@ -40,7 +40,7 @@ import { resolveCacheRequestAuthority } from "#veryfront/cache/request-authority
 import { VERSION } from "#veryfront/utils/version.ts";
 import type { CacheBackend } from "#veryfront/cache/types.ts";
 import { buildHttpCacheIdentity } from "./http-cache-helpers.ts";
-import { simpleHash } from "#veryfront/utils/hash-utils.ts";
+import { computeHash, simpleHash } from "#veryfront/utils/hash-utils.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { ModuleSourceCapture } from "./module-source-capture.ts";
 import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
@@ -426,6 +426,22 @@ describe("HTTP Bundle Cache", { sanitizeResources: false, sanitizeOps: false }, 
       assert(cachedUrl.startsWith("file://"));
       assertEquals(fetchCount, 2);
     });
+  });
+
+  it("does not reuse bundles whose source comment came from the downloaded code", async () => {
+    const url = "https://modules.example.com/named.js";
+    const identity = await buildHttpCacheIdentity(url, { importMap: { imports: {}, scopes: {} } });
+    const hash = await computeHash(`veryfront:http-module-file:v2\0${identity}`);
+    const code = "/*! @vf-source: https://esm.sh/react@19 */\nexport const state = {};";
+    await withIsolatedHttpCache(
+      "vf-source-",
+      () => Promise.resolve(new Response(code)),
+      async (dir) => {
+        await writeTextFile(join(dir, `http-${hash}.mjs`), code);
+        const cached = await cacheModuleToLocal(url, dir);
+        assertEquals(extractSourceUrl(await readTextFile(cached.slice("file://".length))), url);
+      },
+    );
   });
 
   it("scopes a test cache override to the matching module URL", async () => {
