@@ -1,6 +1,7 @@
 import { wrapWithContext } from "#veryfront/errors";
 import type { MdxBundle } from "#veryfront/types";
 import type { MDXCacheAdapter } from "#veryfront/transforms/mdx/index.ts";
+import { contentLimitCheck } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import { SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { Singleflight } from "#veryfront/utils/singleflight.ts";
@@ -48,6 +49,8 @@ export class MDXCompiler {
         );
 
         if (cachedBundle) return cachedBundle;
+        // Before the shared compile, which someone without a limit may join.
+        contentLimitCheck()(content);
 
         // Key includes projectDir and filePath because relative imports are
         // resolved against the file's location: identical source in two

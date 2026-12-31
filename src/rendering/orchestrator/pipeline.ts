@@ -32,6 +32,10 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 
 import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
+import {
+  MAX_BACKGROUND_CONTENT_CHARS,
+  withBackgroundContentLimit,
+} from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import { checkIsolatedPage, type IsolatedPageCheckResult } from "./isolated-page-check.ts";
 import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
 import {
@@ -282,9 +286,6 @@ const PRE_RESOLVED_DATA = Symbol("veryfront.preResolvedData");
 
 /** Page checks have turns of their own, so they take none from the project's visitors. */
 const PAGE_CHECK_LOOKUPS = "page-check";
-
-/** A page is compiled in one go, so a check leaves out one that would hold up visitors. */
-const MAX_CHECKED_PAGE_CHARS = 200_000;
 
 /** Bound on prepared page/layout module sources kept per pipeline. */
 const MAX_PREPARED_DATA_MODULES = 256;
@@ -1961,7 +1962,7 @@ export class RenderPipeline {
     for (const file of files) {
       throwIfAborted(signal);
       try {
-        const problems = await this.checkPageFile(file, options);
+        const problems = await withBackgroundContentLimit(() => this.checkPageFile(file, options));
         if (problems) results.push({ path: file.path, problems });
       } catch {
         // One page that cannot be read, such as a missing layout, does not end the check.
@@ -1998,7 +1999,7 @@ export class RenderPipeline {
     if (pathHelper.resolve(projectDir, pageInfo.entity.path) !== file.path) {
       return ["an address that leads to another file"];
     }
-    if ((pageInfo.entity.content?.length ?? 0) > MAX_CHECKED_PAGE_CHARS) {
+    if ((pageInfo.entity.content?.length ?? 0) > MAX_BACKGROUND_CONTENT_CHARS) {
       return ["a page longer than the check reads"];
     }
 

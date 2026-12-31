@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, withTempDir, writeTextFile } from "#veryfront/testing/deno-compat.ts";
+import { symlink } from "node:fs/promises";
 import { dirname, join, relative } from "#veryfront/compat/path/index.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -115,6 +116,20 @@ describe("rendering/page-resolution/project-page-files", () => {
         Error,
         "gone",
       );
+    });
+  });
+
+  it("fails when a route folder is not inside the project", async () => {
+    await withProject(["site/pages/index.tsx", "other/index.tsx"], async (folder, adapter) => {
+      const projectDir = join(folder, "site");
+      await symlink(join(folder, "other"), join(projectDir, "linked"));
+      for (const pages of ["../other", "linked"]) {
+        await assertRejects(
+          () => listProjectPageFiles({ projectDir, adapter, config: { directories: { pages } } }),
+          RangeError,
+          "not inside the project",
+        );
+      }
     });
   });
 });

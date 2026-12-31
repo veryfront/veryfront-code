@@ -47,6 +47,9 @@ const FILES: Record<string, string> = {
   "pages/note.mdx": `import { Card } from "../components/Card.tsx";\n\n# Note\n\n<Card />\n`,
 };
 
+/** More text than one step of the check compiles. */
+const LONG = "word ".repeat(50_000);
+
 /** Pages the worker cannot render, with the reason the check gives. */
 const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
   "pages/broken.tsx": [
@@ -72,7 +75,15 @@ const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
     }]\n---\n\n# Aliases\n`,
     "frontmatter values other than plain data",
   ],
-  "pages/long.md": ["word ".repeat(50_000), "a page longer than the check reads"],
+  "pages/long.md": [LONG, "a page longer than the check reads"],
+  "pages/imported.mdx": [
+    `import Body from "../lib/long.md";\n\n<Body />\n`,
+    "a module that does not build",
+  ],
+  "pages/wide.mdx": [
+    "---\nlayout: wide\n---\n\n# Wide\n",
+    "layouts or packages that cannot be read",
+  ],
   "pages/headings.md": [
     "# H\n".repeat(7_300),
     "frontmatter values other than plain data",
@@ -141,23 +152,16 @@ describe("rendering/isolated-page-check", () => {
       ...FILES,
       ...Object.fromEntries(sources),
       "lib/body.mdx": "# Body\n\n<Lost />\n",
+      "lib/long.md": LONG,
+      "layouts/wide.md": LONG,
     }, async (projectDir, renderer) => {
+      const problems = Object.entries(UNSUPPORTED).map(([path, [, problem]]) => [path, [problem]]);
       assertEquals(await check(projectDir, renderer), {
-        "pages/absent.mdx": [UNSUPPORTED["pages/absent.mdx"]![1]],
-        "pages/broken.tsx": ["a module that does not build"],
         "pages/data.tsx": [],
-        "pages/deep.mdx": [UNSUPPORTED["pages/deep.mdx"]![1]],
-        "pages/aliases.md": [UNSUPPORTED["pages/aliases.md"]![1]],
-        "pages/headings.md": [UNSUPPORTED["pages/headings.md"]![1]],
-        "pages/long.md": [UNSUPPORTED["pages/long.md"]![1]],
         "pages/index.tsx": [],
-        "pages/inner.tsx": [UNSUPPORTED["pages/inner.tsx"]![1]],
         "pages/item/[id].tsx": [],
-        "pages/limit.mdx": [UNSUPPORTED["pages/limit.mdx"]![1]],
-        "pages/loose.mdx": [UNSUPPORTED["pages/loose.mdx"]![1]],
-        "pages/meta.mdx": [UNSUPPORTED["pages/meta.mdx"]![1]],
         "pages/note.mdx": [],
-        "pages/script.ts": ["script pages"],
+        ...Object.fromEntries(problems),
       });
       assertEquals(takeEvaluatedOnHost(), []);
     });
