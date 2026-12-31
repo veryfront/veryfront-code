@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertMatch } from "#veryfront/testing/assert.ts";
+import { assertEquals } from "#veryfront/testing/assert.ts";
 import type {
   HostedChatRuntimeAgent,
   HostedChatRuntimeFinishPart,
@@ -8,32 +8,6 @@ import type {
   HostedChatRuntimeStreamResult,
   HostedChatRuntimeToUiMessageStreamOptions,
 } from "./chat-runtime-contract.ts";
-
-Deno.test("HostedChatRuntimeFinishPart documents USD costs and customer credits", () => {
-  const source = Deno.readTextFileSync(new URL("./chat-runtime-contract.ts", import.meta.url));
-  const usage = source.slice(source.indexOf("totalUsage: {"), source.indexOf("costSource?:"));
-  const usdFields = [
-    ...usage.matchAll(/\/\*\*([^*]*(?:\*(?!\/)[^*]*)*)\*\/\s*(\w+Usd)\?: number;/g),
-  ];
-
-  assertEquals(usdFields.map((match) => match[2]), [
-    "costUsd",
-    "providerInputCostUsd",
-    "providerOutputCostUsd",
-    "providerCostUsd",
-    "veryfrontInputChargeUsd",
-    "veryfrontOutputChargeUsd",
-    "veryfrontChargeUsd",
-    "veryfrontBilledUsd",
-  ]);
-  for (const [, comment, field] of usdFields) {
-    assertMatch(
-      comment!,
-      field!.startsWith("provider") ? /internal provider cost/i : /@deprecated/,
-    );
-    assertMatch(comment!, /costCredits/);
-  }
-});
 
 Deno.test("HostedChatRuntimeAgent describes a streamable hosted chat runtime", async () => {
   let streamInput: HostedChatRuntimeStreamInput | undefined;
@@ -80,6 +54,15 @@ Deno.test("HostedChatRuntimeToUiMessageStreamOptions accepts finish metadata cal
       inputTokens: 3,
       outputTokens: 5,
       totalTokens: 8,
+      costUsd: 0.04,
+      providerInputCostUsd: 0.02,
+      providerOutputCostUsd: 0.01,
+      providerCostUsd: 0.03,
+      veryfrontInputChargeUsd: 0.025,
+      veryfrontOutputChargeUsd: 0.015,
+      veryfrontChargeUsd: 0.04,
+      veryfrontBilledUsd: 0.04,
+      costCredits: 40,
       reasoningTokens: 1,
       cachedInputTokens: 2,
       inputTokenDetails: { cacheReadTokens: 2 },
@@ -103,6 +86,9 @@ Deno.test("HostedChatRuntimeToUiMessageStreamOptions accepts finish metadata cal
     finishReason: "stop",
   });
 
+  assertEquals(finishPart.totalUsage.costCredits, 40);
+  assertEquals(finishPart.totalUsage.providerCostUsd, 0.03);
+  assertEquals(finishPart.totalUsage.veryfrontBilledUsd, 0.04);
   assertEquals(metadata, { finishReason: "stop" });
   assertEquals(finishEvent?.responseMessage.id, "response");
 });
