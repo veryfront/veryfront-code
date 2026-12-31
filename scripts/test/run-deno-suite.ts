@@ -4,10 +4,10 @@ import type { SuitePlanId } from "./run-suite.ts";
 import {
   buildTestProcessEnv,
   DENO_TEST_ENV,
+  denoBatchFailureFlags,
   hasDenoPermissionFlag,
   LOOPBACK_TEST_PERMISSIONS,
   partitionDenoSuiteFiles,
-  PROJECT_CODE_MARKER_TEST,
   PROVIDER_EGRESS_DENY_NET,
   shouldRunDenoBatchInParallel,
   UNIT_DENO_TEST_ENV,
@@ -286,15 +286,10 @@ export function buildDenoSuiteCommandArgs(
       ? [`--coverage=${options.coverageDir ?? "coverage"}`]
       : []),
     ...profile.extraFlags,
-    // Starting the remaining marker servers outlasts the batch monitor's
-    // grace period. Let Deno print the first assertion before it interrupts.
-    ...(files.length === 1 && files[0] === PROJECT_CODE_MARKER_TEST &&
-        !profile.extraFlags.includes("--fail-fast") &&
-        !passthroughArgs.some((arg) =>
-          arg === "--fail-fast" || arg.startsWith("--fail-fast=")
-        )
-      ? ["--fail-fast"]
-      : []),
+    ...denoBatchFailureFlags(files, [
+      ...profile.extraFlags,
+      ...passthroughArgs,
+    ]),
     "--unstable-worker-options",
     "--unstable-net",
     ...passthroughArgs,

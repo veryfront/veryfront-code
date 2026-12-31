@@ -211,7 +211,7 @@ export const UNIT_SERIAL_FILES: readonly string[] = Object.freeze([
   "src/transforms/mdx/esm-module-loader/utils/source-spans.test.ts",
 ]);
 
-export const PROJECT_CODE_MARKER_TEST =
+const PROJECT_CODE_MARKER_TEST =
   "tests/integration/security/project-code-marker.test.ts";
 
 /**
@@ -277,8 +277,8 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/security/isolated-rag-store-api-route.test.ts",
   "tests/integration/security/isolated-route-agent-handoff.test.ts",
   "tests/integration/security/isolated-streaming-api-route.test.ts",
-  // Each marker worker audits node_modules. Other source runners run deno
-  // cache, which can replace .bin links between enumeration and realPath.
+  // The marker starts multiple source runners. Keep their deno cache writes
+  // apart from peer read audits and their fail-fast flag local to this file.
   PROJECT_CODE_MARKER_TEST,
   "tests/integration/security/project-worker-environment.test.ts",
   "tests/integration/security/isolated-eval-runs.test.ts",
@@ -331,6 +331,21 @@ export function partitionDenoSuiteFiles(
   }
   if (parallel.length > 0 || batches.length === 0) batches.push(parallel);
   return batches;
+}
+
+/**
+ * Starting all remaining marker servers outlasts the batch monitor's grace
+ * period. Let Deno print the first assertion before the monitor interrupts it.
+ */
+export function denoBatchFailureFlags(
+  files: readonly string[],
+  flags: readonly string[],
+): string[] {
+  if (files.length !== 1 || files[0] !== PROJECT_CODE_MARKER_TEST) return [];
+  const explicit = flags.some((arg) =>
+    arg === "--fail-fast" || arg.startsWith("--fail-fast=")
+  );
+  return explicit ? [] : ["--fail-fast"];
 }
 
 /** Whether a batch may use Deno's parallel module workers. */
