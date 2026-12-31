@@ -1582,6 +1582,219 @@ it("invoke_agent runs the starter assistant with its project calculator", async 
 
 const MASK_STREAMS = { output: { filterStreamedPII: true } } as const;
 
+describe("invoke_agent error masking", () => {
+  const rawMessage = "Unable to contact user@example.org";
+  const call = { agent_id: "assistant", description: "Contact", prompt: "Contact", context: {} };
+  const parent = {
+    ...INCOMPLETE_PARENT_CONTEXT,
+    parentRunId: "parent-run",
+    parentMessageId: "parent-message",
+  };
+
+  for (const filter of [true, false]) {
+    const inheritedSecurity = { output: { filterStreamedPII: filter } };
+    const expected = filter ? "Unable to contact [EMAIL]" : rawMessage;
+    const mode = filter ? "enabled" : "disabled";
+
+    it(`handles definition errors without a conversation with filtering ${mode}`, async () => {
+      const result = await executeDefaultHostedInvokeAgentTool(
+        createTestOptions({
+          options: {
+            inheritedSecurity,
+            resolveChildAgentExecutionConfig: () =>
+              Promise.reject(
+                new HostedChildAgentResolutionError("CHILD_AGENT_NOT_FOUND", rawMessage),
+              ),
+          },
+        }),
+        call,
+        call.agent_id,
+      );
+      assert("terminalErrorMessage" in result);
+      assertEquals(result.terminalErrorMessage, expected);
+    });
+
+    it(`handles local execution errors in the result and trace with filtering ${mode}`, async () => {
+      const traceAttributes: DefaultHostedInvokeAgentTraceAttributes[] = [];
+      const result = await executeDefaultHostedInvokeAgentTool(
+        createTestOptions({
+          traceAttributes,
+          config: { mcpServers: [] },
+          options: {
+            inheritedSecurity,
+            createAgentServiceSandboxTools: () =>
+              Promise.resolve({
+                tools: {},
+                sandbox: {} as never,
+                closeSandbox: () => Promise.resolve(),
+              }),
+            startRuntime: () => Promise.reject(new Error(rawMessage)),
+          },
+        }),
+        call,
+        call.agent_id,
+      );
+      assert("success" in result && !result.success);
+      assertEquals(result.error, expected);
+      assertEquals(traceAttributes.at(-1)?.["error.message"], expected);
+    });
+
+    it(`handles durable setup errors in the result and trace with filtering ${mode}`, async () => {
+      const exceptions: unknown[] = [];
+      const traceAttributes: DefaultHostedInvokeAgentTraceAttributes[] = [];
+      const result = await executeDefaultHostedInvokeAgentTool(
+        createTestOptions({
+          context: parent,
+          traceAttributes,
+          options: {
+            inheritedSecurity,
+            trace: (_name, operation) => {
+              const result = operation();
+              if (result instanceof Promise) {
+                return result.catch((error) => {
+                  exceptions.push(error instanceof Error ? error.message : String(error));
+                  throw error;
+                }) as typeof result;
+              }
+              return result;
+            },
+            runEventWriterCapability: createHostedRunEventWriterCapability({
+              apiUrl: "https://api.example.com",
+              runId: parent.parentRunId,
+              runEventAppendToken: "test-parent",
+              inheritedAdmitter: () => () => Promise.reject(new Error(rawMessage)),
+            }),
+          },
+        }),
+        call,
+        call.agent_id,
+      );
+      assert("terminalErrorMessage" in result);
+      assertEquals(result.terminalErrorMessage, expected);
+      assertEquals(traceAttributes.at(-1)?.["error.message"], expected);
+      assertEquals(exceptions, [expected]);
+    });
+
+    for (const phase of ["definition", "execution"]) {
+      it(`writes durable child ${phase} errors with filtering ${mode}`, async () => {
+        const parentId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        const childId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        const childRunId = "child-run";
+        const projectId = "55555555-5555-4555-8555-555555555555";
+        const apiUrl = "https://api.example.com";
+        const request = {
+          projectId,
+          agentId: "assistant",
+          authToken: "test-invocation",
+          durableRootRun: { runId: parent.parentRunId },
+        } as ParsedHostedChatRequest;
+        const terminalToken = (runId: string, canonicalRunId: string) =>
+          "header." + btoa(JSON.stringify({
+            runId,
+            canonicalRunId,
+            tokenUse: "run_event_writer",
+            writerPurpose: "current_run_terminal",
+            dispatchNonce: "generation",
+          })) + ".signature";
+        registerHostedTerminalCredential(request, terminalToken(parent.parentRunId, parentId));
+        const stored: unknown[] = [];
+        const send: typeof fetch = async (input, init) => {
+          const request = new Request(input, init);
+          if (new URL(request.url).pathname === "/runs") {
+            return Response.json({
+              version: 1,
+              canonicalRunId: childId,
+              dispatchNonce: "generation",
+              projectId,
+              parentRunId: parentId,
+              agentId: call.agent_id,
+              conversationId: "22222222-2222-4222-a222-222222222222",
+              outputMessageId: "44444444-4444-4444-8444-444444444444",
+              status: "running",
+            }, {
+              headers: {
+                "Content-Type": "application/vnd.veryfront.inherited-run+json",
+                "Cache-Control": "no-store",
+                "X-Veryfront-Run-Terminal-Token": terminalToken(childRunId, childId),
+                "X-Veryfront-Run-Invocation-Token": "child-auth",
+                "X-Veryfront-Run-Renewal-Token": "child-renewal",
+                "X-Veryfront-Run-Lease-Expires-At": new Date(Date.now() + 60_000).toISOString(),
+                "X-Veryfront-Run-Event-Token": "child-writer",
+                "X-Veryfront-Run-Event-Sequence": "0",
+                "X-Veryfront-Run-External-Event-Sequence": "0",
+              },
+            });
+          }
+          assertEquals(new URL(request.url).pathname, `/runs/${childId}/finalize`);
+          const body = await request.json();
+          stored.push(body.error?.message);
+          return Response.json({ id: childId, status: "failed" });
+        };
+        const result = await executeDefaultHostedInvokeAgentTool(
+          createTestOptions({
+            context: { ...parent, projectId, publishParentRunEvents: () => undefined },
+            config: { mcpServers: [] },
+            options: {
+              inheritedSecurity,
+              runEventWriterCapability: createHostedRunEventWriterCapability({
+                apiUrl,
+                runId: parent.parentRunId,
+                canonicalRunId: parentId,
+                runEventAppendToken: "test-parent",
+                inheritedAdmitter: hostedInheritedRunAdmitter(request, { apiUrl, fetch: send }),
+              }),
+              resolveChildAgentExecutionConfig: () =>
+                phase === "definition"
+                  ? Promise.reject(
+                    new HostedChildAgentResolutionError("CHILD_AGENT_NOT_FOUND", rawMessage),
+                  )
+                  : Promise.resolve(undefined),
+              createAgentServiceSandboxTools: () =>
+                Promise.resolve({
+                  tools: {},
+                  sandbox: {} as never,
+                  closeSandbox: () => Promise.resolve(),
+                }),
+              startRuntime: () => Promise.reject(new Error(rawMessage)),
+            },
+          }),
+          call,
+          call.agent_id,
+        );
+        assert("terminalErrorMessage" in result);
+        assertEquals(stored, [expected]);
+        assertEquals(result.terminalErrorMessage, expected);
+      });
+    }
+
+    it(`handles thrown errors in the rejection and trace with filtering ${mode}`, async () => {
+      const traceAttributes: DefaultHostedInvokeAgentTraceAttributes[] = [];
+      const original = new Error(rawMessage);
+      const error = await assertRejects(
+        () =>
+          executeDefaultHostedInvokeAgentTool(
+            createTestOptions({
+              context: parent,
+              traceAttributes,
+              options: {
+                inheritedSecurity,
+                resolveModelId: () => {
+                  throw original;
+                },
+              },
+            }),
+            call,
+            call.agent_id,
+          ),
+        Error,
+      );
+      assertEquals(error.message, expected);
+      assertEquals(traceAttributes.at(-1)?.["error.message"], expected);
+      if (!filter) assertStrictEquals(error, original);
+    });
+  }
+});
+
 it("masks and reports a sub-agent that runs as its own project run", async () => {
   const warnings: string[] = [];
   __registerLogRecordEmitter((entry) => {

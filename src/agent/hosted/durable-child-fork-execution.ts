@@ -239,6 +239,7 @@ export type ExecuteHostedLocalChildInvokeInput = {
   execute: () => Promise<ChildRunExecutionResult> | ChildRunExecutionResult;
   getExecutionSnapshot?: () => ChildRunExecutionSnapshot | null;
   resultMode?: ChildRunResultMode;
+  filterErrorMessage?: (message: string) => string;
   isAbortError?: (error: unknown) => boolean;
 };
 
@@ -467,7 +468,11 @@ export async function executeHostedLocalChildInvoke(
 ): Promise<ChildRunExecutionResult> {
   try {
     const result = await input.execute();
-    const recordedResult = input.traceRecorder.recordLocalResult(result);
+    const recordedResult = input.traceRecorder.recordLocalResult(
+      !result.success && input.filterErrorMessage
+        ? { ...result, error: input.filterErrorMessage(result.error) }
+        : result,
+    );
 
     if (input.resultMode !== "full" || !recordedResult.success) {
       return recordedResult;
@@ -489,12 +494,13 @@ export async function executeHostedLocalChildInvoke(
       throw error;
     }
 
-    input.traceRecorder.recordLocalFailure(errorMessage);
+    const message = input.filterErrorMessage?.(errorMessage) ?? errorMessage;
+    input.traceRecorder.recordLocalFailure(message);
 
     return {
       success: false,
       description: input.forkInput.description,
-      error: errorMessage,
+      error: message,
       steps: 0,
       toolCalls: [],
       toolResults: [],

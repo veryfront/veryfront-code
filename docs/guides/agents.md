@@ -841,6 +841,10 @@ setting over depends on how it runs:
   its project. The answer it returns to your agent is masked, but its own stream
   and saved conversation are not. The run logs a warning.
 
+For `invoke_agent`, the setting also masks child error messages before returning
+them to the calling agent. A child that runs inside the calling agent uses its
+effective setting for error messages saved in the child run.
+
 In two cases, turning masking off in the sub-agent has no effect:
 
 - **`security: false` in Markdown frontmatter.** Use
