@@ -2209,9 +2209,7 @@ describe("VeryfrontFSAdapter", () => {
 
   describe("initialize", () => {
     it("should throw without causing unhandled rejection when file list fetch fails", async () => {
-      // Regression: initialize() used to call fileListReadyReject() in its catch block.
-      // Since no lookup() was pending, the rejected promise had no handler, causing
-      // "Uncaught (in promise)" that crashed the Deno process.
+      // With no pending lookup, a rejected readiness promise has no handler.
       const adapter = createAdapter();
 
       // Stub client methods so initialize() reaches fetchFileListForContext (the inner try/catch)

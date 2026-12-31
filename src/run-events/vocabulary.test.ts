@@ -14,13 +14,10 @@ import {
 } from "./vocabulary.ts";
 
 /**
- * API task-input candidate based on 1a1de052 (2026-10-14), plus the retained UNKNOWN fallback.
- * Recompute from that API revision's RUN_EVENT_TYPES plus UNKNOWN:
- * SHA-256 of sorted type names joined with "\n", with no trailing newline.
- * For classes, hash sorted "type=class" lines from the API's getRunEventClass;
- * UNKNOWN remains fact. All four newly added API types are facts, and so is
- * AGENT_RUN_DELEGATION_UNAVAILABLE (step 4 of the delegated actions plan).
- * The display catalog is not an input to either digest.
+ * Use API revision 1a1de052 as the source for RUN_EVENT_TYPES plus UNKNOWN.
+ * Hash sorted names joined with "\n" and no trailing newline using SHA-256.
+ * For classes, hash sorted "type=class" lines from getRunEventClass with
+ * UNKNOWN classified as fact. Neither digest uses the display catalog.
  */
 const API_RUN_EVENT_TYPE_COUNT = 60;
 const API_RUN_EVENT_TYPES_SHA256 =

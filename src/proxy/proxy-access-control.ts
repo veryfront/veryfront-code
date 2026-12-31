@@ -377,11 +377,8 @@ export function createProxyAuthRedirectBuilder(configuredOrigin?: string) {
       return `${origin}/sign-in?from=${NativeEncodeURIComponent(returnTarget)}`;
     }
 
-    // Every hosted deployment signs in on its own apex and returns to its own
-    // host. Sign-in used to be hardcoded to production: a staging visitor got a
-    // veryfront.com cookie that never reaches a veryfront.org host. The return
-    // address used to be absolute for production hosts only: a visitor to any
-    // other environment host landed on Studio instead of the app.
+    // Sign in on the deployment's own apex so the cookie reaches the app.
+    // Use an absolute return address to bring the visitor back to that host.
     //
     // The absolute address is rebuilt from the normalized platform hostname and
     // the already-sanitized path, never from the raw request URL, so userinfo,

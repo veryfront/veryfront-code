@@ -816,17 +816,12 @@ export function createOutboundFetchBoundary(
  */
 /**
  * Route outbound requests through the captured host `fetch` without address
- * pinning, for the duration of a test process.
+ * pinning for the duration of a test process.
  *
- * Deno's pinned path uses its SOCKS client, which holds a connection open past
- * the end of a test and trips the resource sanitiser. Tests that genuinely
- * reach the network want the plain transport; production never does. Installed
- * once from `src/testing/preload.ts`, where it is visible, rather than inferred
- * from an environment variable inside this module.
- *
- * This is not a stub: it is the real host `fetch`, captured before tenant code
- * could replace it, so it cannot silently honour an ambient
- * `globalThis.fetch` assignment the way the old `DENO_TESTING` branch did.
+ * Deno's SOCKS client can keep a connection open past the test and trip the
+ * resource sanitiser. Only the test preload installs this transport. It uses
+ * the real host fetch captured before tenant code runs, so assigning
+ * `globalThis.fetch` cannot redirect requests.
  */
 export function __installUnpinnedHostTransportForTests(): () => void {
   return __installOutboundFetchTransportForTests({

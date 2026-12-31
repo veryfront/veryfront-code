@@ -1437,12 +1437,9 @@ describe("SecureFs", () => {
 
 describe("SecureFs with the platform filesystem wrapper", () => {
   it("accepts a wrapper whose unsupported capabilities are published as undefined", () => {
-    // FSAdapterWrapper publishes every optional capability as a frozen own
-    // property, including ones the underlying adapter lacks, so project code
-    // cannot inject one after construction. SecureFs previously read that
-    // shape as a malformed capability and rejected it with "SecureFs
-    // filesystem snapshot capability is invalid", which failed every hosted
-    // render on a remote filesystem.
+    // FSAdapterWrapper freezes optional capabilities as own properties to
+    // prevent injection. An absent capability can therefore have a property
+    // whose value is undefined.
     const bareAdapter = {
       readFile: (_path: string) => Promise.resolve("x"),
       readFileBytes: (_path: string) => Promise.resolve(new Uint8Array()),

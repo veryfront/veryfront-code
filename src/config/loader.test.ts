@@ -5711,8 +5711,7 @@ export default config as const;
           `throw new Error("Load FILE:///home/alice/veryfront.config.ts");\n`,
         );
 
-        // Reported as a path, not a URL: an uppercase scheme previously fell
-        // past FILE_URL_ABSOLUTE_PATH to SCHEME_URL and came back as `[url]`.
+        // Uppercase file schemes must reach path redaction before generic URL redaction.
         assertStringIncludes(fileUrl.message, "[path]");
         assertEquals(fileUrl.message.includes("alice"), false);
       });

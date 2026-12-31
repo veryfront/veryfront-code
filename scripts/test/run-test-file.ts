@@ -1,6 +1,7 @@
 import {
   buildTestProcessEnv,
   DENO_TEST_ENV,
+  denoBatchFailureFlags,
   hasDenoPermissionFlag,
   LOOPBACK_TEST_PERMISSIONS,
   partitionDenoSuiteFiles,
@@ -287,11 +288,12 @@ export function buildTestFileCommandArgGroups(
     ];
     return partitionDenoSuiteFiles(files, null).map((batch) => {
       const selected = new Set(batch);
+      const args = filterRawArgsByTargetKind(
+        group,
+        (target) => selected.has(normalizeTestTarget(target)),
+      );
       return buildTestFileCommandArgsForRawArgs(
-        filterRawArgsByTargetKind(
-          group,
-          (target) => selected.has(normalizeTestTarget(target)),
-        ),
+        [...denoBatchFailureFlags(batch, args), ...args],
         fileSystem,
       );
     });

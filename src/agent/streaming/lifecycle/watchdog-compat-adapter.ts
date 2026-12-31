@@ -137,7 +137,7 @@ function namedToolRunningTimeoutMs(
 
 /**
  * Compatibility helper. Under strict lifecycle deadlines long-running tool
- * names no longer disable the absolute tool-running deadline; in legacy mode
+ * names do not disable the absolute tool-running deadline; in legacy mode
  * they still do. Also exported for callers that classify tool activity.
  */
 export function isLongRunningToolRunning(

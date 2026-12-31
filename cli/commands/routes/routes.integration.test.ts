@@ -136,9 +136,8 @@ describe("CLI routes command", () => {
     });
   });
 
-  // Regression: the section break used to be baked into the heading string as
-  // "\nAPI:", so the CLI logger prefixed the leading newline instead of the
-  // heading. That printed a bare "  ● " line followed by a flush-left "API:".
+  // Keep section breaks outside heading strings so the logger prefixes the
+  // heading rather than the leading newline.
   it("separates sections without a bare glyph line or an unprefixed heading", async () => {
     await withTestContext("routes-section-layout", async (context: TestContext) => {
       await setupAppRouter(context);

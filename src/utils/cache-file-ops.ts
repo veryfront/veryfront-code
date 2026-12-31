@@ -1,9 +1,4 @@
-/**
- * Shared cache file operations for safe write/verify/import of cached modules.
- *
- * Both the SSR module loader and MDX ESM module writer use these functions
- * to ensure consistent, robust file handling across all cache code paths.
- */
+/** Shared file operations for writing, verifying and importing cached SSR and MDX modules. */
 
 import { CACHE_ERROR } from "#veryfront/errors/error-registry/server.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";

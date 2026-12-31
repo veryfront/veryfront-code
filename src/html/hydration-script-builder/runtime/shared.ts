@@ -1,10 +1,4 @@
-/**
- * Cross-cutting pieces every other runtime module needs: the debug switch, the
- * loggers, the DEBUG-only perf timers, and the route-param normalizer.
- *
- * These used to be free variables that happened to be in scope because
- * router.ts was concatenated first. They are now imported.
- */
+/** Shared hydration logging, performance timers and route parameter normalization. */
 
 import type { RuntimeDocument, RuntimeWindow } from "./env.ts";
 

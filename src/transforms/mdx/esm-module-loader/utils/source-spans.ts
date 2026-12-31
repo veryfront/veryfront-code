@@ -1309,13 +1309,10 @@ const INDEXED_DECLARATION_KEYWORDS: readonly string[] = [
 ];
 
 /**
- * Forward index of the `;` characters and declaration keywords in the most
- * recently scanned source. Every `{` asks whether it opens a declaration
- * block, and each of those checks used to search back to the previous `;`
- * and re-read the statement prefix for keywords. Inside one long statement
- * with many braces (an unterminated JSX-like line, say) that is quadratic.
- * The index grows once over the source, and each check becomes a binary
- * search, so the scan stays linear while the queries move forward.
+ * Index semicolons and declaration keywords as the scan advances. Searching
+ * back to the start of the statement for every opening brace takes quadratic
+ * time on a long statement with many braces. The index lets each query use
+ * binary search instead.
  */
 interface StatementIndex {
   source: string;

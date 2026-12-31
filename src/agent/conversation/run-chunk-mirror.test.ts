@@ -1294,13 +1294,10 @@ describe("agent/conversation-run-chunk-mirror", () => {
     );
   });
 
-  // The threshold added for the first incident stopped the first four retries
-  // from paging, but every attempt at or past the threshold still logged at
-  // error level. Retry backoff caps at ~5s, so one persistent append outage
-  // resumes emitting a Sentry error every ~5s per active run once the streak
-  // reaches five. Escalation must fire once per failure streak; the remaining
-  // attempts in the same streak stay at warn. A successful flush ends the
-  // streak, so the next persistent outage must escalate again.
+  // Retry backoff caps at ~5s. To avoid emitting a Sentry error every ~5s
+  // per active run during an outage, escalate once per failure streak at
+  // five failures. The remaining attempts stay at warn level. A successful
+  // flush resets the streak so the next persistent outage can escalate.
   it("escalates a persistent retry streak to error once, not on every attempt", async () => {
     const logs: Array<{ level: "warn" | "error"; message: string; consecutiveFailures: unknown }> =
       [];

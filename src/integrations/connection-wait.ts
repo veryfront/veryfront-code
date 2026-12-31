@@ -20,7 +20,7 @@ function identity(status: ConnectionStatus): { id?: string; generation?: string 
   };
 }
 
-/** Deployed projects read the ID names from before 0.1.1296, which the types no longer declare. */
+/** Deployed projects can read these legacy ID names even though the public types omit them. */
 function withLegacyIds(status: ConnectionStatus): ConnectionStatus {
   return Object.freeze({
     ...status,

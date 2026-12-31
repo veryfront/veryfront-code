@@ -20,6 +20,13 @@ import {
   prepareMDXPageBundles,
   recoverStaleMdxEsmPreviewCaches,
 } from "#veryfront/rendering/page-rendering.ts";
+import { MDX_COMPILE_ERROR, VeryfrontError } from "#veryfront/errors";
+import {
+  captureApplicationError,
+  setApplicationErrorReporter,
+} from "#veryfront/observability/application-errors.ts";
+import { register, resolve } from "#veryfront/extensions/contracts.ts";
+import type { ContentProcessor } from "#veryfront/extensions/content/index.ts";
 import { PageRenderer } from "./page-renderer.ts";
 import {
   __setServerModuleLoaderForTests,
@@ -43,11 +50,101 @@ function createMDXPageInfo(content: string): EntityInfo {
   };
 }
 
+async function capturePageCompileFailure(content: string) {
+  const captures: unknown[] = [];
+  setApplicationErrorReporter({
+    capture(error) {
+      captures.push(error);
+      return "event-id";
+    },
+    flush: () => Promise.resolve(true),
+  });
+  try {
+    const error = await assertRejects(() =>
+      prepareMDXPageBundles(createMDXPageInfo(content), "/project", { isLocalProject: false })
+    );
+    assertInstanceOf(error, Error);
+    captureApplicationError(error, { boundary: "ssr.render" });
+    return { error, captures };
+  } finally {
+    setApplicationErrorReporter(undefined);
+  }
+}
+
 describe("rendering/page-rendering", () => {
   afterEach(() => {
     resetReactCache();
     __setServerModuleLoaderForTests(null);
     __resetStaleMdxEsmRecoveryStateForTests();
+  });
+
+  for (
+    const [name, content] of [
+      ["inline tag", "hello <Unclosed>"],
+      ["incomplete tag", "<Unclosed"],
+      ["expression", "hello {1 + }"],
+      ["frontmatter", "---\ntitle: [broken\n---\n# Content"],
+      ["import", "import Component from ;"],
+      ["export", "export const title = ;"],
+    ] as const
+  ) {
+    it(`rejects invalid MDX ${name} without reporting a Server error`, async () => {
+      const { error, captures } = await capturePageCompileFailure(content);
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "mdx-compile-error");
+      assertEquals(captures.length, 0);
+    });
+  }
+
+  it("preserves an unpositioned MDX syntax error without reporting it", async () => {
+    const { error, captures } = await capturePageCompileFailure("<Unclosed>");
+    assertEquals(error instanceof VeryfrontError, false);
+    assertStringIncludes(error.message, "Unclosed");
+    assertEquals(captures.length, 0);
+  });
+
+  it("still reports processor and plugin failures during browser compilation", async () => {
+    const processor = resolve<ContentProcessor>("ContentProcessor");
+    try {
+      const plugin = { source: "rehype-plugin", ruleId: "acorn" };
+      // Bun supplies positions on Error instances. Specify both shapes on every runtime.
+      const positioned = Object.assign(new Error("Plugin failed"), {
+        ...plugin,
+        line: 1,
+        column: 2,
+      });
+      for (
+        const failure of [
+          MDX_COMPILE_ERROR.create({ detail: "Processor initialization failed" }),
+          Object.assign(new Error("Plugin failed"), {
+            ...plugin,
+            line: undefined,
+            column: undefined,
+          }),
+          positioned,
+        ]
+      ) {
+        register<ContentProcessor>("ContentProcessor", {
+          ...processor,
+          compileMdx(options) {
+            if (options.target === "browser") throw failure;
+            return processor.compileMdx(options);
+          },
+        });
+        const { error, captures } = await capturePageCompileFailure("# Hello");
+        if (failure === positioned) {
+          assertInstanceOf(error, VeryfrontError);
+          assertEquals(error.slug, "mdx-compile-error");
+          assert(error.cause === failure);
+        } else {
+          assert(error === failure);
+        }
+        assertEquals(captures.length, 1);
+        assert(captures[0] === error);
+      }
+    } finally {
+      register("ContentProcessor", processor);
+    }
   });
 
   it("keeps SSR module code separate from the browser client bundle", async () => {

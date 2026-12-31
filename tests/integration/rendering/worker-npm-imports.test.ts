@@ -44,13 +44,6 @@ function it(name: string, fn: () => void | Promise<void>): void {
 }
 
 const ISOLATION_FLAGS = ["WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_DATA"] as const;
-/** The zod version the repository locks, so the worker resolves it without the network. */
-function lockedZodVersion(): string {
-  const lock = Deno.readTextFileSync(new URL("../../../deno.lock", import.meta.url));
-  const version = /"npm:zod@(\d+\.\d+\.\d+)":/.exec(lock)?.[1];
-  if (!version) throw new Error("deno.lock does not pin an exact zod version");
-  return version;
-}
 const PACKAGE = "remark-gfm";
 const VERSION = "4.0.1";
 
@@ -569,10 +562,11 @@ export function GET() {
           : `import { ZodType } from "/zod@3.0.0/node/zod.mjs";\n` +
             `export const isSchema = (value) => value instanceof ZodType;\n`,
       "zod@3.0.0": `export class ZodType {}\n`,
+      "zod@4.1.12":
+        `class ZodType {}\nexport const z = { ZodType, string: () => new ZodType() };\n`,
     });
     const projectDir = await writeProject({
-      // The framework's own zod version, which the worker links for the project.
-      "package.json": JSON.stringify({ dependencies: { zod: lockedZodVersion() } }),
+      "package.json": JSON.stringify({ dependencies: { zod: "4.1.12" } }),
       "pages/api/dep.ts": `import { z } from "zod";
 import { isSchema } from "schema-checker@1.0.0";
 export function GET() {
@@ -584,6 +578,14 @@ export function GET() {
     const response = await withMockFetch(registry.fetch, () => callRoute(projectDir));
 
     assertEquals(await response.text(), "true");
+    assertEquals(
+      registry.requests.some((url) => new URL(url).pathname.startsWith("/zod@4.1.12")),
+      true,
+    );
+    assertEquals(
+      registry.requests.some((url) => new URL(url).pathname.startsWith("/zod@3.0.0")),
+      false,
+    );
   });
 
   it("links one copy of a declared package that two stored packages use", async () => {

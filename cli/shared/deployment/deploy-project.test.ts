@@ -808,9 +808,8 @@ describe("DeployProject", () => {
   });
 
   it("classifies a project link this account cannot see as project-link-stale", async () => {
-    // The `up`/deploy twin of the push regression: after switching accounts the
-    // local link 404s, and the bare Error this used to raise reached the CLI
-    // boundary unclassified.
+    // Switching accounts can leave a local link that returns 404; deploy and
+    // push must classify that condition consistently.
     await withDeployEnv(async () => {
       const { projectDir } = await createUnlinkedPushedProject();
       await writeProjectLink(projectDir, {
@@ -844,8 +843,7 @@ describe("DeployProject", () => {
           source: "local-link",
           sourceName: ".veryfront/project.json",
         });
-        // The same sentence push renders for the same condition: the two
-        // commands used to name the same project by different identifiers.
+        // Match the project identifiers and detail rendered by push.
         // This is the adapter boundary, not the terminal -- `up` wraps this
         // detail as `Preview publish failed: <sentence>` on its way out
         // (describeUpFailure, cli/commands/up/command.ts), keeping the slug

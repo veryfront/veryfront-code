@@ -1928,7 +1928,7 @@ describe("agent/ag-ui-handler", () => {
 
   it("fails a deployed run whose agent names platform tools it cannot load", async () => {
     // The agent shape a build wrote for a knowledge agent: platform tool names,
-    // no knowledge selector. Without a platform source the run used to reach
+    // no knowledge selector. Without a platform source the run must not reach
     // the model with no tools and answer from memory.
     const toolChoices: unknown[] = [];
     const deployedAgent = createEphemeralAgent({

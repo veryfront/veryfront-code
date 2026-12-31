@@ -744,6 +744,11 @@ async function cacheHttpModuleInternal(url: string, options: CacheOptions): Prom
     if (settled === undefined) return null;
     return await cacheHttpModuleInternal(url, options);
   }
+  // A concurrent flight can publish and finish while the local file lookup is
+  // pending. Recheck the published path before starting another download.
+  if (!inFlightHttpFetches.has(cacheKey) && getCachedPaths().get(cacheKey)) {
+    return await cacheHttpModuleInternal(url, options);
+  }
   const fetchPromise = createInFlightHttpFetch(cacheKey, computeHttpBundle);
 
   const result = await waitForSharedInFlightHttpFetch(

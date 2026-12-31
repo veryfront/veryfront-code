@@ -40,9 +40,7 @@ describe("server/handlers/response/not-found", () => {
     });
 
     it("renders the SAME 404 page as the SSR miss path (nonce-injected ErrorPages)", async () => {
-      // The fallback handler and the SSR miss path must produce an identical 404,
-      // so a fallthrough like /_veryfront/<missing> looks the same as a normal
-      // page miss — not the old divergent card design.
+      // A fallthrough such as /_veryfront/<missing> must look like an SSR page miss.
       const body = await getBody("http://localhost/some-path");
 
       // The inline <style>/<script> must carry the CSP nonce (like the SSR

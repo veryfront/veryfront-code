@@ -64,13 +64,8 @@ export const parseBuildArgs = createArgParser(BuildArgsSchema, {
  * The embedded preset emits one esbuild bundle: there is nothing to split,
  * no compression pass, no prefetch manifest and no prerender step, so
  * `--split`, `--compress`, `--prefetch`, `--ssg`, `--include` and `--exclude`
- * describe stages it does not have. `--dry-run` is different in kind — the
- * preset simply never implemented it, and a flag whose whole contract is
- * "changes nothing" writing to disk is the worst outcome of the three.
- *
- * Rejecting is the honest answer for all of them. Accepting a flag and
- * dropping it, which is what this path used to do, tells the user the build
- * ran the way they asked when it did not.
+ * describe stages it does not have. `--dry-run` also requires rejection:
+ * this preset writes to disk and cannot honor a promise to leave it untouched.
  */
 const UNSUPPORTED_EMBEDDED_FLAGS = [
   "dry-run",

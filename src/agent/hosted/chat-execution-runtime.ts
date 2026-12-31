@@ -293,8 +293,8 @@ function createHostedChatExecutionCleanup(
 
 // `invoke_agent` can legitimately run longer than the idle timeout (it delegates
 // to a sub-agent), so hosted runs must exempt it from the watchdog's idle abort.
-// The shared watchdog no longer bakes this product-specific name into its default,
-// so the exemption is passed explicitly here at the hosted call site.
+// The shared watchdog has no product-specific default, so the exemption is
+// passed explicitly here at the hosted call site.
 // `user_agent_create` waits for the person's decision on an approval card.
 const HOSTED_LONG_RUNNING_TOOL_NAMES = [
   "invoke_agent",
@@ -306,7 +306,7 @@ function createDefaultHostedChatExecutionRootStreamWatchdog(): HostedChatExecuti
   return createChatStreamWatchdog({
     longRunningToolNames: HOSTED_LONG_RUNNING_TOOL_NAMES,
     longRunningToolPrefixes: [AGENT_DELEGATE_TOOL_PREFIX],
-    // Under strict lifecycle deadlines the long-running list no longer lifts
+    // Under strict lifecycle deadlines the long-running list does not lift
     // the tool cap, so a card wait gets its own bounded cap.
     toolRunningTimeoutMsByToolName: HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME,
   });

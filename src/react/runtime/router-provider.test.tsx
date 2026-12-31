@@ -486,9 +486,7 @@ describe("react/runtime/RouterProvider (reactive)", () => {
   it("integration: a real VeryfrontRouter navigation re-renders a real useRouter() consumer", async () => {
     const restore = installDom("https://example.com/dashboard?tab=a");
     try {
-      // The REAL router and the REAL provider, wired only through the shared
-      // navigation store — the end-to-end path this PR fixes. Soft path so the
-      // navigation doesn't try to fetch a page in the test.
+      // A soft navigation exercises the shared store and provider without fetching a page.
       const router = new VeryfrontRouter({
         baseUrl: "https://example.com",
         shouldRevalidate: () => false,

@@ -47,14 +47,15 @@ export function renderHelpView(state: AppState): string {
     lines.push("");
     lines.push(`    ${dim('"mcpServers": {')}`);
     lines.push(`    ${dim('  "veryfront": {')}`);
-    lines.push(`    ${dim('    "type": "url",')}`);
-    lines.push(`    ${dim(`    "url": "http://localhost:${state.mcp.httpPort}/mcp"`)}`);
+    lines.push(`    ${dim('    "command": "veryfront",')}`);
+    const args = JSON.stringify(["mcp", "--port", String(state.server.port)]);
+    lines.push(`    ${dim('    "args": ' + args)}`);
     lines.push(`    ${dim("  }")}`);
     lines.push(`    ${dim("}")}`);
     lines.push("");
     lines.push(`    ${brand("m")}  ${dim("Open settings.json in IDE")}`);
     lines.push("");
-    lines.push(`    ${dim("Tools:")} vf_list_routes, vf_scaffold, vf_get_errors, vf_get_logs`);
+    lines.push(`    ${dim("Tools:")} vf_get_status, vf_scaffold, vf_get_errors, vf_get_logs`);
     lines.push("");
   }
 

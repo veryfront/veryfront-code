@@ -1,9 +1,5 @@
 /**
- * Local Embedding Runtime Adapter
- *
- * Bridges `@huggingface/transformers` local embedding inference to the
- * framework's current embedding runtime interface. This allows `embed()` and
- * `embedMany()` to work with local models seamlessly.
+ * Run `embed()` and `embedMany()` locally with `@huggingface/transformers`.
  *
  * @module provider/local
  */

@@ -122,8 +122,9 @@ Object.assign(adapter.fs, {
 
 // Run from source, project code also reads the framework from disk. A compiled
 // server embeds it. The process a worker runs in stays the pool's decision.
-// `node_modules` can hold links into `npm/node_modules`.
-const frameworkPaths = ["src", "react", "extensions", "node_modules", "npm/node_modules"]
+// These projects import only framework sources. Auditing node_modules for
+// every worker also races deno cache replacing its .bin symlinks.
+const frameworkPaths = ["src", "react", "extensions"]
   .map((dir) => fromFileUrl(new URL(`../../../${dir}`, import.meta.url)));
 __setWorkerPoolForTests(
   new WorkerPool({}, {

@@ -344,11 +344,8 @@ describe("SSRDependencyValidator", () => {
     }
   });
 
-  // Regression: a stable in-project relative symlink is a legitimate source
-  // layout, but the no-follow snapshot read refuses any terminal link, so a
-  // previously-valid dependency was reported missing. The link must be
-  // canonicalized to its in-project target before the bound read, while a
-  // link that escapes the project stays refused (see the test above).
+  // The no-follow snapshot read rejects terminal symlinks. Resolve the link
+  // to its in-project target before the bound read and reject escapes.
   it("reads a stable in-project symlinked dependency through its canonical target", async () => {
     const tempDir = await makeTempDir({ prefix: "vf-ssr-dependency-validator-symlink-" });
     try {

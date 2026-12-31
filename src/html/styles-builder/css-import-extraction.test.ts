@@ -62,8 +62,7 @@ describe("html/styles-builder/css-import-extraction", () => {
     });
 
     it("does not treat import.meta as an import statement", () => {
-      // `import` followed by a `.css` string later in the same statement used to
-      // match, because nothing required the keyword to begin a declaration.
+      // A CSS string after import.meta can be an unrelated argument.
       assertEquals(
         extractCssImportSpecifiers('console.log(import.meta.url, "./styles.css");'),
         [],
