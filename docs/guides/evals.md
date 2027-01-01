@@ -148,7 +148,8 @@ full input, output, trace, and per-record metric evidence.
 
 Each gate failure names the check in `label` and says why it failed in
 `explanation`, for example `Expected "15.21" in the answer.` Long expected
-values are shortened. To match a check across reports, use `name`, `family`,
+values are shortened. `report.md` lists every failed check with its reason.
+To match a check across reports, use `name`, `family`,
 and `severity`. The wording of `label` and `explanation` can change.
 
 ## Tool evals
