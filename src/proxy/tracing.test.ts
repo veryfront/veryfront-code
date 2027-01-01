@@ -17,6 +17,7 @@ import {
 import type { TracingExporter } from "#veryfront/extensions/observability/tracing-exporter.ts";
 import {
   _resetOTLPForTests,
+  endSpan,
   extractContext,
   getTraceContext,
   initializeOTLPWithApis,
@@ -182,6 +183,59 @@ describe("proxy otlp initialization", () => {
       "POST /api/control-plane/runs/:runId/execute",
       "POST /api/control-plane/runs/:runId/execute",
       "GET /blog/articles/nodejs-docker-best-practices",
+    ]);
+  });
+
+  it("keeps the resolved path on the span and gives not-found requests one name", async () => {
+    setOtelEnv({
+      OTEL_TRACES_ENABLED: "true",
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9",
+    });
+    const names: string[] = [];
+    const targets: unknown[] = [];
+    const recordingTracer: Tracer = {
+      startSpan: (name: string) => {
+        const index = names.push(name) - 1;
+        return {
+          ...createFakeSpan(),
+          setAttribute: (key: string, value: unknown) => {
+            if (key === "http.target") targets.push(value);
+          },
+          updateName: (updated: string) => {
+            names[index] = updated;
+          },
+        } as unknown as Span;
+      },
+      startActiveSpan: (() => undefined) as Tracer["startActiveSpan"],
+    };
+    const { exporter } = createFakeExporter({
+      getProvider: () => ({ getTracer: () => recordingTracer }),
+    });
+
+    // deno-lint-ignore require-await
+    await initializeOTLPWithApis(async () => exporter);
+    for (
+      const [path, status] of [
+        ["/wp-admin/setup.php", 404],
+        ["/.env", 404],
+        ["/pricing", 200],
+        ["/api/control-plane/runs/run_2/execute", 404],
+      ] as const
+    ) {
+      endSpan(startServerSpan("GET", path)?.span, status);
+    }
+
+    assertEquals(names, [
+      "GET (not found)",
+      "GET (not found)",
+      "GET /pricing",
+      "GET /api/control-plane/runs/:runId/execute",
+    ]);
+    assertEquals(targets, [
+      "/wp-admin/setup.php",
+      "/.env",
+      "/pricing",
+      "/api/control-plane/runs/run_2/execute",
     ]);
   });
 

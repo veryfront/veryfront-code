@@ -12,7 +12,6 @@
  * (endpoint/headers are consumed by the extension itself.)
  */
 
-import { controlPlaneRunRouteTemplate } from "#veryfront/channels/control-plane-routes.ts";
 import {
   type Context,
   context as shimContext,
@@ -30,12 +29,18 @@ import {
   trace as shimTrace,
   type Tracer,
 } from "#veryfront/observability/tracing/api-shim.ts";
+import {
+  nameServerSpanByStatus,
+  serverSpanName,
+  trackServerSpanName,
+} from "#veryfront/observability/tracing/server-span-name.ts";
 import { getHostTelemetryEnv } from "#veryfront/observability/tracing/telemetry-env.ts";
 import type { TracingExporter } from "#veryfront/extensions/observability/tracing-exporter.ts";
 import {
   importFirstPartyExtensionModule,
   isMissingFirstPartyExtensionModule,
 } from "#veryfront/extensions/first-party-import.ts";
+import { sanitizeUrlForSpan } from "#veryfront/utils/logger/redact.ts";
 import { proxyLogger } from "./logger.ts";
 
 const TRACING_EXTENSION_SOURCE_DIRECTORY = "ext-observability-opentelemetry";
@@ -244,13 +249,16 @@ export function startServerSpan(
   if (!tracer) return null;
 
   const ctx = parentContext ?? shimContext.active();
-  // The name carries the route template, so one run does not become its own
-  // metric series. The resolved path stays on the request's own attributes.
+  const target = sanitizeUrlForSpan(path);
+  // The name stays bounded, because it becomes a metric label. The resolved
+  // path is readable on `http.target`.
   const span = tracer.startSpan(
-    `${method} ${controlPlaneRunRouteTemplate(path)}`,
+    serverSpanName(method, target),
     { kind: SpanKind.SERVER },
     ctx,
   );
+  span.setAttribute("http.target", target);
+  trackServerSpanName(span, method, target);
   return { span, context: shimTrace.setSpan(ctx, span) };
 }
 
@@ -258,6 +266,7 @@ export function endSpan(span: Span | undefined, statusCode: number, error?: Erro
   if (!span) return;
 
   span.setAttribute("http.status_code", statusCode);
+  nameServerSpanByStatus(span, statusCode);
 
   if (error) {
     span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });

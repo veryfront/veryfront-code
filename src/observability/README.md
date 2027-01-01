@@ -104,6 +104,11 @@ provider is installed.
 | `setActiveSpanAttributes(attributes)`            | Adds attributes to the active span                                     |
 | `isOTLPEnabled()`                                | Reports whether the trusted host initialized the compatibility wrapper |
 
+Server span names stay bounded, because trace backends turn them into metric
+labels. Run ids, other identifiers and framework asset paths become placeholders,
+and every 404 response of a method shares the name `<METHOD> (not found)`. Use the
+`http.target` attribute to find a span by its exact path.
+
 `WithSpanOptions.kind` accepts the exported numeric `SpanKind` values.
 
 ## Metrics
