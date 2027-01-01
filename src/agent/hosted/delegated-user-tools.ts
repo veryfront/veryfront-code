@@ -29,6 +29,7 @@
  */
 
 import { readSignal } from "#veryfront/utils/legacy-signal.ts";
+import { readRuntimeAmount } from "#veryfront/provider/runtime-usage.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { Schema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import { type HostToolSet, tool, type ToolExecutionContext } from "#veryfront/tool";
@@ -1880,11 +1881,17 @@ function describeSeatsReduce(
   };
 }
 
+/** Read the budget API's numeric or fixed-scale decimal response. */
+function readBudgetAmount(value: unknown): number | undefined {
+  if (typeof value === "string" && !/^-?\d+\.\d{10}$/.test(value)) return undefined;
+  return readRuntimeAmount(value);
+}
+
 /** The budget fields a budget change keeps: what it caps, its limit and this month's use. */
 function budgetResult(budget: unknown): Record<string, unknown> {
   const result: Record<string, unknown> = pickStrings(budget, ["id"]);
   const limit = ownValue(budget, "monthly_limit_credits");
-  if (typeof limit === "number") result.monthly_limit_credits = limit;
+  if (readBudgetAmount(limit) !== undefined) result.monthly_limit_credits = limit;
   const scope = ownValue(budget, "scope");
   if (typeof scope === "object" && scope !== null) {
     const picked: Record<string, string | null> = {};
@@ -1899,7 +1906,7 @@ function budgetResult(budget: unknown): Record<string, unknown> {
     const picked: Record<string, unknown> = {};
     for (const key of ["used", "remaining"]) {
       const value = ownValue(status, key);
-      if (typeof value === "number") picked[key] = value;
+      if (readBudgetAmount(value) !== undefined) picked[key] = value;
     }
     const resets = ownValue(status, "resets_at");
     if (typeof resets === "string") picked.resets_at = resets;
@@ -1960,8 +1967,8 @@ async function readBudgetLimit(
     }
     for (const item of data) {
       if (ownValue(item, "id") !== budgetId) continue;
-      const limit = ownValue(item, "monthly_limit_credits");
-      if (typeof limit !== "number" || !Number.isFinite(limit)) {
+      const limit = readBudgetAmount(ownValue(item, "monthly_limit_credits"));
+      if (limit === undefined) {
         throw new Error("The budget's current limit could not be read, so nothing changed.");
       }
       return limit;
