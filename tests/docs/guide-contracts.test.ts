@@ -1162,7 +1162,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
     snippets: [
       "tool",
       "inputSchema",
-      "toolRegistry",
+      "getTool",
       "The agent runtime waits for approval",
       "the API independently checks",
       'approvers: [role("admin")], summary: "Transfer {amount} EUR"',

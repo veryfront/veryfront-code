@@ -19,7 +19,7 @@
  */
 
 import type { Tool } from "#veryfront/tool";
-import { toolRegistry } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import type { Skill } from "#veryfront/skill";
 import { parseSkillFrontmatter, validateSkillFileMetadata } from "#veryfront/skill/parser.ts";
 import { getSkill, registerSkill } from "#veryfront/skill/registry.ts";

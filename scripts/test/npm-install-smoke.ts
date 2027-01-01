@@ -1765,7 +1765,7 @@ export default workflow({
 `,
     [`${workDir}/lib/workflows.ts`]:
       `import { getAgent, getAllAgentIds } from "veryfront/agent";
-import { toolRegistry } from "veryfront/tool";
+import { getTool } from "veryfront/tool";
 import { createWorkflowClient, type Workflow } from "veryfront/workflow";
 import timeoutSmoke from "../workflows/timeout-smoke.ts";
 
@@ -1777,7 +1777,7 @@ export const workflows = globalScope.npmSmokeWorkflowClient ??= createWorkflowCl
   executor: {
     stepExecutor: {
       agentRegistry: { get: getAgent, list: getAllAgentIds },
-      toolRegistry,
+      toolRegistry: { get: getTool },
     },
   },
 });

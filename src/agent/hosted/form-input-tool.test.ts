@@ -1,5 +1,5 @@
 import { createEphemeralAgent } from "../factory.ts";
-import { toolRegistry } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import type { ChatUiMessagePart } from "../../chat/types.ts";
 import { compileJsonSchemaValidator, schemaToJsonSchema } from "#veryfront/schemas/json-schema.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";

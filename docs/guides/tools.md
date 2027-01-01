@@ -927,11 +927,11 @@ itself, expose a small debug API route:
 
 ```ts
 // app/api/debug/tools/route.ts
-import { toolRegistry } from "veryfront/tool";
+import { getTool } from "veryfront/tool";
 
 export async function POST(request: Request) {
   const { name, input } = await request.json();
-  const result = await toolRegistry.get(name)?.execute(input);
+  const result = await getTool(name)?.execute(input);
   return Response.json(result);
 }
 ```

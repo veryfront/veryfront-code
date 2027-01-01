@@ -12,6 +12,7 @@ export {
   getAgent,
   getAgentsAsTools,
   getAllAgentIds,
+  getAllAgents,
   registerAgent,
   type WorkflowConfig,
   type WorkflowResult,

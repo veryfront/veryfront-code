@@ -168,6 +168,24 @@ Use `getEnv()` to read a server variable.
 A package that uses `import.meta` in a way that cannot be bundled still fails
 to build. The error now names the package and what it does.
 
+### Breaking: Consistent registry functions
+
+Use `getAgent`, `getAllAgents`, and `registerAgent` for agents. Skills,
+tools, prompts, and resources follow the same `getX`, `getAllX`, and
+`registerX` pattern. The `skillRegistry`, `toolRegistry`, `promptRegistry`,
+and `resourceRegistry` objects are no longer public exports. Replace
+`toolRegistry.get(id)` with `getTool(id)` and pass `{ get: getTool }` when
+an executor needs a tool registry. Enumeration returns an ID-keyed `Map`.
+
+Approved breaks:
+
+- `./prompt#promptRegistry export-removed`
+- `./resource#resourceRegistry export-removed`
+- `./skill#skillRegistry export-removed`
+- `./skill#skillRegistry no-longer-stable`
+- `./tool#toolRegistry export-removed`
+- `./tool#toolRegistry no-longer-stable`
+
 ### Fixed: Show task, workflow and direct tool console output in project logs
 
 What your tasks, workflow functions and directly called tools print with `console`

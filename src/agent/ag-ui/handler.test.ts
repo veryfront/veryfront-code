@@ -25,7 +25,8 @@ import {
 } from "../runtime/application-inference-admission.ts";
 import { AgentRuntime, RunResumeSessionManager } from "../index.ts";
 import { createEphemeralAgent } from "../factory.ts";
-import { tool, toolRegistry } from "#veryfront/tool";
+import { tool } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { registerSkill, skillRegistryInternal } from "#veryfront/skill/registry.ts";
 import { getEffectiveAgentSystem } from "../runtime/effective-agent-system.ts";
