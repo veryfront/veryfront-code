@@ -92423,6 +92423,166 @@ export const connectors: IntegrationConfig[] = [
         },
         "response": { "transform": "product" },
       },
+    }, {
+      "id": "wix__list_order_fulfillments",
+      "name": "List Order Fulfillments",
+      "description": "List order fulfillments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://www.wixapis.com/ecom/v1/fulfillments/orders/{orderId}",
+        "params": {
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "orderWithFulfillments" },
+      },
+    }, {
+      "id": "wix__list_order_transactions",
+      "name": "List Order Transactions",
+      "description": "List order payments and refunds",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://www.wixapis.com/ecom/v1/payments/orders/{orderId}",
+        "params": {
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "orderTransactions" },
+      },
+    }, {
+      "id": "wix__list_order_invoices",
+      "name": "List Order Invoices",
+      "description": "List invoices for orders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://www.wixapis.com/ecom/v1/invoices/list-by-ids",
+        "body": {
+          "orderIds": {
+            "type": "array",
+            "description": "Order IDs to list invoices for (up to 100)",
+            "required": true,
+          },
+        },
+        "response": { "transform": "invoicesForOrder" },
+      },
+    }, {
+      "id": "wix__get_contact",
+      "name": "Get Contact",
+      "description": "Get contact",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://www.wixapis.com/contacts/v4/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Contact ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "contact" },
+      },
+    }, {
+      "id": "wix__get_product",
+      "name": "Get Product",
+      "description": "Get product",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://www.wixapis.com/stores-reader/v1/products/{productId}",
+        "params": {
+          "productId": {
+            "type": "string",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "product" },
+      },
+    }, {
+      "id": "wix__get_collection",
+      "name": "Get Collection",
+      "description": "Get product collection",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://www.wixapis.com/stores-reader/v1/collections/{collectionId}",
+        "params": {
+          "collectionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Collection ID",
+            "required": true,
+          },
+          "includeNumberOfProducts": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Whether to return the collection's product count",
+          },
+        },
+        "response": { "transform": "collection" },
+      },
+    }, {
+      "id": "wix__query_collections",
+      "name": "Query Collections",
+      "description": "Query product collections",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://www.wixapis.com/stores-reader/v1/collections/query",
+        "body": {
+          "query": {
+            "type": "object",
+            "description":
+              'Query options, e.g. {"filter":"{\\"name\\":{\\"$startsWith\\":\\"Summer\\"}}","paging":{"limit":25,"offset":0}} (filter is a stringified JSON object)',
+          },
+          "includeNumberOfProducts": {
+            "type": "boolean",
+            "description": "Whether to return each collection's product count",
+          },
+          "includeDescription": {
+            "type": "boolean",
+            "description": "Whether to return each collection's description",
+          },
+        },
+      },
+    }, {
+      "id": "wix__query_inventory",
+      "name": "Query Inventory",
+      "description": "Query inventory items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://www.wixapis.com/stores-reader/v2/inventoryItems/query",
+        "body": {
+          "query": {
+            "type": "object",
+            "description":
+              'Query options, e.g. {"filter":"{\\"productId\\":{\\"$eq\\":\\"<product id>\\"}}","paging":{"limit":25,"offset":0}} (filter is a stringified JSON object)',
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "recent_orders",
