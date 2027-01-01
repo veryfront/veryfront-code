@@ -216,23 +216,50 @@ export function createRunBoundAgentManualPause(input: {
       );
     }
   };
+  /**
+   * One attempt at the boundary probe. Any transport, status or parse failure
+   * yields undefined, so the caller falls back to the retried probe.
+   */
+  const probeBoundaryOnce = async () => {
+    const response = await send("pause-checkpoint?boundary=true", undefined);
+    if (!response) return undefined;
+    const status = apply(responseStatus, response, []) as number;
+    if (status < 200 || status >= 300) {
+      await cancelResponse(response);
+      return undefined;
+    }
+    try {
+      return getLoadSchema().parse(await readReply(response, lifetime()));
+    } catch {
+      return undefined;
+    }
+  };
+  // The first boundary follows the checkpoint load after local setup only, so its
+  // probe travels with the load instead of adding a second sequential round trip.
+  let earlyBoundaryProbe: ReturnType<typeof probeBoundaryOnce> | undefined;
   const capability = freeze({
     async load() {
-      const reply = await request(
+      earlyBoundaryProbe = undefined;
+      const loading = request(
         "pause-checkpoint",
         undefined,
         (value) => getLoadSchema().parse(value),
       );
+      const probe = probeBoundaryOnce().catch(() => undefined);
+      const reply = await loading;
       if (reply.stop) {
         state.stopped = true;
         throw agentManualPauseBoundary();
       }
       state.stopped = false;
       state.requiresCheckpoint = reply.checkpoint !== null;
+      earlyBoundaryProbe = probe;
       return reply.checkpoint == null ? null : parseAgentPauseCheckpoint(reply.checkpoint);
     },
     async requested() {
-      const reply = await request(
+      const early = earlyBoundaryProbe;
+      earlyBoundaryProbe = undefined;
+      const reply = (early && await early) ?? await request(
         "pause-checkpoint?boundary=true",
         undefined,
         (value) => getLoadSchema().parse(value),
@@ -246,6 +273,7 @@ export function createRunBoundAgentManualPause(input: {
       return requested;
     },
     async release() {
+      earlyBoundaryProbe = undefined;
       for (;;) {
         const stop =
           (await request("pause-ack", privateJsonStringify({ checkpoint: null })!, (value) =>
@@ -273,6 +301,7 @@ export function createRunBoundAgentManualPause(input: {
       }
     },
     async refuse(continuationBytes: number) {
+      earlyBoundaryProbe = undefined;
       try {
         const boundary = await request(
           "pause-checkpoint?boundary=true&pause_request=true",
@@ -309,6 +338,7 @@ export function createRunBoundAgentManualPause(input: {
       recordHostedAgentPausePersistence(capability, succeeded);
     },
     async acknowledge(checkpoint: AgentPauseCheckpoint) {
+      earlyBoundaryProbe = undefined;
       const body = privateJsonStringify({
         checkpoint: parseAgentPauseCheckpoint(checkpoint),
         settlement_required: true,
