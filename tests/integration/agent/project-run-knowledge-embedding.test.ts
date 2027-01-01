@@ -6,7 +6,7 @@ import { __runWithOutboundFetchTransportForTests } from "#veryfront/security/htt
 import {
   createProjectRunInferenceEmbeddingModel,
   runWithProjectRunInferenceCredential,
-} from "./project-run-inference-credential.ts";
+} from "#veryfront/agent/runtime/project-run-inference-credential.ts";
 
 const model = "veryfront-cloud/ollama/nomic-embed-text";
 const origin = "http://127.0.0.1:11434";
