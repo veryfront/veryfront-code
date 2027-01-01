@@ -91,6 +91,10 @@ export function stringSlice(value: string, start: number, end?: number): string 
   return ReflectApply(StringPrototypeSlice, value, [start, end]) as string;
 }
 
+export function getPrototypeOf(value: object): object | null {
+  return ReflectApply(ObjectGetPrototypeOf, Object, [value]) as object | null;
+}
+
 export function reflectGet(value: RuntimeReflectionRecord, key: PropertyKey): unknown {
   return ReflectApply(ReflectGet, Reflect, [value, key]) as unknown;
 }

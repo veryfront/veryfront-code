@@ -141,6 +141,8 @@ describe("command-help", () => {
       assertStringIncludes(output, "veryfront knowledge ingest <source...> [options]");
       assertStringIncludes(output, "--branch, -b <name-or-id>");
       assertStringIncludes(output, "Primary subcommand: ingest");
+      assertStringIncludes(output, "veryfront knowledge export --output");
+      assertStringIncludes(output, "Replace the file only after the download completes");
       assertStringIncludes(
         output,
         "with the veryfront npm package, also install @veryfront/ext-document-kreuzberg",

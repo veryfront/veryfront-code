@@ -67,11 +67,11 @@ The CLI groups commands by category. Each command supports `--help` for its full
 
 ### Files & Data
 
-| Command               | Description                                      |
-| --------------------- | ------------------------------------------------ |
-| `veryfront files`     | List, read, write, and delete project files      |
-| `veryfront knowledge` | Ingest documents into the project knowledge base |
-| `veryfront uploads`   | List, pull, upload, and delete project uploads   |
+| Command               | Description                                                    |
+| --------------------- | -------------------------------------------------------------- |
+| `veryfront files`     | List, read, write, and delete project files                    |
+| `veryfront knowledge` | Ingest documents or export project knowledge as an OKF archive |
+| `veryfront uploads`   | List, pull, upload, and delete project uploads                 |
 
 ### AI & Automation
 

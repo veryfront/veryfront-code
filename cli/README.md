@@ -62,7 +62,7 @@ Run `veryfront <command> --help` for options:
 | `pull` / `push` | Sync with remote                     |
 | `uploads`       | List, pull, put, and delete uploads  |
 | `files`         | List, get, put, and delete files     |
-| `knowledge`     | Knowledge-base ingestion workflow    |
+| `knowledge`     | Ingest and export project knowledge  |
 | `skills`        | Manage agent skills                  |
 | `task`          | Run project tasks                    |
 | `workflow`      | Manage and inspect workflows         |
@@ -75,6 +75,8 @@ Run `veryfront <command> --help` for options:
 | `extension`     | Manage extensions                    |
 | `config`        | View or modify project configuration |
 | `studio`        | Open Studio UI                       |
+
+Use `veryfront knowledge export --output knowledge.tar` to download readable knowledge from main as an OKF tar archive. Use `--project <slug>` to select a project. The CLI creates missing parent directories and replaces the file only after a complete download. With `--json`, the CLI prints the result to stdout. The API accepts up to 10,000 files, 8 MiB per file and 1 GiB of source text.
 
 Use one or more `uploads/...` paths for remote project-upload references in `veryfront knowledge ingest`; use `./uploads/...` or `/workspace/uploads/...` to force a local sandbox path.
 `veryfront knowledge ingest` parses PDF, Office, EPUB, HTML, and RTF sources through the Kreuzberg document extension. The standalone binary includes it. The `veryfront` npm package does not: install `@veryfront/ext-document-kreuzberg` at the same version as `veryfront` with your project's package manager, or the same way as a global `veryfront`. For npx, see [CLI knowledge ingestion](../docs/guides/cli-knowledge-ingestion.md). Plain text, Markdown, JSON, CSV, TSV, and common code files are converted directly by the CLI.
