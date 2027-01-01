@@ -6,6 +6,14 @@ versions are listed at
 
 ## Unreleased
 
+### Fixed: Show task, workflow and direct tool console output in project logs
+
+What your tasks, workflow functions and directly called tools print with `console`
+now appears in project logs. Lines carry the run ID when the call belongs to a run,
+and tool calls carry the tool name. MCP tool calls use the same capture. Worker task
+output also carries its run ID. The existing redaction, message size and project
+rate limits apply.
+
 ### Fixed: Pages can use packages that look up `import.meta.env`
 
 Pages and API routes that run in a project worker failed to build when a
