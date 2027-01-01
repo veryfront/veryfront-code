@@ -39,8 +39,7 @@ describe("worker-script bootstrap source", () => {
     const bootstrap = source.slice(source.indexOf("async function startFromBootstrap"));
     const steps = [
       "installWorkerExitNotifier();",
-      'await import("#veryfront/server/project-env/storage.ts")',
-      'await import("./worker-agent-support.ts")',
+      "await loadWorkerModules(",
       "apply(messagePortStart, port, []);",
     ].map((step) => bootstrap.indexOf(step));
     assertEquals(steps.includes(-1), false);

@@ -9,7 +9,7 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { makeTempDir, withEnv } from "#veryfront/testing/deno-compat.ts";
+import { makeTempDir, withEnv, withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { ProjectWorker } from "./project-worker.ts";
 import {
@@ -3437,6 +3437,44 @@ testSuite("ProjectWorker - executeStream", () => {
         });
         assert(response.type === "error", response.type);
         assertStringIncludes(response.error.message, "not available while a page renders");
+      });
+    });
+
+    it("says why a worker could not load its modules, and ends it", async () => {
+      await withTempDir(async (dir) => {
+        const at = (path: string) => JSON.stringify(new URL(path, import.meta.url).href);
+        // Leaving agent code out first makes the worker's own modules fail to load.
+        await Deno.writeTextFile(
+          `${dir}/before.ts`,
+          `import { leaveOutAgentCode } from ${at("../../agent/runtime/agent-code-admission.ts")};
+leaveOutAgentCode();
+const post = self.postMessage.bind(self);
+console.error = (...args) => post(args.map(String).join(" "));`,
+        );
+        await Deno.writeTextFile(
+          `${dir}/worker.ts`,
+          `import "./before.ts";\nimport ${at("./worker-script.ts")};`,
+        );
+        const worker = new Worker(toFileUrl(`${dir}/worker.ts`).href, { type: "module" });
+        const channel = new MessageChannel();
+        try {
+          const logged = Promise.withResolvers<MessageEvent>();
+          const ended = Promise.withResolvers<MessageEvent>();
+          worker.onmessage = logged.resolve;
+          channel.port1.onmessage = ended.resolve;
+          worker.postMessage({
+            type: "initialize-egress",
+            options: { allowInternalEgress: false },
+            controlPort: channel.port2,
+          }, [channel.port2]);
+          const text = String((await logged.promise).data);
+          assertStringIncludes(text, "could not load its modules");
+          assertStringIncludes(text, "not available while a page renders");
+          assertEquals((await ended.promise).data, { type: "worker-exit" });
+        } finally {
+          channel.port1.close();
+          worker.terminate();
+        }
       });
     });
 

@@ -3860,6 +3860,23 @@ function snapshotWorkerEgressBootstrapOptions(
   };
 }
 
+/** Load the framework modules this worker may use, before any project module. */
+async function loadWorkerModules(rendersPagesOnly: boolean): Promise<void> {
+  try {
+    if (rendersPagesOnly) {
+      leaveOutAgentCode();
+      // The one module a render would otherwise load by itself.
+      await import("#veryfront/server/project-env/storage.ts");
+    } else {
+      agentSupport = await import("./worker-agent-support.ts");
+    }
+  } catch (error) {
+    // No project code has run yet, so the error is the framework's own.
+    nativeConsoleError("[project-worker] The worker could not load its modules:", error);
+    throw error;
+  }
+}
+
 function handleWorkerBootstrapMessage(event: MessageEvent<InitializeEgressMessage>): void {
   // A rejection stays unhandled, which ends the worker as a thrown error does.
   void startFromBootstrap(event);
@@ -3907,16 +3924,9 @@ async function startFromBootstrap(event: MessageEvent<InitializeEgressMessage>):
     );
   };
   installWorkerExitNotifier();
-  // No request arrives before the control port starts, so this is loaded
-  // before any project module.
   const rendersPagesOnly = readOptionalDataProperty(bootstrap, "rendersPagesOnly");
-  if (rendersPagesOnly.present && rendersPagesOnly.value === true) {
-    leaveOutAgentCode();
-    // The one module a render would otherwise load by itself.
-    await import("#veryfront/server/project-env/storage.ts");
-  } else {
-    agentSupport = await import("./worker-agent-support.ts");
-  }
+  // No request arrives before the control port starts.
+  await loadWorkerModules(rendersPagesOnly.present && rendersPagesOnly.value === true);
 
   const options = snapshotWorkerEgressBootstrapOptions(
     readDataProperty(bootstrap, "options"),

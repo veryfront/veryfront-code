@@ -22,6 +22,7 @@ export function leaveOutAgentCode(): void {
 export function requireAgentCode(): void {
   if (!leftOut) return;
   throw NOT_SUPPORTED.create({
-    detail: "Agents, models and skills are not available while a page renders",
+    detail:
+      "Framework modules that load agents, models or skills are not available while a page renders",
   });
 }
