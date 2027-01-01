@@ -5,6 +5,7 @@ import {
   getAttachedDataResponseMetadata,
   normalizeDataResponseMetadata,
 } from "#veryfront/data/response-metadata.ts";
+import { RenderPipelineTimeoutError } from "./utils/stream-utils.ts";
 import { ensureError, VeryfrontError } from "#veryfront/errors";
 
 export type SSRControlOutcome =
@@ -164,6 +165,10 @@ export function resolveSSRFailure(
   const errorObj = renderErrorForResponse(error);
   if (isUndeployedFileListError(error)) {
     return { kind: "undeployed", error: errorObj };
+  }
+
+  if (error instanceof RenderPipelineTimeoutError) {
+    return { kind: "overloaded", status: 503, error };
   }
 
   if (error instanceof VeryfrontError && error.slug === "service-overloaded") {

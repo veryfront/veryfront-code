@@ -20,6 +20,11 @@ export class TimeoutError extends Error {
   }
 }
 
+/** The whole page missed its deadline, independently of any nested data or worker limit. */
+export class RenderPipelineTimeoutError extends TimeoutError {
+  readonly retryAfterSeconds = 5;
+}
+
 export interface ProgressTimeoutControl {
   /** Aborted when a local deadline or the caller-owned signal is reached. */
   signal: AbortSignal;
@@ -37,6 +42,8 @@ export interface ProgressTimeoutOptions {
 }
 
 export interface TimeoutOptions {
+  /** Distinguish the caller's deadline from deadlines inside the operation. */
+  timeoutErrorClass?: typeof TimeoutError;
   /** Optional caller-owned abort signal that should reject the waiter immediately. */
   signal?: AbortSignal;
   /** Called when the caller-owned signal aborts; failures do not replace the abort reason. */
@@ -98,7 +105,8 @@ export async function withTimeoutThrow<T>(
   const timeoutPromise = new Promise<never>((_, reject) => {
     timeoutId = setTimeout(() => {
       logger.error("TIMEOUT_HARD operation timed out (throwing)", { label, timeoutMs });
-      const error = new TimeoutError(label, timeoutMs);
+      const DeadlineError = options?.timeoutErrorClass ?? TimeoutError;
+      const error = new DeadlineError(label, timeoutMs);
       try {
         options?.onTimeout?.(error);
       } catch (callbackError) {

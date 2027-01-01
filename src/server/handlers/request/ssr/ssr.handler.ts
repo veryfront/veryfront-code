@@ -57,6 +57,7 @@ import {
 } from "#veryfront/errors";
 import { createSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
 import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import { RenderPipelineTimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
 import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import {
   isHostPageRenderingRefused,
@@ -89,23 +90,21 @@ const MAX_DOCUMENT_OWNERSHIP_RECLASSIFICATIONS = 3;
  */
 
 /**
- * A page refused by the shared worker pool's per-project limits, or stopped
- * because its project's worker was replaced, is a 503 the client may retry.
- * The pool creates the error on the host, so its retry delay is trusted. A
- * page stopped for its own wall-time overrun is a 504 with no retry delay.
- * None of these answers may be cached.
+ * Only host deadlines and worker limits carry trusted retry hints. A project
+ * that overran its own execution budget gets a non-cacheable 504 without one.
  */
-function withWorkerPoolRetryHint(
+function withRenderRetryHint(
   result: HandlerResult,
   rendered: SSRRenderResult,
 ): HandlerResult {
   const failure = rendered.failure;
-  if (failure?.kind !== "overloaded" || !(failure.error instanceof WorkerPoolLimitError)) {
+  if (failure?.kind !== "overloaded" || !result.response) return result;
+  const { error } = failure;
+  if (!(error instanceof RenderPipelineTimeoutError || error instanceof WorkerPoolLimitError)) {
     return result;
   }
-  if (!result.response) return result;
-  if (failure.error.retryAfterSeconds !== undefined) {
-    result.response.headers.set("retry-after", String(failure.error.retryAfterSeconds));
+  if (error.retryAfterSeconds !== undefined) {
+    result.response.headers.set("retry-after", String(error.retryAfterSeconds));
   }
   result.response.headers.set("cache-control", "no-store");
   return result;
@@ -463,7 +462,7 @@ export class SSRHandler extends BaseHandler {
 
         endRequest(requestId);
 
-        return withWorkerPoolRetryHint(
+        return withRenderRetryHint(
           failureResponse ??
             await this.buildResponse(req, ctx, rendered, nonce, servedSourceSnapshot),
           rendered,
@@ -640,6 +639,8 @@ export class SSRHandler extends BaseHandler {
         // and only a runtime failure raises one.
         const overlayWins = failure.kind === "runtime" && isSSRBuildFailure(failure.error);
         if (overlayWins) return;
+        // The full render budget is spent. Loading a project error page starts another render.
+        if (failure.error instanceof RenderPipelineTimeoutError) return;
         // The error page would wait for the same worker pool that is out of room.
         if (failure.kind === "overloaded" && isHostPageRenderingRefused(pageRenderTargetOf(ctx))) {
           return;

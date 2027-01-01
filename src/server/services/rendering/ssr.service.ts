@@ -35,6 +35,7 @@ import { getErrorCollector } from "#veryfront/observability/error-collector.ts";
 import { recordSSRSourceUnavailable } from "#veryfront/observability/simple-metrics/index.ts";
 import { captureApplicationError } from "#veryfront/observability/application-errors.ts";
 import { ErrorOverlay, parseErrorLocation } from "../../dev-server/error-overlay/index.ts";
+import { RenderPipelineTimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
 import { ErrorPages, generateErrorHtml } from "../../utils/error-html.ts";
 import {
   isApiImportRejection,
@@ -204,6 +205,13 @@ function buildRedirectResult(
  * says so; every other refusal is a capacity answer.
  */
 function refusalPageHtml(error: Error): string {
+  if (error instanceof RenderPipelineTimeoutError) {
+    return generateErrorHtml({
+      statusCode: 503,
+      title: "Service Temporarily Unavailable",
+      message: "This page took too long to render. Please try again.",
+    });
+  }
   if (error instanceof VeryfrontError) {
     if (error.slug === "project-execution-limit-exceeded") {
       return ErrorPages.projectExecutionLimitExceeded();
