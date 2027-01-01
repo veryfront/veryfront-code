@@ -395,7 +395,7 @@ describe("ProjectBuildLimiter", () => {
     const limiter = new ProjectBuildLimiter({ patternChecksPerBuildMs: 20 }, null);
     const reuse: SourceCheckReuse = (_task, _source, _options, signal) =>
       new Promise((_resolve, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        signal.addEventListener("abort", () => reject(new Error("out of time")), { once: true });
       });
     const patterns = await limiter.run(
       "project:a",
