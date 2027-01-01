@@ -3898,8 +3898,13 @@ async function startFromBootstrap(event: MessageEvent<InitializeEgressMessage>):
   // No request arrives before the control port starts, so this is loaded
   // before any project module.
   const rendersPagesOnly = readOptionalDataProperty(bootstrap, "rendersPagesOnly");
-  if (rendersPagesOnly.present && rendersPagesOnly.value === true) leaveOutAgentCode();
-  else agentSupport = await import("./worker-agent-support.ts");
+  if (rendersPagesOnly.present && rendersPagesOnly.value === true) {
+    leaveOutAgentCode();
+    // The one module a render would otherwise load by itself.
+    await import("#veryfront/server/project-env/storage.ts");
+  } else {
+    agentSupport = await import("./worker-agent-support.ts");
+  }
 
   workerControlPort = port;
   postControlPortMessage = (

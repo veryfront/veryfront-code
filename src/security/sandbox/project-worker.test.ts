@@ -3351,8 +3351,12 @@ testSuite("ProjectWorker - executeStream", () => {
 
   describe("a worker that only renders pages", () => {
     const AGENT_MODULES = [
+      "../../agent/hosted/worker-model-bridge.ts",
       "../../agent/runtime/host-model-resolver.ts",
+      "../../extensions/builtin-extensions.ts",
+      "../../provider/local/model-runtime-adapter.ts",
       "../../provider/model-registry.ts",
+      "../../provider/veryfront-cloud/provider.ts",
       "../../skill/registry.ts",
     ].map((path) => new URL(path, import.meta.url).href);
 
@@ -3363,7 +3367,7 @@ testSuite("ProjectWorker - executeStream", () => {
         worker: ProjectWorker,
       ) => Promise<void>,
     ): Promise<void> {
-      const projectDir = await Deno.makeTempDir({ prefix: "vf-worker-pages-only-" });
+      const projectDir = await makeTempDir({ prefix: "vf-worker-pages-only-" });
       const worker = new ProjectWorker({
         projectId: `test-pages-only-${rendersPagesOnly}`,
         permissions: buildWorkerPermissions([

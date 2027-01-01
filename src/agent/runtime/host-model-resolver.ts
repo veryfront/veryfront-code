@@ -10,6 +10,7 @@
  * @module agent/runtime/host-model-resolver
  */
 
+import "#veryfront/agent/runtime/agent-code-required.ts";
 import { NOT_SUPPORTED } from "#veryfront/errors";
 import type { AgentConfig } from "../types.ts";
 import { routesDirectWithoutCatalog } from "./model-resolution.ts";

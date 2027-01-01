@@ -31,4 +31,29 @@ describe("worker-script bootstrap source", () => {
       "the host-environment primordial capture must be the first evaluated import in worker-script.ts, before any module that project code can influence",
     );
   });
+
+  it("refuses agent code before anything that it imports runs", async () => {
+    for (
+      const path of [
+        "agent/hosted/worker-model-bridge.ts",
+        "agent/runtime/host-model-resolver.ts",
+        "agent/runtime/model-resolution.ts",
+        "agent/runtime/model-transport.ts",
+        "extensions/builtin-extensions.ts",
+        "provider/local/model-runtime-adapter.ts",
+        "provider/model-registry.ts",
+        "provider/veryfront-cloud/provider.ts",
+        "skill/registry.ts",
+      ]
+    ) {
+      const source = await readTextFile(
+        fromFileUrl(new URL(`../../${path}`, import.meta.url)),
+      );
+      assertEquals(
+        /^import (?!type ).*$/m.exec(source)?.[0],
+        'import "#veryfront/agent/runtime/agent-code-required.ts";',
+        path,
+      );
+    }
+  });
 });

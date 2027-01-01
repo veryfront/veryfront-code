@@ -10,6 +10,7 @@
  * @module agent/hosted/worker-model-bridge
  */
 
+import "#veryfront/agent/runtime/agent-code-required.ts";
 import { deserializeWorkerError } from "#veryfront/security/sandbox/worker-error-boundary.ts";
 import {
   forgetReceivedVeryfrontCloudCatalog,

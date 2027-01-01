@@ -4,6 +4,7 @@
  * @module agent/runtime/model-transport
  */
 
+import "#veryfront/agent/runtime/agent-code-required.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { type AgentConfig, type RuntimeReasoningOption } from "../types.ts";
 import { type ModelRuntime, resolveModel } from "#veryfront/provider";
