@@ -4,6 +4,7 @@ import {
 } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { ProjectIsolationManager } from "#veryfront/server/runtime-handler/project-isolation.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spy } from "#std/testing/mock";
 import { FakeTime } from "#std/testing/time";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
@@ -304,11 +305,13 @@ describe("rendering/project-render-trial", () => {
     describe("background checks", () => {
       /** The versions that the source has now, one for each person who reads it. */
       let current: number[] = [];
+      let read: (version: number) => Promise<boolean>;
       let events: string[] = [];
       let checks: PreviewPageChecks;
 
       beforeEach(() => {
         current = [1];
+        read = (version) => Promise.resolve(current.includes(version));
         events = [];
         checks = new PreviewPageChecks(
           new ReleaseCheckQueue({
@@ -323,7 +326,7 @@ describe("rendering/project-render-trial", () => {
       /** Visit a page whose check ends with `ended`. */
       function visit(version: number, path = "index", ended: Promise<unknown> = Promise.resolve()) {
         checks.add({ projectId: "one", source: "preview-main", version, path }, {
-          isCurrent: () => Promise.resolve(current.includes(version)),
+          isCurrent: () => read(version),
           run: () => {
             events.push(`run ${path} ${version}`);
             return ended;
@@ -381,8 +384,11 @@ describe("rendering/project-render-trial", () => {
       it("take no edit from people who read one source under their own versions", async () => {
         using time = new FakeTime();
         current = [1, 2, 3];
+        // The adapter tells each visitor their own version.
+        const visitor = new AsyncLocalStorage<number>();
+        read = (version) => Promise.resolve(visitor.getStore() === version);
         for (let second = 0; second < 5; second++) {
-          for (const version of current) visit(version);
+          for (const version of current) visitor.run(version, visit, version);
           await pass(time, 1_000);
         }
         assertEquals(events.toSorted(), [
@@ -393,6 +399,30 @@ describe("rendering/project-render-trial", () => {
           "run index 2",
           "run index 3",
         ]);
+      });
+
+      it("start again when the version could not be read", async () => {
+        using time = new FakeTime();
+        const failures = [
+          () => Promise.reject(new Error("gone")),
+          () => new Promise<never>(() => {}),
+        ];
+        for (const failure of failures) {
+          // Before its turn, and after the page was checked.
+          for (const failsAfter of [0, 1]) {
+            events = [];
+            let reads = 0;
+            const path = `page-${failures.indexOf(failure)}-${failsAfter}`;
+            read = () => reads++ === failsAfter ? failure() : Promise.resolve(true);
+            for (const _visit of [1, 2]) {
+              visit(1, path);
+              await pass(time, 5_000);
+              await pass(time, 1_000);
+            }
+            assertEquals(events.at(-1), `checked ${path} 1`);
+            assertEquals(events.filter((event) => !event.startsWith("run")).length, 1);
+          }
+        }
       });
 
       it("keep one timer for each page", async () => {

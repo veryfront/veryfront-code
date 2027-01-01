@@ -8,15 +8,19 @@
  * @module rendering/preview-page-checks
  */
 
+import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import { runWithoutRequestScopedFileCache } from "#veryfront/platform/request-context-access.ts";
 import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { sleep } from "#veryfront/utils/sleep.ts";
+import { withTimeoutThrow } from "./utils/stream-utils.ts";
 import type { Paused, ReleaseCheckQueue } from "./release-check-queue.ts";
 
 /** How long a preview has to stay as it is before one of its pages is checked. */
 const QUIET_MS = 5_000;
 /** How many versions of pages may wait for that or for their check. */
 const MAX_PENDING = 200;
+/** How long telling the version of a preview's source may take. */
+const VERSION_TIMEOUT_MS = 1_000;
 
 let quietMs = QUIET_MS;
 
@@ -45,7 +49,9 @@ interface PendingCheck {
   readonly page: string;
   /** Ends the wait for the preview to stay as it is. */
   readonly outdated: AbortController;
-  readonly check: Pick<PreviewPageCheck<unknown>, "isCurrent" | "onEdited">;
+  /** Whether the source still has its version, or `undefined` when nobody can tell now. */
+  isCurrent(): Promise<boolean | undefined>;
+  onEdited(): void;
 }
 
 export class PreviewPageChecks {
@@ -65,10 +71,19 @@ export class PreviewPageChecks {
       if (pending.page === name) void this.#endIfEdited(other, pending);
     }
     if (this.#pending.size >= MAX_PENDING) return;
-    const pending: PendingCheck = { page: name, outdated: new AbortController(), check };
-    this.#pending.set(key, pending);
     // It outlives the visit, and must not keep the files that the visit has read.
-    void runWithoutRequestScopedFileCache(() => this.#whenQuiet(key, pending, check));
+    runWithoutRequestScopedFileCache(() => {
+      // Other visits ask too, and the adapter would tell them the version that they read.
+      const inVisit = AsyncLocalStorage.snapshot();
+      const pending: PendingCheck = {
+        page: name,
+        outdated: new AbortController(),
+        isCurrent: () => inVisit(readIsCurrent, check),
+        onEdited: () => check.onEdited(),
+      };
+      this.#pending.set(key, pending);
+      void this.#whenQuiet(key, pending, check);
+    });
   }
 
   async #whenQuiet<Result>(
@@ -83,7 +98,9 @@ export class PreviewPageChecks {
       // A visit found a newer version.
       return;
     }
-    if (await this.#endIfEdited(key, pending) || signal.aborted) return;
+    const isCurrent = await this.#endIfEdited(key, pending);
+    if (signal.aborted) return;
+    if (!isCurrent) return this.#end(key, pending);
     const isAdded = this.queue.add(
       // Versions that are read at the same time must not take each other's turn.
       { project: key, release: "" },
@@ -93,8 +110,10 @@ export class PreviewPageChecks {
           if (signal.aborted) return;
           const checked = await settle(check.run(abortSignal, paused));
           // An edit can fail the check too, which says nothing about the page.
-          if (await this.#endIfEdited(key, pending) || signal.aborted) return;
+          const isCurrent = await this.#endIfEdited(key, pending);
+          if (signal.aborted) return;
           abortSignal.throwIfAborted();
+          if (!isCurrent) return "incomplete";
           if (checked.status === "rejected") throw checked.reason;
           if (!check.onChecked(checked.value)) return "incomplete";
         } finally {
@@ -111,15 +130,15 @@ export class PreviewPageChecks {
     if (!isAdded) this.#end(key, pending);
   }
 
-  /** Whether the source has another version by now, which ends the check. */
-  async #endIfEdited(key: string, pending: PendingCheck): Promise<boolean> {
-    if (await isStillCurrent(pending.check)) return false;
-    if (!pending.outdated.signal.aborted) {
+  /** Ends the check if the source has another version by now. Returns whether it still has this one. */
+  async #endIfEdited(key: string, pending: PendingCheck): Promise<boolean | undefined> {
+    const isCurrent = await pending.isCurrent();
+    if (isCurrent === false && !pending.outdated.signal.aborted) {
       pending.outdated.abort();
       this.#end(key, pending);
-      pending.check.onEdited();
+      pending.onEdited();
     }
-    return true;
+    return isCurrent;
   }
 
   #end(key: string, pending: PendingCheck): void {
@@ -132,12 +151,14 @@ async function settle<Result>(work: Promise<Result>): Promise<PromiseSettledResu
   return settled;
 }
 
-async function isStillCurrent(check: PendingCheck["check"]): Promise<boolean> {
+async function readIsCurrent(
+  check: Pick<PreviewPageCheck<unknown>, "isCurrent">,
+): Promise<boolean | undefined> {
   try {
-    return await check.isCurrent();
+    return await withTimeoutThrow(check.isCurrent(), VERSION_TIMEOUT_MS, "Source version");
   } catch {
-    // Without a known version there is nothing to check.
-    return false;
+    // Says nothing about an edit, so a later visit asks again.
+    return undefined;
   }
 }
 
