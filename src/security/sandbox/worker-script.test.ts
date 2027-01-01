@@ -12,6 +12,7 @@ import type { PreparedWorkerModule } from "./worker-types.ts";
 import {
   assertIsolatedSsrDependencySnapshotSupported,
   loadModule,
+  loadPreparedModule,
   makeProjectPathGuard,
   serializeError,
   snapshotWorkerRequest,
@@ -1053,6 +1054,69 @@ describe("worker-script loadModule", () => {
 });
 
 describe("worker-script prepared modules", () => {
+  it("caches by logical route and digest while keeping routes distinct", async () => {
+    const counterKey = `__vf_prepared_counter_${crypto.randomUUID().replaceAll("-", "_")}`;
+    const source = `
+      globalThis[${JSON.stringify(counterKey)}] =
+        (globalThis[${JSON.stringify(counterKey)}] ?? 0) + 1;
+      export const evaluationCount = globalThis[${JSON.stringify(counterKey)}];
+      export function GET() {}
+    `;
+    const prepared = await prepareWorkerModule(source);
+
+    try {
+      const first = await loadPreparedModule(prepared, {
+        logicalModuleId: "/routes/one.ts",
+        sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
+      });
+      const cached = await loadPreparedModule(prepared, {
+        logicalModuleId: "/routes/one.ts",
+        sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
+      });
+      const distinctRoute = await loadPreparedModule(prepared, {
+        logicalModuleId: "/routes/two.ts",
+        sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
+      });
+
+      assert(first === cached);
+      assert(first !== distinctRoute);
+      assertEquals(first.evaluationCount, 1);
+      assertEquals(distinctRoute.evaluationCount, 2);
+    } finally {
+      delete (globalThis as Record<string, unknown>)[counterKey];
+    }
+  });
+
+  it("includes env and source-policy semantics in module identity", async () => {
+    const counterKey = `__vf_semantic_counter_${crypto.randomUUID().replaceAll("-", "_")}`;
+    const source = `
+      globalThis[${JSON.stringify(counterKey)}] =
+        (globalThis[${JSON.stringify(counterKey)}] ?? 0) + 1;
+      export const evaluationCount = globalThis[${JSON.stringify(counterKey)}];
+      export function GET() {}
+    `;
+    const prepared = await prepareWorkerModule(source);
+
+    try {
+      const tenantA = await loadPreparedModule(prepared, {
+        logicalModuleId: "/routes/semantic.ts",
+        sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
+        projectEnv: { TENANT: "a" },
+      });
+      const tenantB = await loadPreparedModule(prepared, {
+        logicalModuleId: "/routes/semantic.ts",
+        sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
+        projectEnv: { TENANT: "b" },
+      });
+
+      assert(tenantA !== tenantB);
+      assertEquals(tenantA.evaluationCount, 1);
+      assertEquals(tenantB.evaluationCount, 2);
+    } finally {
+      delete (globalThis as Record<string, unknown>)[counterKey];
+    }
+  });
+
   it("keeps requests and responses on the private control port after project poisoning", async () => {
     const projectDir = await Deno.makeTempDir();
     const envKey = `VF_WORKER_PRIVATE_${crypto.randomUUID().replaceAll("-", "_")}`;
