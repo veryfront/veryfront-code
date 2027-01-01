@@ -1053,7 +1053,7 @@ describe("eval CLI command helpers", () => {
         reasoningTokens: 4,
         billableInputTokens: 10,
         billableOutputTokens: 5,
-        costUsd: 0.001,
+        costUsd: 0.0009,
         providerInputCostUsd: 0.0004,
         providerOutputCostUsd: 0.0006,
         providerCostUsd: 0.001,
@@ -1079,7 +1079,7 @@ describe("eval CLI command helpers", () => {
       reasoningTokens: 4,
       billableInputTokens: 10,
       billableOutputTokens: 5,
-      costUsd: 0.001,
+      costUsd: 0.0009,
       providerInputCostUsd: 0.0004,
       providerOutputCostUsd: 0.0006,
       providerCostUsd: 0.001,
@@ -1088,6 +1088,18 @@ describe("eval CLI command helpers", () => {
       billingMode: "deferred",
       usageCaptureStatus: "complete",
     });
+  });
+
+  it("keeps runtime USD cost without inferring gateway cost or customer credits", () => {
+    const usage = normalizeUsage({
+      text: "done",
+      messages: [],
+      status: "completed",
+      toolCalls: [],
+      usage: { promptTokens: 12, completionTokens: 5, totalTokens: 17, costUsd: 0.001 },
+    });
+
+    assertEquals(usage, { inputTokens: 12, outputTokens: 5, totalTokens: 17, costUsd: 0.001 });
   });
 
   it("marks credits missing when an agent response has only legacy charges", () => {

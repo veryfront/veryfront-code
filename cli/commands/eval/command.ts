@@ -789,6 +789,8 @@ export function normalizeUsage(response: AgentResponse) {
       ...(response.usage.billableOutputTokens !== undefined
         ? { billableOutputTokens: response.usage.billableOutputTokens }
         : {}),
+      // These USD fields track internal provider costs. The runtime reports costUsd
+      // independently of the gateway's providerCostUsd. Customer charges use costCredits.
       ...(response.usage.costUsd !== undefined ? { costUsd: response.usage.costUsd } : {}),
       ...(response.usage.providerInputCostUsd !== undefined
         ? { providerInputCostUsd: response.usage.providerInputCostUsd }
