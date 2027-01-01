@@ -82437,7 +82437,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Shopware",
     "icon": "shopware.svg",
     "description":
-      "Manage Shopware 6 shop data - search products and orders, create products, and transition order states via the Admin API",
+      "Manage Shopware 6 shop data - search products, orders, customers, categories, manufacturers, media, deliveries, documents and reviews, create products, and transition order states via the Admin API",
     "auth": {
       "type": "oauth2",
       "provider": "shopware",
@@ -82597,6 +82597,313 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__get_customer",
+      "name": "Get Customer",
+      "description": "Get customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/customer/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Customer UUID (32-char hex)",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_categories",
+      "name": "Search Categories",
+      "description": "Search categories",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/category",
+        "body": {
+          "term": {
+            "type": "string",
+            "description": "Free-text search term matched against category names",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"parentId","value":null}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"level","order":"ASC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of categories to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"children":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__get_category",
+      "name": "Get Category",
+      "description": "Get category",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/category/{categoryId}",
+        "params": {
+          "categoryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Category UUID (32-char hex)",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_manufacturers",
+      "name": "Search Manufacturers",
+      "description": "Search manufacturers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/product-manufacturer",
+        "body": {
+          "term": {
+            "type": "string",
+            "description": "Free-text search term matched against manufacturer names",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"contains","field":"name","value":"Acme"}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"name","order":"ASC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of manufacturers to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"media":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_media",
+      "name": "Search Media",
+      "description": "Search media files",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/media",
+        "body": {
+          "term": {
+            "type": "string",
+            "description": "Free-text search term matched against file names, titles and alt texts",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"mimeType","value":"image/png"}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"uploadedAt","order":"DESC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of media files to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"mediaFolder":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__get_media",
+      "name": "Get Media",
+      "description": "Get media file",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/media/{mediaId}",
+        "params": {
+          "mediaId": {
+            "type": "string",
+            "in": "path",
+            "description": "Media file UUID (32-char hex)",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_order_deliveries",
+      "name": "Search Order Deliveries",
+      "description": "Search order deliveries",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/order-delivery",
+        "body": {
+          "term": {
+            "type": "string",
+            "description": "Free-text search term, e.g. a tracking code",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"orderId","value":"<order uuid>"}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"shippingDateEarliest","order":"DESC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of order deliveries to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description":
+              'Associations to load, e.g. {"stateMachineState":{},"shippingMethod":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_order_documents",
+      "name": "Search Order Documents",
+      "description": "Search order documents",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/document",
+        "body": {
+          "term": {
+            "type": "string",
+            "description":
+              "Free-text search term, e.g. a document number of an invoice, delivery note, credit note or cancellation",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"orderId","value":"<order uuid>"}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"createdAt","order":"DESC"}]',
+          },
+          "limit": {
+            "type": "number",
+            "description":
+              "Number of order documents (invoices, delivery notes, credit notes, cancellations) to return",
+          },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"documentType":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_product_reviews",
+      "name": "Search Product Reviews",
+      "description": "Search product reviews",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/product-review",
+        "body": {
+          "term": {
+            "type": "string",
+            "description": "Free-text search term matched against review titles and content",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"status","value":false}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"createdAt","order":"DESC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of product reviews to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"product":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_sales_channels",
+      "name": "Search Sales Channels",
+      "description": "Search sales channels",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/sales-channel",
+        "body": {
+          "term": {
+            "type": "string",
+            "description": "Free-text search term matched against sales channel names",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"active","value":true}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"name","order":"ASC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of sales channels to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"domains":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__get_order_transitions",
+      "name": "Get Order Transitions",
+      "description": "Get order state transitions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/_action/state-machine/order/{orderId}/state",
+        "params": {
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Order UUID (32-char hex). The response lists the current state and the transition action names that Transition Order State accepts",
+            "required": true,
+          },
+        },
       },
     }, {
       "id": "shopware__create_product",
