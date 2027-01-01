@@ -106,6 +106,7 @@ import { isProduction } from "#veryfront/platform/environment.ts";
 import { createHttpServer, upgradeWebSocket } from "#veryfront/platform/compat/http/index.ts";
 import { createProxyErrorResponse, jsonErrorResponse } from "./error-response.ts";
 import { ProxyRequestHostError, resolveProxyRequestHost } from "./request-host.ts";
+import { handleRoutedAssetRequest, parseRoutedAssets } from "./routed-asset-handler.ts";
 import { handleReleaseAssetRequest, isReleaseAssetPath } from "./asset-handler.ts";
 import { type ProxyRequestLifecycle, runProxyRequestLifecycle } from "./request-lifecycle.ts";
 import {
@@ -166,6 +167,8 @@ function getLocalProjects(): Record<string, string> {
 }
 
 // Configuration from environment variables
+const routedAssets = parseRoutedAssets(getHostEnvExcludingEnvFile("VERYFRONT_PROXY_ROUTED_ASSETS"));
+
 const apiClientId = getEnv("VERYFRONT_PROXY_API_CLIENT_ID") || "";
 const apiClientSecret = getEnv("VERYFRONT_PROXY_API_CLIENT_SECRET") || "";
 
@@ -1034,7 +1037,12 @@ async function router(req: Request): Promise<HttpHandlerResponse> {
     } else if (url.pathname.startsWith("/_vf/api/")) {
       response = await handleApiProxy(req, url);
     } else if (isReleaseAssetPath(url.pathname)) {
-      response = await handleReleaseAssetRequest(req, url, { apiBaseUrl: config.apiBaseUrl }) ??
+      response = (routedAssets
+        ? await handleRoutedAssetRequest(req, url, {
+          apiBaseUrl: config.apiBaseUrl,
+          resolveContext: proxyHandler.processRequest,
+        })
+        : await handleReleaseAssetRequest(req, url, { apiBaseUrl: config.apiBaseUrl })) ??
         await forwardToServer(req, url);
     } else {
       response = await forwardToServer(req, url);
