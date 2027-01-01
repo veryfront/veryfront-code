@@ -1,4 +1,5 @@
 import { isLayoutDocumentsEnabled } from "#veryfront/rendering/layout-documents-setting.ts";
+import { relative } from "#veryfront/compat/path/index.ts";
 import type { DocumentState } from "#veryfront/routing/page-data-address.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { serverClientBoundaryCacheScope } from "#veryfront/rendering/rsc/server-jsx/config.ts";
@@ -891,7 +892,6 @@ export class Renderer {
     if (version === undefined) return { ...preview, onPage: () => {} };
 
     const release = { projectId, releaseId: undefined, preview };
-    const logged = { projectId, preview: source };
     const checkOptions = {
       ...isolatedRenderCheckOptions(ctx, options),
       // The embedded view compiles some pages differently.
@@ -899,6 +899,11 @@ export class Renderer {
     };
     const onPage = (path: string) => {
       if (isPreviewPageChecked(release, path)) return;
+      const logged = {
+        projectId,
+        preview: source,
+        page: relative(ctx.projectDir, path),
+      };
       this.previewChecks.add({ projectId, source, version, path }, {
         isCurrent,
         run: async (abortSignal, paused) => {

@@ -162,6 +162,7 @@ describe("previews of a project on trial", () => {
         [1, 2].map(() => ({
           projectId: "tried-preview",
           preview: "preview-main",
+          page: "pages/index.tsx",
           pageCount: 1,
           readyCount: 1,
         })),

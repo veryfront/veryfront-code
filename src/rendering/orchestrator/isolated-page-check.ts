@@ -220,7 +220,7 @@ export async function checkIsolatedPage(
 /** Whose pages were checked: a release, or a preview by the name of its content source. */
 type CheckedSource =
   & { projectId: string | undefined }
-  & ({ releaseId: string } | { preview: string });
+  & ({ releaseId: string } | { preview: string; page: string });
 
 type CheckSink = (message: string, context: Record<string, unknown>) => void;
 const logSink: CheckSink = (message, context) => logger.info(message, context);

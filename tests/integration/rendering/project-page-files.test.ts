@@ -8,7 +8,10 @@ import type { VeryfrontConfig } from "#veryfront/config";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import { PageResolver } from "#veryfront/rendering/page-resolution/page-resolver.ts";
-import { listProjectPageFiles } from "#veryfront/rendering/page-resolution/project-page-files.ts";
+import {
+  findProjectPageFile,
+  listProjectPageFiles,
+} from "#veryfront/rendering/page-resolution/project-page-files.ts";
 
 async function withProject(
   files: string[],
@@ -77,6 +80,13 @@ describe("rendering/page-resolution/project-page-files", () => {
         for (const { path, slug } of listed) {
           assertEquals((await resolver.resolvePage(slug)).entity.path, path);
         }
+        // Asked for one by one, each file has the same answer.
+        const input = { projectDir, adapter, config };
+        const found = [];
+        for (const file of [...pages, ...others, "elsewhere.tsx"]) {
+          found.push(...await findProjectPageFile(input, join(projectDir, file)));
+        }
+        assertEquals(found, listed);
       });
     });
   }

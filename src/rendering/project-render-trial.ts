@@ -306,7 +306,7 @@ export function startRenderTrial(input: RenderTrialInput): RenderTrial | undefin
   return new RenderTrial(input, record);
 }
 
-/** The source of the preview changed while the worker rendered the page. */
+/** The preview's source may not be the one that the worker rendered. */
 class SourceChangedError extends Error {}
 
 export class RenderTrial {
@@ -372,39 +372,51 @@ export class RenderTrial {
     } catch (error) {
       // Nobody renders the page again for a visitor who has left.
       if (abortSignal?.aborted) {
-        if (await this.#isCurrent()) provisional.accept();
+        if (await this.#isCurrent() === true) provisional.accept();
         else discard();
         throw error;
       }
-      const isChanged = error instanceof SourceChangedError || !await this.#isCurrent();
-      if (!isChanged && isAnswer(error, provisional.dispatched) && provisional.accept()) {
+      const change = await this.#findChange(error);
+      if (!change && isAnswer(error, provisional.dispatched) && provisional.accept()) {
         this.record.unbuilt.delete(this.input.path);
         throw error;
       }
       if (error instanceof WorkerStartingError) this.#awaitStart(error);
-      else if (isChanged) {
+      else if (change) {
         // What failed may be an edit half seen, which says nothing about the page.
-        this.#fail("interrupted", "source-changed", provisional.begun ? "page-code" : "waiting");
+        this.#fail("interrupted", change, provisional.begun ? "page-code" : "waiting");
       } else if (!this.#lacksBuild(error, provisional, build)) this.#classify(error, provisional);
     }
     discard();
     return undefined;
   }
 
-  /** Whether the page's source is still the one that the visitor found. That of a release always is. */
-  async #isCurrent(): Promise<boolean> {
+  /** Why what the worker made may not be of the source that the visitor found. */
+  async #findChange(error: unknown): Promise<string | undefined> {
+    if (error instanceof SourceChangedError) return error.message;
+    const isCurrent = await this.#isCurrent();
+    if (isCurrent) return undefined;
+    return isCurrent === false ? "source-changed" : "source-version-unreadable";
+  }
+
+  /**
+   * Whether the page's source is still the one that the visitor found, or `undefined`
+   * when that can't be told. That of a release always is.
+   */
+  async #isCurrent(): Promise<boolean | undefined> {
     const { preview } = this.input;
     if (!preview) return true;
     try {
       return await withTimeoutThrow(preview.isCurrent(), VERSION_TIMEOUT_MS, "Source version");
     } catch {
-      return false;
+      return undefined;
     }
   }
 
   async #ofCurrentSource<T>(result: Promise<T>): Promise<T> {
     const value = await result;
-    if (!await this.#isCurrent()) throw new SourceChangedError();
+    const change = await this.#findChange(undefined);
+    if (change) throw new SourceChangedError(change);
     return value;
   }
 

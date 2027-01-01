@@ -40,6 +40,65 @@ const MAX_ENTRIES = 20_000;
 /** How many entries of a folder are read in one go. */
 const ENTRIES_PER_TURN = 200;
 
+interface RouteFolder {
+  readonly root: string;
+  isRouteFolder(name: string): boolean;
+  /** The slug of a file below the folder, or `undefined` when it is no page. */
+  slugOf(file: string): string | undefined;
+}
+
+function routeFolders({ projectDir, config }: ProjectPageFilesInput): RouteFolder[] {
+  const app: RouteFolder = {
+    root: join(projectDir, config?.directories?.app ?? "app"),
+    isRouteFolder: isAppFolder,
+    slugOf(file) {
+      const segments = file.split("/");
+      const name = segments.pop()!;
+      if (name.replace(PAGE_EXTENSION, "") !== "page") return undefined;
+      return segments.filter((segment) => !isRouteGroup(segment)).join("/");
+    },
+  };
+  const pages: RouteFolder = {
+    root: join(projectDir, config?.directories?.pages ?? "pages"),
+    isRouteFolder: isPagesFolder,
+    slugOf(file) {
+      const stem = file.replace(PAGE_EXTENSION, "");
+      const name = stem.split("/").pop()!;
+      if (file.startsWith("api/") || name.toLowerCase() === "layout") return undefined;
+      return stem.replace(/(?:^|\/)index$/, "");
+    },
+  };
+  return [
+    ...(config?.router === "pages" ? [] : [app]),
+    ...(config?.router === "app" ? [] : [pages]),
+  ];
+}
+
+function fileBelow(root: string, path: string): string {
+  return relative(root, path).replaceAll("\\", "/");
+}
+
+/**
+ * The entry that {@link listProjectPageFiles} has for the file at `path`, without
+ * reading any folder. Empty when the file is not in that list.
+ */
+export async function findProjectPageFile(
+  input: ProjectPageFilesInput,
+  path: string,
+): Promise<ProjectPageFile[]> {
+  for (const { root, isRouteFolder, slugOf } of routeFolders(input)) {
+    const file = fileBelow(root, path);
+    const folders = file.split("/");
+    const name = folders.pop()!;
+    if (folders[0] === ".." || name === ".." || !folders.every(isRouteFolder)) continue;
+    const slug = isPageFile(name) ? slugOf(file) : undefined;
+    if (slug === undefined) continue;
+    await assertInProject(input.adapter, input.projectDir, root);
+    return [{ path, slug }];
+  }
+  return [];
+}
+
 /**
  * The page files of both routers, in a stable order. A folder that cannot be
  * read or a project that is too large fails the listing: a partial list would
@@ -52,28 +111,12 @@ const ENTRIES_PER_TURN = 200;
 export async function listProjectPageFiles(
   input: ProjectPageFilesInput,
 ): Promise<ProjectPageFile[]> {
-  const { projectDir, config } = input;
-  const appRoot = join(projectDir, config?.directories?.app ?? "app");
-  const pagesRoot = join(projectDir, config?.directories?.pages ?? "pages");
   const pages: ProjectPageFile[] = [];
   const budget = { left: MAX_ENTRIES };
-
-  if (config?.router !== "pages") {
-    for (const path of await listFiles(input, appRoot, isAppFolder, budget)) {
-      const segments = relative(appRoot, path).split(/[\\/]/);
-      const name = segments.pop()!;
-      if (name.replace(PAGE_EXTENSION, "") !== "page") continue;
-      const slug = segments.filter((segment) => !isRouteGroup(segment)).join("/");
-      pages.push({ path, slug });
-    }
-  }
-  if (config?.router !== "app") {
-    for (const path of await listFiles(input, pagesRoot, isPagesFolder, budget)) {
-      const file = relative(pagesRoot, path).replaceAll("\\", "/");
-      const stem = file.replace(PAGE_EXTENSION, "");
-      const name = stem.split("/").pop()!;
-      if (file.startsWith("api/") || name.toLowerCase() === "layout") continue;
-      pages.push({ path, slug: stem.replace(/(?:^|\/)index$/, "") });
+  for (const { root, isRouteFolder, slugOf } of routeFolders(input)) {
+    for (const path of await listFiles(input, root, isRouteFolder, budget)) {
+      const slug = slugOf(fileBelow(root, path));
+      if (slug !== undefined) pages.push({ path, slug });
     }
   }
   return pages.sort((a, b) => compareStrings(a.path, b.path));
