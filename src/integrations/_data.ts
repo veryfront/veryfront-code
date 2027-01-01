@@ -20277,8 +20277,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "customer-io__list_customer_messages",
       "name": "List Customer Messages",
-      "description":
-        "List deliveries to one person over a window of up to six months. Use next as start for the next page.",
+      "description": "List customer message deliveries",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -20310,7 +20309,8 @@ export const connectors: IntegrationConfig[] = [
           "start_ts": {
             "type": "number",
             "in": "query",
-            "description": "Earliest delivery creation time in Unix seconds",
+            "description":
+              "Earliest delivery creation time in Unix seconds (six-month maximum window)",
           },
           "end_ts": {
             "type": "number",
@@ -20339,8 +20339,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "customer-io__list_customer_activities",
       "name": "List Customer Activities",
-      "description":
-        "List recent events, attribute changes and sends for one person. Use next as start for the next page.",
+      "description": "List recent customer activities",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -20395,8 +20394,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "customer-io__list_messages",
       "name": "List Messages",
-      "description":
-        "Filter workspace deliveries by creation time, channel or metric over up to six months. Use next as start for the next page.",
+      "description": "List workspace message deliveries",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -20448,7 +20446,8 @@ export const connectors: IntegrationConfig[] = [
           "start_ts": {
             "type": "number",
             "in": "query",
-            "description": "Earliest delivery creation time in Unix seconds",
+            "description":
+              "Earliest delivery creation time in Unix seconds (six-month maximum window)",
           },
           "end_ts": {
             "type": "number",
@@ -20482,7 +20481,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "customer-io__get_message",
       "name": "Get Message",
-      "description": "Get delivery details and metrics for a single message.",
+      "description": "Get message delivery details",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -20505,7 +20504,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "customer-io__list_broadcasts",
       "name": "List Broadcasts",
-      "description": "List API-triggered broadcasts and their IDs.",
+      "description": "List API-triggered broadcasts",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -20525,7 +20524,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "customer-io__get_broadcast",
       "name": "Get Broadcast",
-      "description": "Inspect an API-triggered broadcast and its actions.",
+      "description": "Get broadcast details",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -20543,7 +20542,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "customer-io__get_broadcast_metrics",
       "name": "Get Broadcast Metrics",
-      "description": "Get delivery metrics for a broadcast by time interval, oldest first.",
+      "description": "Get broadcast metrics",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -20580,8 +20579,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "customer-io__get_broadcast_trigger",
       "name": "Get Broadcast Trigger",
-      "description":
-        "Check the status of a specific broadcast trigger without starting a new send.",
+      "description": "Check broadcast trigger status",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
