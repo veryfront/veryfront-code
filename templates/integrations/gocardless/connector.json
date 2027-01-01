@@ -32,6 +32,7 @@
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gocardless.com/customers",
@@ -70,6 +71,7 @@
       "name": "List Payments",
       "description": "List payments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gocardless.com/payments",
@@ -118,6 +120,7 @@
       "name": "Get Payment",
       "description": "Get payment",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gocardless.com/payments/{paymentId}",
@@ -143,6 +146,7 @@
       "name": "List Mandates",
       "description": "List mandates",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gocardless.com/mandates",
@@ -276,6 +280,7 @@
       "name": "List Events",
       "description": "List events",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gocardless.com/events",

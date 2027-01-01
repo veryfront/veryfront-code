@@ -48,6 +48,7 @@
       "name": "List Orders",
       "description": "List orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.billbee.io/api/v1/orders",
@@ -97,6 +98,7 @@
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.billbee.io/api/v1/orders/{orderId}",
@@ -115,6 +117,7 @@
       "name": "Update Order State",
       "description": "Update order state",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.billbee.io/api/v1/orders/{orderId}/orderstate",
@@ -140,6 +143,7 @@
       "name": "List Products",
       "description": "List products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.billbee.io/api/v1/products",
@@ -169,6 +173,7 @@
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.billbee.io/api/v1/customers",
@@ -193,6 +198,7 @@
       "name": "List Invoices",
       "description": "List invoices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.billbee.io/api/v1/orders/invoices",
@@ -232,6 +238,7 @@
       "name": "Get Order States",
       "description": "Get order states",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.billbee.io/api/v1/enums/orderstates"
@@ -242,6 +249,7 @@
       "name": "Update Stock",
       "description": "Set stock quantity",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.billbee.io/api/v1/products/updatestock",

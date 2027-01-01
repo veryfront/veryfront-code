@@ -39,6 +39,7 @@
       "name": "List Reviews",
       "description": "List reviews",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/reviews",
@@ -123,6 +124,7 @@
       "name": "Get Review",
       "description": "Get review",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/reviews/{reviewId}",
@@ -141,6 +143,7 @@
       "name": "List Channels",
       "description": "List channels",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/channels"
@@ -151,6 +154,7 @@
       "name": "Get Channel Aggregate Rating",
       "description": "Get channel aggregate rating",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/channels/{channelId}/service-reviews/aggregate-rating",
@@ -169,6 +173,7 @@
       "name": "Create Review Invites",
       "description": "Schedule review invitations",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.etrusted.com/invites",
@@ -201,6 +206,7 @@
       "name": "Get Reviews Count",
       "description": "Get reviews count",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/reviews/count",
@@ -254,6 +260,7 @@
       "name": "Reply to Review",
       "description": "Save public review reply",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.etrusted.com/reviews/{reviewId}/reply",

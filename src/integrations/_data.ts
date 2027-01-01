@@ -10977,6 +10977,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Orders",
       "description": "List orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders",
@@ -11027,6 +11028,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders/{orderId}",
@@ -11050,6 +11052,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Order Products",
       "description": "List order products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders/{orderId}/products",
@@ -11085,6 +11088,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Order",
       "description": "Update order",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders/{orderId}",
@@ -11120,6 +11124,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Products",
       "description": "List products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v3/catalog/products",
@@ -11167,6 +11172,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Product",
       "description": "Get product",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v3/catalog/products/{productId}",
@@ -11197,6 +11203,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v3/customers",
@@ -11237,6 +11244,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Product",
       "description": "Create product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "POST",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v3/catalog/products",
@@ -11288,6 +11296,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Product",
       "description": "Update product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v3/catalog/products/{productId}",
@@ -11586,6 +11595,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Orders",
       "description": "List orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.billbee.io/api/v1/orders",
@@ -11635,6 +11645,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.billbee.io/api/v1/orders/{orderId}",
@@ -11652,6 +11663,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Order State",
       "description": "Update order state",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.billbee.io/api/v1/orders/{orderId}/orderstate",
@@ -11677,6 +11689,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Products",
       "description": "List products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.billbee.io/api/v1/products",
@@ -11705,6 +11718,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.billbee.io/api/v1/customers",
@@ -11728,6 +11742,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Invoices",
       "description": "List invoices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.billbee.io/api/v1/orders/invoices",
@@ -11767,12 +11782,14 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order States",
       "description": "Get order states",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": { "method": "GET", "url": "https://api.billbee.io/api/v1/enums/orderstates" },
     }, {
       "id": "billbee__update_stock",
       "name": "Update Stock",
       "description": "Set stock quantity",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.billbee.io/api/v1/products/updatestock",
@@ -15911,6 +15928,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Subscriptions",
       "description": "List subscriptions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/subscriptions",
@@ -15961,6 +15979,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Subscription",
       "description": "Get subscription",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/subscriptions/{subscriptionId}",
@@ -15985,6 +16004,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/customers",
@@ -16029,6 +16049,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Invoices",
       "description": "List invoices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/invoices",
@@ -16084,6 +16105,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Item Prices",
       "description": "List item prices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/item_prices",
@@ -16143,6 +16165,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Invoice",
       "description": "Get invoice",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/invoices/{invoiceId}",
@@ -16167,6 +16190,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Transactions",
       "description": "List transactions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/transactions",
@@ -16228,6 +16252,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Customer",
       "description": "Create customer",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://{site}.chargebee.com/api/v2/customers",
@@ -22096,6 +22121,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Clients",
       "description": "List clients",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://accounting-documents.api.datev.de/platform/v2/clients",
@@ -22105,6 +22131,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Document Types",
       "description": "List document types",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url":
@@ -22123,6 +22150,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Upload Document",
       "description": "Upload document",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://accounting-documents.api.datev.de/platform/v2/clients/{clientId}/documents",
@@ -27035,6 +27063,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Banks",
       "description": "Search banks",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://live.finapi.io/api/v2/banks",
@@ -27107,6 +27136,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Bank",
       "description": "Get bank",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://live.finapi.io/api/v2/banks/{bankId}",
@@ -27124,12 +27154,14 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Client Configuration",
       "description": "Get client configuration",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": { "method": "GET", "url": "https://live.finapi.io/api/v2/clientConfiguration" },
     }, {
       "id": "finapi__create_user",
       "name": "Create User",
       "description": "Create user",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://live.finapi.io/api/v2/users",
@@ -33498,6 +33530,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gocardless.com/customers",
@@ -33534,6 +33567,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Payments",
       "description": "List payments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gocardless.com/payments",
@@ -33581,6 +33615,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Payment",
       "description": "Get payment",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gocardless.com/payments/{paymentId}",
@@ -33606,6 +33641,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Mandates",
       "description": "List mandates",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gocardless.com/mandates",
@@ -33743,6 +33779,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Events",
       "description": "List events",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gocardless.com/events",
@@ -47502,6 +47539,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.KLARNA_API_HOST}}/ordermanagement/v1/orders/{orderId}",
@@ -47624,6 +47662,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Capture",
       "description": "Get capture",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url":
@@ -54833,6 +54872,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Payments",
       "description": "List payments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.mollie.com/v2/payments",
@@ -54861,6 +54901,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Payment",
       "description": "Get payment",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.mollie.com/v2/payments/{paymentId}",
@@ -54930,6 +54971,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.mollie.com/v2/customers",
@@ -54953,6 +54995,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Payment Methods",
       "description": "List payment methods",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.mollie.com/v2/methods",
@@ -55022,6 +55065,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Payment Refunds",
       "description": "List payment refunds",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.mollie.com/v2/payments/{paymentId}/refunds",
@@ -62769,6 +62813,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Products",
       "description": "List products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/products",
@@ -62802,6 +62847,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Prices",
       "description": "List prices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/prices",
@@ -62835,6 +62881,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/customers",
@@ -62868,6 +62915,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Transactions",
       "description": "List transactions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/transactions",
@@ -62913,6 +62961,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Subscriptions",
       "description": "List subscriptions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/subscriptions",
@@ -62952,6 +63001,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Subscription",
       "description": "Get subscription",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/subscriptions/{subscriptionId}",
@@ -62976,6 +63026,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Customer",
       "description": "Create customer",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.paddle.com/customers",
@@ -63048,6 +63099,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Product",
       "description": "Create product",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.paddle.com/products",
@@ -81225,6 +81277,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Contacts",
       "description": "List contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://my.sevdesk.de/api/v1/Contact",
@@ -81255,6 +81308,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Invoices",
       "description": "List invoices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://my.sevdesk.de/api/v1/Invoice",
@@ -81306,6 +81360,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Invoice",
       "description": "Get invoice",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://my.sevdesk.de/api/v1/Invoice/{invoiceId}",
@@ -81324,6 +81379,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Invoice",
       "description": "Create invoice",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://my.sevdesk.de/api/v1/Invoice/Factory/saveInvoice",
@@ -81364,6 +81420,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Upload Voucher File",
       "description": "Upload voucher file",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://my.sevdesk.de/api/v1/Voucher/Factory/uploadTempFile",
@@ -81391,6 +81448,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Vouchers",
       "description": "List vouchers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://my.sevdesk.de/api/v1/Voucher",
@@ -81435,6 +81493,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Voucher",
       "description": "Create voucher",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://my.sevdesk.de/api/v1/Voucher/Factory/saveVoucher",
@@ -81468,6 +81527,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Invoice PDF",
       "description": "Get invoice PDF",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://my.sevdesk.de/api/v1/Invoice/{invoiceId}/getPdf",
@@ -81496,6 +81556,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Book Invoice Amount",
       "description": "Record invoice payment",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://my.sevdesk.de/api/v1/Invoice/{invoiceId}/bookAmount",
@@ -84607,6 +84668,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Products",
       "description": "Search products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/product",
@@ -84638,6 +84700,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Orders",
       "description": "Search orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/order",
@@ -84669,6 +84732,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Customers",
       "description": "Search customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/customer",
@@ -84700,6 +84764,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/order/{orderId}",
@@ -84718,6 +84783,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Product",
       "description": "Get product",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/product/{productId}",
@@ -85044,6 +85110,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Product",
       "description": "Create product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/product",
@@ -85071,6 +85138,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Product",
       "description": "Update product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "PATCH",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/product/{productId}",
@@ -85104,6 +85172,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Transition Order State",
       "description": "Transition order state",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url":
@@ -87665,6 +87734,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.stripe.com/v1/customers",
@@ -87708,6 +87778,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Customer",
       "description": "Get customer",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.stripe.com/v1/customers/{customerId}",
@@ -87725,6 +87796,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Payments",
       "description": "List payments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.stripe.com/v1/payment_intents",
@@ -87770,12 +87842,14 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Balance",
       "description": "Get balance",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": { "method": "GET", "url": "https://api.stripe.com/v1/balance" },
     }, {
       "id": "stripe__list_subscriptions",
       "name": "List Subscriptions",
       "description": "List subscriptions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.stripe.com/v1/subscriptions",
@@ -87830,6 +87904,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Invoices",
       "description": "List invoices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.stripe.com/v1/invoices",
@@ -87884,6 +87959,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Charges",
       "description": "List charges",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.stripe.com/v1/charges",
@@ -90510,6 +90586,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Reviews",
       "description": "List reviews",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/reviews",
@@ -90594,6 +90671,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Review",
       "description": "Get review",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/reviews/{reviewId}",
@@ -90611,12 +90689,14 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Channels",
       "description": "List channels",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": { "method": "GET", "url": "https://api.etrusted.com/channels" },
     }, {
       "id": "trusted-shops__get_channel_rating",
       "name": "Get Channel Aggregate Rating",
       "description": "Get channel aggregate rating",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/channels/{channelId}/service-reviews/aggregate-rating",
@@ -90634,6 +90714,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Review Invites",
       "description": "Schedule review invitations",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.etrusted.com/invites",
@@ -90667,6 +90748,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Reviews Count",
       "description": "Get reviews count",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/reviews/count",
@@ -90719,6 +90801,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Reply to Review",
       "description": "Save public review reply",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.etrusted.com/reviews/{reviewId}/reply",
@@ -94184,6 +94267,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Orders",
       "description": "List orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/orders",
@@ -94225,6 +94309,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/orders/{orderId}",
@@ -94242,6 +94327,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Order Status",
       "description": "Update order status",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/orders/{orderId}",
@@ -94271,6 +94357,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Products",
       "description": "List products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/products",
@@ -94310,6 +94397,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Product",
       "description": "Create product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/products",
@@ -94354,6 +94442,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Product",
       "description": "Get product",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/products/{productId}",
@@ -94371,6 +94460,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Product",
       "description": "Update product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "PUT",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/products/{productId}",
@@ -94421,6 +94511,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Sales Report",
       "description": "Get sales report",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/reports/sales",
@@ -94448,6 +94539,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/customers",

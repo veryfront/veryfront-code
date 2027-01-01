@@ -38,6 +38,7 @@
       "name": "List Orders",
       "description": "List orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders",
@@ -89,6 +90,7 @@
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders/{orderId}",
@@ -113,6 +115,7 @@
       "name": "List Order Products",
       "description": "List order products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders/{orderId}/products",
@@ -149,6 +152,7 @@
       "name": "Update Order",
       "description": "Update order",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders/{orderId}",
@@ -187,6 +191,7 @@
       "name": "List Products",
       "description": "List products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v3/catalog/products",
@@ -240,6 +245,7 @@
       "name": "Get Product",
       "description": "Get product",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v3/catalog/products/{productId}",
@@ -272,6 +278,7 @@
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v3/customers",
@@ -315,6 +322,7 @@
       "name": "Create Product",
       "description": "Create product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "POST",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v3/catalog/products",
@@ -378,6 +386,7 @@
       "name": "Update Product",
       "description": "Update product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v3/catalog/products/{productId}",
