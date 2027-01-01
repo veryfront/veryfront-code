@@ -210,7 +210,8 @@ function resolveTimeoutMs(value: number | undefined): number {
   return value;
 }
 
-function buildUpstreamUrl(apiBaseUrl: string, hash: string): string {
+/** Build the HTTP(S) endpoint for an asset object. */
+export function buildReleaseAssetUpstreamUrl(apiBaseUrl: string, hash: string): string {
   const base = new URL(apiBaseUrl);
   if (
     (base.protocol !== "http:" && base.protocol !== "https:") ||
@@ -416,7 +417,7 @@ export async function handleReleaseAssetRequest(
   let upstreamUrl: string;
   let timeoutMs: number;
   try {
-    upstreamUrl = buildUpstreamUrl(options.apiBaseUrl, hash);
+    upstreamUrl = buildReleaseAssetUpstreamUrl(options.apiBaseUrl, hash);
     timeoutMs = resolveTimeoutMs(options.timeoutMs);
   } catch {
     return badGateway();

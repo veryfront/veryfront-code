@@ -21,6 +21,7 @@ import {
  * - CACHE_TYPE: "memory" (default) or "extension"
  * - VERYFRONT_PROXY_EXPECTED_REPLICAS: Minimum proxy replicas required to acknowledge routing changes
  * - VERYFRONT_PROXY_ROUTING_INVALIDATION_SECRET: HMAC secret for Redis routing events and acknowledgements
+ * - VERYFRONT_PROXY_ROUTED_ASSETS: Exact boolean routed asset handling switch (default false)
  * - VERYFRONT_PROXY_DENY_LEGACY_MANAGED_AGENT_ROUTES: Exact boolean cutover switch (default false)
  * - VERYFRONT_REQUIRE_DEDICATED_ROUTING: "assigned" serves a project that has a dedicated server
  *   from that server or answers 503; "true" also looks up the assignment on every request.
@@ -106,6 +107,7 @@ import { isProduction } from "#veryfront/platform/environment.ts";
 import { createHttpServer, upgradeWebSocket } from "#veryfront/platform/compat/http/index.ts";
 import { createProxyErrorResponse, jsonErrorResponse } from "./error-response.ts";
 import { ProxyRequestHostError, resolveProxyRequestHost } from "./request-host.ts";
+import { handleRoutedAssetRequest, parseRoutedAssets } from "./routed-asset-handler.ts";
 import { handleReleaseAssetRequest, isReleaseAssetPath } from "./asset-handler.ts";
 import { type ProxyRequestLifecycle, runProxyRequestLifecycle } from "./request-lifecycle.ts";
 import {
@@ -166,6 +168,8 @@ function getLocalProjects(): Record<string, string> {
 }
 
 // Configuration from environment variables
+const routedAssets = parseRoutedAssets(getHostEnvExcludingEnvFile("VERYFRONT_PROXY_ROUTED_ASSETS"));
+
 const apiClientId = getEnv("VERYFRONT_PROXY_API_CLIENT_ID") || "";
 const apiClientSecret = getEnv("VERYFRONT_PROXY_API_CLIENT_SECRET") || "";
 
@@ -1034,7 +1038,12 @@ async function router(req: Request): Promise<HttpHandlerResponse> {
     } else if (url.pathname.startsWith("/_vf/api/")) {
       response = await handleApiProxy(req, url);
     } else if (isReleaseAssetPath(url.pathname)) {
-      response = await handleReleaseAssetRequest(req, url, { apiBaseUrl: config.apiBaseUrl }) ??
+      response = (routedAssets
+        ? await handleRoutedAssetRequest(req, url, {
+          apiBaseUrl: config.apiBaseUrl,
+          resolveContext: proxyHandler.processRequest,
+        })
+        : await handleReleaseAssetRequest(req, url, { apiBaseUrl: config.apiBaseUrl })) ??
         await forwardToServer(req, url);
     } else {
       response = await forwardToServer(req, url);
