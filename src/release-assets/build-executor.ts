@@ -3757,6 +3757,7 @@ async function runBuildInner(
     config: releaseConfig,
     rscEnabled: releaseRscEnabled,
     hostedRelease: true,
+    projectId: input.projectId,
   });
   if (!browserModules.complete || browserModules.provisional) {
     throw new Error("Release browser modules could not be listed");

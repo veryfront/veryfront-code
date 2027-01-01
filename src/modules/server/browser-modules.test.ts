@@ -3645,6 +3645,45 @@ describe("browser modules", () => {
     }
   });
 
+  it("checks a file again for another project", async () => {
+    const files: Record<string, string> = {
+      "pages/index.tsx": `import "../lib/large"; import { text } from "../lib/text";
+        export default () => <script type="module">{text}</script>;`,
+      "lib/large.ts": `import "./a"; export const large = "SLOW_ONCE";`,
+      "lib/text.ts": `export const text = 'import "/_vf_modules/lib/b.js"; "SLOW_ONCE"';`,
+      "lib/a.ts": `export {};`,
+      "lib/b.ts": `export {};`,
+    };
+    const bundler = resolve<Bundler>("Bundler");
+    let isSlow = true;
+    register<Bundler>("Bundler", {
+      bundle: (options) => bundler.bundle(options),
+      transform: (options) =>
+        isSlow && options.code.includes("SLOW_ONCE")
+          ? Promise.reject(Object.assign(new Error("Too slow."), { name: "SourceCheckError" }))
+          : bundler.transform(options),
+    });
+    const list = async (projectId: string) => {
+      const { paths, provisional } = await collectBrowserModules({
+        sources: {
+          paths: new Set(Object.keys(files)),
+          read: (path) => Promise.resolve(files[path]!),
+        },
+        rscEnabled: false,
+        projectId,
+      });
+      return [paths.has("lib/a.ts"), paths.has("lib/b.ts"), provisional];
+    };
+    try {
+      assertEquals(await list("first"), [false, false, true]);
+      isSlow = false;
+      assertEquals(await list("first"), [false, false, true]);
+      assertEquals(await list("second"), [true, true, false]);
+    } finally {
+      register("Bundler", bundler);
+    }
+  });
+
   it("reports when a script text of another file cannot be read", async () => {
     const files = {
       "pages/index.tsx": `import { text } from "../lib/text";

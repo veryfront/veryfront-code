@@ -213,6 +213,8 @@ export interface BrowserModuleInput {
   looseFilesFor?: "imports" | "addresses";
   /** True for a hosted release, which looks files up in its own folder order. */
   hostedRelease?: boolean;
+  /** Keeps checks that did not finish apart, so that no project waits for another. */
+  projectId?: string;
   /** The project's last list. Keeps its loose files while a server file does not compile. */
   previous?: BrowserModules;
 }
@@ -932,8 +934,9 @@ async function checkFile<T>(
   path: string,
   hash: string,
   check: () => Promise<T>,
+  projectId = "",
 ): Promise<T | null> {
-  const file = `${path}\0${hash}`;
+  const file = `${projectId}\0${path}\0${hash}`;
   if (Date.now() - (uncheckedFiles.get(file) ?? -Infinity) < UNCHECKED_FILE_RETRY_MS) {
     throw new UncheckedFileError();
   }
@@ -956,13 +959,15 @@ async function readFileImports(
   source: string,
   path: string,
   reading: Reading,
+  projectId?: string,
 ): Promise<FileImports> {
   const hash = await computeHash(source);
   const key = `${reading}\0${path}\0${hash}`;
   const cached = fileImportsCache.get(key);
   if (cached) return cached;
-  const imports = await checkFile(path, hash, () => analyzeFile(source, path, reading)) ??
-    UNREAD_IMPORTS;
+  const imports =
+    await checkFile(path, hash, () => analyzeFile(source, path, reading), projectId) ??
+      UNREAD_IMPORTS;
   fileImportsCache.set(key, imports);
   return imports;
 }
@@ -2049,7 +2054,7 @@ class BrowserModuleCollector {
     reading: Reading,
   ): Promise<FileImports | null> {
     try {
-      return await readFileImports(source, path, reading);
+      return await readFileImports(source, path, reading, this.#input.projectId);
     } catch (error) {
       this.#reportUnread(path, error);
       return null;
@@ -2062,6 +2067,7 @@ class BrowserModuleCollector {
         path,
         await computeHash(source),
         async () => CodeValues.parse(await compileForBrowser(source, path)),
+        this.#input.projectId,
       );
     } catch (error) {
       this.#reportUnread(path, error);
