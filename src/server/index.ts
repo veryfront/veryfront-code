@@ -641,3 +641,5 @@ export async function startServer(
 
 // Note: Wildcard re-exports removed to prevent circular dependency risks.
 // Use public routing, middleware, and observability modules for those surfaces.
+
+export { isLocalDevelopment } from "./local-development.ts";

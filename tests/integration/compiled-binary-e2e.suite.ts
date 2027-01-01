@@ -4384,8 +4384,8 @@ export default function Home() {
     "ai-agent": { path: "/api/ag-ui", status: 405, body: "Allowed methods: POST" },
     "docs-agent": {
       path: "/api/uploads",
-      status: 200,
-      body: '{"items":[],"total":0,"offset":0,"limit":100,"hasMore":false}',
+      status: 403,
+      body: '{"error":"Forbidden"}',
     },
     "agentic-workflow": { path: "/api/workflows/runs", status: 200, body: '{"runs":[]}' },
     "multi-agent-system": { path: "/api/ag-ui", status: 405, body: "Allowed methods: POST" },
