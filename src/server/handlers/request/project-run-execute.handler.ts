@@ -8,12 +8,9 @@ import {
   type RunStopTransport,
 } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
-import { readEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
+import { validateProjectRunObservationReceipt } from "./project-run/observation-receipts.ts";
 import { selectRunEventAppendEndpoint } from "#veryfront/runtime/embedding-model-call-context.ts";
-import {
-  type AgentRunModelCallCaptureReceipt,
-  readModelCallCaptureWireReceipt,
-} from "#veryfront/runtime/model-call-capture-receipt.ts";
+import type { AgentRunModelCallCaptureReceipt } from "#veryfront/runtime/model-call-capture-receipt.ts";
 import { requiresProjectRunSchemaCapture } from "#veryfront/agent/runtime/project-run-schema-capture.ts";
 import { getTrustedProjectEnvIdentity } from "#veryfront/server/project-env/storage.ts";
 import {
@@ -29,8 +26,6 @@ import {
 import { getBaseLogger, serverLogger } from "#veryfront/utils";
 import {
   createCancellationStatusReader,
-  observeProjectRunCancellation,
-  readCancellationRequested,
   readRunStopObserverExpiry,
   snapshotRunEgressReply,
 } from "./project-run-cancellation-observer.ts";
@@ -106,7 +101,10 @@ import {
   buildConversationRunEventBatches,
   MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES,
 } from "#veryfront/agent/conversation/run-event-limits.ts";
-import { getRequestTransportLifetime } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
+import {
+  createRunPauseAcknowledger,
+  createRunStopAcknowledger,
+} from "./project-run/run-acknowledgements.ts";
 import {
   consumeControlPlaneExecuteIngress,
   ControlPlaneRequestError,
@@ -299,8 +297,6 @@ const TaskAbortControllerSignalGetter = Object.getOwnPropertyDescriptor(
 )!.get!;
 const TaskAbort = AbortController.prototype.abort;
 const TaskAbortSignalAny = AbortSignal.any;
-const RunStopTimeout = AbortSignal.timeout;
-const RunStopAddListener = EventTarget.prototype.addEventListener;
 
 // The API's request ceiling starts before runtime dispatch. Return a durable
 // continuation with five minutes left for setup, transport and client cleanup.
@@ -314,10 +310,6 @@ const DEFAULT_WORKFLOW_CLIENT_DESTROY_TIMEOUT_MS = 5_000;
 const WORKFLOW_RESUME_RECHECK_MS = 30_000;
 /** At most one pause acknowledgement per run in this window; a boundary inside it skips the call. */
 const WORKFLOW_PAUSE_CHECK_INTERVAL_MS = 1_000;
-const WORKFLOW_PAUSE_ACK_ATTEMPTS = 3;
-const WORKFLOW_PAUSE_ACK_RETRY_MS = 100;
-/** One pause-ack request; the run waits for the answer at its boundary. */
-const WORKFLOW_PAUSE_ACK_TIMEOUT_MS = 2_000;
 /**
  * The Idempotency-Key makes it safe to retry a dropped connection without
  * appending twice. Both the attempt count and the append deadline bound retries.
@@ -330,11 +322,9 @@ const PROJECT_RUN_OBSERVATION_MAX_QUEUED_EVENT_COUNT = 300;
 const WORKFLOW_PERSISTENCE_REQUIRED_ERROR =
   "Workflow paused but runtime workflow persistence is not configured";
 const ReflectApply = Reflect.apply;
-const ArrayIsArray = Array.isArray;
 const NumberIsSafeInteger = Number.isSafeInteger;
 const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ObjectHasOwn = Object.hasOwn;
-const ObjectFreeze = Object.freeze;
 const NativeRequest = Request;
 
 export interface ProjectRunExecuteHandlerDeps {
@@ -424,41 +414,6 @@ export interface ProjectRunExecuteHandlerDeps {
   createRuntimeOwnershipProbe?(nowMs: number): RuntimeOwnershipProbe | undefined;
   sleep(ms: number): Promise<void>;
   now(): number;
-}
-
-function storeProjectRunModelCaptureReceipts(
-  owner: { projectId: string; canonicalRunId: string },
-  endpoint: "events" | "embedding-contexts",
-  captures: unknown,
-  receipts: ReturnType<
-    typeof createPrivateMap<string, ReturnType<typeof freezeProjectModelCallCaptureReceipt>>
-  >,
-): void {
-  if (captures !== undefined) {
-    if (!ArrayIsArray(captures)) {
-      throw new DurableRunEventPersistenceError(
-        "Project run observation model-call receipt is invalid",
-      );
-    }
-    for (const capture of primordialArrayValues(captures)) {
-      const receipt = readModelCallCaptureWireReceipt(capture);
-      if (
-        receipt === undefined || (endpoint === "embedding-contexts") !== ("kind" in receipt) ||
-        (IntrinsicReflectApply(StringToLowerCase, receipt.runId, []) as string) !==
-          (IntrinsicReflectApply(StringToLowerCase, owner.canonicalRunId, []) as string) ||
-        (IntrinsicReflectApply(StringToLowerCase, receipt.projectId, []) as string) !==
-          (IntrinsicReflectApply(StringToLowerCase, owner.projectId, []) as string)
-      ) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation model-call receipt is invalid",
-        );
-      }
-      receipts.set(
-        IntrinsicReflectApply(StringToLowerCase, receipt.modelCallId, []) as string,
-        freezeProjectModelCallCaptureReceipt(receipt),
-      );
-    }
-  }
 }
 
 function getRunId(pathname: string): string | null {
@@ -1177,6 +1132,7 @@ const HeadersEntries = Headers.prototype.entries;
 const HeadersIteratorNext = Object.getPrototypeOf(new Headers().entries()).next as (
   this: IterableIterator<[string, string]>,
 ) => IteratorResult<[string, string]>;
+const StringSlice = String.prototype.slice;
 const StringToLowerCase = String.prototype.toLowerCase;
 const NativeHeaders = Headers;
 
@@ -1341,18 +1297,6 @@ function snapshotProjectRunObservationEvent(
   return { ...snapshot, type: snapshot.type };
 }
 
-function freezeProjectModelCallCaptureReceipt(
-  receipt: AgentRunModelCallCaptureReceipt,
-): AgentRunModelCallCaptureReceipt {
-  return IntrinsicReflectApply(ObjectFreeze, Object, [{
-    eventId: receipt.eventId,
-    projectId: receipt.projectId,
-    runId: receipt.runId,
-    modelCallId: receipt.modelCallId,
-    ...("kind" in receipt ? { kind: receipt.kind, requestSha256: receipt.requestSha256 } : {}),
-  }]) as AgentRunModelCallCaptureReceipt;
-}
-
 function createProjectRunObservationMirror(input: {
   stepName: "task" | "tool";
   projectId: string;
@@ -1503,41 +1447,13 @@ function createProjectRunObservationMirror(input: {
           return body;
         },
       });
-      if (!body || typeof body !== "object" || ArrayIsArray(body)) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation append receipt is invalid",
-        );
-      }
-      const receipt = body as Record<string, unknown>;
-      if (receipt.run_id !== input.canonicalRunId) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation append identified a different run",
-        );
-      }
-      storeProjectRunModelCaptureReceipts(
+      const receipt = validateProjectRunObservationReceipt(
         input,
         endpoint,
-        receipt.model_call_captures,
+        events,
+        body,
         modelCallCaptureReceipts,
       );
-      if (endpoint === "embedding-contexts") {
-        for (const event of primordialArrayValues(events)) {
-          const descriptor = readEmbeddingCallDescriptor(event.embedding);
-          const key = typeof event.modelCallId === "string"
-            ? IntrinsicReflectApply(StringToLowerCase, event.modelCallId, []) as string
-            : undefined;
-          const capture = key === undefined ? undefined : modelCallCaptureReceipts.get(key);
-          if (
-            !descriptor || !capture || !("kind" in capture) || capture.kind !== "embedding" ||
-            !("requestSha256" in capture) ||
-            capture.requestSha256 !== descriptor.requestSha256
-          ) {
-            throw new DurableRunEventPersistenceError(
-              "Durable model capture receipt is missing or invalid",
-            );
-          }
-        }
-      }
       if (isAbortSignalAborted(input.abortSignal)) {
         throw getProjectRunObservationAbortReason(input.abortSignal);
       }
@@ -1976,8 +1892,6 @@ async function withProjectRunRuntimeObservations<T>(
   }
 }
 
-const RunStopObserverNow = Date.now;
-
 function createDirectRunStopTransport(req: Request, runId: string): RunStopTransport | undefined {
   const rawToken = readIngressCredential(req, INGRESS_RUN_STOP_TOKEN_HEADER);
   if (rawToken === null) return undefined;
@@ -2008,242 +1922,6 @@ function createDirectRunStopTransport(req: Request, runId: string): RunStopTrans
     });
     return undefined;
   }
-}
-
-/** Independent evidence of a settled execution, never evidence from abort alone. */
-function createRunStopAcknowledger(
-  req: Request,
-  runId: string,
-  stop: RunStopTransport | undefined,
-  executionSignal?: AbortSignal,
-  afterAcknowledged?: () => Promise<void>,
-  onCancellationRequested?: () => void,
-): {
-  acknowledge: (recheckCancellation?: boolean) => Promise<void>;
-  startObserver: () => boolean;
-  disposeObserver: () => void;
-} | undefined {
-  if (!stop) return undefined;
-  const { expiresAt, readStatus, acknowledgeCancellation } = stop;
-  let observerStarted = false;
-  let observerDisposed = false;
-  let stopObservation = () => {};
-  const disposeObserver = () => {
-    observerDisposed = true;
-    stopObservation();
-  };
-  const startObserver = () => {
-    if (observerStarted || observerDisposed) return false;
-    observerStarted = true;
-    if (onCancellationRequested && expiresAt !== undefined && expiresAt > RunStopObserverNow()) {
-      stopObservation = observeProjectRunCancellation({
-        readStatus,
-        expiresAt,
-        onStopRequested: () => {
-          // Canonical cancellation survives completed HTTP transport. It is still not
-          // settlement evidence: acknowledge() must follow the actual callback stop.
-          cancellationObserved = true;
-          onCancellationRequested();
-        },
-      });
-      return true;
-    }
-    return false;
-  };
-  const lifetime = getRequestTransportLifetime(req);
-  const signal = executionSignal ?? lifetime?.signal ??
-    readRequestSignal(req);
-  let stopped = false;
-  let cancellationObserved = isAbortSignalAborted(signal);
-  let acknowledgement: Promise<void> | undefined;
-  let settlementObservation: Promise<void> | undefined;
-  const observeSettledCancellation = async () => {
-    if (cancellationObserved || expiresAt === undefined || expiresAt <= RunStopObserverNow()) {
-      return;
-    }
-    try {
-      const signal = ReflectApply(RunStopTimeout, AbortSignal, [1_000]) as AbortSignal;
-      const response = await readStatus(signal);
-      if (response.status !== 200 || !response.body) {
-        await cancelAcknowledgementBody(response);
-        return;
-      }
-      if (
-        await readCancellationRequested(response.body, signal) &&
-        expiresAt > RunStopObserverNow() && !isAbortSignalAborted(signal)
-      ) cancellationObserved = true;
-    } catch {
-      // An unavailable or refused observation cannot establish cancellation.
-    }
-  };
-  const reconcile = (): Promise<void> => {
-    if (!stopped || !cancellationObserved) return primordialPromiseResolve(undefined);
-    acknowledgement ??= sendAcknowledgement();
-    return acknowledgement;
-  };
-  const observeCancellation = () => {
-    if (!isAbortSignalAborted(signal)) return;
-    cancellationObserved = true;
-    removeAbortSignalListener(signal, observeCancellation);
-    void reconcile();
-  };
-  ReflectApply(RunStopAddListener, signal, ["abort", observeCancellation]);
-  if (isAbortSignalAborted(signal)) observeCancellation();
-  const finishResponse = () => {
-    // Completion retires observation, not pending positive settlement evidence.
-    if (isAbortSignalAborted(signal)) observeCancellation();
-    removeAbortSignalListener(signal, observeCancellation);
-  };
-  if (lifetime?.completed) {
-    void primordialPromiseThen(lifetime.completed, finishResponse, finishResponse);
-  }
-  async function sendAcknowledgement(): Promise<void> {
-    try {
-      // Execution's signal is already aborted; this request owns its deadline.
-      const response = await acknowledgeCancellation(
-        ReflectApply(RunStopTimeout, AbortSignal, [10_000]),
-      );
-      await cancelAcknowledgementBody(response);
-      if (response.status < 200 || response.status >= 300) {
-        throw new TaskError("Run stop acknowledgement rejected");
-      }
-      try {
-        await afterAcknowledged?.();
-      } catch {
-        serverLogger.warn(
-          "[project-run-execute] Runtime ownership probe failed after stop acknowledgement",
-          {
-            runId,
-          },
-        );
-      }
-    } catch {
-      // Best effort. Missing acknowledgement remains unconfirmed in the API.
-      serverLogger.warn("[project-run-execute] Could not acknowledge stopped execution", { runId });
-    }
-  }
-  return {
-    startObserver,
-    disposeObserver,
-    acknowledge: async (recheckCancellation = false) => {
-      stopped = true;
-      // A child can report cancellation before the parent's transport is aborted.
-      // Failed attempts spend up to one extra second checking for a committed stop.
-      if (recheckCancellation) {
-        settlementObservation ??= observeSettledCancellation();
-        await settlementObservation;
-      }
-      return reconcile();
-    },
-  };
-}
-
-const StringSlice = String.prototype.slice;
-
-async function rejectRunPauseAcknowledgement(
-  response: RunEgressReply,
-  status: number,
-  runId: string,
-): Promise<boolean | undefined> {
-  if (status === 401 || status === 403 || status === 404) {
-    serverLogger.warn(
-      "[project-run-execute] Pause acknowledgement was rejected; holding the boundary",
-      {
-        runId,
-        status,
-      },
-    );
-    await cancelAcknowledgementBody(response);
-    return true;
-  }
-  await cancelAcknowledgementBody(response);
-  return undefined;
-}
-
-function isRunPauseAcknowledgementBody(
-  status: number,
-  body: unknown,
-): body is Record<string, unknown> & { stop: boolean } {
-  return status === 200 && isRecord(body) && ObjectHasOwn(body, "stop") &&
-    typeof body.stop === "boolean";
-}
-
-async function readRunPauseAcknowledgement(
-  response: RunEgressReply,
-  runId: string,
-  afterPauseAcknowledged: (() => Promise<void>) | undefined,
-): Promise<boolean | undefined | "retry"> {
-  const { status } = response;
-  if (status < 500) {
-    if (response.status < 200 || response.status >= 300) {
-      return await rejectRunPauseAcknowledgement(response, status, runId);
-    }
-    const body: unknown = await readRunReply(response);
-    if (isRunPauseAcknowledgementBody(status, body)) {
-      // Only the actual successful server acknowledgement may trigger the probe.
-      // Conservative stop decisions after rejection or cancellation are not pause evidence.
-      if (body.stop) {
-        try {
-          await afterPauseAcknowledged?.();
-        } catch {
-          // Diagnostic probe failures must not change the server acknowledgement decision.
-        }
-      }
-      return body.stop;
-    }
-  }
-  await cancelAcknowledgementBody(response);
-  return "retry";
-}
-
-/**
- * Ask the control plane whether this attempt should stop at a safe boundary.
- * A `{ "stop": true }` reply means the API confirmed a requested pause for this
- * attempt, or the attempt no longer holds the run. The call is idempotent, so a
- * transport error or 5xx is retried a few times and then answers `undefined`.
- * Permanent 401/403/404 rejections hold immediately. Other unknown and malformed
- * replies never authorize continuation.
- */
-function createRunPauseAcknowledger(
-  req: Request,
-  runId: string,
-  stop: RunStopTransport | undefined,
-  sleep: (ms: number) => Promise<void>,
-  afterPauseAcknowledged?: () => Promise<void>,
-): ((decisionStopped?: AbortSignal) => Promise<boolean | undefined>) | undefined {
-  if (!stop) return undefined;
-  const { acknowledgePause } = stop;
-  // Captured before project code runs, so a replaced `Request.prototype.signal` getter cannot
-  // throw from or forge the acknowledgement.
-  const signal = readRequestSignal(req);
-  return async (decisionStopped) => {
-    const requestStopped = decisionStopped
-      ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[signal, decisionStopped]]) as AbortSignal
-      : signal;
-    for (let attempt = 1;; attempt++) {
-      if (isAbortSignalAborted(requestStopped)) return true;
-      try {
-        // A cancelled request stops waiting for the answer at once.
-        const response = await acknowledgePause(ReflectApply(TaskAbortSignalAny, AbortSignal, [[
-          requestStopped,
-          ReflectApply(RunStopTimeout, AbortSignal, [WORKFLOW_PAUSE_ACK_TIMEOUT_MS]),
-        ]]));
-        const decision = await readRunPauseAcknowledgement(response, runId, afterPauseAcknowledged);
-        if (decision !== "retry") return decision;
-      } catch {
-        // A transport failure or unreadable reply is retried like a 5xx.
-      }
-      // A cancelled request stops at this boundary; the cancellation then ends the run.
-      if (isAbortSignalAborted(requestStopped)) return true;
-      if (attempt >= WORKFLOW_PAUSE_ACK_ATTEMPTS) {
-        serverLogger.warn("[project-run-execute] Could not read the pause acknowledgement", {
-          runId,
-        });
-        return undefined;
-      }
-      await sleepUntilAborted(sleep, WORKFLOW_PAUSE_ACK_RETRY_MS, [requestStopped]);
-    }
-  };
 }
 
 export async function uploadEvalReportToProjectFiles(
