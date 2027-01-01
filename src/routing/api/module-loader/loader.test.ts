@@ -2156,6 +2156,40 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(reads(modulePath), afterFailure);
     });
 
+    it("reports how long a build took without its waits, also when it is reused", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "page.tsx");
+      await fs.writeTextFile(
+        modulePath,
+        "export const getServerData = () => ({ props: {} }); export default () => null;",
+      );
+      const { adapter } = snapshotAdapter({ fingerprint: "one", identity: "branch:build-time" });
+      const times: number[] = [];
+      let waitedMs = 0;
+      const build = () =>
+        prepareDataModule({
+          projectDir,
+          modulePath,
+          adapter,
+          config: undefined,
+          giveWay: async () => {
+            const startedAt = Date.now();
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            waitedMs += Date.now() - startedAt;
+          },
+          onBuildTime: (ms) => times.push(ms),
+        });
+      const startedAt = Date.now();
+      await build();
+      const elapsedMs = Date.now() - startedAt;
+      assert(waitedMs > 0);
+      assert(Number.isInteger(times[0]) && times[0]! > 0);
+      assert(times[0]! < elapsedMs - 250, `${times[0]} of ${elapsedMs}`);
+      await build();
+      assertEquals(times, [times[0], times[0]]);
+    });
+
     it("retries an unchanged handler after its analysis worker fails", async () => {
       __clearTranspiledModuleSourceCacheForTests();
       const projectDir = await makeTempDir();

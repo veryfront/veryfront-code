@@ -18,6 +18,7 @@ import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { getHeapStats } from "#veryfront/utils/memory/index.ts";
 import { sleep } from "#veryfront/utils/sleep.ts";
+import { WaitTime } from "#veryfront/utils/wait-time.ts";
 import process from "node:process";
 import { isRendering } from "./renderer-concurrency.ts";
 import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
@@ -108,27 +109,19 @@ export type WhileWaiting = <T>(wait: Promise<T>) => Promise<T>;
 /** Gives way to visitors and knows how much of its time that took. */
 class CourteousBuild {
   readonly #startedAt = Date.now();
-  #gaveWayMs = 0;
-  #waiting = 0;
-  #waitingSince = 0;
+  readonly #waits = new WaitTime();
 
   constructor(private readonly whileWaiting: WhileWaiting = (wait) => wait) {}
 
-  async giveWay(signal: AbortSignal): Promise<void> {
-    if (this.#waiting++ === 0) this.#waitingSince = Date.now();
-    try {
-      await this.whileWaiting(giveWayToVisitors(signal));
-    } finally {
-      if (--this.#waiting === 0) this.#gaveWayMs += Date.now() - this.#waitingSince;
-    }
+  giveWay(signal: AbortSignal): Promise<void> {
+    return this.#waits.during(() => this.whileWaiting(giveWayToVisitors(signal)));
   }
 
   /** Whether `error` is a time limit that the build reached mostly by giving way. */
   lostToVisitors(error: unknown): boolean {
     if (!(error instanceof TimeoutError || error instanceof ProjectBuildLimitError)) return false;
-    const now = Date.now();
-    const gaveWayMs = this.#gaveWayMs + (this.#waiting > 0 ? now - this.#waitingSince : 0);
-    return gaveWayMs > 0 && gaveWayMs * 2 >= now - this.#startedAt;
+    const gaveWayMs = this.#waits.ms;
+    return gaveWayMs > 0 && gaveWayMs * 2 >= Date.now() - this.#startedAt;
   }
 }
 

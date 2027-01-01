@@ -17,6 +17,9 @@
  * @module rendering/orchestrator/isolated-page-render
  */
 
+import type { PageBuild } from "../project-render-trial.ts";
+import { startWorkClock, WaitTime } from "#veryfront/utils/wait-time.ts";
+import { runInBackground } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import * as pathHelper from "#veryfront/compat/path";
@@ -114,6 +117,8 @@ export interface IsolatedPageRenderInput {
   timeoutMs?: number;
   /** Set when the host may throw the result away and render the page itself. */
   provisional?: ProvisionalRender;
+  /** Hears when the page is handed to its worker, and when that answered or failed. */
+  onRender?: (phase: "start" | "end") => void;
 }
 
 export interface IsolatedPageRenderOutput {
@@ -268,6 +273,28 @@ export interface IsolatedPageModulesInput extends
   lasting?: boolean;
   /** Set for a build that no visitor waits for. */
   giveWay?: GiveWay;
+  /** Hears how long each build took, also one that is reused. */
+  onBuildTime?: (ms: number) => void;
+}
+
+/** Compile a content page, in turns with visitors when none of them waits for it. */
+async function prepareContent(input: IsolatedPageModulesInput) {
+  const { giveWay, onBuildTime, options } = input;
+  const signal = options.abortSignal;
+  const prepare = () =>
+    prepareMDXPageBundles(input.pageInfo, input.projectDir, {
+      studioEmbed: options.studioEmbed,
+      abortSignal: signal,
+    });
+  if (!giveWay) return await prepare();
+  const waits = new WaitTime();
+  const readClock = startWorkClock(waits);
+  const prepared = await runInBackground(
+    prepare,
+    () => waits.during(() => giveWay(signal ?? new AbortController().signal)),
+  );
+  onBuildTime?.(readClock());
+  return prepared;
 }
 
 /**
@@ -279,7 +306,6 @@ export async function prepareIsolatedPageModules(
   input: IsolatedPageModulesInput,
   within: <T>(work: Promise<T>) => Promise<T> = (work) => work,
 ) {
-  const signal = input.options.abortSignal;
   const prepare = input.prepareModule ?? ((modulePath, layoutPaths) =>
     prepareRenderModule({
       projectDir: input.projectDir,
@@ -295,6 +321,7 @@ export async function prepareIsolatedPageModules(
       finishedOnly: input.provisional !== undefined,
       lasting: input.lasting,
       giveWay: input.giveWay,
+      onBuildTime: input.onBuildTime,
       sources: input.checkedSources,
     }));
   const pagePath = pageFile(input);
@@ -322,10 +349,7 @@ export async function prepareIsolatedPageModules(
   // compiler's own error. A build for later visits leaves that to the render. A
   // check needs it to know the page.
   const contentBundle = isContentModulePath(pagePath) && (!input.giveWay || input.checkedSources)
-    ? (await within(prepareMDXPageBundles(input.pageInfo, input.projectDir, {
-      studioEmbed: input.options.studioEmbed,
-      abortSignal: signal,
-    }))).pageBundle
+    ? (await within(prepareContent(input))).pageBundle
     : undefined;
   const registered = registeredComponentUsed(input.pageRenderer.getRegisteredComponentNames(), [
     contentBundle?.compiledCode,
@@ -344,9 +368,14 @@ export async function prepareIsolatedPageModules(
  */
 export function buildForLaterVisits(
   input: Omit<IsolatedPageModulesInput, "provisional" | "checkedSources">,
-): (giveWay: GiveWay) => Promise<void> {
-  return async (giveWay) => {
-    const modules = await prepareIsolatedPageModules({ ...input, lasting: true, giveWay });
+): PageBuild {
+  return async (giveWay, onBuildTime) => {
+    const modules = await prepareIsolatedPageModules({
+      ...input,
+      lasting: true,
+      giveWay,
+      onBuildTime,
+    });
     if (modules.errorPath) await modules.build(modules.errorPath);
   };
 }
@@ -517,7 +546,8 @@ export function renderPageInProjectWorker(
       stylesheets: PreparedRenderModule["stylesheets"];
     };
     try {
-      const output = await renderPage();
+      input.onRender?.("start");
+      const output = await renderPage().finally(() => input.onRender?.("end"));
       rendered = { ...output, stylesheets: prepared.stylesheets };
     } catch (error) {
       if (!(error instanceof ProjectRenderError) || errorPath === undefined) throw error;

@@ -37,7 +37,12 @@ import type { IsolatedRenderSupportInput } from "./isolated-render-blockers/type
 
 /** Empty problems for a ready page, null when the check could not decide. */
 export type IsolatedPageCheckResult =
-  | { readonly path: string; readonly problems: readonly string[] }
+  | {
+    readonly path: string;
+    readonly problems: readonly string[];
+    /** How long the builds of the page took. */
+    readonly buildMs?: number;
+  }
   | { readonly path: string; readonly problems: null; readonly failure: string };
 
 export interface IsolatedPageCheckInput extends IsolatedPageModulesInput {
@@ -217,6 +222,17 @@ export async function checkIsolatedPage(
   }
 }
 
+/** How long the builds of each ready page took. */
+export function buildTimes(pages: readonly IsolatedPageCheckResult[]): Map<string, number> {
+  return new Map(
+    pages.flatMap((page) =>
+      page.problems === null || page.problems.length > 0 || page.buildMs === undefined
+        ? []
+        : [[page.path, page.buildMs] as const]
+    ),
+  );
+}
+
 /** Whose pages were checked: a release, or a preview by the name of its content source. */
 type CheckedSource =
   & { projectId: string | undefined }
@@ -255,6 +271,9 @@ function loggableProblem(problem: string): string {
     : `${problem.split('"', 1)[0]}"[redacted]"`;
 }
 
+/** How many of the ready pages the log names with their build time, from the slowest on. */
+const MAX_LOGGED_BUILDS = 100;
+
 /** Log how many pages can render in the project worker, and what the others need. */
 export function logIsolatedRenderCheck(
   release: CheckedSource,
@@ -264,12 +283,16 @@ export function logIsolatedRenderCheck(
 ): void {
   const ready = pages.filter(({ problems }) => problems?.length === 0);
   const uncheckedCount = pages.filter(({ problems }) => problems === null).length;
+  const builds = [...buildTimes(pages)]
+    .map(([path, buildMs]) => ({ page: relative(projectDir, path), buildMs }))
+    .sort((a, b) => b.buildMs - a.buildMs).slice(0, MAX_LOGGED_BUILDS);
   sink("Isolated render check", {
     ...release,
     pageCount: pages.length,
     readyCount: ready.length,
     ...(incomplete || uncheckedCount ? { incomplete: true } : {}),
     ...(uncheckedCount ? { uncheckedCount } : {}),
+    ...(builds.length > 0 ? { builds } : {}),
   });
   for (const result of pages) {
     const { path, problems } = result;

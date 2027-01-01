@@ -1631,6 +1631,7 @@ export class RenderPipeline {
               sourceGeneration: identity.sourceGeneration,
               timeoutMs: attempt?.timeoutMs,
               provisional: attempt?.provisional,
+              onRender: attempt?.onRender,
             }),
         );
       };
@@ -2059,18 +2060,26 @@ export class RenderPipeline {
       whileWaiting,
     );
     for (const file of files) {
+      let built = { ms: 0 };
       try {
         const problems = await runInSpareTime(
-          (giveWay) =>
-            runInBackground(
-              () => this.checkPageFile(file, options, giveWay),
+          (giveWay) => {
+            // The check can start again.
+            const own = { ms: 0 };
+            built = own;
+            return runInBackground(
+              () =>
+                this.checkPageFile(file, options, giveWay, (ms) => {
+                  own.ms += ms;
+                }),
               () => giveWay(signal),
-            ),
+            );
+          },
           signal,
           whileWaiting,
         );
         signal.throwIfAborted();
-        if (problems) results.push({ path: file.path, problems });
+        if (problems) results.push({ path: file.path, problems, buildMs: built.ms });
       } catch (error) {
         signal.throwIfAborted();
         results.push(failedPageCheck(file.path, error));
@@ -2088,6 +2097,7 @@ export class RenderPipeline {
     file: ProjectPageFile,
     options: RenderOptions,
     giveWay: GiveWay,
+    onBuildTime: (ms: number) => void,
   ): Promise<string[] | undefined> {
     const { projectDir, adapter, config, pageRenderer, pageResolver } = this.config;
     const signal = options.abortSignal;
@@ -2155,6 +2165,7 @@ export class RenderPipeline {
         options.environment === "preview" ? "preview" : "production",
       ) === "trial",
       giveWay,
+      onBuildTime,
       pageInfo,
       nestedLayouts,
       layoutBundle,
@@ -2173,6 +2184,7 @@ export class RenderPipeline {
           dependencies: snapshot.dependencies,
           background: true,
           giveWay,
+          onBuildTime,
         }),
     });
   }
