@@ -52,6 +52,8 @@ interface PendingCheck {
   /** Whether the source still has its version, or `undefined` when nobody can tell now. */
   isCurrent(): Promise<boolean | undefined>;
   onEdited(): void;
+  /** Whether a visit to another version is asking already. */
+  isAsked: boolean;
 }
 
 export class PreviewPageChecks {
@@ -68,7 +70,7 @@ export class PreviewPageChecks {
     const key = JSON.stringify([name, page.version]);
     if (this.#pending.has(key)) return;
     for (const [other, pending] of this.#pending) {
-      if (pending.page === name) void this.#endIfEdited(other, pending);
+      if (pending.page === name && !pending.isAsked) void this.#askIfEdited(other, pending);
     }
     if (this.#pending.size >= MAX_PENDING) return;
     // It outlives the visit, and must not keep the files that the visit has read.
@@ -80,6 +82,7 @@ export class PreviewPageChecks {
         outdated: new AbortController(),
         isCurrent: () => inVisit(readIsCurrent, check),
         onEdited: () => check.onEdited(),
+        isAsked: false,
       };
       this.#pending.set(key, pending);
       void this.#whenQuiet(key, pending, check);
@@ -128,6 +131,12 @@ export class PreviewPageChecks {
       check.onLate,
     );
     if (!isAdded) this.#end(key, pending);
+  }
+
+  async #askIfEdited(key: string, pending: PendingCheck): Promise<void> {
+    pending.isAsked = true;
+    await this.#endIfEdited(key, pending);
+    pending.isAsked = false;
   }
 
   /** Ends the check if the source has another version by now. Returns whether it still has this one. */

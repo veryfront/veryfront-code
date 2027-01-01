@@ -302,6 +302,30 @@ describe("rendering/project-render-trial", () => {
       assertEquals(logged.at(-1)?.reason, "failed-lately");
     });
 
+    it("remembers a limited number of pages, the last ones", async () => {
+      const main = onBranch("preview-main", 1);
+      const broken = fail(new ProjectRenderError({ name: "Error", message: "broken" }));
+      const at = (kind: string, index: number) => ({ ...main, path: `/one/${kind}-${index}.tsx` });
+      for (let index = 0; index <= 1_000; index++) {
+        recordEditedPreviewPage(main, at("edited", index).path);
+        for (const [kind, result] of [["fine", () => "rendered"], ["broken", broken]] as const) {
+          const page = at(kind, index);
+          recordCheckedPreviewPage(main, page.path, true);
+          const trial = startRenderTrial(page)!;
+          await trial.run(inWorker(result));
+          trial.renderedHere();
+        }
+      }
+      assertEquals(logged.at(-2)?.pages, { rendered: 1_000 });
+      const reasons = [0, 1_000].map((index) => {
+        startRenderTrial(at("edited", index));
+        return logged.at(-1)?.reason;
+      });
+      assertEquals(reasons, ["not-checked", "edited-before-check"]);
+      assert(startRenderTrial(at("broken", 0)));
+      assertEquals(startRenderTrial(at("broken", 1_000)), undefined);
+    });
+
     describe("background checks", () => {
       /** The versions that the source has now, one for each person who reads it. */
       let current: number[] = [];
@@ -423,6 +447,24 @@ describe("rendering/project-render-trial", () => {
             assertEquals(events.filter((event) => !event.startsWith("run")).length, 1);
           }
         }
+      });
+
+      it("ask once at a time whether an edit came, however many visits wait for it", async () => {
+        using time = new FakeTime();
+        for (let index = 0; index < 200; index++) visit(1, `page-${index}`);
+        let reads = 0;
+        read = () => {
+          reads++;
+          return new Promise(() => {});
+        };
+        // There is no room for another check.
+        for (const _visit of [1, 2, 3]) visit(2, "page-0");
+        await pass(time, 0);
+        assertEquals(reads, 1);
+        await pass(time, 1_000);
+        visit(2, "page-0");
+        await pass(time, 0);
+        assertEquals(reads, 2);
       });
 
       it("keep one timer for each page", async () => {

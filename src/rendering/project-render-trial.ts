@@ -58,6 +58,8 @@ const PAUSE_MS = 30_000;
 const GAVE_WAY_RETRY_MS = 10 * 60_000;
 /** How long a page of a preview stays in this process after it failed, whatever is edited. */
 const PREVIEW_KEPT_MS = 10 * 60_000;
+/** How many pages of a preview are remembered. Its edits can add and remove any number. */
+const MAX_PREVIEW_PAGES = 1_000;
 /** How long telling the version of a preview's source may take. */
 const VERSION_TIMEOUT_MS = 1_000;
 
@@ -208,7 +210,16 @@ export function recordCheckedPreviewPage(
 
 /** Record that an edit came before the check of the page was done. */
 export function recordEditedPreviewPage(release: TrialRelease, path: string): void {
-  recordOf(release).pages.edited.add(path);
+  const { edited } = recordOf(release).pages;
+  edited.add(path);
+  forgetOldest(edited);
+}
+
+function forgetOldest(pages: Set<string> | Map<string, number>): void {
+  for (const path of pages.keys()) {
+    if (pages.size <= MAX_PREVIEW_PAGES) return;
+    pages.delete(path);
+  }
 }
 
 /** Whether this version of the page was checked. */
@@ -352,6 +363,7 @@ export class RenderTrial {
         this.record.unbuilt.delete(path);
         if (preview || !rendered.has(path)) {
           rendered.add(path);
+          if (preview) forgetOldest(rendered);
           this.#log("rendered");
         }
         return { value };
@@ -482,7 +494,11 @@ export class RenderTrial {
   #fail(outcome: TrialOutcome, reason: string, phase: TrialPhase): void {
     const { projectSlug, path, preview } = this.input;
     if (outcome === "failed" || outcome === "start-refused") {
-      this.record.pages.kept.set(path, preview ? Date.now() + PREVIEW_KEPT_MS : Infinity);
+      const { kept } = this.record.pages;
+      // The last to end goes last.
+      kept.delete(path);
+      kept.set(path, preview ? Date.now() + PREVIEW_KEPT_MS : Infinity);
+      if (preview) forgetOldest(kept);
     }
     this.#failure = { outcome, reason };
     if (projectSlug) failures.set(projectSlug, { at: Date.now(), phase });
