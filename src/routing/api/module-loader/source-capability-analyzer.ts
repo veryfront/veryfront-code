@@ -654,7 +654,12 @@ interface SourceRange {
   readonly end: number;
 }
 
-/** One place a module reads its own location, as a range of its source. */
+/**
+ * One place a module uses `import.meta`, as a range of its source.
+ *
+ * `object` is the whole object, where its value can go anywhere. `typeof` and
+ * `present` are the object where only its type or its presence is asked.
+ */
 export type ImportMetaSite =
   | (SourceRange & {
     readonly kind: "resolve-call";
@@ -663,8 +668,16 @@ export type ImportMetaSite =
       | { readonly kind: "static"; readonly specifier: string }
       | (SourceRange & { readonly kind: "dynamic" });
   })
-  | (SourceRange & { readonly kind: "resolve-reference" | "url" | "object" })
+  | (SourceRange & { readonly kind: ImportMetaReferenceKind })
   | (SourceRange & { readonly kind: "path"; readonly property: "dirname" | "filename" });
+
+type ImportMetaReferenceKind =
+  | "resolve-reference"
+  | "url"
+  | "object"
+  | "typeof"
+  | "present"
+  | "env";
 
 /**
  * Every `import.meta` read in a module, in source order of discovery.
@@ -674,6 +687,21 @@ export interface ImportMetaSites {
   readonly sites: readonly ImportMetaSite[];
   readonly unsupported: boolean;
 }
+
+/**
+ * What the forms with one meaning in every module become. `import.meta.env` is
+ * a bundler's addition: browsers and Deno give it no value, and the client
+ * build adds none. So it has none here either, and a module takes the same
+ * branch on both sides. It must never be the server's environment, which is
+ * what Bun puts there.
+ *
+ * Each value is a single token, so the source around it parses as before.
+ */
+const IMPORT_META_CONSTANTS = {
+  env: "undefined",
+  present: "true",
+  typeof: '"object"',
+} as const;
 
 /** Finds a module's `import.meta` reads, possibly off the calling thread. */
 export type ImportMetaLocator = (source: string) => Promise<ImportMetaSites | null>;
@@ -722,7 +750,19 @@ export async function locateImportMetaSites(
     }
   }
 
-  const visit = (node: ASTNode): void => {
+  function locateReference(node: ASTNode, kind: ImportMetaReferenceKind): void {
+    if (hasSourceRange(node, source.length)) {
+      sites.push({ kind, start: node.start, end: node.end });
+    } else {
+      unsupported = true;
+    }
+  }
+
+  // A write needs the object, so a written `import.meta.env` is not a lookup.
+  const writtenTargets = new Set<ASTNode>();
+  const visit = (node: ASTNode, key?: string, parent?: ASTNode): void => {
+    const written = writtenPattern(node);
+    if (written) forEachAssignmentTarget(written, (target) => writtenTargets.add(target));
     if (
       isCallExpression(node) && isNode(node.callee) &&
       isImportMetaResolve(node.callee)
@@ -731,11 +771,7 @@ export async function locateImportMetaSites(
       return;
     }
     if (isImportMetaResolve(node)) {
-      if (hasSourceRange(node, source.length)) {
-        sites.push({ kind: "resolve-reference", start: node.start, end: node.end });
-      } else {
-        unsupported = true;
-      }
+      locateReference(node, "resolve-reference");
       return;
     }
     if (isImportMetaUrl(node) && hasSourceRange(node, source.length)) {
@@ -747,14 +783,53 @@ export async function locateImportMetaSites(
       sites.push({ kind: "path", start: node.start, end: node.end, property });
       return;
     }
-    if (isImportMeta(node) && hasSourceRange(node, source.length)) {
-      sites.push({ kind: "object", start: node.start, end: node.end });
+    if (isImportMetaMember(node, "env") && !writtenTargets.has(unwrapExpression(node))) {
+      locateReference(node, "env");
       return;
     }
-    forEachChild(node, visit);
+    if (
+      node.type === "UnaryExpression" && node.operator === "typeof" &&
+      isNode(node.argument) && isImportMeta(node.argument)
+    ) {
+      locateReference(node, "typeof");
+      return;
+    }
+    if (isImportMeta(node)) {
+      locateReference(node, isPresenceTest(key, parent) ? "present" : "object");
+      return;
+    }
+    forEachChild(node, (child, childKey) => visit(child, childKey, node));
   };
   visit(program);
   return { sites, unsupported };
+}
+
+/** The pattern an assignment, update, `delete` or loop writes to. */
+function writtenPattern(node: ASTNode): ASTNode | undefined {
+  const pattern = node.type === "AssignmentExpression" || node.type === "ForInStatement" ||
+      node.type === "ForOfStatement"
+    ? node.left
+    : node.type === "UpdateExpression" ||
+        node.type === "UnaryExpression" && node.operator === "delete"
+    ? node.argument
+    : undefined;
+  return isNode(pattern) ? pattern : undefined;
+}
+
+/** Whether a value at this place is only tested, and dropped when it is truthy. */
+function isPresenceTest(key: string | undefined, parent: ASTNode | undefined): boolean {
+  if (parent === undefined) return false;
+  switch (parent.type) {
+    case "LogicalExpression":
+      return key === "left" && parent.operator === "&&";
+    case "ConditionalExpression":
+    case "IfStatement":
+      return key === "test";
+    case "UnaryExpression":
+      return parent.operator === "!";
+    default:
+      return false;
+  }
 }
 
 function locateImportMetaSitesInProcess(source: string): Promise<ImportMetaSites | null> {
@@ -947,6 +1022,12 @@ export async function rewriteImportMetaLocations(
         start: site.start,
         end: site.end,
         value: importMetaPathValue(moduleUrl, site.property),
+      });
+    } else if (site.kind === "env" || site.kind === "present" || site.kind === "typeof") {
+      replacements.push({
+        start: site.start,
+        end: site.end,
+        value: IMPORT_META_CONSTANTS[site.kind],
       });
     } else {
       rewriteImportMetaObject(site);

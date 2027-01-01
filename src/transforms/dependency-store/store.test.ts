@@ -576,22 +576,66 @@ describe("esm.sh dependency source", () => {
     );
   });
 
-  it("still refuses import.meta uses it cannot bind to the module", async () => {
+  it("bundles a module that looks up import.meta.env, giving it no value", async () => {
+    const { fetch } = registry({
+      [ENTRY]: { text: `export * from "./modes.mjs";` },
+      "https://esm.sh/modes.mjs": {
+        // The first is how jotai 2.10.3 and zustand 5.0.2 middleware are published.
+        text: `export const guarded = (import.meta.env?import.meta.env.MODE:void 0)!=="production";
+export const optional = import.meta.env?.MODE ?? "none";
+export const typed = typeof import.meta !== "undefined" && import.meta.env ? "set" : "unset";
+export const names = Object.keys(import.meta.env ?? {});
+export const unguarded = () => import.meta.env.MODE;`,
+      },
+    });
+
+    const code = await createEsmShDependencySource({ fetch }).build(EXACT);
+
+    assertEquals(code.includes("import.meta"), false);
+    const built = await importBuilt(code);
+    assertEquals(
+      [built.guarded, built.optional, built.typed, built.names],
+      [true, "none", "unset", []],
+    );
+    // It throws where it is read, as it does in a browser, not for the whole build.
+    assertThrows(() => (built.unguarded as () => string)(), TypeError);
+  });
+
+  it("still refuses import.meta uses it cannot bind to the module, naming each", async () => {
     for (
-      const text of [
-        `export const meta = import.meta;`,
-        `export const resolve = import.meta.resolve;`,
-        `export const found = (name) => import.meta.resolve(name);`,
-        `export const none = () => import.meta.resolve();`,
-        `export const from = (parent) => import.meta.resolve("./near.mjs", parent);`,
-      ]
+      const [text, form] of [
+        [`export const meta = import.meta;`, "it uses the import.meta object itself"],
+        [`export const { env } = import.meta;`, "it uses the import.meta object itself"],
+        [`import.meta.env = {};`, "it uses the import.meta object itself"],
+        [
+          `export const resolve = import.meta.resolve;`,
+          "it uses import.meta.resolve without calling it",
+        ],
+        [
+          `export const found = (name) => import.meta.resolve(name);`,
+          "it calls import.meta.resolve with an argument that is not a fixed string",
+        ],
+        [
+          `export const none = () => import.meta.resolve();`,
+          "it calls import.meta.resolve without exactly one argument",
+        ],
+        [
+          `export const from = (parent) => import.meta.resolve("./near.mjs", parent);`,
+          "it calls import.meta.resolve without exactly one argument",
+        ],
+        [`export const broken = import.meta.url +;`, "its source cannot be parsed"],
+      ] as const
     ) {
       const { fetch } = registry({
         [ENTRY]: { text: `export * from "./here.mjs";` },
         "https://esm.sh/here.mjs": { text },
       });
-      const error = await assertRejects(() => createEsmShDependencySource({ fetch }).build(EXACT));
-      assertStringIncludes(String(error), "uses import.meta in a way that cannot be kept");
+      await assertRejectsWith(
+        () => createEsmShDependencySource({ fetch }).build(EXACT),
+        UNAVAILABLE,
+        "Dependency left-pad@1.3.0 uses import.meta in a way that cannot be kept when it is " +
+          `bundled: ${form}. Use another version of left-pad, or another package.`,
+      );
     }
   });
 
