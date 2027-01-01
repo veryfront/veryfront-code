@@ -6,9 +6,7 @@ versions are listed at
 
 ## Unreleased
 
-### Changed
-
-#### Bound the names of inbound server spans
+### Changed: Bound the names of inbound server spans
 
 Names of inbound HTTP server spans no longer contain ids or unmatched paths. An
 id in a path becomes `:id`, framework assets share `/_vf_modules/*` and
