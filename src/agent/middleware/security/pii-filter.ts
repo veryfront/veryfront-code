@@ -8,6 +8,7 @@ import {
   privateTextCharCodeAt,
   privateTextIndexOf,
   privateTextSlice,
+  privateTextStartsWith,
 } from "#veryfront/security/private-text.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
@@ -45,13 +46,11 @@ const PII_REPLACEMENTS: Array<{
 ];
 
 /**
- * Phone number shapes: 10 digits with at least one separator or a leading `+`,
- * with or without a country code.
+ * Phone number shapes with separators, with or without a country code.
  *
  * Three shapes are more often something else and stay as they are: 10 bare
  * digits, such as a timestamp or an ID, a single dot after 3 digits, which
- * looks like a decimal, and a country code that runs into the number without a
- * separator, such as `+15551234567`.
+ * looks like a decimal, and compact numbers embedded in identifiers.
  *
  * Every quantifier is bounded, so matching stays linear. The streaming filter
  * cuts text only after characters that cannot change a match. Keep both in step.
@@ -65,10 +64,10 @@ function phoneNumberPattern(): RegExp {
   const shapes = [
     // `+1 555 123 4567`, `+1.5551234567`, `+1(555) 123-4567`
     String.raw`\+\d{1,3}(?:${gap}|(?=\())${anyNumber}`,
-    // `a+15551234567`
-    String.raw`(?<=\w)\+\d{1,3}${anyNumber}`,
-    // `+555-123-4567`, `+5551234567`
-    String.raw`(?<!\w)\+${anyNumber}`,
+    // Identifier-adjacent numbers still need a separator.
+    String.raw`(?!\+\d{11,13}\b)(?<=\w)\+\d{1,3}${anyNumber}`,
+    // A compact number is handled separately, with its surrounding context.
+    String.raw`(?!\+\d{10}\b)(?<!\w)\+${anyNumber}`,
     // `(555) 123-4567`, `(555)1234567`, `555) 123-4567`
     String.raw`(?:\(|\b)\d{3}\)${gap}?${digits}`,
     // `555-123-4567`, `555 1234567`
@@ -183,6 +182,351 @@ export function privateMatcher(pattern: RegExp): RegExp {
   return matcher;
 }
 
+/**
+ * Compact international numbers need a leading plus and 8 to 15 digits.
+ * Consume URL tokens, explicit code spans and added code lines before trying
+ * a number, so their plus signs keep their meaning. Each alternative scans
+ * disjoint tokens or a bounded number of digits.
+ */
+function compactPhonePattern(): RegExp {
+  const end = String.raw`(?![\w+])`;
+  const number = String.raw`\+[1-9]\d{7,14}${end}`;
+  const operand = String.raw`\d+(?:\.\d+)?(?:e[+-]?\d+)?`;
+  const additions = String.raw`(?:[ \t]*\+\d+)+`;
+  const tokens = [
+    String.raw`\b(?:sum|total):?[ \t]*${SUM}`,
+    String.raw`(?<![\w+.-])([a-z][a-z\d+.-]*:\\?/\\?/)`,
+    String.raw`=[ \t]*\([ \t]*\w+(?:[ \t]*[-+*/][ \t]*\w+)+[ \t]*\)(?=[ \t])${additions}`,
+    String.raw`\b[a-z_]\w*\[\d+\]\+\d+`,
+    String.raw`[,=][ \t]*[a-z_]\w*\[\d+\](?=[ \t])${additions}`,
+    String.raw`(?<=\d[ \t]{1,8})${number}(?=[ \t]*=[ \t]*\d)`,
+    String
+      .raw`(?<![\w+-])${number}(?:[ \t]*(?:[*/][ \t]*|[-+][ \t]+)${operand})+(?=[ \t]*(?:[;=\r\n]|$))`,
+    String.raw`(?<![\w+-])(${number})`,
+  ];
+  return new RegExp(joinPrivateArray(tokens, "|"), "gi");
+}
+
+const URL_DELIMITERS = privateMatcher(
+  /[\s<>"\x60|{}^()]|\\(?!\/)|\](?=\()|\[(?![\w:.-]*\](?!\())/g,
+);
+
+/** Walk each URL once. An unmatched closing parenthesis ends a Markdown link. */
+function urlEndOffset(input: string, start: number): number {
+  URL_DELIMITERS.lastIndex = start;
+  let depth = 0;
+  let match = applyRegExp(regexpExec, URL_DELIMITERS, [input]) as RegExpExecArray | null;
+  while (match) {
+    if (match[0] === "(") depth++;
+    else if (match[0] === ")" && depth) depth--;
+    else return match.index;
+    match = applyRegExp(regexpExec, URL_DELIMITERS, [input]) as RegExpExecArray | null;
+  }
+  return input.length;
+}
+
+interface CodeSpan {
+  start: number;
+  end: number;
+}
+
+const LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]{1,4}/;
+const CODE_FENCE = /^ {0,3}(\x60{3,}(?=[^\x60]*$)|~{3,})([^\n]*)$/;
+const FIRST_CONTENT = /[^ \t]/;
+const FENCE_END = /^[ \t\r]*$/;
+const CODE_DELIMITERS = privateMatcher(/\x60+/g);
+const DIFF_HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+const SUM_SUFFIX = String.raw`[ \t]+\+\d+`;
+const TERM = String.raw`\d+(?:\.\d+)?(?:[eE][+-]?\d+)?`;
+const BINARY = String
+  .raw`(?!(?:24/7|\d{1,2}-\d{1,2}|\d{1,2}/\d{4})[ \t])${TERM}[ \t]*[-*/][ \t]*${TERM}(?:[ \t]+[-*/][ \t]+${TERM})*`;
+const PARENTHESES = String
+  .raw`\([ \t]*(?!(?:24/7|\d{1,2}-\d{1,2})[ \t]*\))\d+(?:[ \t]*[-+*/][ \t]*\d+)*[ \t]*\)`;
+const SUM = String.raw`(?:${BINARY}|${PARENTHESES}|-?${TERM})(?:[ \t]*\+[ \t]*${TERM})+`;
+const PAREN_SUM = new RegExpConstructor(
+  String.raw`^[ \t]*(?:${SUM}|\(\w+\)\+\d+|\(\w+\)${SUM_SUFFIX}(?=,[ \t]*\w+\[\d+\][ \t]*[+*/-]))`,
+);
+const COMPACT_PHONE = privateMatcher(compactPhonePattern());
+const CALL_NAME = String.raw`(?:[\w$]+\.[\w$.]+|print|Number|parseInt)`;
+const CALL_ARGUMENTS = String
+  .raw`\((?:[^();"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\([^();]*\))*\)`;
+const SOURCE_CALL = new RegExpConstructor(
+  String.raw`^\+?[ \t]*(?:return[ \t]+)?${CALL_NAME}${CALL_ARGUMENTS}[ \t]*(?:[;{]|$)`,
+);
+const FUNCTION_START = /^\+?[ \t]*function[ \t]+[\w$]+[ \t]*\([^;]*\)[ \t]*\{/;
+const CONTROL_FLOW = /^\+?[ \t]*(?:if|while|switch)[ \t]*\([^;]*\)[ \t]*\{/;
+const TERMINATED_ASSIGNMENT = /^\+[ \t]{2,}[A-Za-z_$][\w$]*[ \t]*=[^;]*;[ \t]*$/;
+const RETURN_VALUE = String.raw`(?:\(?\+\d[\d \t().+*/-]*|"\+\d+"|'\+\d+')`;
+const SOURCE_RETURN = new RegExpConstructor(
+  String.raw`^\+?[ \t]*(?:return|throw|yield)[ \t]+${RETURN_VALUE}(?:;|$)`,
+);
+const BINDING = String.raw`[A-Za-z_$][\w$]*[ \t]*(?::[ \t]*[\w$.]+[ \t]*)?=`;
+const KEYWORD = String.raw`[ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+`;
+const DECLARATION = new RegExpConstructor(String.raw`^${KEYWORD}${BINDING}`);
+const ADDED_ASSIGNMENT = new RegExpConstructor(String.raw`^\+${KEYWORD}${BINDING}`);
+
+interface CodeContext {
+  lineStart: boolean;
+  protectedLine: boolean;
+  fence: string;
+  quotes: number;
+  listIndent: number;
+  oldLines: number;
+  newLines: number;
+}
+
+/** Count both sides so a literal fence in a diff cannot open a Markdown block. */
+function diffLine(line: string, context: CodeContext): boolean | undefined {
+  const hunk = applyRegExp(regexpExec, DIFF_HUNK, [line]) as RegExpExecArray | null;
+  if (hunk) {
+    context.oldLines = textToNumber(hunk[1] ?? 1);
+    context.newLines = textToNumber(hunk[2] ?? 1);
+    return true;
+  }
+  if (!context.oldLines && !context.newLines) return undefined;
+  if (context.newLines && privateTextStartsWith(line, "+")) {
+    context.newLines--;
+    return true;
+  }
+  if (context.oldLines && privateTextStartsWith(line, "-")) {
+    context.oldLines--;
+    return true;
+  }
+  if (context.oldLines && context.newLines && privateTextStartsWith(line, " ")) {
+    context.oldLines--;
+    context.newLines--;
+    return true;
+  }
+  if (privateTextStartsWith(line, "\\")) return true;
+  context.oldLines = context.newLines = 0;
+  return undefined;
+}
+
+/** Strip the enclosing quote and end a block when its container ends. */
+function containerBody(line: string, context: CodeContext): string {
+  let start = 0;
+  let quotes = 0;
+  const quote = / {0,3}> ?/y;
+  const inBlock = context.fence || context.oldLines || context.newLines;
+  while (!inBlock || quotes < context.quotes) {
+    if (!applyRegExp(regexpExec, quote, [line])) break;
+    start = quote.lastIndex;
+    quotes++;
+  }
+  if (quotes !== context.quotes) {
+    context.fence = "";
+    context.listIndent = 0;
+    context.oldLines = context.newLines = 0;
+    context.quotes = quotes;
+  }
+  const body = privateTextSlice(line, start);
+  const content = applyRegExp(regexpExec, FIRST_CONTENT, [body]) as RegExpExecArray | null;
+  if (content && content.index < context.listIndent) {
+    context.fence = "";
+    context.listIndent = 0;
+  }
+  return body;
+}
+
+/** Fence indentation is relative to the list item, including continuation lines. */
+function codeLine(line: string, context: CodeContext): boolean {
+  const body = containerBody(line, context);
+  if (!context.fence) {
+    const diff = diffLine(body, context);
+    if (diff !== undefined) return diff;
+    const item = applyRegExp(regexpExec, LIST_ITEM, [body]) as RegExpExecArray | null;
+    if (item) context.listIndent = item[0].length;
+  }
+  const relative = privateTextSlice(body, context.listIndent);
+  const fence = applyRegExp(regexpExec, CODE_FENCE, [relative]) as RegExpExecArray | null;
+  if (context.fence) {
+    if (
+      fence && privateTextStartsWith(fence[1]!, context.fence) &&
+      applyRegExp(regexpExec, FENCE_END, [fence[2]])
+    ) context.fence = "";
+    return true;
+  }
+  if (!fence) return false;
+  context.fence = fence[1]!;
+  return true;
+}
+
+const SOURCE_STATEMENTS = [
+  DECLARATION,
+  ADDED_ASSIGNMENT,
+  SOURCE_CALL,
+  FUNCTION_START,
+  CONTROL_FLOW,
+  SOURCE_RETURN,
+  TERMINATED_ASSIGNMENT,
+];
+
+function startsStatement(line: string): boolean {
+  return somePrivateArray(
+    SOURCE_STATEMENTS,
+    (pattern) => applyRegExp(regexpExec, pattern, [line]) !== null,
+  );
+}
+
+function afterQuotedText(line: string, start: number): number {
+  const quote = line[start];
+  let index = start + 1;
+  while (index < line.length) {
+    const char = line[index++];
+    if (char === quote) break;
+    if (char === "\\") index++;
+  }
+  return index;
+}
+
+function startsBlock(line: string): boolean {
+  return applyRegExp(regexpExec, CONTROL_FLOW, [line]) !== null ||
+    applyRegExp(regexpExec, FUNCTION_START, [line]) !== null;
+}
+
+/** A declaration ends at an unquoted terminator. Keep any following prose maskable. */
+function declarationEnd(line: string): number {
+  const block = startsBlock(line);
+  let braces = 0;
+  let index = 0;
+  while (index < line.length) {
+    const char = line[index++];
+    if (char === "'" || char === '"' || char === "`") {
+      index = afterQuotedText(line, index - 1);
+    } else if (char === "{") {
+      braces++;
+    } else if (char === "}") {
+      braces--;
+      if (block && !braces) return index;
+    } else if (char === "\\") {
+      return index;
+    } else if (char === ";" && !braces && !startsStatement(privateTextSlice(line, index))) {
+      return index;
+    }
+  }
+  return line.length;
+}
+
+function expressionEnd(line: string): number {
+  const sum = applyRegExp(regexpExec, PAREN_SUM, [line]) as RegExpExecArray | null;
+  if (sum) return sum[0].length;
+  return startsStatement(line) ? declarationEnd(line) : 0;
+}
+
+/** A backslash escapes the first opening tick unless it is itself escaped. */
+function openingTicks(text: string, start: number, length: number): number {
+  let index = start;
+  while (index > 0 && text[index - 1] === "\\") index--;
+  return length - ((start - index) % 2);
+}
+
+/** Inline spans end on the same line and require equal delimiter lengths. */
+function inlineCodeSpans(line: string, offset: number, spans: CodeSpan[]): void {
+  let start = 0;
+  let delimiter = 0;
+  CODE_DELIMITERS.lastIndex = 0;
+  let match = applyRegExp(regexpExec, CODE_DELIMITERS, [line]) as RegExpExecArray | null;
+  if (!match) return;
+  // A run can open a span only if another run of that length can close it.
+  const last = createPrivateMap<number, number>();
+  while (match) {
+    last.set(match[0].length, match.index);
+    match = applyRegExp(regexpExec, CODE_DELIMITERS, [line]) as RegExpExecArray | null;
+  }
+  CODE_DELIMITERS.lastIndex = 0;
+  match = applyRegExp(regexpExec, CODE_DELIMITERS, [line]) as RegExpExecArray | null;
+  while (match) {
+    const length = match[0].length;
+    if (!delimiter) {
+      start = offset + match.index;
+      const opening = openingTicks(line, match.index, length);
+      if ((last.get(opening) ?? -1) > match.index) delimiter = opening;
+    } else if (length === delimiter) {
+      pushPrivateArray(spans, { start, end: offset + match.index + length });
+      delimiter = 0;
+    }
+    match = applyRegExp(regexpExec, CODE_DELIMITERS, [line]) as RegExpExecArray | null;
+  }
+}
+
+/** Only a fence on its own line closes a block. Each line is read a bounded number of times. */
+function compactCodeSpans(input: string, context: CodeContext): CodeSpan[] {
+  const spans: CodeSpan[] = [];
+  let start = 0;
+  const breaks = /\r\n?|\n/g;
+  while (start < input.length) {
+    const newline = applyRegExp(regexpExec, breaks, [input]) as RegExpExecArray | null;
+    const end = newline?.index ?? input.length;
+    const line = privateTextSlice(input, start, end);
+    if (context.lineStart) context.protectedLine = codeLine(line, context);
+    if (context.protectedLine) {
+      pushPrivateArray(spans, { start, end });
+    } else {
+      const split = context.lineStart ? expressionEnd(line) : 0;
+      if (split) pushPrivateArray(spans, { start, end: start + split });
+      inlineCodeSpans(privateTextSlice(line, split), start + split, spans);
+    }
+    context.lineStart = newline !== null;
+    start = newline ? breaks.lastIndex : end;
+  }
+  return spans;
+}
+
+const CARD_AT_PHONE = mapPrivateArray(
+  CARD_NUMBER_REPLACEMENTS,
+  ({ pattern }) => privateMatcher(new RegExpConstructor(pattern.source, "y")),
+);
+
+/** Leave a longer checksum-valid number intact for the card detector. */
+function startsCard(input: string, offset: number, phone: string): boolean {
+  for (let i = 0; i < CARD_AT_PHONE.length; i++) {
+    const pattern = CARD_AT_PHONE[i]!;
+    pattern.lastIndex = offset + 1;
+    const card = applyRegExp(regexpExec, pattern, [input]) as RegExpExecArray | null;
+    if (card && card[0].length > phone.length - 1 && passesLuhnChecksum(card[0])) return true;
+  }
+  return false;
+}
+
+/** Advance past the whole URL before scanning for arithmetic or phone tokens. */
+function compactMatches(input: string, context: CodeContext): CodeSpan[] {
+  const spans = compactCodeSpans(input, context);
+  const found: CodeSpan[] = [];
+  let span = 0;
+  COMPACT_PHONE.lastIndex = 0;
+  let match = applyRegExp(regexpExec, COMPACT_PHONE, [input]) as RegExpExecArray | null;
+  while (match) {
+    if (match[1]) {
+      COMPACT_PHONE.lastIndex = urlEndOffset(input, COMPACT_PHONE.lastIndex);
+    } else if (match[2]) {
+      const start = match.index;
+      while (span < spans.length && spans[span]!.end <= start) span++;
+      if (
+        (span === spans.length || spans[span]!.start > start) && !startsCard(input, start, match[0])
+      ) {
+        pushPrivateArray(found, { start, end: COMPACT_PHONE.lastIndex });
+      }
+    }
+    match = applyRegExp(regexpExec, COMPACT_PHONE, [input]) as RegExpExecArray | null;
+  }
+  return found;
+}
+
+function maskCompactPhones(input: string, context: CodeContext): string {
+  const found = compactMatches(input, context);
+  if (!found.length) return input;
+  let cursor = 0;
+  const parts: string[] = [];
+  for (let i = 0; i < found.length; i++) {
+    const { start, end } = found[i]!;
+    pushPrivateArray(parts, privateTextSlice(input, cursor, start));
+    pushPrivateArray(parts, "[PHONE]");
+    cursor = end;
+  }
+  pushPrivateArray(parts, privateTextSlice(input, cursor));
+  return joinPrivateArray(parts, "");
+}
+
 function isAsciiWord(code: number): boolean {
   const lowercase = code | 32;
   return (lowercase >= 97 && lowercase <= 122) || (code >= 48 && code <= 57) || code === 95;
@@ -252,7 +596,19 @@ export function filterOutputPII(output: string, json = false): string {
     );
   }
   if (applyRegExp(regexpExec, MASKABLE_TEXT, [output]) === null) return output;
-  let filtered = maskEmailAddresses(output);
+  return maskPlainText(output, {
+    lineStart: true,
+    protectedLine: false,
+    fence: "",
+    quotes: 0,
+    listIndent: 0,
+    oldLines: 0,
+    newLines: 0,
+  });
+}
+
+function maskPlainText(output: string, context: CodeContext): string {
+  let filtered = maskCompactPhones(maskEmailAddresses(output), context);
   for (let index = 0; index < PII_MATCHERS.length; index++) {
     const { matcher, replacement } = PII_MATCHERS[index]!;
     filtered = replaceShared(filtered, matcher, replacement);
@@ -473,7 +829,31 @@ export function createStreamingPIIFilter(json = false) {
       },
     };
   }
-  const boundary = /[^A-Z0-9_@.%+()\s-]|(?<![0-9)])\s/gi;
+  const boundary = /[^A-Z0-9_@.%+():/?=&[\]`*\\\s-]|(?<![0-9+)\]*/=-])\s/iy;
+  const declarationPrefix =
+    /(?<=^[ \t]*(export|const|let|var|return|throw|yield|if|while|switch|function))[ \t]/my;
+  const mathPrefix = /(?<=\b(?:sum|total):?)[ \t]/iy;
+  const urlPrefix = /:\\?\/\\?\/$/;
+  const urlEnd = /[\s<>"`|{}^]/;
+  let inUrl = false;
+  let mathPending = false;
+  let statementPending = "";
+  let lineStartIndex = 0;
+  const context = {
+    lineStart: true,
+    protectedLine: false,
+    fence: "",
+    quotes: 0,
+    listIndent: 0,
+    oldLines: 0,
+    newLines: 0,
+  };
+  let prefix = true;
+  const listPrefix = /[> \t*+\d.)-]/;
+  let holdLine = false;
+  let parentheses = 0;
+  let ticks = 0;
+  let inline = 0;
   // Checked only after `:` and `/`, so that no other character looks back.
   const heldPrefix = /(?<=\d[:/]|\bssh:\/{0,2}|\bgit@[A-Z0-9.-]+[:/])/iy;
   function isHeld(end: number): boolean {
@@ -486,23 +866,112 @@ export function createStreamingPIIFilter(json = false) {
     if (!end) return "";
     const text = privateTextSlice(pending, 0, end);
     pending = privateTextSlice(pending, end);
-    return filterOutputPII(text);
+    lineStartIndex = Math.max(-1, lineStartIndex - end);
+    return maskPlainText(text, context);
   }
   return {
     push(delta: string): string {
       const previous = pending.length;
       pending += delta;
-      boundary.lastIndex = previous;
       let end = 0;
-      while (applyRegExp(regexpExec, boundary, [pending])) {
-        if (!isHeld(boundary.lastIndex)) end = boundary.lastIndex;
+      for (let index = previous; index < pending.length; index++) {
+        const code = privateTextCharCodeAt(pending, index);
+        if (
+          inUrl && applyRegExp(regexpExec, urlEnd, [privateTextSlice(pending, index, index + 1)])
+        ) {
+          inUrl = false;
+        }
+        if (
+          code === SLASH && applyRegExp(regexpExec, urlPrefix, [
+            privateTextSlice(pending, index > 10 ? index - 10 : 0, index + 1),
+          ])
+        ) inUrl = true;
+        // Keep a possible list marker and the indentation before a fence
+        // and any potential hunk header or addition until the line settles.
+        if (code === 10 || code === 13) {
+          prefix = true;
+          parentheses = ticks = inline = 0;
+          holdLine = mathPending = false;
+          statementPending = "";
+          lineStartIndex = index + 1;
+          if (code === 13) continue;
+        } else {
+          if (prefix && (code === 126 || code === 40 || code === 47 || code === 42)) {
+            holdLine = true;
+          }
+          if (code === 40) parentheses++;
+          if (code === 41 && parentheses) parentheses--;
+          if (code === 96) {
+            ticks++;
+            if (prefix && ticks >= 3) holdLine = true;
+            continue;
+          }
+          if (ticks) {
+            if (!inline) inline = openingTicks(pending, index - ticks, ticks);
+            else if (ticks === inline) inline = 0;
+            ticks = 0;
+            prefix = false;
+          }
+          if (prefix && (code === 43 || code === 64)) holdLine = true;
+          if (prefix && applyRegExp(regexpExec, listPrefix, [pending[index]])) continue;
+          prefix = false;
+        }
+        if (statementPending && code !== 32 && code !== 9) {
+          const control = statementPending === "if" || statementPending === "while" ||
+            statementPending === "switch";
+          if (control ? code === 40 : code === 43 || code === 40 || code === 34 || code === 39) {
+            holdLine = true;
+          }
+          statementPending = "";
+        }
+        if (inUrl || holdLine || inline || parentheses || statementPending) continue;
+        if (mathPending && code !== 32 && code !== 9) {
+          mathPending = false;
+          if (code >= 48 && code <= 57) holdLine = true;
+        }
+        if (holdLine) continue;
+        declarationPrefix.lastIndex = index;
+        mathPrefix.lastIndex = index;
+        const statement = lineStartIndex >= 0
+          ? applyRegExp(regexpExec, declarationPrefix, [pending]) as RegExpExecArray | null
+          : null;
+        if (statement) {
+          const keyword = statement[1]!;
+          if (
+            keyword === "export" || keyword === "const" || keyword === "let" ||
+            keyword === "var" || keyword === "function"
+          ) holdLine = true;
+          else statementPending = keyword;
+          continue;
+        }
+        if (applyRegExp(regexpExec, mathPrefix, [pending])) mathPending = true;
+        if (mathPending) continue;
+        boundary.lastIndex = index;
+        const match = applyRegExp(regexpExec, boundary, [pending]) as RegExpExecArray | null;
+        if (match?.index === index && !isHeld(index + 1)) end = index + 1;
       }
       // Preserve a single provider chunk when possible. A following delta
       // or the end of the segment settles its last token.
       if (!previous && end < pending.length) return "";
       return take(end);
     },
-    flush: () => take(pending.length),
+    flush(): string {
+      const text = take(pending.length);
+      context.lineStart = true;
+      context.protectedLine = false;
+      context.fence = "";
+      context.oldLines =
+        context.newLines =
+        context.quotes =
+        context.listIndent =
+          0;
+      inUrl = holdLine = mathPending = false;
+      prefix = true;
+      statementPending = "";
+      lineStartIndex = 0;
+      parentheses = inline = ticks = 0;
+      return text;
+    },
   };
 }
 
