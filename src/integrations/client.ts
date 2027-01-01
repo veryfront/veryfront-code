@@ -683,12 +683,12 @@ export async function createIntegrationClient(
       const handoff: IntegrationOAuthHandoff = {
         status: "oauth_handoff",
         integration,
-        project_id: selectedProject.id,
+        projectId: selectedProject.id,
         scope,
-        connect_url: session.connectUrl,
-        expires_at: session.expiresAt,
+        connectUrl: session.connectUrl,
+        expiresAt: session.expiresAt,
       };
-      Object.defineProperty(handoff, "connect_url", { enumerable: false });
+      Object.defineProperty(handoff, "connectUrl", { enumerable: false });
       return Object.freeze(handoff);
     },
     listTools(integration: string, options: { name?: string; order?: "asc" | "desc" } = {}) {

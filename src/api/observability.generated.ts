@@ -4,6 +4,133 @@ import { type ApiArgs, type ApiConfig, type ApiResult, callOperation } from "./c
 /** Typed REST operations in the observability domain. */
 export function createObservabilityApi(config: ApiConfig) {
   return {
+    appendEmbeddingContexts: (
+      ...args: ApiArgs<"appendEmbeddingContexts">
+    ): Promise<ApiResult<"appendEmbeddingContexts", false>> =>
+      callOperation<"appendEmbeddingContexts", false>(
+        config,
+        {
+          "route": "/runs/{run_id}/embedding-contexts",
+          "method": "POST",
+          "parameters": [{ "name": "run_id", "in": "path", "required": true }, {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+          }],
+          "bodyRequired": true,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    appendExactEmbeddingContexts: (
+      ...args: ApiArgs<"appendExactEmbeddingContexts">
+    ): Promise<ApiResult<"appendExactEmbeddingContexts", false>> =>
+      callOperation<"appendExactEmbeddingContexts", false>(
+        config,
+        {
+          "route": "/runs/{run_id}/embedding-contexts/exact",
+          "method": "POST",
+          "parameters": [{ "name": "run_id", "in": "path", "required": true }, {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+          }],
+          "bodyRequired": true,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    appendExactRunEvents: (
+      ...args: ApiArgs<"appendExactRunEvents">
+    ): Promise<ApiResult<"appendExactRunEvents", false>> =>
+      callOperation<"appendExactRunEvents", false>(
+        config,
+        {
+          "route": "/runs/{run_id}/events/exact",
+          "method": "POST",
+          "parameters": [{ "name": "run_id", "in": "path", "required": true }, {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+          }],
+          "bodyRequired": true,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    appendRunEvents: (
+      ...args: ApiArgs<"appendRunEvents">
+    ): Promise<ApiResult<"appendRunEvents", false>> =>
+      callOperation<"appendRunEvents", false>(
+        config,
+        {
+          "route": "/runs/{run_id}/events",
+          "method": "POST",
+          "parameters": [{ "name": "run_id", "in": "path", "required": true }, {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+          }],
+          "bodyRequired": true,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getCanonicalEvent: (
+      ...args: ApiArgs<"getCanonicalEvent">
+    ): Promise<ApiResult<"getCanonicalEvent", false>> =>
+      callOperation<"getCanonicalEvent", false>(
+        config,
+        {
+          "route": "/events/{event_id}",
+          "method": "GET",
+          "parameters": [{ "name": "event_id", "in": "path", "required": true }, {
+            "name": "source",
+            "in": "query",
+            "required": true,
+          }, { "name": "id", "in": "query", "required": false }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getEmbeddingContext: (
+      ...args: ApiArgs<"getEmbeddingContext">
+    ): Promise<ApiResult<"getEmbeddingContext", false>> =>
+      callOperation<"getEmbeddingContext", false>(
+        config,
+        {
+          "route": "/runs/{run_id}/embedding-contexts/{event_id}",
+          "method": "GET",
+          "parameters": [
+            { "name": "run_id", "in": "path", "required": true },
+            { "name": "event_id", "in": "path", "required": true },
+            { "name": "project_id", "in": "query", "required": true },
+            { "name": "model_call_id", "in": "query", "required": true },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     getErrorType: (...args: ApiArgs<"getErrorType">): Promise<ApiResult<"getErrorType", true>> =>
       callOperation<"getErrorType", true>(
         config,
@@ -16,6 +143,27 @@ export function createObservabilityApi(config: ApiConfig) {
           "raw": true,
           "emptyStatuses": [],
           "responseMedia": ["application/json", "text/html"],
+        },
+        args[0],
+        args[1],
+      ),
+    getExactRunEvent: (
+      ...args: ApiArgs<"getExactRunEvent">
+    ): Promise<ApiResult<"getExactRunEvent", false>> =>
+      callOperation<"getExactRunEvent", false>(
+        config,
+        {
+          "route": "/runs/{run_id}/events/exact/{event_id}",
+          "method": "GET",
+          "parameters": [{ "name": "run_id", "in": "path", "required": true }, {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
         },
         args[0],
         args[1],
@@ -41,6 +189,111 @@ export function createObservabilityApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    getRunEvent: (...args: ApiArgs<"getRunEvent">): Promise<ApiResult<"getRunEvent", false>> =>
+      callOperation<"getRunEvent", false>(
+        config,
+        {
+          "route": "/runs/{run_id}/events/{event_id}",
+          "method": "GET",
+          "parameters": [{ "name": "run_id", "in": "path", "required": true }, {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+          }, { "name": "event_representation", "in": "query", "required": false }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getRunEventDataSchema: (
+      ...args: ApiArgs<"getRunEventDataSchema">
+    ): Promise<ApiResult<"getRunEventDataSchema", false>> =>
+      callOperation<"getRunEventDataSchema", false>(
+        config,
+        {
+          "route": "/schemas/run-events/{schema_file}",
+          "method": "GET",
+          "parameters": [{ "name": "schema_file", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getRunEventsSummary: (
+      ...args: ApiArgs<"getRunEventsSummary">
+    ): Promise<ApiResult<"getRunEventsSummary", false>> =>
+      callOperation<"getRunEventsSummary", false>(
+        config,
+        {
+          "route": "/runs/{run_id}/events/summary",
+          "method": "GET",
+          "parameters": [
+            { "name": "run_id", "in": "path", "required": true },
+            { "name": "buckets", "in": "query", "required": false },
+            { "name": "event_class", "in": "query", "required": false },
+            {
+              "name": "event_type",
+              "in": "query",
+              "required": false,
+              "style": "form",
+              "explode": true,
+            },
+            { "name": "is_error", "in": "query", "required": false },
+            { "name": "start", "in": "query", "required": false },
+            { "name": "end", "in": "query", "required": false },
+            { "name": "span_id", "in": "query", "required": false },
+            { "name": "turn_id", "in": "query", "required": false },
+            { "name": "search", "in": "query", "required": false },
+            { "name": "include_descendants", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getRunSnapshot: (
+      ...args: ApiArgs<"getRunSnapshot">
+    ): Promise<ApiResult<"getRunSnapshot", false>> =>
+      callOperation<"getRunSnapshot", false>(
+        config,
+        {
+          "route": "/runs/{run_id}/snapshot",
+          "method": "GET",
+          "parameters": [{ "name": "run_id", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getRuntimeVersion: (
+      ...args: ApiArgs<"getRuntimeVersion">
+    ): Promise<ApiResult<"getRuntimeVersion", false>> =>
+      callOperation<"getRuntimeVersion", false>(
+        config,
+        {
+          "route": "/version",
+          "method": "GET",
+          "parameters": [],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     listErrorTypes: (
       ...args: ApiArgs<"listErrorTypes">
     ): Promise<ApiResult<"listErrorTypes", false>> =>
@@ -50,6 +303,43 @@ export function createObservabilityApi(config: ApiConfig) {
           "route": "/errors",
           "method": "GET",
           "parameters": [{ "name": "category", "in": "query", "required": false }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listExactRunEvents: (
+      ...args: ApiArgs<"listExactRunEvents">
+    ): Promise<ApiResult<"listExactRunEvents", false>> =>
+      callOperation<"listExactRunEvents", false>(
+        config,
+        {
+          "route": "/runs/{run_id}/events/exact",
+          "method": "GET",
+          "parameters": [
+            { "name": "run_id", "in": "path", "required": true },
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "sort_order", "in": "query", "required": false },
+            { "name": "event_class", "in": "query", "required": false },
+            {
+              "name": "event_type",
+              "in": "query",
+              "required": false,
+              "style": "form",
+              "explode": true,
+            },
+            { "name": "is_error", "in": "query", "required": false },
+            { "name": "start", "in": "query", "required": false },
+            { "name": "end", "in": "query", "required": false },
+            { "name": "span_id", "in": "query", "required": false },
+            { "name": "turn_id", "in": "query", "required": false },
+            { "name": "search", "in": "query", "required": false },
+            { "name": "include_descendants", "in": "query", "required": false },
+            { "name": "cursor", "in": "query", "required": false },
+          ],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -169,6 +459,105 @@ export function createObservabilityApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    listRunEvents: (
+      ...args: ApiArgs<"listRunEvents">
+    ): Promise<ApiResult<"listRunEvents", false>> =>
+      callOperation<"listRunEvents", false>(
+        config,
+        {
+          "route": "/runs/{run_id}/events",
+          "method": "GET",
+          "parameters": [
+            { "name": "run_id", "in": "path", "required": true },
+            { "name": "event_representation", "in": "query", "required": false },
+            { "name": "cursor", "in": "query", "required": false },
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "sort_order", "in": "query", "required": false },
+            { "name": "event_class", "in": "query", "required": false },
+            {
+              "name": "event_type",
+              "in": "query",
+              "required": false,
+              "style": "form",
+              "explode": true,
+            },
+            { "name": "is_error", "in": "query", "required": false },
+            { "name": "start", "in": "query", "required": false },
+            { "name": "end", "in": "query", "required": false },
+            { "name": "span_id", "in": "query", "required": false },
+            { "name": "turn_id", "in": "query", "required": false },
+            { "name": "search", "in": "query", "required": false },
+            { "name": "include_descendants", "in": "query", "required": false },
+            { "name": "after_event_id", "in": "query", "required": false },
+            { "name": "cursor_profile", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listRunEventTypes: (
+      ...args: ApiArgs<"listRunEventTypes">
+    ): Promise<ApiResult<"listRunEventTypes", false>> =>
+      callOperation<"listRunEventTypes", false>(
+        config,
+        {
+          "route": "/runs/event-types",
+          "method": "GET",
+          "parameters": [{ "name": "event_representation", "in": "query", "required": false }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listRunModelCallInputs: (
+      ...args: ApiArgs<"listRunModelCallInputs">
+    ): Promise<ApiResult<"listRunModelCallInputs", false>> =>
+      callOperation<"listRunModelCallInputs", false>(
+        config,
+        {
+          "route": "/runs/{run_id}/model-call-inputs",
+          "method": "GET",
+          "parameters": [{ "name": "run_id", "in": "path", "required": true }, {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+          }, { "name": "cursor", "in": "query", "required": false }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listRunModelCallUsage: (
+      ...args: ApiArgs<"listRunModelCallUsage">
+    ): Promise<ApiResult<"listRunModelCallUsage", false>> =>
+      callOperation<"listRunModelCallUsage", false>(
+        config,
+        {
+          "route": "/runs/{run_id}/model-call-usage",
+          "method": "GET",
+          "parameters": [{ "name": "run_id", "in": "path", "required": true }, {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+          }, { "name": "cursor", "in": "query", "required": false }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     queryProjectMetrics: (
       ...args: ApiArgs<"queryProjectMetrics">
     ): Promise<ApiResult<"queryProjectMetrics", false>> =>
@@ -182,6 +571,50 @@ export function createObservabilityApi(config: ApiConfig) {
           "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    streamConversationAgentRun: (
+      ...args: ApiArgs<"streamConversationAgentRun">
+    ): Promise<ApiResult<"streamConversationAgentRun", true>> =>
+      callOperation<"streamConversationAgentRun", true>(
+        config,
+        {
+          "route": "/conversations/{conversation_id}/runs/{run_id}/stream",
+          "method": "GET",
+          "parameters": [{ "name": "run_id", "in": "path", "required": true }, {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": true,
+          "emptyStatuses": [],
+          "responseMedia": ["text/event-stream"],
+        },
+        args[0],
+        args[1],
+      ),
+    streamRunEvents: (
+      ...args: ApiArgs<"streamRunEvents">
+    ): Promise<ApiResult<"streamRunEvents", true>> =>
+      callOperation<"streamRunEvents", true>(
+        config,
+        {
+          "route": "/runs/{run_id}/stream",
+          "method": "GET",
+          "parameters": [{ "name": "run_id", "in": "path", "required": true }, {
+            "name": "event_representation",
+            "in": "query",
+            "required": false,
+          }, { "name": "last-event-id", "in": "header", "required": false }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": true,
+          "emptyStatuses": [],
+          "responseMedia": ["text/event-stream"],
         },
         args[0],
         args[1],

@@ -95,6 +95,28 @@ export function createProjectsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    createAgentLabel: (
+      ...args: ApiArgs<"createAgentLabel">
+    ): Promise<ApiResult<"createAgentLabel", false>> =>
+      callOperation<"createAgentLabel", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/agents/{agent_id}/labels",
+          "method": "POST",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "agent_id", "in": "path", "required": true },
+            { "name": "source_target_kind", "in": "query", "required": false },
+            { "name": "target_branch_id", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     createBranch: (...args: ApiArgs<"createBranch">): Promise<ApiResult<"createBranch", false>> =>
       callOperation<"createBranch", false>(
         config,
@@ -140,6 +162,44 @@ export function createProjectsApi(config: ApiConfig) {
           "route": "/projects/{project_reference}/branch-policies",
           "method": "POST",
           "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    createEnvironment: (
+      ...args: ApiArgs<"createEnvironment">
+    ): Promise<ApiResult<"createEnvironment", false>> =>
+      callOperation<"createEnvironment", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/environments",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    createEnvironmentVariable: (
+      ...args: ApiArgs<"createEnvironmentVariable">
+    ): Promise<ApiResult<"createEnvironmentVariable", false>> =>
+      callOperation<"createEnvironmentVariable", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/environments/{environment_id}/variables",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+          }],
           "bodyRequired": false,
           "media": ["application/json"],
           "raw": false,
@@ -231,6 +291,29 @@ export function createProjectsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    deleteAgentLabel: (
+      ...args: ApiArgs<"deleteAgentLabel">
+    ): Promise<ApiResult<"deleteAgentLabel", false>> =>
+      callOperation<"deleteAgentLabel", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/agents/{agent_id}/labels/{label_id}",
+          "method": "DELETE",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "agent_id", "in": "path", "required": true },
+            { "name": "label_id", "in": "path", "required": true },
+            { "name": "source_target_kind", "in": "query", "required": false },
+            { "name": "target_branch_id", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     deleteBranch: (...args: ApiArgs<"deleteBranch">): Promise<ApiResult<"deleteBranch", false>> =>
       callOperation<"deleteBranch", false>(
         config,
@@ -305,6 +388,111 @@ export function createProjectsApi(config: ApiConfig) {
             "in": "path",
             "required": true,
           }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    deleteCacheEntries: (
+      ...args: ApiArgs<"deleteCacheEntries">
+    ): Promise<ApiResult<"deleteCacheEntries", false>> =>
+      callOperation<"deleteCacheEntries", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/cache/entries",
+          "method": "DELETE",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "pattern",
+            "in": "query",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    deleteCacheEntry: (
+      ...args: ApiArgs<"deleteCacheEntry">
+    ): Promise<ApiResult<"deleteCacheEntry", false>> =>
+      callOperation<"deleteCacheEntry", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/cache/entries/{key}",
+          "method": "DELETE",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "key",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    deleteChunkEmbedding: (
+      ...args: ApiArgs<"deleteChunkEmbedding">
+    ): Promise<ApiResult<"deleteChunkEmbedding", false>> =>
+      callOperation<"deleteChunkEmbedding", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/embeddings/{chunk_id}",
+          "method": "DELETE",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "chunk_id",
+            "in": "path",
+            "required": true,
+          }, { "name": "dimension", "in": "query", "required": true }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    deleteEnvironment: (
+      ...args: ApiArgs<"deleteEnvironment">
+    ): Promise<ApiResult<"deleteEnvironment", false>> =>
+      callOperation<"deleteEnvironment", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/environments/{environment_id}",
+          "method": "DELETE",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    deleteEnvironmentVariable: (
+      ...args: ApiArgs<"deleteEnvironmentVariable">
+    ): Promise<ApiResult<"deleteEnvironmentVariable", false>> =>
+      callOperation<"deleteEnvironmentVariable", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/environments/{environment_id}/variables/{key}",
+          "method": "DELETE",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+          }, { "name": "key", "in": "path", "required": true }],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -671,6 +859,75 @@ export function createProjectsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    getCacheEntry: (
+      ...args: ApiArgs<"getCacheEntry">
+    ): Promise<ApiResult<"getCacheEntry", false>> =>
+      callOperation<"getCacheEntry", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/cache/entries/{key}",
+          "method": "GET",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "key",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getChunkEmbedding: (
+      ...args: ApiArgs<"getChunkEmbedding">
+    ): Promise<ApiResult<"getChunkEmbedding", false>> =>
+      callOperation<"getChunkEmbedding", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/embeddings/{chunk_id}",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "chunk_id", "in": "path", "required": true },
+            { "name": "environment", "in": "query", "required": false },
+            { "name": "branch_id", "in": "query", "required": false },
+            { "name": "release_id", "in": "query", "required": false },
+            { "name": "release_version", "in": "query", "required": false },
+            { "name": "dimension", "in": "query", "required": true },
+            { "name": "include_vector", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+          "nullQueryDefaults": { "branch_id": { "environment": "PREVIEW" } },
+        },
+        args[0],
+        args[1],
+      ),
+    getEnvironment: (
+      ...args: ApiArgs<"getEnvironment">
+    ): Promise<ApiResult<"getEnvironment", false>> =>
+      callOperation<"getEnvironment", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/environments/{environment_id}",
+          "method": "GET",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     getEnvironmentFile: (
       ...args: ApiArgs<"getEnvironmentFile">
     ): Promise<ApiResult<"getEnvironmentFile", false>> =>
@@ -713,6 +970,48 @@ export function createProjectsApi(config: ApiConfig) {
             { "name": "embedding_dimension", "in": "query", "required": false },
             { "name": "include_vector", "in": "query", "required": false },
           ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getEnvironmentServingSource: (
+      ...args: ApiArgs<"getEnvironmentServingSource">
+    ): Promise<ApiResult<"getEnvironmentServingSource", false>> =>
+      callOperation<"getEnvironmentServingSource", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/environments/{environment_id}/serving-source",
+          "method": "GET",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getEnvironmentVariable: (
+      ...args: ApiArgs<"getEnvironmentVariable">
+    ): Promise<ApiResult<"getEnvironmentVariable", false>> =>
+      callOperation<"getEnvironmentVariable", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/environments/{environment_id}/variables/{key}",
+          "method": "GET",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+          }, { "name": "key", "in": "path", "required": true }],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -956,6 +1255,54 @@ export function createProjectsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    listAgentLabels: (
+      ...args: ApiArgs<"listAgentLabels">
+    ): Promise<ApiResult<"listAgentLabels", false>> =>
+      callOperation<"listAgentLabels", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/agents/{agent_id}/labels",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "agent_id", "in": "path", "required": true },
+            { "name": "source_target_kind", "in": "query", "required": false },
+            { "name": "target_branch_id", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listAgentTemplates: (
+      ...args: ApiArgs<"listAgentTemplates">
+    ): Promise<ApiResult<"listAgentTemplates", false>> =>
+      callOperation<"listAgentTemplates", false>(
+        config,
+        {
+          "route": "/agent-templates",
+          "method": "GET",
+          "parameters": [
+            { "name": "cursor", "in": "query", "required": false },
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "search", "in": "query", "required": false },
+            { "name": "category", "in": "query", "required": false },
+            { "name": "kind", "in": "query", "required": false },
+            { "name": "origin", "in": "query", "required": false },
+            { "name": "sort_by", "in": "query", "required": false },
+            { "name": "sort_order", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     listBranchApprovals: (
       ...args: ApiArgs<"listBranchApprovals">
     ): Promise<ApiResult<"listBranchApprovals", false>> =>
@@ -1120,6 +1467,57 @@ export function createProjectsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    listCacheEntries: (
+      ...args: ApiArgs<"listCacheEntries">
+    ): Promise<ApiResult<"listCacheEntries", false>> =>
+      callOperation<"listCacheEntries", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/cache/entries",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "pattern", "in": "query", "required": false },
+            { "name": "cursor", "in": "query", "required": false },
+            { "name": "limit", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listEmbeddings: (
+      ...args: ApiArgs<"listEmbeddings">
+    ): Promise<ApiResult<"listEmbeddings", false>> =>
+      callOperation<"listEmbeddings", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/embeddings",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "environment", "in": "query", "required": false },
+            { "name": "branch_id", "in": "query", "required": false },
+            { "name": "release_id", "in": "query", "required": false },
+            { "name": "release_version", "in": "query", "required": false },
+            { "name": "dimension", "in": "query", "required": true },
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "offset", "in": "query", "required": false },
+            { "name": "sort_by", "in": "query", "required": false },
+            { "name": "sort_order", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+          "nullQueryDefaults": { "branch_id": { "environment": "PREVIEW" } },
+        },
+        args[0],
+        args[1],
+      ),
     listEnvironmentFileChunks: (
       ...args: ApiArgs<"listEnvironmentFileChunks">
     ): Promise<ApiResult<"listEnvironmentFileChunks", false>> =>
@@ -1165,6 +1563,57 @@ export function createProjectsApi(config: ApiConfig) {
             { "name": "sort_order", "in": "query", "required": false },
             { "name": "include_server_functions", "in": "query", "required": false },
             { "name": "fields", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listEnvironments: (
+      ...args: ApiArgs<"listEnvironments">
+    ): Promise<ApiResult<"listEnvironments", false>> =>
+      callOperation<"listEnvironments", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/environments",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "cursor", "in": "query", "required": false },
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "name", "in": "query", "required": false },
+            { "name": "search", "in": "query", "required": false },
+            { "name": "protected", "in": "query", "required": false },
+            { "name": "sort_by", "in": "query", "required": false },
+            { "name": "sort_order", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listEnvironmentVariables: (
+      ...args: ApiArgs<"listEnvironmentVariables">
+    ): Promise<ApiResult<"listEnvironmentVariables", false>> =>
+      callOperation<"listEnvironmentVariables", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/environments/{environment_id}/variables",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "environment_id", "in": "path", "required": true },
+            { "name": "cursor", "in": "query", "required": false },
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "sort_by", "in": "query", "required": false },
+            { "name": "sort_order", "in": "query", "required": false },
+            { "name": "keys", "in": "query", "required": false },
           ],
           "bodyRequired": false,
           "media": [],
@@ -1427,28 +1876,6 @@ export function createProjectsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    listSandboxFiles: (
-      ...args: ApiArgs<"listSandboxFiles">
-    ): Promise<ApiResult<"listSandboxFiles", false>> =>
-      callOperation<"listSandboxFiles", false>(
-        config,
-        {
-          "route": "/sandboxes/{sandbox_id}/files",
-          "method": "GET",
-          "parameters": [
-            { "name": "sandbox_id", "in": "path", "required": true },
-            { "name": "path", "in": "query", "required": true },
-            { "name": "cursor", "in": "query", "required": false },
-            { "name": "limit", "in": "query", "required": false },
-          ],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     listUploadDownloadUrls: (
       ...args: ApiArgs<"listUploadDownloadUrls">
     ): Promise<ApiResult<"listUploadDownloadUrls", false>> =>
@@ -1504,6 +1931,27 @@ export function createProjectsApi(config: ApiConfig) {
             { "name": "sort_order", "in": "query", "required": false },
             { "name": "recursive", "in": "query", "required": false },
           ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    lookupEnvironmentVariables: (
+      ...args: ApiArgs<"lookupEnvironmentVariables">
+    ): Promise<ApiResult<"lookupEnvironmentVariables", false>> =>
+      callOperation<"lookupEnvironmentVariables", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/environments/{environment_id}/variable-keys",
+          "method": "GET",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+          }, { "name": "keys", "in": "query", "required": true }],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -1592,21 +2040,17 @@ export function createProjectsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    readSandboxFile: (
-      ...args: ApiArgs<"readSandboxFile">
-    ): Promise<ApiResult<"readSandboxFile", false>> =>
-      callOperation<"readSandboxFile", false>(
+    readCacheEntries: (
+      ...args: ApiArgs<"readCacheEntries">
+    ): Promise<ApiResult<"readCacheEntries", false>> =>
+      callOperation<"readCacheEntries", false>(
         config,
         {
-          "route": "/sandboxes/{sandbox_id}/file",
-          "method": "GET",
-          "parameters": [{ "name": "sandbox_id", "in": "path", "required": true }, {
-            "name": "path",
-            "in": "query",
-            "required": true,
-          }],
-          "bodyRequired": false,
-          "media": [],
+          "route": "/projects/{project_reference}/cache/entries/read",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
+          "bodyRequired": true,
+          "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],
         },
@@ -1634,6 +2078,27 @@ export function createProjectsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    searchBranchContent: (
+      ...args: ApiArgs<"searchBranchContent">
+    ): Promise<ApiResult<"searchBranchContent", false>> =>
+      callOperation<"searchBranchContent", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/branches/{branch_name}/search",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "branch_name",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     searchBranchFiles: (
       ...args: ApiArgs<"searchBranchFiles">
     ): Promise<ApiResult<"searchBranchFiles", false>> =>
@@ -1644,6 +2109,27 @@ export function createProjectsApi(config: ApiConfig) {
           "method": "POST",
           "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
             "name": "branch_name",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    searchEnvironmentContent: (
+      ...args: ApiArgs<"searchEnvironmentContent">
+    ): Promise<ApiResult<"searchEnvironmentContent", false>> =>
+      callOperation<"searchEnvironmentContent", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/environments/{environment_name}/search",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "environment_name",
             "in": "path",
             "required": true,
           }],
@@ -1681,6 +2167,50 @@ export function createProjectsApi(config: ApiConfig) {
           "route": "/project-templates/search",
           "method": "POST",
           "parameters": [],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    searchReleaseContent: (
+      ...args: ApiArgs<"searchReleaseContent">
+    ): Promise<ApiResult<"searchReleaseContent", false>> =>
+      callOperation<"searchReleaseContent", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/releases/{release_version}/search",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "release_version",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    updateAgentLabel: (
+      ...args: ApiArgs<"updateAgentLabel">
+    ): Promise<ApiResult<"updateAgentLabel", false>> =>
+      callOperation<"updateAgentLabel", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/agents/{agent_id}/labels/{label_id}",
+          "method": "PUT",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "agent_id", "in": "path", "required": true },
+            { "name": "label_id", "in": "path", "required": true },
+            { "name": "source_target_kind", "in": "query", "required": false },
+            { "name": "target_branch_id", "in": "query", "required": false },
+          ],
           "bodyRequired": false,
           "media": ["application/json"],
           "raw": false,
@@ -1744,6 +2274,48 @@ export function createProjectsApi(config: ApiConfig) {
             "in": "path",
             "required": true,
           }, { "name": "check_name", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    updateEnvironment: (
+      ...args: ApiArgs<"updateEnvironment">
+    ): Promise<ApiResult<"updateEnvironment", false>> =>
+      callOperation<"updateEnvironment", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/environments/{environment_id}",
+          "method": "PATCH",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    updateEnvironmentVariable: (
+      ...args: ApiArgs<"updateEnvironmentVariable">
+    ): Promise<ApiResult<"updateEnvironmentVariable", false>> =>
+      callOperation<"updateEnvironmentVariable", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/environments/{environment_id}/variables/{key}",
+          "method": "PATCH",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+          }, { "name": "key", "in": "path", "required": true }],
           "bodyRequired": false,
           "media": ["application/json"],
           "raw": false,
@@ -1874,6 +2446,82 @@ export function createProjectsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    upsertEmbeddings: (
+      ...args: ApiArgs<"upsertEmbeddings">
+    ): Promise<ApiResult<"upsertEmbeddings", false>> =>
+      callOperation<"upsertEmbeddings", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/embeddings",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    writeCacheEntries: (
+      ...args: ApiArgs<"writeCacheEntries">
+    ): Promise<ApiResult<"writeCacheEntries", false>> =>
+      callOperation<"writeCacheEntries", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/cache/entries/write",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
+          "bodyRequired": true,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    writeCacheEntry: (
+      ...args: ApiArgs<"writeCacheEntry">
+    ): Promise<ApiResult<"writeCacheEntry", false>> =>
+      callOperation<"writeCacheEntry", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/cache/entries/{key}",
+          "method": "PUT",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "key",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": true,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    writeEnvironmentVariable: (
+      ...args: ApiArgs<"writeEnvironmentVariable">
+    ): Promise<ApiResult<"writeEnvironmentVariable", false>> =>
+      callOperation<"writeEnvironmentVariable", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/environments/{environment_id}/variables/{key}",
+          "method": "PUT",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+          }, { "name": "key", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     writeFile: (...args: ApiArgs<"writeFile">): Promise<ApiResult<"writeFile", false>> =>
       callOperation<"writeFile", false>(
         config,
@@ -1891,23 +2539,6 @@ export function createProjectsApi(config: ApiConfig) {
           ],
           "bodyRequired": false,
           "media": ["application/json", "text/plain", "application/octet-stream"],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    writeSandboxFiles: (
-      ...args: ApiArgs<"writeSandboxFiles">
-    ): Promise<ApiResult<"writeSandboxFiles", false>> =>
-      callOperation<"writeSandboxFiles", false>(
-        config,
-        {
-          "route": "/sandboxes/{sandbox_id}/files",
-          "method": "POST",
-          "parameters": [{ "name": "sandbox_id", "in": "path", "required": true }],
-          "bodyRequired": true,
-          "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],
         },

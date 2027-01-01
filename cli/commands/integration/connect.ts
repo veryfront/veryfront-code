@@ -122,13 +122,13 @@ export async function connectIntegration(
       return {
         status: handoff.status,
         integration: handoff.integration,
-        project_id: handoff.project_id,
+        project_id: handoff.projectId,
         scope: handoff.scope,
-        connect_url: handoff.connect_url,
-        expires_at: handoff.expires_at,
+        connect_url: handoff.connectUrl,
+        expires_at: handoff.expiresAt,
       };
     }
-    if (!receiver || Date.parse(handoff.expires_at) <= now()) {
+    if (!receiver || Date.parse(handoff.expiresAt) <= now()) {
       throw CONNECT_FAILED.create({
         detail:
           "The browser handoff expired before it could be opened. Start a new connect operation.",
@@ -137,7 +137,7 @@ export async function connectIntegration(
     connectSignal.throwIfAborted();
     if (deadline <= now()) throw localTimeout();
     try {
-      await (dependencies.openBrowser ?? openBrowser)(handoff.connect_url, {
+      await (dependencies.openBrowser ?? openBrowser)(handoff.connectUrl, {
         signal: connectSignal,
         timeoutMs: deadline - now(),
       });

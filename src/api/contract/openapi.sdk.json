@@ -59115,7 +59115,7 @@
         },
         "x-documentation-source-tag": "Sandbox Files",
         "x-canonical-documentation": {
-          "domain": "projects",
+          "domain": "runs-automation",
           "resource": "Files",
           "subgroup": "Sandbox files",
           "name": "List sandbox files",
@@ -59397,7 +59397,7 @@
         },
         "x-documentation-source-tag": "Sandbox Files",
         "x-canonical-documentation": {
-          "domain": "projects",
+          "domain": "runs-automation",
           "resource": "Files",
           "subgroup": "Sandbox files",
           "name": "Write sandbox files",
@@ -59624,7 +59624,7 @@
         },
         "x-documentation-source-tag": "Sandbox Files",
         "x-canonical-documentation": {
-          "domain": "projects",
+          "domain": "runs-automation",
           "resource": "Files",
           "subgroup": "Sandbox files",
           "name": "Read sandbox file",
@@ -72100,7 +72100,7 @@
         },
         "x-documentation-source-tag": "Agent Labels",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "projects",
           "resource": "Agents",
           "subgroup": "Agent labels",
           "name": "List agent labels",
@@ -72320,7 +72320,7 @@
         },
         "x-documentation-source-tag": "Agent Labels",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "projects",
           "resource": "Agents",
           "subgroup": "Agent labels",
           "name": "Create agent label",
@@ -72556,7 +72556,7 @@
         },
         "x-documentation-source-tag": "Agent Labels",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "projects",
           "resource": "Agents",
           "subgroup": "Agent labels",
           "name": "Update agent label",
@@ -72754,7 +72754,7 @@
         },
         "x-documentation-source-tag": "Agent Labels",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "projects",
           "resource": "Agents",
           "subgroup": "Agent labels",
           "name": "Delete agent label",
@@ -73332,7 +73332,7 @@
         },
         "x-documentation-source-tag": "Agent templates",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "projects",
           "resource": "Agents",
           "subgroup": "Agent catalog",
           "name": "List agent templates",
@@ -82714,7 +82714,7 @@
         },
         "x-documentation-source-tag": "Private agent chats",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "chat",
           "resource": "Agents",
           "subgroup": "Account chats",
           "name": "Get personal account agent chat",
@@ -82916,7 +82916,7 @@
         },
         "x-documentation-source-tag": "Private agent chats",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "chat",
           "resource": "Agents",
           "subgroup": "Account chats",
           "name": "Rename personal account agent chat",
@@ -83059,7 +83059,7 @@
         },
         "x-documentation-source-tag": "Private agent chats",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "chat",
           "resource": "Agents",
           "subgroup": "Account chats",
           "name": "Delete personal account agent chat",
@@ -83274,7 +83274,7 @@
         },
         "x-documentation-source-tag": "Private agent chats",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "chat",
           "resource": "Agents",
           "subgroup": "Account chats",
           "name": "List personal account agent chats",
@@ -83530,7 +83530,7 @@
         },
         "x-documentation-source-tag": "Private agent chats",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "chat",
           "resource": "Agents",
           "subgroup": "Account chats",
           "name": "Start private account agent chat",
@@ -83799,7 +83799,7 @@
         },
         "x-documentation-source-tag": "Private agent chats",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "chat",
           "resource": "Agents",
           "subgroup": "Account chats",
           "name": "Reply to private account agent chat",
@@ -84053,7 +84053,7 @@
         },
         "x-documentation-source-tag": "Private agent chats",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "chat",
           "resource": "Agents",
           "subgroup": "Account chats",
           "name": "Retry failed private account agent chat turn",
@@ -84248,7 +84248,7 @@
         },
         "x-documentation-source-tag": "Private agent chats",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "chat",
           "resource": "Agents",
           "subgroup": "Account chats",
           "name": "Stop private account agent chat",
@@ -84411,7 +84411,7 @@
         },
         "x-documentation-source-tag": "Private agent chats",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "chat",
           "resource": "Agents",
           "subgroup": "Account chats",
           "name": "Stream private account agent chat reply",
@@ -84654,7 +84654,7 @@
         },
         "x-documentation-source-tag": "Private agent chats",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "chat",
           "resource": "Agents",
           "subgroup": "Account chats",
           "name": "Upload a file for a private account agent chat",
@@ -84835,7 +84835,7 @@
         },
         "x-documentation-source-tag": "Private agent chats",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "chat",
           "resource": "Agents",
           "subgroup": "Account chats",
           "name": "Get a file attached to a private account agent chat",
@@ -93273,7 +93273,7 @@
         },
         "x-documentation-source-tag": "Project workflows",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "runs-automation",
           "resource": "Workflows",
           "subgroup": "Workflows",
           "name": "List workflows",
@@ -93503,7 +93503,7 @@
         },
         "x-documentation-source-tag": "Project workflows",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "runs-automation",
           "resource": "Workflows",
           "subgroup": "Workflows",
           "name": "Create workflow",
@@ -93815,7 +93815,7 @@
         },
         "x-documentation-source-tag": "Project workflows",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "runs-automation",
           "resource": "Workflows",
           "subgroup": "Workflows",
           "name": "Get workflow",
@@ -94074,7 +94074,7 @@
         },
         "x-documentation-source-tag": "Project workflows",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "runs-automation",
           "resource": "Workflows",
           "subgroup": "Workflows",
           "name": "Update workflow",
@@ -94229,7 +94229,7 @@
         },
         "x-documentation-source-tag": "Project workflows",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "runs-automation",
           "resource": "Workflows",
           "subgroup": "Workflows",
           "name": "Delete workflow",
@@ -94471,7 +94471,7 @@
         },
         "x-documentation-source-tag": "Project workflows",
         "x-canonical-documentation": {
-          "domain": "agents",
+          "domain": "runs-automation",
           "resource": "Workflows",
           "subgroup": "Workflows",
           "name": "Read workflow source",
@@ -94954,7 +94954,7 @@
         },
         "x-documentation-source-tag": "Conversations",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversations",
           "name": "List conversations",
@@ -95721,7 +95721,7 @@
         },
         "x-documentation-source-tag": "Conversations",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversations",
           "name": "Create conversation",
@@ -96090,7 +96090,7 @@
         },
         "x-documentation-source-tag": "Conversations",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversations",
           "name": "Get conversation",
@@ -96490,7 +96490,7 @@
         },
         "x-documentation-source-tag": "Conversations",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversations",
           "name": "Update conversation",
@@ -96627,7 +96627,7 @@
         },
         "x-documentation-source-tag": "Conversations",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversations",
           "name": "Delete conversation",
@@ -96826,7 +96826,7 @@
         },
         "x-documentation-source-tag": "Conversation messages",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversation messages",
           "name": "List conversation messages",
@@ -97349,7 +97349,7 @@
         },
         "x-documentation-source-tag": "Conversation messages",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversation messages",
           "name": "Create conversation message",
@@ -97501,7 +97501,7 @@
         },
         "x-documentation-source-tag": "Conversation messages",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversation messages",
           "name": "Get conversation message",
@@ -98000,7 +98000,7 @@
         },
         "x-documentation-source-tag": "Conversation messages",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversation messages",
           "name": "Update conversation message",
@@ -98157,7 +98157,7 @@
         },
         "x-documentation-source-tag": "Conversation messages",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversation messages",
           "name": "Delete conversation message",
@@ -98321,7 +98321,7 @@
         },
         "x-documentation-source-tag": "Conversation messages",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversation messages",
           "name": "List conversation message branches",
@@ -98824,7 +98824,7 @@
         },
         "x-documentation-source-tag": "Conversation messages",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversation messages",
           "name": "Create conversation message branch",
@@ -99003,7 +99003,7 @@
         },
         "x-documentation-source-tag": "Conversation messages",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversation messages",
           "name": "Update conversation branch selection",
@@ -99240,7 +99240,7 @@
         },
         "x-documentation-source-tag": "Conversation participants",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversation participants",
           "name": "List conversation participants",
@@ -99503,7 +99503,7 @@
         },
         "x-documentation-source-tag": "Conversation participants",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversation participants",
           "name": "Create conversation participant",
@@ -99760,7 +99760,7 @@
         },
         "x-documentation-source-tag": "Conversation participants",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversation participants",
           "name": "Update conversation participant",
@@ -99904,7 +99904,7 @@
         },
         "x-documentation-source-tag": "Conversation participants",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversation participants",
           "name": "Delete conversation participant",
@@ -100114,7 +100114,7 @@
         },
         "x-documentation-source-tag": "Conversation participants",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversation participants",
           "name": "List participants",
@@ -100265,7 +100265,7 @@
         },
         "x-documentation-source-tag": "Conversation read state",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversation read state",
           "name": "Get conversation read state",
@@ -100445,7 +100445,7 @@
         },
         "x-documentation-source-tag": "Conversation read state",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "chat",
           "resource": "Conversations",
           "subgroup": "Conversation read state",
           "name": "Update conversation read state",
@@ -101129,7 +101129,7 @@
         },
         "x-documentation-source-tag": "Project schedules",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Triggers",
           "subgroup": "Schedules",
           "name": "List schedules",
@@ -102387,7 +102387,7 @@
         },
         "x-documentation-source-tag": "Project schedules",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Triggers",
           "subgroup": "Schedules",
           "name": "Create schedule",
@@ -102873,7 +102873,7 @@
         },
         "x-documentation-source-tag": "Project schedules",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Triggers",
           "subgroup": "Schedules",
           "name": "List source schedules",
@@ -103509,7 +103509,7 @@
         },
         "x-documentation-source-tag": "Project schedules",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Triggers",
           "subgroup": "Schedules",
           "name": "Get schedule",
@@ -104300,7 +104300,7 @@
         },
         "x-documentation-source-tag": "Project schedules",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Triggers",
           "subgroup": "Schedules",
           "name": "Update schedule",
@@ -104448,7 +104448,7 @@
         },
         "x-documentation-source-tag": "Project schedules",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Triggers",
           "subgroup": "Schedules",
           "name": "Delete schedule",
@@ -104889,7 +104889,7 @@
         },
         "x-documentation-source-tag": "Webhooks",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "integrations",
           "resource": "Triggers",
           "subgroup": "Webhooks",
           "name": "List webhooks",
@@ -105410,7 +105410,7 @@
         },
         "x-documentation-source-tag": "Webhooks",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "integrations",
           "resource": "Triggers",
           "subgroup": "Webhooks",
           "name": "Create webhook",
@@ -105877,7 +105877,7 @@
         },
         "x-documentation-source-tag": "Webhooks",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "integrations",
           "resource": "Triggers",
           "subgroup": "Webhooks",
           "name": "List source webhooks",
@@ -106268,7 +106268,7 @@
         },
         "x-documentation-source-tag": "Webhooks",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "integrations",
           "resource": "Triggers",
           "subgroup": "Webhooks",
           "name": "Get webhook",
@@ -106792,7 +106792,7 @@
         },
         "x-documentation-source-tag": "Webhooks",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "integrations",
           "resource": "Triggers",
           "subgroup": "Webhooks",
           "name": "Update webhook",
@@ -106940,7 +106940,7 @@
         },
         "x-documentation-source-tag": "Webhooks",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "integrations",
           "resource": "Triggers",
           "subgroup": "Webhooks",
           "name": "Delete webhook",
@@ -107355,7 +107355,7 @@
         },
         "x-documentation-source-tag": "Webhooks",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "integrations",
           "resource": "Triggers",
           "subgroup": "Webhooks",
           "name": "Rotate webhook secret",
@@ -107545,7 +107545,7 @@
         },
         "x-documentation-source-tag": "Webhook events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "integrations",
           "resource": "Triggers",
           "subgroup": "Webhook events",
           "name": "List webhook events",
@@ -107707,7 +107707,7 @@
         },
         "x-documentation-source-tag": "Webhook events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "integrations",
           "resource": "Triggers",
           "subgroup": "Webhook events",
           "name": "Get webhook event",
@@ -107878,7 +107878,7 @@
         },
         "x-documentation-source-tag": "Webhook events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "integrations",
           "resource": "Triggers",
           "subgroup": "Webhook events",
           "name": "Replay webhook event",
@@ -108163,7 +108163,7 @@
         },
         "x-documentation-source-tag": "Run input request",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run input requests",
           "name": "List run input requests",
@@ -108559,7 +108559,7 @@
         ],
         "x-documentation-source-tag": "Run input request",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run input requests",
           "name": "Create input request",
@@ -108906,7 +108906,7 @@
         ],
         "x-documentation-source-tag": "Input request",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run input requests",
           "name": "Respond to input request",
@@ -109187,7 +109187,7 @@
         },
         "x-documentation-source-tag": "Conversation runs",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run input requests",
           "name": "List conversation input requests",
@@ -109458,7 +109458,7 @@
         },
         "x-documentation-source-tag": "Project runs",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run input requests",
           "name": "List project input requests",
@@ -109744,7 +109744,7 @@
         },
         "x-documentation-source-tag": "Account runs",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run input requests",
           "name": "List account input requests",
@@ -109970,7 +109970,7 @@
         },
         "x-documentation-source-tag": "Input request",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run input requests",
           "name": "Get input request",
@@ -110198,7 +110198,7 @@
         ],
         "x-documentation-source-tag": "Input request",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run input requests",
           "name": "Update input request marks",
@@ -110455,7 +110455,7 @@
         },
         "x-documentation-source-tag": "Input request",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run input requests",
           "name": "Cancel input request",
@@ -110879,7 +110879,7 @@
         },
         "x-documentation-source-tag": "Run resource",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runs",
           "name": "List runs",
@@ -111720,7 +111720,7 @@
         ],
         "x-documentation-source-tag": "Run resource",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runs",
           "name": "Create run",
@@ -112080,7 +112080,7 @@
         },
         "x-documentation-source-tag": "Run resource",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runs",
           "name": "Get run",
@@ -112473,7 +112473,7 @@
         ],
         "x-documentation-source-tag": "Run resource",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runs",
           "name": "Update run",
@@ -112704,7 +112704,7 @@
         },
         "x-documentation-source-tag": "Run resource",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runs",
           "name": "Delete run",
@@ -112969,7 +112969,7 @@
         },
         "x-documentation-source-tag": "Conversation runs",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runs",
           "name": "List conversation runs",
@@ -113383,7 +113383,7 @@
         },
         "x-documentation-source-tag": "Project runs",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runs",
           "name": "List project runs",
@@ -113660,7 +113660,7 @@
         },
         "x-documentation-source-tag": "Webhook runs",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runs",
           "name": "List project webhook runs",
@@ -113849,7 +113849,7 @@
         },
         "x-documentation-source-tag": "Scheduled runs",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runs",
           "name": "List scheduled agent run summaries",
@@ -114119,7 +114119,7 @@
         },
         "x-documentation-source-tag": "Child runs",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Child runs",
           "name": "List child runs",
@@ -114318,7 +114318,7 @@
         },
         "x-documentation-source-tag": "Child runs",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Child runs",
           "name": "List child agent run summaries",
@@ -114493,7 +114493,7 @@
         },
         "x-documentation-source-tag": "Child runs",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Child runs",
           "name": "List all child agent run summaries for a parent",
@@ -114752,7 +114752,7 @@
         },
         "x-documentation-source-tag": "Conversation runs",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Child runs",
           "name": "List conversation child runs",
@@ -114986,7 +114986,7 @@
         },
         "x-documentation-source-tag": "Runtime",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run leases and tokens",
           "name": "Create run event token",
@@ -115314,7 +115314,7 @@
         ],
         "x-documentation-source-tag": "Runtime",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run leases and tokens",
           "name": "Send run heartbeat",
@@ -115536,7 +115536,7 @@
         },
         "x-documentation-source-tag": "Runtime",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runtime",
           "name": "Read live runtime ownership",
@@ -115802,7 +115802,7 @@
         },
         "x-documentation-source-tag": "Runtime",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runtime",
           "name": "Claim runtime dispatch admission",
@@ -116039,7 +116039,7 @@
         },
         "x-documentation-source-tag": "Runtime",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runtime",
           "name": "Read managed recovery ownership",
@@ -116582,7 +116582,7 @@
         },
         "x-documentation-source-tag": "Runtime",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runtime",
           "name": "Read authenticated recovery events",
@@ -116742,7 +116742,7 @@
         },
         "x-documentation-source-tag": "Runtime",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runtime",
           "name": "Get dispatch continuation",
@@ -116857,7 +116857,7 @@
         },
         "x-documentation-source-tag": "Runtime",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runtime",
           "name": "Read run cancellation status",
@@ -116982,7 +116982,7 @@
         },
         "x-documentation-source-tag": "Runtime",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runtime",
           "name": "Acknowledge run cancellation",
@@ -117170,7 +117170,7 @@
         },
         "x-documentation-source-tag": "Runtime",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Runtime",
           "name": "Acknowledge run pause",
@@ -117289,7 +117289,7 @@
         },
         "x-documentation-source-tag": "Project runs",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Project runs",
           "name": "Get project public inference run status",
@@ -117671,7 +117671,7 @@
         },
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "List run event types",
@@ -119111,7 +119111,7 @@
         },
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "List run events",
@@ -119508,7 +119508,7 @@
         ],
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "Append run events",
@@ -119907,7 +119907,7 @@
         },
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "List exact run events",
@@ -120248,7 +120248,7 @@
         ],
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "Append run events with exact IDs",
@@ -120517,7 +120517,7 @@
         },
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "Get exact run event",
@@ -120741,7 +120741,7 @@
         },
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "List model-call input references",
@@ -120960,7 +120960,7 @@
         },
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "List model-call usage references",
@@ -121182,7 +121182,7 @@
         },
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "Get canonical event",
@@ -121853,7 +121853,7 @@
         },
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "Get run event",
@@ -122019,7 +122019,7 @@
         },
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "Get run event data schema",
@@ -122388,7 +122388,7 @@
         },
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "Get run event summary",
@@ -122654,7 +122654,7 @@
         },
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "Get run snapshot",
@@ -122794,7 +122794,7 @@
         },
         "x-documentation-source-tag": "Runtime compatibility",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "Stream conversation run events (compatibility)",
@@ -123160,7 +123160,7 @@
         },
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "Stream run events",
@@ -123993,7 +123993,7 @@
         },
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "Append embedding contexts",
@@ -124771,7 +124771,7 @@
         },
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "Append embedding contexts/exact",
@@ -125156,7 +125156,7 @@
         },
         "x-documentation-source-tag": "Run events",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "observability",
           "resource": "Runs",
           "subgroup": "Run events",
           "name": "Get an exact embedding context",
@@ -125421,7 +125421,7 @@
         },
         "x-documentation-source-tag": "Run actions",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run actions",
           "name": "Cancel run",
@@ -125758,7 +125758,7 @@
         ],
         "x-documentation-source-tag": "Run actions",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run actions",
           "name": "Fail run",
@@ -126144,7 +126144,7 @@
         ],
         "x-documentation-source-tag": "Run actions",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run actions",
           "name": "Finalize run",
@@ -126434,7 +126434,7 @@
         },
         "x-documentation-source-tag": "Run actions",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run actions",
           "name": "Pause run",
@@ -126908,7 +126908,7 @@
         ],
         "x-documentation-source-tag": "Run actions",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run actions",
           "name": "Resume run",
@@ -127247,7 +127247,7 @@
         ],
         "x-documentation-source-tag": "Run actions",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run actions",
           "name": "Succeed run",
@@ -127435,7 +127435,7 @@
         },
         "x-documentation-source-tag": "Run resource",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Runs",
           "subgroup": "Run artifacts",
           "name": "Download run artifact",
@@ -127871,7 +127871,7 @@
         },
         "x-documentation-source-tag": "Connected agents",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Executors",
           "subgroup": "Agent runtimes",
           "name": "List agent runtimes",
@@ -130419,7 +130419,7 @@
         },
         "x-documentation-source-tag": "Agent workers",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Executors",
           "subgroup": "Agent workers",
           "name": "Claim run",
@@ -132968,7 +132968,7 @@
         },
         "x-documentation-source-tag": "Agent workers",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Executors",
           "subgroup": "Agent workers",
           "name": "Claim run with exact event IDs",
@@ -135528,7 +135528,7 @@
         },
         "x-documentation-source-tag": "Agent workers",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Executors",
           "subgroup": "Agent workers",
           "name": "Renew run lease with exact event IDs",
@@ -135652,7 +135652,7 @@
         },
         "x-documentation-source-tag": "Agent workers",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Executors",
           "subgroup": "Agent workers",
           "name": "Delete worker",
@@ -135876,7 +135876,7 @@
         },
         "x-documentation-source-tag": "Agent workers",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Executors",
           "subgroup": "Agent workers",
           "name": "Heartbeat worker",
@@ -136130,7 +136130,7 @@
         },
         "x-documentation-source-tag": "Agent workers",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Executors",
           "subgroup": "Agent workers",
           "name": "Update worker run session",
@@ -136395,7 +136395,7 @@
         },
         "x-documentation-source-tag": "Agent workers",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Executors",
           "subgroup": "Agent workers",
           "name": "Register worker",
@@ -138953,7 +138953,7 @@
         },
         "x-documentation-source-tag": "Agent workers",
         "x-canonical-documentation": {
-          "domain": "execution",
+          "domain": "runs-automation",
           "resource": "Executors",
           "subgroup": "Agent workers",
           "name": "Renew run lease",
@@ -139377,7 +139377,7 @@
         },
         "x-documentation-source-tag": "Evaluation Definitions",
         "x-canonical-documentation": {
-          "domain": "evaluations",
+          "domain": "agents",
           "resource": "Evaluations",
           "subgroup": "Evals",
           "name": "Get eval",
@@ -139965,7 +139965,7 @@
         },
         "x-documentation-source-tag": "Evaluation Definitions",
         "x-canonical-documentation": {
-          "domain": "evaluations",
+          "domain": "agents",
           "resource": "Evaluations",
           "subgroup": "Evals",
           "name": "Update eval",
@@ -140142,7 +140142,7 @@
         },
         "x-documentation-source-tag": "Evaluation Definitions",
         "x-canonical-documentation": {
-          "domain": "evaluations",
+          "domain": "agents",
           "resource": "Evaluations",
           "subgroup": "Evals",
           "name": "Delete eval",
@@ -140422,7 +140422,7 @@
         },
         "x-documentation-source-tag": "Evaluation Definitions",
         "x-canonical-documentation": {
-          "domain": "evaluations",
+          "domain": "agents",
           "resource": "Evaluations",
           "subgroup": "Evals",
           "name": "List evals",
@@ -140779,7 +140779,7 @@
         },
         "x-documentation-source-tag": "Evaluation Definitions",
         "x-canonical-documentation": {
-          "domain": "evaluations",
+          "domain": "agents",
           "resource": "Evaluations",
           "subgroup": "Evals",
           "name": "Create eval",
@@ -140973,7 +140973,7 @@
         },
         "x-documentation-source-tag": "Evaluation Definitions",
         "x-canonical-documentation": {
-          "domain": "evaluations",
+          "domain": "agents",
           "resource": "Evaluations",
           "subgroup": "Evals",
           "name": "Read eval source",
@@ -141277,7 +141277,7 @@
         },
         "x-documentation-source-tag": "Eval runs",
         "x-canonical-documentation": {
-          "domain": "evaluations",
+          "domain": "agents",
           "resource": "Evaluations",
           "subgroup": "Eval runs",
           "name": "List evaluation runs",
@@ -148814,7 +148814,7 @@
         },
         "x-documentation-source-tag": "Model usage",
         "x-canonical-documentation": {
-          "domain": "ai-gateway",
+          "domain": "billing-usage",
           "resource": "Model usage",
           "subgroup": "Model usage",
           "name": "Get account model usage",
@@ -148969,7 +148969,7 @@
         },
         "x-documentation-source-tag": "Model usage",
         "x-canonical-documentation": {
-          "domain": "ai-gateway",
+          "domain": "billing-usage",
           "resource": "Model usage",
           "subgroup": "Model usage",
           "name": "Get project model usage",
@@ -149230,7 +149230,7 @@
         },
         "x-documentation-source-tag": "MCP discovery",
         "x-canonical-documentation": {
-          "domain": "mcp",
+          "domain": "integrations",
           "resource": "Tools",
           "subgroup": "MCP discovery",
           "name": "List public MCP tools",
@@ -149419,7 +149419,7 @@
         },
         "x-documentation-source-tag": "MCP discovery",
         "x-canonical-documentation": {
-          "domain": "mcp",
+          "domain": "integrations",
           "resource": "Tools",
           "subgroup": "MCP discovery",
           "name": "Get public MCP tool",
@@ -149491,7 +149491,7 @@
         },
         "x-documentation-source-tag": "MCP discovery",
         "x-canonical-documentation": {
-          "domain": "mcp",
+          "domain": "integrations",
           "resource": "Tools",
           "subgroup": "MCP discovery",
           "name": "Get MCP playground",
@@ -150046,7 +150046,7 @@
         },
         "x-documentation-source-tag": "MCP tool calls",
         "x-canonical-documentation": {
-          "domain": "mcp",
+          "domain": "integrations",
           "resource": "Tools",
           "subgroup": "MCP tool calls",
           "name": "Call MCP tool",
@@ -150179,7 +150179,7 @@
         },
         "x-documentation-source-tag": "OAuth Metadata",
         "x-canonical-documentation": {
-          "domain": "mcp",
+          "domain": "accounts-access",
           "resource": "Authorization",
           "subgroup": "Protected resource discovery",
           "name": "Discover MCP authorization",
@@ -150272,7 +150272,7 @@
         },
         "x-documentation-source-tag": "OAuth Metadata",
         "x-canonical-documentation": {
-          "domain": "mcp",
+          "domain": "accounts-access",
           "resource": "Authorization",
           "subgroup": "Protected resource discovery",
           "name": "Discover root MCP authorization",
@@ -166299,7 +166299,7 @@
         },
         "x-documentation-source-tag": "Project knowledge",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Run shared-source knowledge",
           "name": "Search run shared-source knowledge",
@@ -166685,7 +166685,7 @@
         },
         "x-documentation-source-tag": "Project knowledge",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Run shared-source knowledge",
           "name": "Read one run shared-source document",
@@ -167014,7 +167014,7 @@
         },
         "x-documentation-source-tag": "Project knowledge",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Knowledge files",
           "name": "Read one knowledge document",
@@ -167468,7 +167468,7 @@
         },
         "x-documentation-source-tag": "Project knowledge",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Knowledge files",
           "name": "Search knowledge files",
@@ -167969,7 +167969,7 @@
         },
         "x-documentation-source-tag": "Project knowledge",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Knowledge files",
           "name": "List knowledge files",
@@ -168342,7 +168342,7 @@
         },
         "x-documentation-source-tag": "Project knowledge",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Knowledge files",
           "name": "List knowledge filter values",
@@ -168874,7 +168874,7 @@
         },
         "x-documentation-source-tag": "Project knowledge",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Knowledge files",
           "name": "Get the knowledge graph",
@@ -169175,7 +169175,7 @@
         },
         "x-documentation-source-tag": "Project knowledge",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Knowledge files",
           "name": "Read authorized current knowledge index readiness",
@@ -169400,7 +169400,7 @@
         },
         "x-documentation-source-tag": "Project knowledge",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Knowledge files",
           "name": "Retry failed knowledge indexing",
@@ -169649,7 +169649,7 @@
         },
         "x-documentation-source-tag": "Project knowledge",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Knowledge files",
           "name": "Find a knowledge ingestion source",
@@ -169936,7 +169936,7 @@
         },
         "x-documentation-source-tag": "Project knowledge",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Knowledge files",
           "name": "Ingest uploads into knowledge",
@@ -170157,7 +170157,7 @@
         },
         "x-documentation-source-tag": "Project documents",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Retrieval documents",
           "name": "List retrieval documents",
@@ -170376,7 +170376,7 @@
         },
         "x-documentation-source-tag": "Project documents",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Retrieval documents",
           "name": "Create a retrieval document",
@@ -170563,7 +170563,7 @@
         },
         "x-documentation-source-tag": "Project documents",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Retrieval documents",
           "name": "Get a retrieval document",
@@ -170793,7 +170793,7 @@
         },
         "x-documentation-source-tag": "Project documents",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Retrieval documents",
           "name": "Update a retrieval document",
@@ -170960,7 +170960,7 @@
         },
         "x-documentation-source-tag": "Project documents",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Retrieval documents",
           "name": "Delete a retrieval document",
@@ -171150,7 +171150,7 @@
         },
         "x-documentation-source-tag": "Project knowledge",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Knowledge assets",
           "name": "Read binary companion",
@@ -171426,7 +171426,7 @@
         },
         "x-documentation-source-tag": "Project knowledge",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Knowledge assets",
           "name": "Publish binary companion",
@@ -171753,7 +171753,7 @@
         },
         "x-documentation-source-tag": "Project knowledge",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "agents",
           "resource": "Documents",
           "subgroup": "Knowledge assets",
           "name": "Export knowledge bundle",
@@ -171900,7 +171900,7 @@
         },
         "x-documentation-source-tag": "Vector search",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "projects",
           "resource": "Search",
           "subgroup": "Search",
           "name": "Search branch files",
@@ -172046,7 +172046,7 @@
         },
         "x-documentation-source-tag": "Vector search",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "projects",
           "resource": "Search",
           "subgroup": "Search",
           "name": "Search environment files",
@@ -172191,7 +172191,7 @@
         },
         "x-documentation-source-tag": "Vector search",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "projects",
           "resource": "Search",
           "subgroup": "Search",
           "name": "Search release files",
@@ -172516,7 +172516,7 @@
         },
         "x-documentation-source-tag": "Project embeddings",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "projects",
           "resource": "Embeddings",
           "subgroup": "File chunk embeddings",
           "name": "List embeddings",
@@ -172756,7 +172756,7 @@
         },
         "x-documentation-source-tag": "Project embeddings",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "projects",
           "resource": "Embeddings",
           "subgroup": "File chunk embeddings",
           "name": "Upsert embeddings",
@@ -173029,7 +173029,7 @@
         },
         "x-documentation-source-tag": "Project embeddings",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "projects",
           "resource": "Embeddings",
           "subgroup": "File chunk embeddings",
           "name": "Get embedding",
@@ -173180,7 +173180,7 @@
         },
         "x-documentation-source-tag": "Project embeddings",
         "x-canonical-documentation": {
-          "domain": "knowledge",
+          "domain": "projects",
           "resource": "Embeddings",
           "subgroup": "File chunk embeddings",
           "name": "Delete embedding",
@@ -173402,7 +173402,7 @@
         },
         "x-documentation-source-tag": "Releases",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Releases",
           "subgroup": "Releases",
           "name": "List releases",
@@ -173602,7 +173602,7 @@
         },
         "x-documentation-source-tag": "Releases",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Releases",
           "subgroup": "Releases",
           "name": "Create release",
@@ -173750,7 +173750,7 @@
         },
         "x-documentation-source-tag": "Releases",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Releases",
           "subgroup": "Releases",
           "name": "Get latest release",
@@ -173900,7 +173900,7 @@
         },
         "x-documentation-source-tag": "Releases",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Releases",
           "subgroup": "Releases",
           "name": "Get release",
@@ -174035,7 +174035,7 @@
         },
         "x-documentation-source-tag": "Releases",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Releases",
           "subgroup": "Releases",
           "name": "Delete release",
@@ -174196,7 +174196,7 @@
         },
         "x-documentation-source-tag": "Release Asset Manifests",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Releases",
           "subgroup": "Releases",
           "name": "Start release asset manifest build",
@@ -174626,7 +174626,7 @@
         },
         "x-documentation-source-tag": "Release Source Manifests",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Releases",
           "subgroup": "Release source manifests",
           "name": "Export release source",
@@ -174832,7 +174832,7 @@
         },
         "x-documentation-source-tag": "Project deployments",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Deployments",
           "subgroup": "Deployments",
           "name": "List deployments",
@@ -175019,7 +175019,7 @@
         },
         "x-documentation-source-tag": "Project deployments",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Deployments",
           "subgroup": "Deployments",
           "name": "Create deployment",
@@ -175175,7 +175175,7 @@
         },
         "x-documentation-source-tag": "Project deployments",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Deployments",
           "subgroup": "Deployments",
           "name": "Get deployment",
@@ -175301,7 +175301,7 @@
         },
         "x-documentation-source-tag": "Project deployments",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Deployments",
           "subgroup": "Deployments",
           "name": "Delete deployment",
@@ -175499,7 +175499,7 @@
         },
         "x-documentation-source-tag": "Release Asset Manifests",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Artifacts",
           "subgroup": "Releases",
           "name": "Get release asset manifest",
@@ -175882,7 +175882,7 @@
         },
         "x-documentation-source-tag": "Release Asset Manifests",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Artifacts",
           "subgroup": "Releases",
           "name": "Write release asset manifest",
@@ -176072,7 +176072,7 @@
         },
         "x-documentation-source-tag": "Release Asset Manifests",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Artifacts",
           "subgroup": "Releases",
           "name": "Update release asset manifest state",
@@ -176234,7 +176234,7 @@
         },
         "x-documentation-source-tag": "Release Asset Manifests",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Artifacts",
           "subgroup": "Releases",
           "name": "Write release asset",
@@ -176440,7 +176440,7 @@
         },
         "x-documentation-source-tag": "Style artifacts",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Artifacts",
           "subgroup": "Style artifacts",
           "name": "Start style artifact build",
@@ -176648,7 +176648,7 @@
         },
         "x-documentation-source-tag": "Style artifacts",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Artifacts",
           "subgroup": "Style artifacts",
           "name": "Get style artifact",
@@ -176884,7 +176884,7 @@
         },
         "x-documentation-source-tag": "Style artifacts",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Artifacts",
           "subgroup": "Style artifacts",
           "name": "Update style artifact",
@@ -177086,7 +177086,7 @@
         },
         "x-documentation-source-tag": "Dependencies",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Artifacts",
           "subgroup": "Dependencies",
           "name": "Get dependency history",
@@ -177304,7 +177304,7 @@
         },
         "x-documentation-source-tag": "Dependencies",
         "x-canonical-documentation": {
-          "domain": "deployments",
+          "domain": "deploy",
           "resource": "Artifacts",
           "subgroup": "Dependencies",
           "name": "Resolve and pin dependencies",
@@ -177455,7 +177455,7 @@
         },
         "x-documentation-source-tag": "Environments",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Environments",
           "subgroup": "Environments",
           "name": "Get environment serving source",
@@ -177729,7 +177729,7 @@
         },
         "x-documentation-source-tag": "Environments",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Environments",
           "subgroup": "Environments",
           "name": "List environments",
@@ -177877,7 +177877,7 @@
         },
         "x-documentation-source-tag": "Environments",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Environments",
           "subgroup": "Environments",
           "name": "Create environment",
@@ -178011,7 +178011,7 @@
         },
         "x-documentation-source-tag": "Environments",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Environments",
           "subgroup": "Environments",
           "name": "Get environment",
@@ -178192,7 +178192,7 @@
         },
         "x-documentation-source-tag": "Environments",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Environments",
           "subgroup": "Environments",
           "name": "Update environment",
@@ -178334,7 +178334,7 @@
         },
         "x-documentation-source-tag": "Environments",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Environments",
           "subgroup": "Environments",
           "name": "Delete environment",
@@ -178578,7 +178578,7 @@
         },
         "x-documentation-source-tag": "Environment Domains",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "deploy",
           "resource": "Environments",
           "subgroup": "Environment domains",
           "name": "List environment domains",
@@ -178817,7 +178817,7 @@
         },
         "x-documentation-source-tag": "Environment Domains",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "deploy",
           "resource": "Environments",
           "subgroup": "Environment domains",
           "name": "Create environment domain",
@@ -178979,7 +178979,7 @@
         },
         "x-documentation-source-tag": "Environment Domains",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "deploy",
           "resource": "Environments",
           "subgroup": "Environment domains",
           "name": "Get domain ownership challenge",
@@ -179162,7 +179162,7 @@
         },
         "x-documentation-source-tag": "Environment Domains",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "deploy",
           "resource": "Environments",
           "subgroup": "Environment domains",
           "name": "Get environment domain",
@@ -179382,7 +179382,7 @@
         },
         "x-documentation-source-tag": "Environment Domains",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "deploy",
           "resource": "Environments",
           "subgroup": "Environment domains",
           "name": "Update environment domain",
@@ -179542,7 +179542,7 @@
         },
         "x-documentation-source-tag": "Environment Domains",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "deploy",
           "resource": "Environments",
           "subgroup": "Environment domains",
           "name": "Delete environment domain",
@@ -179815,7 +179815,7 @@
         },
         "x-documentation-source-tag": "Environment variables",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Environments",
           "subgroup": "Environment variables",
           "name": "List environment variables",
@@ -180047,7 +180047,7 @@
         },
         "x-documentation-source-tag": "Environment variables",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Environments",
           "subgroup": "Environment variables",
           "name": "Create environment variable",
@@ -180482,7 +180482,7 @@
         },
         "x-documentation-source-tag": "Environment variables",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Environments",
           "subgroup": "Environment variables",
           "name": "Get environment variable",
@@ -180715,7 +180715,7 @@
         },
         "x-documentation-source-tag": "Environment variables",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Environments",
           "subgroup": "Environment variables",
           "name": "Write environment variable",
@@ -180954,7 +180954,7 @@
         },
         "x-documentation-source-tag": "Environment variables",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Environments",
           "subgroup": "Environment variables",
           "name": "Update environment variable",
@@ -181115,7 +181115,7 @@
         },
         "x-documentation-source-tag": "Environment variables",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Environments",
           "subgroup": "Environment variables",
           "name": "Delete environment variable",
@@ -181307,7 +181307,7 @@
         },
         "x-documentation-source-tag": "Account servers",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "deploy",
           "resource": "Servers",
           "subgroup": "Servers",
           "name": "List servers",
@@ -181542,7 +181542,7 @@
         },
         "x-documentation-source-tag": "Account servers",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "deploy",
           "resource": "Servers",
           "subgroup": "Servers",
           "name": "Create server",
@@ -181689,7 +181689,7 @@
         },
         "x-documentation-source-tag": "Account servers",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "deploy",
           "resource": "Servers",
           "subgroup": "Servers",
           "name": "Get server",
@@ -181822,7 +181822,7 @@
         },
         "x-documentation-source-tag": "Account servers",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "deploy",
           "resource": "Servers",
           "subgroup": "Servers",
           "name": "Delete server",
@@ -181981,7 +181981,7 @@
         },
         "x-documentation-source-tag": "Server Environments",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "deploy",
           "resource": "Servers",
           "subgroup": "Server environments",
           "name": "Link environment to server",
@@ -182129,7 +182129,7 @@
         },
         "x-documentation-source-tag": "Server Environments",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "deploy",
           "resource": "Servers",
           "subgroup": "Server environments",
           "name": "Unlink environment from server",
@@ -182330,7 +182330,7 @@
         },
         "x-documentation-source-tag": "Sandbox Lifecycle",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandboxes",
           "name": "List sandboxes",
@@ -182570,7 +182570,7 @@
         },
         "x-documentation-source-tag": "Sandbox Lifecycle",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandboxes",
           "name": "Create sandbox",
@@ -182667,7 +182667,7 @@
         },
         "x-documentation-source-tag": "Sandbox Lifecycle",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandboxes",
           "name": "Get sandbox",
@@ -182791,7 +182791,7 @@
         },
         "x-documentation-source-tag": "Sandbox Lifecycle",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandboxes",
           "name": "Update sandbox lifetime",
@@ -182871,7 +182871,7 @@
         },
         "x-documentation-source-tag": "Sandbox Lifecycle",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandboxes",
           "name": "Delete sandbox",
@@ -183071,7 +183071,7 @@
         },
         "x-documentation-source-tag": "Sandbox Lifecycle",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandboxes",
           "name": "Get sandbox capabilities",
@@ -183169,7 +183169,7 @@
         },
         "x-documentation-source-tag": "Sandbox Environment",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandboxes",
           "name": "Get sandbox environment snapshot",
@@ -183462,7 +183462,7 @@
         },
         "x-documentation-source-tag": "Sandbox Commands",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandbox commands",
           "name": "List sandbox background commands",
@@ -183747,7 +183747,7 @@
         },
         "x-documentation-source-tag": "Sandbox Commands",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandbox commands",
           "name": "Start sandbox background command",
@@ -184034,7 +184034,7 @@
         },
         "x-documentation-source-tag": "Sandbox Commands",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandbox commands",
           "name": "Get sandbox background command",
@@ -184341,7 +184341,7 @@
         },
         "x-documentation-source-tag": "Sandbox Commands",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandbox commands",
           "name": "Get sandbox background command output",
@@ -184628,7 +184628,7 @@
         },
         "x-documentation-source-tag": "Sandbox Commands",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandbox commands",
           "name": "Cancel sandbox background command",
@@ -184864,7 +184864,7 @@
         },
         "x-documentation-source-tag": "Sandbox Commands",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandbox commands",
           "name": "Run sandbox command",
@@ -185160,7 +185160,7 @@
         },
         "x-documentation-source-tag": "Sandbox Commands",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandbox commands",
           "name": "Stream sandbox command",
@@ -185258,7 +185258,7 @@
         },
         "x-documentation-source-tag": "Sandbox Health",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandbox health",
           "name": "Update sandbox activity",
@@ -185461,7 +185461,7 @@
         },
         "x-documentation-source-tag": "Sandbox Health",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandbox health",
           "name": "Check sandbox health",
@@ -185685,7 +185685,7 @@
         },
         "x-documentation-source-tag": "Sandbox Health",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandbox health",
           "name": "Check sandbox readiness",
@@ -185883,7 +185883,7 @@
         },
         "x-documentation-source-tag": "Sandbox Terminal",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "runs-automation",
           "resource": "Sandboxes",
           "subgroup": "Sandbox terminal",
           "name": "Open sandbox terminal",
@@ -186050,7 +186050,7 @@
         },
         "x-documentation-source-tag": "Project Cache",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Cache",
           "subgroup": "Cache",
           "name": "List cache entries",
@@ -186182,7 +186182,7 @@
         },
         "x-documentation-source-tag": "Project Cache",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Cache",
           "subgroup": "Cache",
           "name": "Delete cache entries",
@@ -186326,7 +186326,7 @@
         },
         "x-documentation-source-tag": "Project Cache",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Cache",
           "subgroup": "Cache",
           "name": "Get cache entry",
@@ -186495,7 +186495,7 @@
         },
         "x-documentation-source-tag": "Project Cache",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Cache",
           "subgroup": "Cache",
           "name": "Write cache entry",
@@ -186629,7 +186629,7 @@
         },
         "x-documentation-source-tag": "Project Cache",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Cache",
           "subgroup": "Cache",
           "name": "Delete cache entry",
@@ -186788,7 +186788,7 @@
         },
         "x-documentation-source-tag": "Project Cache",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Cache",
           "subgroup": "Cache",
           "name": "Read cache entries",
@@ -186968,7 +186968,7 @@
         },
         "x-documentation-source-tag": "Project Cache",
         "x-canonical-documentation": {
-          "domain": "runtime",
+          "domain": "projects",
           "resource": "Cache",
           "subgroup": "Cache",
           "name": "Write cache entries",
@@ -189506,7 +189506,7 @@
         },
         "x-documentation-source-tag": "Account directory",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Account members",
           "name": "List account invites",
@@ -189703,7 +189703,7 @@
         },
         "x-documentation-source-tag": "Account Members",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Account members",
           "name": "List account members",
@@ -189852,7 +189852,7 @@
         },
         "x-documentation-source-tag": "Account Members",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Account members",
           "name": "Get account member",
@@ -190033,7 +190033,7 @@
         },
         "x-documentation-source-tag": "Account Members",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Account members",
           "name": "Update account member",
@@ -190206,7 +190206,7 @@
         },
         "x-documentation-source-tag": "Account Members",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Account members",
           "name": "Delete account member",
@@ -190414,7 +190414,7 @@
         },
         "x-documentation-source-tag": "Account Members",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Account members",
           "name": "List account member directory",
@@ -190691,7 +190691,7 @@
         },
         "x-documentation-source-tag": "Account directory",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Account members",
           "name": "List people on projects you own",
@@ -191524,7 +191524,7 @@
         },
         "x-documentation-source-tag": "Account directory",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "billing-usage",
           "resource": "Users",
           "subgroup": "Account members",
           "name": "Get account member AI usage analytics",
@@ -191713,7 +191713,7 @@
         },
         "x-documentation-source-tag": "Account Members",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Account members",
           "name": "Set account member status",
@@ -191864,7 +191864,7 @@
         },
         "x-documentation-source-tag": "Account Members",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Account members",
           "name": "Revoke account member sessions",
@@ -192149,7 +192149,7 @@
         },
         "x-documentation-source-tag": "Project Members",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Project members",
           "name": "List project members",
@@ -192391,7 +192391,7 @@
         },
         "x-documentation-source-tag": "Project Members",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Project members",
           "name": "List project member candidates",
@@ -192657,7 +192657,7 @@
         },
         "x-documentation-source-tag": "Project Members",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Project members",
           "name": "Get project member",
@@ -192947,7 +192947,7 @@
         },
         "x-documentation-source-tag": "Project Members",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Project members",
           "name": "Update project member",
@@ -193092,7 +193092,7 @@
         },
         "x-documentation-source-tag": "Project Members",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Project members",
           "name": "Delete project member",
@@ -193369,7 +193369,7 @@
         },
         "x-documentation-source-tag": "Project Ownership",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Project members",
           "name": "Update project owner",
@@ -193505,7 +193505,7 @@
         },
         "x-documentation-source-tag": "Project Members",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Project members",
           "name": "Leave project",
@@ -193910,7 +193910,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Current user",
           "name": "Get current user",
@@ -194337,7 +194337,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Current user",
           "name": "Update current user",
@@ -194515,7 +194515,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Current user",
           "name": "Delete current user",
@@ -194624,7 +194624,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Current user",
           "name": "Get SSO identity link awaiting confirmation",
@@ -194724,7 +194724,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Current user",
           "name": "Accept SSO identity link",
@@ -194814,7 +194814,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Current user",
           "name": "Decline SSO identity link",
@@ -195264,7 +195264,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Current user",
           "name": "Update current user avatar",
@@ -195672,7 +195672,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Current user",
           "name": "Delete current user avatar",
@@ -195818,7 +195818,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Users",
           "subgroup": "Current user",
           "name": "Get user avatar",
@@ -196018,7 +196018,7 @@
         },
         "x-documentation-source-tag": "Accounts",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Accounts",
           "name": "List accounts",
@@ -196228,7 +196228,7 @@
         },
         "x-documentation-source-tag": "Accounts",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Accounts",
           "name": "Create account",
@@ -196365,7 +196365,7 @@
         },
         "x-documentation-source-tag": "Accounts",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Accounts",
           "name": "Get account",
@@ -196551,7 +196551,7 @@
         },
         "x-documentation-source-tag": "Accounts",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Accounts",
           "name": "Update account",
@@ -196788,7 +196788,7 @@
         },
         "x-documentation-source-tag": "Trash",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Trash",
           "name": "List Trash",
@@ -197001,7 +197001,7 @@
         },
         "x-documentation-source-tag": "Trash",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Trash",
           "name": "Move resource to Trash",
@@ -197160,7 +197160,7 @@
         },
         "x-documentation-source-tag": "Trash",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Trash",
           "name": "Restore resource",
@@ -197407,7 +197407,7 @@
         },
         "x-documentation-source-tag": "Account audit log",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Audit log",
           "name": "List account audit events",
@@ -197614,7 +197614,7 @@
         },
         "x-documentation-source-tag": "Account audit log",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Audit log",
           "name": "Export account audit events as CSV",
@@ -197824,7 +197824,7 @@
         },
         "x-documentation-source-tag": "Account audit log",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Audit log",
           "name": "Export account audit events as JSON Lines",
@@ -198000,7 +198000,7 @@
         },
         "x-documentation-source-tag": "Account audit log",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Audit log",
           "name": "Read the account audit event feed",
@@ -198129,7 +198129,7 @@
         },
         "x-documentation-source-tag": "Account email domains",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Email domains",
           "name": "List account email domains",
@@ -198295,7 +198295,7 @@
         },
         "x-documentation-source-tag": "Account email domains",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Email domains",
           "name": "Add account email domain",
@@ -198438,7 +198438,7 @@
         },
         "x-documentation-source-tag": "Account email domains",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Email domains",
           "name": "Check account email domain now",
@@ -198575,7 +198575,7 @@
         },
         "x-documentation-source-tag": "Account email domains",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Email domains",
           "name": "Remove account email domain",
@@ -198702,7 +198702,7 @@
         },
         "x-documentation-source-tag": "Account approver groups",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Approver groups",
           "name": "List approver groups",
@@ -198864,7 +198864,7 @@
         },
         "x-documentation-source-tag": "Account approver groups",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Approver groups",
           "name": "Create approver group",
@@ -199026,7 +199026,7 @@
         },
         "x-documentation-source-tag": "Account approver groups",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Approver groups",
           "name": "Rename approver group",
@@ -199161,7 +199161,7 @@
         },
         "x-documentation-source-tag": "Account approver groups",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Approver groups",
           "name": "Delete approver group",
@@ -199320,7 +199320,7 @@
         },
         "x-documentation-source-tag": "Account approver groups",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Approver groups",
           "name": "Add approver group member",
@@ -199469,7 +199469,7 @@
         },
         "x-documentation-source-tag": "Account approver groups",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Approver groups",
           "name": "Remove approver group member",
@@ -199698,7 +199698,7 @@
         },
         "x-documentation-source-tag": "Account approver groups",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Approver groups",
           "name": "Preview approvers",
@@ -199824,7 +199824,7 @@
         },
         "x-documentation-source-tag": "Account delegated access audiences",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Delegated access",
           "name": "List delegated access audiences",
@@ -200005,7 +200005,7 @@
         },
         "x-documentation-source-tag": "Account delegated access audiences",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Delegated access",
           "name": "Register delegated access audience",
@@ -200188,7 +200188,7 @@
         },
         "x-documentation-source-tag": "Account delegated access audiences",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Delegated access",
           "name": "Update delegated access audience",
@@ -200314,7 +200314,7 @@
         },
         "x-documentation-source-tag": "Account single sign-on",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Single sign-on",
           "name": "Get account SSO connection",
@@ -200517,7 +200517,7 @@
         },
         "x-documentation-source-tag": "Account single sign-on",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Single sign-on",
           "name": "Create account SSO connection",
@@ -200727,7 +200727,7 @@
         },
         "x-documentation-source-tag": "Account single sign-on",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Single sign-on",
           "name": "Update account SSO connection",
@@ -200860,7 +200860,7 @@
         },
         "x-documentation-source-tag": "Account single sign-on",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Single sign-on",
           "name": "Delete account SSO connection",
@@ -201035,7 +201035,7 @@
         },
         "x-documentation-source-tag": "Account single sign-on",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "Single sign-on",
           "name": "Test account SSO connection",
@@ -201170,7 +201170,7 @@
         },
         "x-documentation-source-tag": "Account SCIM provisioning",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "SCIM provisioning",
           "name": "Get account SCIM settings",
@@ -201314,7 +201314,7 @@
         },
         "x-documentation-source-tag": "Account SCIM provisioning",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "SCIM provisioning",
           "name": "Update account SCIM settings",
@@ -201472,7 +201472,7 @@
         },
         "x-documentation-source-tag": "Account SCIM provisioning",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "SCIM provisioning",
           "name": "Create account SCIM token",
@@ -201612,7 +201612,7 @@
         },
         "x-documentation-source-tag": "Account SCIM provisioning",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "SCIM provisioning",
           "name": "Revoke account SCIM token",
@@ -201739,7 +201739,7 @@
         },
         "x-documentation-source-tag": "Account SCIM provisioning",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "SCIM provisioning",
           "name": "List account SCIM groups",
@@ -201905,7 +201905,7 @@
         },
         "x-documentation-source-tag": "Account SCIM provisioning",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Accounts",
           "subgroup": "SCIM provisioning",
           "name": "Map account SCIM group to role",
@@ -202063,7 +202063,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Account invitations",
           "name": "Resend account invitation",
@@ -202201,7 +202201,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Account invitations",
           "name": "Get account invitation",
@@ -202368,7 +202368,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Account invitations",
           "name": "Update account invitation",
@@ -202516,7 +202516,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Account invitations",
           "name": "Delete account invitation",
@@ -202679,7 +202679,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Account invitations",
           "name": "Create account invitation link",
@@ -202847,7 +202847,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Account invitations",
           "name": "List account invitations",
@@ -203151,7 +203151,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Account invitations",
           "name": "Create account invitation",
@@ -203345,7 +203345,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Account invitations",
           "name": "Quote account invitations",
@@ -203497,7 +203497,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Account invitations",
           "name": "Preview account invitation",
@@ -203629,7 +203629,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Account invitations",
           "name": "Preview account invitation by token",
@@ -203867,7 +203867,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Account invitations",
           "name": "Invite a member with selected access",
@@ -204045,7 +204045,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Account invitations",
           "name": "Remove access from account invitation",
@@ -204183,7 +204183,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Account invitations",
           "name": "List received account invitations",
@@ -204374,7 +204374,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Account invitations",
           "name": "Accept received account invitation",
@@ -204519,7 +204519,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Account invitations",
           "name": "Decline received account invitation",
@@ -204702,7 +204702,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Account invitations",
           "name": "Accept account invitation",
@@ -204907,7 +204907,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Project invitations",
           "name": "List invitations",
@@ -205223,7 +205223,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Project invitations",
           "name": "Create invitation",
@@ -205459,7 +205459,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Project invitations",
           "name": "List invitations across projects",
@@ -205621,7 +205621,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Project invitations",
           "name": "Get invitation",
@@ -205750,7 +205750,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Project invitations",
           "name": "Delete invitation",
@@ -205955,7 +205955,7 @@
         },
         "x-documentation-source-tag": "Invitations",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Invitations",
           "subgroup": "Project invitations",
           "name": "Resend invitation",
@@ -206142,7 +206142,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "runs-automation",
           "resource": "Access notifications",
           "subgroup": "Access notifications",
           "name": "List received access notifications",
@@ -206282,7 +206282,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "runs-automation",
           "resource": "Access notifications",
           "subgroup": "Access notifications",
           "name": "Mark access notification read",
@@ -206421,7 +206421,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "runs-automation",
           "resource": "Access notifications",
           "subgroup": "Access notifications",
           "name": "Dismiss access notification",
@@ -206552,7 +206552,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "runs-automation",
           "resource": "Access notifications",
           "subgroup": "Access notifications",
           "name": "Dismiss all access notifications",
@@ -206835,7 +206835,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "runs-automation",
           "resource": "Inbox",
           "subgroup": "Inbox",
           "name": "List your Inbox",
@@ -206968,7 +206968,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "runs-automation",
           "resource": "Inbox",
           "subgroup": "Inbox",
           "name": "Count your Inbox",
@@ -207101,7 +207101,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "runs-automation",
           "resource": "Inbox",
           "subgroup": "Inbox",
           "name": "Follow your Inbox",
@@ -207262,7 +207262,7 @@
         },
         "x-documentation-source-tag": "Current user",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "runs-automation",
           "resource": "Inbox",
           "subgroup": "Inbox",
           "name": "Dismiss settled Inbox requests",
@@ -207658,7 +207658,7 @@
         },
         "x-documentation-source-tag": "API keys",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "API keys",
           "subgroup": "Account API keys",
           "name": "List account API keys",
@@ -207952,7 +207952,7 @@
         },
         "x-documentation-source-tag": "API keys",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "API keys",
           "subgroup": "Account API keys",
           "name": "Create account API key",
@@ -208184,7 +208184,7 @@
         },
         "x-documentation-source-tag": "API keys",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "API keys",
           "subgroup": "Account API keys",
           "name": "Get account API key",
@@ -208426,7 +208426,7 @@
         },
         "x-documentation-source-tag": "API keys",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "API keys",
           "subgroup": "Account API keys",
           "name": "Update account API key",
@@ -208561,7 +208561,7 @@
         },
         "x-documentation-source-tag": "API keys",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "API keys",
           "subgroup": "Account API keys",
           "name": "Revoke account API key",
@@ -208990,7 +208990,7 @@
         },
         "x-documentation-source-tag": "API keys",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "API keys",
           "subgroup": "API keys",
           "name": "List API keys",
@@ -209372,7 +209372,7 @@
         },
         "x-documentation-source-tag": "API keys",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "API keys",
           "subgroup": "API keys",
           "name": "Create API key",
@@ -209628,7 +209628,7 @@
         },
         "x-documentation-source-tag": "API keys",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "API keys",
           "subgroup": "API keys",
           "name": "Get API key",
@@ -209879,7 +209879,7 @@
         },
         "x-documentation-source-tag": "API keys",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "API keys",
           "subgroup": "API keys",
           "name": "Update API key",
@@ -210016,7 +210016,7 @@
         },
         "x-documentation-source-tag": "API keys",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "API keys",
           "subgroup": "API keys",
           "name": "Delete API key",
@@ -210119,7 +210119,7 @@
         },
         "x-documentation-source-tag": "Sign-in",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authentication",
           "subgroup": "Sign-in",
           "name": "Open device approval",
@@ -210244,7 +210244,7 @@
         },
         "x-documentation-source-tag": "Sign-in",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authentication",
           "subgroup": "Sign-in",
           "name": "Start device sign-in",
@@ -210393,7 +210393,7 @@
         },
         "x-documentation-source-tag": "Sign-in",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authentication",
           "subgroup": "Sign-in",
           "name": "Approve or deny device sign-in",
@@ -210554,7 +210554,7 @@
         },
         "x-documentation-source-tag": "Sign-in",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authentication",
           "subgroup": "Sign-in",
           "name": "Check device sign-in",
@@ -210770,7 +210770,7 @@
         },
         "x-documentation-source-tag": "Sign-in",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authentication",
           "subgroup": "Sign-in",
           "name": "Start sign-in with an identity provider",
@@ -210908,7 +210908,7 @@
         },
         "x-documentation-source-tag": "Sign-in",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authentication",
           "subgroup": "Sign-in",
           "name": "Start an account SSO sign-in",
@@ -211065,7 +211065,7 @@
         },
         "x-documentation-source-tag": "Sign-in",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authentication",
           "subgroup": "Sign-in",
           "name": "Complete an account SSO sign-in",
@@ -211188,7 +211188,7 @@
         },
         "x-documentation-source-tag": "Sign-in",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authentication",
           "subgroup": "Sign-in",
           "name": "Email a one-time sign-in link",
@@ -211321,7 +211321,7 @@
         },
         "x-documentation-source-tag": "Sign-in",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authentication",
           "subgroup": "Sign-in",
           "name": "Verify a magic link",
@@ -211437,7 +211437,7 @@
         },
         "x-documentation-source-tag": "Sign-in",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authentication",
           "subgroup": "Sign-in",
           "name": "Probe a magic link",
@@ -211528,7 +211528,7 @@
         },
         "x-documentation-source-tag": "Sign-in",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authentication",
           "subgroup": "Sign-in",
           "name": "Sign out the current session",
@@ -211691,7 +211691,7 @@
         },
         "x-documentation-source-tag": "Tokens",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authentication",
           "subgroup": "Tokens",
           "name": "Create environment access token",
@@ -211787,7 +211787,7 @@
         },
         "x-documentation-source-tag": "Tokens",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authentication",
           "subgroup": "Tokens",
           "name": "Create access token from client credentials",
@@ -211911,7 +211911,7 @@
         },
         "x-documentation-source-tag": "Tokens",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authentication",
           "subgroup": "Tokens",
           "name": "Get JSON Web Key Set",
@@ -212156,7 +212156,7 @@
         },
         "x-documentation-source-tag": "OAuth Grants",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authorization",
           "subgroup": "Authorized apps",
           "name": "List authorized apps",
@@ -212300,7 +212300,7 @@
         },
         "x-documentation-source-tag": "OAuth Grants",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authorization",
           "subgroup": "Authorized apps",
           "name": "Revoke an authorized app",
@@ -212455,7 +212455,7 @@
         },
         "x-documentation-source-tag": "OAuth Metadata",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authorization",
           "subgroup": "General OAuth",
           "name": "Discover OAuth authorization endpoints",
@@ -212652,7 +212652,7 @@
         },
         "x-documentation-source-tag": "OAuth Tokens",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authorization",
           "subgroup": "General OAuth",
           "name": "Exchange an authorization code or refresh an access token",
@@ -212895,7 +212895,7 @@
         },
         "x-documentation-source-tag": "OAuth Clients",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authorization",
           "subgroup": "General OAuth",
           "name": "Register a public OAuth client",
@@ -213005,7 +213005,7 @@
         },
         "x-documentation-source-tag": "OAuth Tokens",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authorization",
           "subgroup": "General OAuth",
           "name": "Revoke an OAuth token",
@@ -213172,7 +213172,7 @@
         },
         "x-documentation-source-tag": "OAuth Authorization Requests",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authorization",
           "subgroup": "General OAuth",
           "name": "Start OAuth authorization with PKCE",
@@ -213360,7 +213360,7 @@
         },
         "x-documentation-source-tag": "OAuth Authorization Requests",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authorization",
           "subgroup": "Consent",
           "name": "Read an OAuth authorization request",
@@ -213544,7 +213544,7 @@
         },
         "x-documentation-source-tag": "OAuth Authorization Requests",
         "x-canonical-documentation": {
-          "domain": "identity-access",
+          "domain": "accounts-access",
           "resource": "Authorization",
           "subgroup": "Consent",
           "name": "Approve or deny OAuth access",
@@ -221068,7 +221068,7 @@
         },
         "x-documentation-source-tag": "API key usage",
         "x-canonical-documentation": {
-          "domain": "billing-usage",
+          "domain": "accounts-access",
           "resource": "Usage",
           "subgroup": "API key usage",
           "name": "Get API key inference limits",
@@ -221202,7 +221202,7 @@
         },
         "x-documentation-source-tag": "API key usage",
         "x-canonical-documentation": {
-          "domain": "billing-usage",
+          "domain": "accounts-access",
           "resource": "Usage",
           "subgroup": "API key usage",
           "name": "Replace API key inference limits",
@@ -221326,7 +221326,7 @@
         },
         "x-documentation-source-tag": "API key usage",
         "x-canonical-documentation": {
-          "domain": "billing-usage",
+          "domain": "accounts-access",
           "resource": "Usage",
           "subgroup": "API key usage",
           "name": "Clear API key inference limits",
@@ -228591,7 +228591,7 @@
         },
         "x-documentation-source-tag": "Runtime metadata",
         "x-canonical-documentation": {
-          "domain": "platform",
+          "domain": "observability",
           "resource": "Other",
           "subgroup": "API metadata",
           "name": "Get runtime version metadata",

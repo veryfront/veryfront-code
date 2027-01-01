@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "72dba168e215de376506cd1ca18841e0b934a2ef4684a02b5cbf457337d5018e",
+  "sha256": "ce028cc0327451787051130c5b1ac610aaed5b82286381ae3540f6c40cbe3f1c",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -137,5 +137,12 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "ba828a20a91d47f1d1ddd1ba5e16778b41e4bbe468b178227a608ea49b243764",
     "change": "Refresh only listEnvironments: add the search and protected query parameters and a 200 page_info with total (CountedPageInfo)."
+  },
+  "referenceAreas": {
+    "repository": "veryfront/veryfront-api",
+    "commit": "13f17f236708224dd887ce8c0d01ad45a75a3f9e",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "7c4d72af77d4250861dbd0b84a5164dc81a4af09c91694d4216494a93aabc24a",
+    "change": "Refresh only x-canonical-documentation.domain for the 668 pinned public operations. Keep operation IDs, routes, requests, responses, exclusions and internal operations unchanged."
   }
 }

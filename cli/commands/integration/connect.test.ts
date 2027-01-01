@@ -60,10 +60,10 @@ describe("bounded integration handoff", () => {
         return {
           status: "oauth_handoff",
           integration: "github",
-          project_id: "project",
+          projectId: "project",
           scope: "user",
-          connect_url: "https://synthetic.example/handoff",
-          expires_at: "2099-01-01T00:00:00.000Z",
+          connectUrl: "https://synthetic.example/handoff",
+          expiresAt: "2099-01-01T00:00:00.000Z",
         };
       },
     } as unknown as IntegrationClient;
@@ -123,8 +123,8 @@ describe("interactive observed connection", () => {
             assertEquals(Boolean(uri.searchParams.get("state")), true);
             return {
               status: "oauth_handoff",
-              connect_url: "https://synthetic.example/handoff",
-              expires_at: "2099-01-01T00:00:00.000Z",
+              connectUrl: "https://synthetic.example/handoff",
+              expiresAt: "2099-01-01T00:00:00.000Z",
             };
           },
         } as unknown as IntegrationClient;
@@ -164,8 +164,8 @@ describe("interactive observed connection", () => {
         await (input.redirectUri as () => Promise<string>)();
         return {
           status: "oauth_handoff",
-          connect_url: "https://synthetic.example/handoff",
-          expires_at: "2099-01-01T00:00:00.000Z",
+          connectUrl: "https://synthetic.example/handoff",
+          expiresAt: "2099-01-01T00:00:00.000Z",
         };
       },
     } as unknown as IntegrationClient;
@@ -229,8 +229,8 @@ describe("connection metadata propagation", () => {
           await (input.redirectUri as () => Promise<string>)();
           return {
             status: "oauth_handoff",
-            connect_url: "https://synthetic.example/handoff",
-            expires_at: "2099-01-01T00:00:00.000Z",
+            connectUrl: "https://synthetic.example/handoff",
+            expiresAt: "2099-01-01T00:00:00.000Z",
           };
         },
       } as unknown as IntegrationClient;
@@ -277,8 +277,8 @@ describe("local consent launch deadline", () => {
         clock = 2000;
         return {
           status: "oauth_handoff",
-          connect_url: "https://synthetic.example/handoff",
-          expires_at: "2099-01-01T00:00:00.000Z",
+          connectUrl: "https://synthetic.example/handoff",
+          expiresAt: "2099-01-01T00:00:00.000Z",
         };
       },
     } as unknown as IntegrationClient;
@@ -320,8 +320,8 @@ describe("cancellable browser launch", () => {
           await (input.redirectUri as () => Promise<string>)();
           return {
             status: "oauth_handoff",
-            connect_url: "https://synthetic.example/handoff",
-            expires_at: "2099-01-01T00:00:00.000Z",
+            connectUrl: "https://synthetic.example/handoff",
+            expiresAt: "2099-01-01T00:00:00.000Z",
           };
         },
       } as unknown as IntegrationClient;

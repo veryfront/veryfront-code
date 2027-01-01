@@ -1366,9 +1366,9 @@ describe("integration connect output", () => {
             status,
             integration: "github",
             scope,
-            project_id: "example",
-            connect_url: "https://consent.example.test/synthetic-secret",
-            expires_at: "2099-01-01T00:00:00.000Z",
+            projectId: "example",
+            connectUrl: "https://consent.example.test/synthetic-secret",
+            expiresAt: "2099-01-01T00:00:00.000Z",
             details: { secret: "synthetic-secret" },
           };
           const output: string[] = [];
@@ -1406,8 +1406,8 @@ describe("integration connect output", () => {
                 integration: "github",
                 project_id: "example",
                 scope,
-                connect_url: result.connect_url,
-                expires_at: result.expires_at,
+                connect_url: result.connectUrl,
+                expires_at: result.expiresAt,
               }
               : result;
             const messages: Record<string, string> = {

@@ -806,8 +806,13 @@ describe("explicit integration client", () => {
       });
       assertEquals(result.status, "oauth_handoff");
       if (result.status !== "oauth_handoff") throw new Error("Expected handoff");
-      assertEquals(result.connect_url, connectUrl);
-      assertEquals(result.expires_at, expires);
+      assertEquals(result.connectUrl, connectUrl);
+      assertEquals(result.projectId, project.id);
+      assertEquals(Object.keys(result).includes("connectUrl"), false);
+      for (const key of ["connect_url", "project_id", "expires_at"]) {
+        assertEquals(key in result, false);
+      }
+      assertEquals(result.expiresAt, expires);
       assertEquals(JSON.stringify(result).includes(token), false);
       assertEquals(JSON.stringify(result).includes(connectUrl), false);
     });

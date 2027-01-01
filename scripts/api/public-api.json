@@ -390,6 +390,9 @@
     "./api": {
       "status": "stable"
     },
+    "./api/accounts-access": {
+      "status": "stable"
+    },
     "./api/agents": {
       "status": "stable"
     },
@@ -399,37 +402,22 @@
     "./api/billing-usage": {
       "status": "stable"
     },
-    "./api/deployments": {
+    "./api/chat": {
       "status": "stable"
     },
-    "./api/evaluations": {
-      "status": "stable"
-    },
-    "./api/execution": {
-      "status": "stable"
-    },
-    "./api/identity-access": {
+    "./api/deploy": {
       "status": "stable"
     },
     "./api/integrations": {
       "status": "stable"
     },
-    "./api/knowledge": {
-      "status": "stable"
-    },
-    "./api/mcp": {
-      "status": "stable"
-    },
     "./api/observability": {
-      "status": "stable"
-    },
-    "./api/platform": {
       "status": "stable"
     },
     "./api/projects": {
       "status": "stable"
     },
-    "./api/runtime": {
+    "./api/runs-automation": {
       "status": "stable"
     },
     "./api/client": {

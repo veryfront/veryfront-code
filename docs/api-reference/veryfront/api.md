@@ -1,6 +1,6 @@
 ---
 title: "veryfront/api"
-description: "Typed REST API operations grouped by domain. Import a domain factory from `veryfront/api/projects`, `veryfront/api/execution` or another domain module. Your host supplies the API transport."
+description: "Typed REST API operations grouped by domain. Import a domain factory from `veryfront/api/projects`, `veryfront/api/runs-automation` or another domain module. Your host supplies the API transport."
 order: 3
 status: stable
 ---
@@ -47,6 +47,18 @@ export async function readProject(apiUrl: string, authToken: string, id: string)
 
 These import paths group focused functionality under this module. Each is a separate barrel; import only what you need.
 
+### `veryfront/api/accounts-access`
+
+```ts
+import { createAccountsAccessApi } from "veryfront/api/accounts-access";
+```
+
+#### Functions
+
+| Name                      | Description                                          | Source                                                                                               |
+| ------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `createAccountsAccessApi` | Typed REST operations in the accounts-access domain. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/accounts-access.generated.ts) |
+
 ### `veryfront/api/agents`
 
 ```ts
@@ -83,6 +95,18 @@ import { createBillingUsageApi } from "veryfront/api/billing-usage";
 | ----------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `createBillingUsageApi` | Typed REST operations in the billing-usage domain. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/billing-usage.generated.ts) |
 
+### `veryfront/api/chat`
+
+```ts
+import { createChatApi } from "veryfront/api/chat";
+```
+
+#### Functions
+
+| Name            | Description                               | Source                                                                                    |
+| --------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `createChatApi` | Typed REST operations in the chat domain. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/chat.generated.ts) |
+
 ### `veryfront/api/client`
 
 ```ts
@@ -108,53 +132,17 @@ import { callOperation, createApiConfig, readVeryfrontApiProblem } from "veryfro
 | `ApiResult`           | JSON success bodies are typed; non-JSON operations return the caller-owned Response.        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts)                                |
 | `VeryfrontApiProblem` | The problem details the API returned with an error response (RFC 9457).                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/platform/adapters/veryfront-api-transport.ts) |
 
-### `veryfront/api/deployments`
+### `veryfront/api/deploy`
 
 ```ts
-import { createDeploymentsApi } from "veryfront/api/deployments";
+import { createDeployApi } from "veryfront/api/deploy";
 ```
 
 #### Functions
 
-| Name                   | Description                                      | Source                                                                                           |
-| ---------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| `createDeploymentsApi` | Typed REST operations in the deployments domain. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/deployments.generated.ts) |
-
-### `veryfront/api/evaluations`
-
-```ts
-import { createEvaluationsApi } from "veryfront/api/evaluations";
-```
-
-#### Functions
-
-| Name                   | Description                                      | Source                                                                                           |
-| ---------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| `createEvaluationsApi` | Typed REST operations in the evaluations domain. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/evaluations.generated.ts) |
-
-### `veryfront/api/execution`
-
-```ts
-import { createExecutionApi } from "veryfront/api/execution";
-```
-
-#### Functions
-
-| Name                 | Description                                    | Source                                                                                         |
-| -------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `createExecutionApi` | Typed REST operations in the execution domain. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/execution.generated.ts) |
-
-### `veryfront/api/identity-access`
-
-```ts
-import { createIdentityAccessApi } from "veryfront/api/identity-access";
-```
-
-#### Functions
-
-| Name                      | Description                                          | Source                                                                                               |
-| ------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `createIdentityAccessApi` | Typed REST operations in the identity-access domain. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/identity-access.generated.ts) |
+| Name              | Description                                 | Source                                                                                      |
+| ----------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `createDeployApi` | Typed REST operations in the deploy domain. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/deploy.generated.ts) |
 
 ### `veryfront/api/integrations`
 
@@ -168,30 +156,6 @@ import { createIntegrationsApi } from "veryfront/api/integrations";
 | ----------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | `createIntegrationsApi` | Typed REST operations in the integrations domain. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/integrations.generated.ts) |
 
-### `veryfront/api/knowledge`
-
-```ts
-import { createKnowledgeApi } from "veryfront/api/knowledge";
-```
-
-#### Functions
-
-| Name                 | Description                                    | Source                                                                                         |
-| -------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `createKnowledgeApi` | Typed REST operations in the knowledge domain. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/knowledge.generated.ts) |
-
-### `veryfront/api/mcp`
-
-```ts
-import { createMcpApi } from "veryfront/api/mcp";
-```
-
-#### Functions
-
-| Name           | Description                              | Source                                                                                   |
-| -------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `createMcpApi` | Typed REST operations in the mcp domain. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/mcp.generated.ts) |
-
 ### `veryfront/api/observability`
 
 ```ts
@@ -203,18 +167,6 @@ import { createObservabilityApi } from "veryfront/api/observability";
 | Name                     | Description                                        | Source                                                                                             |
 | ------------------------ | -------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `createObservabilityApi` | Typed REST operations in the observability domain. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/observability.generated.ts) |
-
-### `veryfront/api/platform`
-
-```ts
-import { createPlatformApi } from "veryfront/api/platform";
-```
-
-#### Functions
-
-| Name                | Description                                   | Source                                                                                        |
-| ------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `createPlatformApi` | Typed REST operations in the platform domain. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/platform.generated.ts) |
 
 ### `veryfront/api/projects`
 
@@ -228,14 +180,14 @@ import { createProjectsApi } from "veryfront/api/projects";
 | ------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `createProjectsApi` | Typed REST operations in the projects domain. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/projects.generated.ts) |
 
-### `veryfront/api/runtime`
+### `veryfront/api/runs-automation`
 
 ```ts
-import { createRuntimeApi } from "veryfront/api/runtime";
+import { createRunsAutomationApi } from "veryfront/api/runs-automation";
 ```
 
 #### Functions
 
-| Name               | Description                                  | Source                                                                                       |
-| ------------------ | -------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `createRuntimeApi` | Typed REST operations in the runtime domain. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/runtime.generated.ts) |
+| Name                      | Description                                          | Source                                                                                               |
+| ------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `createRunsAutomationApi` | Typed REST operations in the runs-automation domain. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/runs-automation.generated.ts) |

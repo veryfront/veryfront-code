@@ -136,15 +136,15 @@ export interface IntegrationConnectOptions {
   readonly signal?: AbortSignal;
 }
 
-/** One-time browser handoff. connect_url is accessible but excluded from default serialization. */
+/** One-time browser handoff. connectUrl is accessible but excluded from default serialization. */
 export interface IntegrationOAuthHandoff {
   readonly status: "oauth_handoff";
   readonly integration: string;
-  readonly project_id: string;
+  readonly projectId: string;
   readonly scope: "user" | "project";
-  readonly connect_url: string;
+  readonly connectUrl: string;
   /** Exact one-time handoff expiry from the API, not an OAuth consent deadline. */
-  readonly expires_at: string;
+  readonly expiresAt: string;
 }
 
 /** Catalog setup facts do not establish effective project credentials or tool readiness. */
