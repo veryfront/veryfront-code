@@ -90916,7 +90916,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "whatsapp__list_phone_numbers",
       "name": "List Phone Numbers",
-      "description": "List business phone numbers and their IDs",
+      "description": "List business phone numbers",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -90950,7 +90950,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "whatsapp__get_phone_number",
       "name": "Get Phone Number",
-      "description": "Get a business phone number by ID",
+      "description": "Get business phone number",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
