@@ -193,7 +193,7 @@
     {
       "id": "paypal__list_disputes",
       "name": "List Disputes",
-      "description": "List disputes, newest first",
+      "description": "List disputes",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -397,6 +397,11 @@
             "in": "path",
             "description": "Subscription ID, e.g. I-BW452GLLEP1G",
             "required": true
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Extra fields, comma-separated: last_failed_payment, plan"
           }
         }
       }
@@ -654,7 +659,7 @@
           "page_size": {
             "type": "number",
             "in": "query",
-            "description": "Events per page (default 10)"
+            "description": "Events to return (default 10); raise it or narrow start_time and end_time to see more"
           }
         },
         "response": {

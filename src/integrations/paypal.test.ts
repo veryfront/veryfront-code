@@ -58,6 +58,7 @@ const cases: {
     name: "get_subscription",
     path: "v1/billing/subscriptions",
     id: "subscriptionId",
+    query: { fields: "last_failed_payment,plan" },
     result: item,
   },
   {
@@ -194,7 +195,7 @@ describe("PayPal reads", () => {
             return Promise.resolve(Response.json(result));
           },
         });
-      assertEquals(await invoke(id ? { [id]: item.id } : query ?? {}), result);
+      assertEquals(await invoke(id ? { ...query, [id]: item.id } : query ?? {}), result);
       if (id) {
         await assertRejects(() => invoke({}), Error, `"${id}" is required`);
         await assertRejects(() => invoke({ [id]: 1 }), Error, `"${id}" must have type "string"`);
