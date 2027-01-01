@@ -507,9 +507,9 @@ the request; there is no host fallback. The data circuit breaker is keyed by
 the host-owned project scope, so one project's failing data functions cannot
 open it for another project.
 
-Shared-runtime CORS preflights never
-import route modules to discover methods, and component-snippet requests fail
-before source reads or compilation.
+Shared-runtime CORS preflights never import route modules to discover methods.
+Without a host execution grant, snippet requests fail before source reads or
+compilation unless the project has an enforced render process for that environment.
 Defined invalid flags and pool limits are startup errors; they are not silently
 replaced with defaults.
 
@@ -657,9 +657,11 @@ first when room is needed, and one that no visitor waits for takes no room from 
 
 `WORKER_ISOLATION_SSR_PREVIEW_PROJECTS` takes the same entries for the previews
 of a project and also defaults to empty. Neither setting affects the other.
-`<project id>:enforced` has the same effect on previews as on releases: what
-can't run in the process yet, such as snippets, is refused, and an edited page is
-tried again on the next visit. Under `check` and `trial` only a visited page is
+With `<project id>:enforced`, previews and releases each render component snippets
+(`GET /@/` and `GET /@components/`) in their own project process. The server
+compiles the browser module from the same MDX. A missing process, a change to
+the snippet during the build or a failed render returns 503 without host
+execution. An edited page is tried again on the next visit. Under `check` and `trial` only a visited page is
 checked, once the preview has not been edited for 5 seconds
 (`rendering/preview-page-checks.ts`). The result belongs to that version of the
 branch's source, so a visit after an edit asks for another check. Under `trial` a page

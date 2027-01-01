@@ -8,9 +8,8 @@
  * host path may render (and so evaluate) such a page: pages render in the project worker
  * (`orchestrator/isolated-page-render.ts`), as do custom 404 and error pages
  * (`isolated-component-render.ts`) and the render page data takes its styles
- * from. Every remaining host render path (RSC server endpoints and snippets) is
- * refused. Requesting SSR isolation therefore never silently leaves project code
- * on the host realm.
+ * from. Hosted snippets use the project's process when enforced. Remaining
+ * host render paths, including RSC server endpoints, are refused.
  *
  * @module rendering/ssr-isolation-gate
  */

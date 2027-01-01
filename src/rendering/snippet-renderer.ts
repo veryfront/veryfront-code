@@ -46,7 +46,9 @@ import {
 import { appendDependencyPinningKey } from "#veryfront/transforms/import-rewriter/url-builder.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
-import { assertHostPageRenderingAllowed } from "./ssr-isolation-gate.ts";
+import { SSR_RENDER_TIMEOUT_MS } from "./orchestrator/module-collection.ts";
+import { createRenderBudget, preparedSourceGeneration } from "./isolated-worker-render.ts";
+import { assertHostPageRenderingAllowed, assertOwnProcess } from "./ssr-isolation-gate.ts";
 import { resolveProdHydrationModulePath } from "#veryfront/html/hydration-script-builder/prod-runtime-selection.ts";
 
 const logger = rendererLogger.component("snippet-renderer");
@@ -402,6 +404,111 @@ function resolveSnippetReactPeers(
   return options.reactPeers ?? ((isNode || isBun) ? captureLocalReactPeers() : undefined);
 }
 
+async function compileSnippet(
+  mdxContent: string,
+  options: SnippetRenderOptions,
+  projectId: string,
+  dependencySource: DependencyPinningSource,
+  releaseId?: string,
+) {
+  const { compileContent } = await import(
+    "#veryfront/transforms/mdx/compiler/index.ts"
+  );
+
+  const bundle = await compileContent(
+    options.mode,
+    options.projectDir,
+    mdxContent,
+    undefined,
+    options.filePath,
+  );
+
+  logger.debug("MDX compiled", {
+    codeLength: bundle.compiledCode.length,
+    hasFrontmatter: !!bundle.frontmatter,
+  });
+
+  const scope = snippetScope({
+    isLocalProject: isExplicitlyLocalProject(options),
+    environment: options.environment,
+    contentSourceId: dependencySource.contentSourceId ?? options.contentSourceId,
+    releaseId,
+    branch: dependencySource.branch,
+  });
+  const sourceFile = options.filePath ?? "_snippets/inline";
+  const hash = await snippetHash(mdxContent, projectId, scope, sourceFile);
+  const frontmatter = bundle.frontmatter ?? {};
+  const cacheProjectId = options.projectId ??
+    (isExplicitlyLocalProject(options) ? options.projectDir : undefined);
+  if (cacheProjectId) {
+    await cacheCompiledSnippet(hash, {
+      scope,
+      filePath: sourceFile,
+      projectId: cacheProjectId,
+      code: bundle.compiledCode,
+      frontmatter,
+      projectSlug: options.projectSlug,
+    });
+
+    logger.debug("Snippet cached", {
+      hash,
+      projectSlug: options.projectSlug,
+    });
+  }
+
+  const meta: RenderMetadata = {
+    title: (bundle.frontmatter?.name as string) || "Component Preview",
+    slug: options.filePath ?? "snippet",
+    frontmatter: bundle.frontmatter as RenderMetadata["frontmatter"],
+  };
+  return { bundle, hash, frontmatter, meta };
+}
+
+/** Render a hosted snippet in the same process as its project's pages. */
+export async function renderIsolatedSnippet(
+  mdxContent: string,
+  options: SnippetRenderOptions & {
+    adapter: RuntimeAdapter;
+    projectId: string;
+    filePath: string;
+    environment: "preview" | "production";
+    dependencyPinningSource: DependencyPinningSource;
+  },
+  signal: AbortSignal,
+): Promise<SnippetRenderResult> {
+  const { projectId, environment, filePath, releaseId, dependencyPinningSource: source } = options;
+  assertOwnProcess({ projectId, environment });
+  const budget = createRenderBudget("snippet rendering", SSR_RENDER_TIMEOUT_MS);
+  const { renderIsolatedComponent } = await import("./isolated-component-render.ts");
+  const snapshot = await budget.within(getDependencyPinningSnapshot(source));
+  const contentSourceId = source.contentSourceId ??
+    computeContentSourceId(false, environment, source.branch, releaseId);
+  const body = await renderIsolatedComponent({
+    modulePath: filePath,
+    expectedSource: mdxContent,
+    props: {},
+    projectDir: options.projectDir,
+    adapter: options.adapter,
+    config: options.config,
+    workerScope: projectId,
+    sourceGeneration: preparedSourceGeneration({ releaseId, contentSourceId, environment }),
+    dependencySnapshot: snapshot,
+    budget,
+    signal,
+  });
+  const { hash, frontmatter, meta } = await budget.within(
+    compileSnippet(mdxContent, options, projectId, source, releaseId),
+  );
+  const html = await budget.within(wrapSnippetInHTMLShell(body, meta, options, {
+    hash,
+    moduleServerBase: getModuleServerBase(options.moduleServerUrl),
+    dependencyPinningCacheKey: snapshot.cacheKey,
+    dependencyPinningDependencies: snapshot.dependencies,
+    dependencyPinningConfiguredVersions: snapshot.configuredVersions,
+  }));
+  return { html, frontmatter };
+}
+
 export function renderSnippet(
   mdxContent: string,
   options: SnippetRenderOptions,
@@ -467,51 +574,13 @@ export function renderSnippet(
           dependencyPinningDependencies: dependencySnapshot.dependencies,
           dependencyPinningConfiguredVersions: dependencySnapshot.configuredVersions,
         });
-        const { compileContent } = await import(
-          "#veryfront/transforms/mdx/compiler/index.ts"
-        );
-
-        const bundle = await compileContent(
-          options.mode,
-          options.projectDir,
+        const { bundle, hash, frontmatter, meta } = await compileSnippet(
           mdxContent,
-          undefined,
-          options.filePath,
-        );
-
-        logger.debug("MDX compiled", {
-          codeLength: bundle.compiledCode.length,
-          hasFrontmatter: !!bundle.frontmatter,
-        });
-
-        const scope = snippetScope({
-          isLocalProject: isExplicitlyLocalProject(options),
-          environment: options.environment,
-          contentSourceId: dependencySource.contentSourceId ?? options.contentSourceId,
+          options,
+          projectId,
+          dependencySource,
           releaseId,
-          branch: dependencySource.branch,
-        });
-        const sourceFile = options.filePath ?? "_snippets/inline";
-        const hash = await snippetHash(mdxContent, projectId, scope, sourceFile);
-        const frontmatter = bundle.frontmatter ?? {};
-        const cacheProjectId = options.projectId ??
-          (isExplicitlyLocalProject(options) ? options.projectDir : undefined);
-        if (cacheProjectId) {
-          await cacheCompiledSnippet(hash, {
-            scope,
-            filePath: sourceFile,
-            projectId: cacheProjectId,
-            code: bundle.compiledCode,
-            frontmatter,
-            projectSlug: options.projectSlug,
-          });
-
-          logger.debug("Snippet cached", {
-            hash,
-            projectSlug: options.projectSlug,
-            codePreview: bundle.compiledCode.substring(0, 300),
-          });
-        }
+        );
 
         const moduleServerBase = getModuleServerBase(options.moduleServerUrl);
         let modulePath = options.filePath ?? join(options.projectDir, "_snippets", `${hash}.tsx`);
@@ -562,12 +631,6 @@ export function renderSnippet(
         logger.debug("SSR complete", {
           bodyHtmlLength: bodyHtml.length,
         });
-
-        const meta: RenderMetadata = {
-          title: (bundle.frontmatter?.name as string) || "Component Preview",
-          slug: options.filePath || "snippet",
-          frontmatter: bundle.frontmatter as RenderMetadata["frontmatter"],
-        };
 
         const html = await wrapSnippetInHTMLShell(bodyHtml, meta, {
           ...options,

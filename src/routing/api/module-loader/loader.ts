@@ -341,10 +341,11 @@ export function prepareRenderModule(
  * rendering in its project worker. Its stylesheets are not reported.
  */
 export function prepareComponentModule(
-  options: RenderModuleOptions,
+  options: RenderModuleOptions & { expectedSource?: string },
 ): Promise<PreparedWorkerModule> {
   return prepareWorkerModule(options, "component", {
     renderLayoutPaths: [],
+    expectedSource: options.expectedSource,
     renderDependencies: options.dependencies,
   });
 }
@@ -399,6 +400,7 @@ interface RenderBuildOptions {
   onBuildTime?: RenderModuleOptions["onBuildTime"];
   onUnfinished?: RenderModuleOptions["onUnfinished"];
   renderLayoutPaths?: readonly string[];
+  expectedSource?: string;
   renderContent?: ReadonlyMap<string, ContentCompileInput>;
   renderStylesheets?: CSSImportReference[];
   renderSources?: Map<string, string>;
@@ -2735,6 +2737,7 @@ function buildTranspiledModuleSourceUncached(options: {
    * module graph instead of the page alone (worker render modules only).
    */
   renderLayoutPaths?: readonly string[];
+  expectedSource?: string;
   /** How a worker render module's Markdown and MDX files compile. */
   renderContent?: ReadonlyMap<string, ContentCompileInput>;
   /** Receives the stylesheets a worker render module imports. */
@@ -2820,6 +2823,15 @@ function buildTranspiledModuleSourceUncached(options: {
         FILE_EXTENSIONS,
         projectDir,
       );
+      // A snippet's browser module comes from one exact file. Reject an edit
+      // or extension fallback before the worker evaluates a different entry.
+      if (
+        options.expectedSource !== undefined &&
+        (resolvedPath !== modulePath ||
+          await projectSource.readTextFile(modulePath) !== options.expectedSource)
+      ) {
+        throw new ContentCompileError("The snippet changed during rendering");
+      }
       // A render entry imports the page and its layouts from the page's
       // directory, so the bundle holds one copy of every shared module.
       // A data entry exports only the module's data functions, so the bundle
@@ -3669,7 +3681,8 @@ async function buildTranspiledModuleSource(
   const isPage = options.renderStylesheets !== undefined;
   // A caller that asks for the sources gets them only from a build. A page
   // checked in the background is built once.
-  const reusable = options.renderSources === undefined && !(isPage && options.background);
+  const reusable = options.expectedSource === undefined && options.renderSources === undefined &&
+    !(isPage && options.background);
   const scope = reusable || isPage && options.lasting
     ? reusedBuildScope(options, isPage)
     : undefined;
