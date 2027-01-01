@@ -5,7 +5,8 @@ import {
 import { type ApiClient, createApiClient } from "#cli/shared/config";
 import { withProjectSourceContext } from "#cli/shared/project-source-context";
 import type { ParsedArgs } from "#cli/shared/types";
-import { discoverSchedules, type ScheduleDefinition } from "veryfront/schedule";
+import type { ScheduleDefinition } from "veryfront/schedule";
+import { discoverSchedules } from "../../../src/schedule/discovery.ts";
 import { sanitizeLogText } from "veryfront/internal/utils/logger";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { defineSchema } from "veryfront/schemas";

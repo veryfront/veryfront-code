@@ -7,9 +7,9 @@ import {
   type ConnectionStatus,
   type IntegrationClient,
   MAX_INTEGRATION_CALL_REQUEST_BYTES,
-  MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
-  parseIntegrationToolIdentity,
 } from "veryfront/integrations";
+import { MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH } from "../../../src/integrations/limits.ts";
+import { parseIntegrationToolIdentity } from "../../../src/integrations/source-policy.ts";
 import { INTEGRATION_SUBCOMMANDS } from "./subcommands.ts";
 
 export { INTEGRATION_SUBCOMMANDS };

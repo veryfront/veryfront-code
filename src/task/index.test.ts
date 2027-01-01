@@ -23,7 +23,9 @@ const expectedRuntimeExports = [
 ];
 
 /** Names only hosted projects can still import. */
-const removedFromPackage = ["deriveTaskId", "discoverTasks", "findTaskById"];
+const removedFromPackage = expectedRuntimeExports.filter((name) =>
+  name !== "RetryableError" && name !== "isTaskDefinition"
+);
 
 describe("task/index.ts exports", () => {
   it("preserves the runtime export surface for veryfront/task", () => {
@@ -56,11 +58,6 @@ describe("task/index.ts exports", () => {
     assertStrictEquals(
       taskModule.listProjectRuntimeTasks,
       projectRuntimeModule.listProjectRuntimeTasks,
-    );
-    assertStrictEquals(publicTaskModule.runTask, taskModule.runTask);
-    assertStrictEquals(
-      publicTaskModule.discoverProjectTaskRuntime,
-      taskModule.discoverProjectTaskRuntime,
     );
   });
 });

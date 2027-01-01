@@ -6,6 +6,27 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Seven entry points export only promised names
+
+`veryfront/chat`, `veryfront/integrations`, `veryfront/mcp`, `veryfront/oauth`,
+`veryfront/schedule`, `veryfront/task` and `veryfront/webhook` no longer export
+framework helpers that carried a beta mark. Replace the ones you use:
+
+| Removed                                                                                                   | Use                                                                                                                     |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `runRemoteIntegrationTool`, `getRemoteIntegrationToolDefinitions` and `getRemoteIntegrationToolDiscovery` | `createIntegrationClient()` with `runTool()`, `listTools()` and `listIntegrations()`                                    |
+| `discoverSchedules`, `discoverWebhooks`                                                                   | `discoverSourceTriggers` from `veryfront/trigger`                                                                       |
+| `runTask` and the project task discovery functions                                                        | `veryfront task <name>`                                                                                                 |
+| `getMCPRegistry`, `getMCPStats`, `clearMCPRegistry`                                                       | `getAllTools`, `getAllPrompts` and `getAllResources` from `veryfront/tool`, `veryfront/prompt` and `veryfront/resource` |
+
+The Zod schemas of `veryfront/oauth` and `veryfront/integrations`, the MCP
+session, task and SSE helpers, the integration error context helpers,
+`prepareWebhookInvocation`, `legacyScheduleTargetDiagnostic` and
+`mapHostedStreamPartToChatUiChunks` have no public replacement. The option and
+result types of the removed functions go with them. Projects that run on
+Veryfront Cloud can still import the earlier names, except the three from
+`veryfront/chat`.
+
 ### Breaking: Security exports only promised APIs
 
 `veryfront/security` keeps its promised APIs and the documented
@@ -306,20 +327,20 @@ Approved breaks:
 Update imports from `veryfront/oauth` to use these names. The old names have
 no aliases. Service IDs, scopes, routes and token storage are unchanged.
 
-| Old name | New name |
-| --- | --- |
-| `calendarConfig` | `googleCalendarConfig` |
-| `driveConfig` | `googleDriveConfig` |
-| `sheetsConfig` | `googleSheetsConfig` |
-| `docsGoogleConfig` | `googleDocsConfig` |
-| `gmailConfig` | `googleGmailConfig` |
-| `outlookConfig` | `microsoftOutlookConfig` |
-| `teamsConfig` | `microsoftTeamsConfig` |
-| `oneDriveConfig` | `microsoftOneDriveConfig` |
+| Old name           | New name                    |
+| ------------------ | --------------------------- |
+| `calendarConfig`   | `googleCalendarConfig`      |
+| `driveConfig`      | `googleDriveConfig`         |
+| `sheetsConfig`     | `googleSheetsConfig`        |
+| `docsGoogleConfig` | `googleDocsConfig`          |
+| `gmailConfig`      | `googleGmailConfig`         |
+| `outlookConfig`    | `microsoftOutlookConfig`    |
+| `teamsConfig`      | `microsoftTeamsConfig`      |
+| `oneDriveConfig`   | `microsoftOneDriveConfig`   |
 | `sharePointConfig` | `microsoftSharePointConfig` |
-| `jiraConfig` | `atlassianJiraConfig` |
+| `jiraConfig`       | `atlassianJiraConfig`       |
 | `confluenceConfig` | `atlassianConfluenceConfig` |
-| `bitbucketConfig` | `atlassianBitbucketConfig` |
+| `bitbucketConfig`  | `atlassianBitbucketConfig`  |
 
 `veryfront/index.client` remains available for browser and SSR consumers.
 

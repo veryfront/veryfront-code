@@ -54,28 +54,20 @@ Create mcpserver.
 
 ### Functions
 
-| Name                    | Description                                                                                                                                        | Source                                                                                 |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `buildFormElicitation`  | Builds form elicitation.                                                                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/elicitation.ts) |
-| `buildUrlElicitation`   | Builds URL elicitation.                                                                                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/elicitation.ts) |
-| `clearMCPRegistry`      | **Beta.** Clear MCP registry.                                                                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/registry.ts)    |
-| `createMCPServer`       | Create mcpserver.                                                                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/server.ts)      |
-| `formatSSEEvent`        | **Beta.**                                                                                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/sse.ts)         |
-| `formatSSEPrimingEvent` | **Beta.** Format an SSE priming event.                                                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/sse.ts)         |
-| `formatSSERetry`        | **Beta.** Formats sseretry.                                                                                                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/sse.ts)         |
-| `getMCPRegistry`        | **Beta.** Return MCP registry.                                                                                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/registry.ts)    |
-| `getMCPStats`           | **Beta.** Return MCP stats.                                                                                                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/registry.ts)    |
-| `registerPrompt`        | Registers prompt.                                                                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/registry.ts)    |
-| `registerResource`      | Registers a schema-backed resource. MCP reads decode URI captures exactly once before validation; `mcp.enabled: false` hides list and read access. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/registry.ts)    |
-| `registerTool`          | Registers tool.                                                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/registry.ts)    |
+| Name                   | Description                                                                                                                                        | Source                                                                                 |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `buildFormElicitation` | Builds form elicitation.                                                                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/elicitation.ts) |
+| `buildUrlElicitation`  | Builds URL elicitation.                                                                                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/elicitation.ts) |
+| `createMCPServer`      | Create mcpserver.                                                                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/server.ts)      |
+| `registerPrompt`       | Registers prompt.                                                                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/registry.ts)    |
+| `registerResource`     | Registers a schema-backed resource. MCP reads decode URI captures exactly once before validation; `mcp.enabled: false` hides list and read access. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/registry.ts)    |
+| `registerTool`         | Registers tool.                                                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/registry.ts)    |
 
 ### Classes
 
-| Name             | Description                     | Source                                                                                |
-| ---------------- | ------------------------------- | ------------------------------------------------------------------------------------- |
-| `MCPServer`      | Implement mcpserver.            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/server.ts)     |
-| `SessionManager` | **Beta.**                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/session.ts)    |
-| `TaskStore`      | **Beta.** Implement task store. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/task-store.ts) |
+| Name        | Description          | Source                                                                            |
+| ----------- | -------------------- | --------------------------------------------------------------------------------- |
+| `MCPServer` | Implement mcpserver. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/server.ts) |
 
 ### Types
 
@@ -84,9 +76,6 @@ Create mcpserver.
 | `ElicitationRequest`     | Request payload for elicitation.                                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/elicitation.ts)        |
 | `FormElicitationOptions` | Options accepted by form elicitation.                                                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/elicitation.ts)        |
 | `MCPServerConfig`        | Configuration used by mcpserver.                                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/schemas/mcp.schema.ts) |
-| `MCPStats`               | **Beta.** Public API contract for MCP stats.                                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/schemas/mcp.schema.ts) |
 | `MCPTool`                | Generic MCP tool definition                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/types.ts)              |
-| `Task`                   | **Beta.** Public API contract for task.                                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/task-store.ts)         |
 | `ToolAnnotations`        | Behavioral hints for MCP clients (MCP 2025-11-25). Guides auto-approval, confirmation prompts, and caching. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/annotations.ts)        |
-| `ToolListEntry`          | **Beta.** Wire format for a single tool in a tools/list response.                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/types.ts)              |
 | `UrlElicitationOptions`  | Options accepted by URL elicitation.                                                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/mcp/elicitation.ts)        |

@@ -25,11 +25,9 @@ import {
   type VeryfrontRunsClient,
 } from "veryfront/runs";
 import type { RunsOutput } from "veryfront/runs/target";
-import {
-  discoverSchedules,
-  legacyScheduleTargetDiagnostic,
-  type ScheduleDefinition,
-} from "veryfront/schedule";
+import type { ScheduleDefinition } from "veryfront/schedule";
+import { discoverSchedules } from "../../../src/schedule/discovery.ts";
+import { legacyScheduleTargetDiagnostic } from "../../../src/schedule/validation.ts";
 import {
   conversationConflictDiagnostic,
   declarationConflictDiagnostic,

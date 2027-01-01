@@ -66,8 +66,12 @@ const REDUCED_ENTRY_POINTS = [
   "veryfront/agent",
   "veryfront/index.client",
   "veryfront/integrations",
+  "veryfront/mcp",
+  "veryfront/oauth",
+  "veryfront/schedule",
   "veryfront/security",
   "veryfront/task",
+  "veryfront/webhook",
 ] as const;
 
 const EARLIER_SPECIFIERS: ReadonlySet<string> = new Set([

@@ -9,7 +9,6 @@ import {
   type ConnectionDeletion,
   type ConnectionStatus,
   createIntegrationClient,
-  createIntegrationErrorContext,
   IntegrationApiError,
   type IntegrationCatalogEntry,
   type IntegrationClient,
@@ -17,9 +16,10 @@ import {
   type IntegrationClientTool,
   type IntegrationDetails,
   type IntegrationSelectedReadiness,
-  MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
-  parseIntegrationToolIdentity,
 } from "veryfront/integrations";
+import { createIntegrationErrorContext } from "veryfront/internal/integrations/diagnostics";
+import { MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH } from "../../../src/integrations/limits.ts";
+import { parseIntegrationToolIdentity } from "../../../src/integrations/source-policy.ts";
 import {
   defineError,
   INVALID_ARGUMENT,
