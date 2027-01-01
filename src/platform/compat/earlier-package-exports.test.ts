@@ -23,6 +23,17 @@ describe("resolveEarlierFrameworkImport", () => {
     );
   });
 
+  it("resolves security through the full compatibility barrel", () => {
+    assertEquals(
+      resolveEarlierFrameworkImport("veryfront/security", installed),
+      "file:///runtime/node_modules/veryfront/esm/src/security/index.js",
+    );
+    assertEquals(
+      resolveEarlierFrameworkImport("veryfront/security", installed.replace(/\.js$/, ".ts")),
+      "file:///runtime/node_modules/veryfront/esm/src/security/index.ts",
+    );
+  });
+
   it("leaves every other import to the package exports", () => {
     assertEquals(resolveEarlierFrameworkImport("veryfront/tool", installed), null);
     assertEquals(resolveEarlierFrameworkImport("veryfront/not-there", installed), null);

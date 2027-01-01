@@ -6,6 +6,16 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Security exports only promised APIs
+
+`veryfront/security` keeps its promised APIs and the documented
+`applySecurityHeaders`, `generateNonce`, `validateLexicalPath` and
+`LexicalPathValidationOptions` helpers. Implementation helpers, including
+`BaseHandler`, `ResponseBuilder`, `SecureFs`, low-level CORS utilities and Deno
+permission presets, move to `veryfront/internal/security`. That entry point is
+internal and can change between minor releases. Use `cors` or `corsSimple` for
+CORS and `createValidator` for path validation in application code.
+
 ### Breaking: OAuth handoff results use camelCase
 
 `IntegrationOAuthHandoff` in `veryfront/integrations` renames `project_id` to

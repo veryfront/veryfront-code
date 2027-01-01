@@ -551,51 +551,7 @@
       ]
     },
     "./security": {
-      "status": "stable",
-      "stableExports": [
-        "ApplicationIdentity",
-        "applyCsrfCookie",
-        "AuthClaimPrimitive",
-        "AuthClaimValue",
-        "AuthConfig",
-        "BasicAuthConfig",
-        "BearerAuthConfig",
-        "cors",
-        "CORSConfig",
-        "CORSOptions",
-        "corsSimple",
-        "createValidatedHandler",
-        "createValidationError",
-        "createValidator",
-        "CSPDirectives",
-        "CsrfConfig",
-        "CsrfTokenOptions",
-        "generateCsrfToken",
-        "INPUT_VALIDATION_FAILED",
-        "isRequestBodyTooLargeError",
-        "OidcAuthConfig",
-        "OriginValidator",
-        "parseFormData",
-        "ParseFormOptions",
-        "parseJsonBody",
-        "ParseJsonOptions",
-        "ParseQueryOptions",
-        "parseQueryParams",
-        "PathValidationPolicyOptions",
-        "readBodyWithLimit",
-        "RequestLimits",
-        "SecurityConfig",
-        "SerializedApplicationIdentity",
-        "SerializedAuthClaims",
-        "TrustedProxyAuthConfig",
-        "validateCsrf",
-        "ValidatedData",
-        "ValidatedHandlerConfig",
-        "ValidatedHandlerFunction",
-        "ValidationLevel",
-        "ValidationOptions",
-        "ValidationResult"
-      ]
+      "status": "stable"
     },
     "./observability": {
       "status": "beta"
@@ -890,6 +846,9 @@
       "status": "internal"
     },
     "./internal/errors": {
+      "status": "internal"
+    },
+    "./internal/security": {
       "status": "internal"
     }
   }

@@ -11,7 +11,7 @@ import { env as getProcessEnv } from "#cli/process-env";
 import { onSignal } from "#cli/process-lifecycle";
 import { getEnv } from "veryfront/internal/platform";
 import { getDenoRuntime } from "#cli/platform-runtime";
-import { SERVER_PERMISSIONS } from "veryfront/security";
+import { SERVER_PERMISSIONS } from "veryfront/internal/security";
 
 interface SplitModeOptions {
   productionServerPort: number;
