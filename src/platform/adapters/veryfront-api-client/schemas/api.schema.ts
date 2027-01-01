@@ -442,8 +442,6 @@ export const API_ENDPOINTS = {
     description: "Get a project by UUID or slug (getProject)",
   },
   getDependencyHistory: DEPENDENCY_HISTORY_ENDPOINT,
-  /** @deprecated Use `getDependencyHistory`. */
-  readDependencyMetadataHistory: DEPENDENCY_HISTORY_ENDPOINT,
   resolveDependencies: {
     method: "POST" as const,
     path: "/projects/{projectRef}/dependencies/resolve",
@@ -494,8 +492,4 @@ export const API_ENDPOINTS = {
       "Record the state of the current style artifact for a branch, environment, or release selector",
   },
   startStyleArtifactBuild: STYLE_ARTIFACT_BUILD_ENDPOINT,
-  /** @deprecated Use `getStyleArtifact`. */
-  resolveStyleArtifact: STYLE_ARTIFACT_ENDPOINT,
-  /** @deprecated Use `startStyleArtifactBuild`. */
-  ensureStyleArtifactBuild: STYLE_ARTIFACT_BUILD_ENDPOINT,
 } as const;

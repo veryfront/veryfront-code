@@ -1,5 +1,5 @@
 import { extract, test as hasFrontmatter } from "#std/front-matter/yaml.ts";
-import { defineSchema, getJsonValueSchema, lazySchema } from "#veryfront/schemas/index.ts";
+import { defineSchema, getJsonValueSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import { buildAgentCallContext } from "./call-context.ts";
@@ -33,11 +33,6 @@ export const getRuntimeAgentThinkingConfigSchema = defineSchema((v) =>
     budgetTokens: v.number().positive().optional(),
   })
 );
-
-/** Schema for runtime agent thinking config.
- * @deprecated Use getRuntimeAgentThinkingConfigSchema()
- */
-export const runtimeAgentThinkingConfigSchema = lazySchema(getRuntimeAgentThinkingConfigSchema);
 
 /** Configuration used by runtime agent thinking. */
 export type RuntimeAgentThinkingConfig = InferSchema<
@@ -261,13 +256,6 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
 
 export { DEFAULT_RUNTIME_AGENT_CONTEXT_MARKER } from "./call-context.ts";
 
-/** Schema for runtime agent markdown definition.
- * @deprecated Use getRuntimeAgentMarkdownDefinitionSchema()
- */
-export const runtimeAgentMarkdownDefinitionSchema = lazySchema(
-  getRuntimeAgentMarkdownDefinitionSchema,
-);
-
 /** Definition for runtime agent markdown. */
 export type RuntimeAgentMarkdownDefinition = InferSchema<
   ReturnType<typeof getRuntimeAgentMarkdownDefinitionSchema>
@@ -279,13 +267,6 @@ export const getParseRuntimeAgentMarkdownDefinitionInputSchema = defineSchema((v
     id: v.string().min(1),
     content: v.string(),
   })
-);
-
-/** Schema for parse runtime agent markdown definition input.
- * @deprecated Use getParseRuntimeAgentMarkdownDefinitionInputSchema()
- */
-export const parseRuntimeAgentMarkdownDefinitionInputSchema = lazySchema(
-  getParseRuntimeAgentMarkdownDefinitionInputSchema,
 );
 
 /** Input payload for parse runtime agent markdown definition. */

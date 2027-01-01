@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { cliLogger } from "#cli/utils";
 import {
@@ -238,10 +239,7 @@ function createReport(): EvalReport {
         providerInputCostUsd: 0.0004,
         providerOutputCostUsd: 0.0006,
         providerCostUsd: 0.001,
-        veryfrontInputChargeUsd: 0.001,
-        veryfrontOutputChargeUsd: 0.0015,
-        veryfrontChargeUsd: 0.0025,
-        veryfrontBilledUsd: 0.1,
+        ...legacyCharges,
         costCredits: 1,
         costSource: "gateway",
         billingMode: "deferred",
@@ -259,7 +257,7 @@ function createReport(): EvalReport {
         reference: "Paris",
         metadata: {},
         trace: { events: [], toolCalls: [] },
-        usage: { totalTokens: 12, veryfrontBilledUsd: 0.06, costCredits: 0.6 },
+        usage: { totalTokens: 12, ...legacyCharges, costCredits: 0.6 },
         durationMs: 12,
         completed: true,
         metrics: [
@@ -283,7 +281,7 @@ function createReport(): EvalReport {
         reference: "Paris",
         metadata: {},
         trace: { events: [], toolCalls: [] },
-        usage: { totalTokens: 10, veryfrontBilledUsd: 0.04, costCredits: 0.4 },
+        usage: { totalTokens: 10, ...legacyCharges, costCredits: 0.4 },
         durationMs: 10,
         completed: true,
         metrics: [
@@ -1053,14 +1051,11 @@ describe("eval CLI command helpers", () => {
         reasoningTokens: 4,
         billableInputTokens: 10,
         billableOutputTokens: 5,
-        costUsd: 0.001,
+        costUsd: 0.0009,
         providerInputCostUsd: 0.0004,
         providerOutputCostUsd: 0.0006,
         providerCostUsd: 0.001,
-        veryfrontInputChargeUsd: 0.001,
-        veryfrontOutputChargeUsd: 0.0015,
-        veryfrontChargeUsd: 0.0025,
-        veryfrontBilledUsd: 0.1,
+        ...legacyCharges,
         costCredits: 0.025,
         costSource: "gateway",
         billingMode: "deferred",
@@ -1079,7 +1074,7 @@ describe("eval CLI command helpers", () => {
       reasoningTokens: 4,
       billableInputTokens: 10,
       billableOutputTokens: 5,
-      costUsd: 0.001,
+      costUsd: 0.0009,
       providerInputCostUsd: 0.0004,
       providerOutputCostUsd: 0.0006,
       providerCostUsd: 0.001,
@@ -1088,6 +1083,18 @@ describe("eval CLI command helpers", () => {
       billingMode: "deferred",
       usageCaptureStatus: "complete",
     });
+  });
+
+  it("keeps runtime USD cost without inferring gateway cost or customer credits", () => {
+    const usage = normalizeUsage({
+      text: "done",
+      messages: [],
+      status: "completed",
+      toolCalls: [],
+      usage: { promptTokens: 12, completionTokens: 5, totalTokens: 17, costUsd: 0.001 },
+    });
+
+    assertEquals(usage, { inputTokens: 12, outputTokens: 5, totalTokens: 17, costUsd: 0.001 });
   });
 
   it("marks credits missing when an agent response has only legacy charges", () => {
@@ -1100,7 +1107,7 @@ describe("eval CLI command helpers", () => {
         promptTokens: 12,
         completionTokens: 5,
         totalTokens: 17,
-        veryfrontChargeUsd: 0.0025,
+        ...legacyCharges,
       },
     } satisfies AgentResponse;
 
@@ -3808,6 +3815,20 @@ describe("eval CLI command helpers", () => {
         error: 'No EvalReportExporter registered for "missing".',
       },
     ]);
+  });
+
+  it("points retired comparison metrics to costCredits", async () => {
+    await withTempDir(async (projectDir) => {
+      for (const metric of ["costUsd", ...Object.keys(legacyCharges)]) {
+        const constraints = { [metric]: { max: 1 } };
+        await Deno.writeTextFile(`${projectDir}/policy.json`, JSON.stringify({ constraints }));
+        await assertRejects(
+          () => loadEvalModelComparisonPolicy(projectDir, "policy.json"),
+          VeryfrontError,
+          "costCredits",
+        );
+      }
+    });
   });
 
   it("accepts every policy metric advertised by the model comparison guide", async () => {

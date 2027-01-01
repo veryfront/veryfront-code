@@ -16,9 +16,9 @@ import {
   TOOL_DISCOVERY_META_KEY,
 } from "#veryfront/tool/discovery-metadata.ts";
 import { snapshotJsonSchemaObject } from "#veryfront/schemas/schema-input.ts";
-import { resourceRegistry } from "#veryfront/resource";
+import { resourceRegistry } from "#veryfront/resource/registry.ts";
 import { resourcePatternToUriTemplate } from "#veryfront/resource/pattern.ts";
-import { promptRegistry } from "#veryfront/prompt";
+import { promptRegistry } from "#veryfront/prompt/registry.ts";
 import type { MCPServerConfig, ToolListEntry } from "./types.ts";
 import { CONFIG_INVALID, createError, toError } from "#veryfront/errors";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";

@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -67,10 +68,7 @@ describe("agent/ag-ui-chunk-encoder", () => {
   it("keeps internal provider costs and customer credits while omitting customer USD", () => {
     const customerUsd = {
       costUsd: 1,
-      veryfrontInputChargeUsd: 0.2,
-      veryfrontOutputChargeUsd: 0.3,
-      veryfrontChargeUsd: 0.5,
-      veryfrontBilledUsd: 1,
+      ...legacyCharges,
     };
     const providerCosts = {
       providerInputCostUsd: 0.1,

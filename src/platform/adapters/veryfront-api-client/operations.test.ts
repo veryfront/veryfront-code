@@ -1784,7 +1784,7 @@ describe("VeryfrontAPIOperations", () => {
       assertEquals(body, { state: "failed", error: "Build stopped", manifest_version: 7 });
     });
 
-    it("keeps the previous release asset method names as aliases with identical requests", async () => {
+    it("preserves release request paths, methods, headers and bodies", async () => {
       const requests: Array<{ method: string; url: string; headers: unknown; body: unknown }> = [];
       installMockFetch(
         ((input: RequestInfo | URL, init?: RequestInit) => {
@@ -1815,37 +1815,37 @@ describe("VeryfrontAPIOperations", () => {
       const ops = createOps();
       const bytes = new TextEncoder().encode("export const x = 1;");
       const hash = "a".repeat(64);
-      const pairs: Array<[string, () => Promise<unknown>, () => Promise<unknown>]> = [
-        [
-          "start",
-          () => ops.startReleaseAssetManifestBuild("project-slug", "rel-1"),
-          () => ops.beginReleaseAssetManifestBuild("project-slug", "rel-1"),
-        ],
-        [
-          "write asset",
-          () => ops.writeReleaseAsset("project-slug", "rel-1", hash, "text/javascript", bytes),
-          () => ops.uploadReleaseAsset("project-slug", "rel-1", hash, "text/javascript", bytes),
-        ],
-        [
-          "write manifest",
-          () => ops.writeReleaseAssetManifest("project-slug", "rel-1", { schemaVersion: 1 }),
-          () => ops.putReleaseAssetManifest("project-slug", "rel-1", { schemaVersion: 1 }),
-        ],
-        [
-          "update state",
-          () => ops.updateReleaseAssetManifestState("project-slug", "rel-1", "failed", "boom"),
-          () => ops.reportReleaseAssetManifestState("project-slug", "rel-1", "failed", "boom"),
-        ],
-      ];
-
-      for (const [label, canonical, legacy] of pairs) {
-        requests.length = 0;
-        const canonicalResult = await canonical();
-        const legacyResult = await legacy();
-        assertEquals(requests.length, 2, label);
-        assertEquals(requests[1], requests[0], label);
-        assertEquals(legacyResult, canonicalResult, label);
-      }
+      await ops.startReleaseAssetManifestBuild("project-slug", "rel-1");
+      await ops.writeReleaseAsset("project-slug", "rel-1", hash, "text/javascript", bytes);
+      await ops.writeReleaseAssetManifest("project-slug", "rel-1", { schemaVersion: 1 });
+      await ops.updateReleaseAssetManifestState("project-slug", "rel-1", "failed", "boom");
+      const base = "https://api.example.com/projects/project-slug/releases/rel-1/asset-manifest";
+      assertEquals(requests, [
+        {
+          method: "POST",
+          url: `${base}/builds`,
+          headers: { contentType: "application/json", contentHash: null },
+          body: "{}",
+        },
+        {
+          method: "POST",
+          url: `${base}/assets`,
+          headers: { contentType: "text/javascript", contentHash: hash },
+          body: Array.from(bytes),
+        },
+        {
+          method: "PUT",
+          url: base,
+          headers: { contentType: "application/json", contentHash: null },
+          body: JSON.stringify({ schemaVersion: 1 }),
+        },
+        {
+          method: "POST",
+          url: `${base}/state`,
+          headers: { contentType: "application/json", contentHash: null },
+          body: JSON.stringify({ state: "failed", error: "boom" }),
+        },
+      ]);
     });
 
     it("fetches the manifest via GET", async () => {
@@ -2010,40 +2010,13 @@ describe("VeryfrontAPIOperations", () => {
       );
     });
 
-    it("keeps the deprecated names as aliases that send the same requests", async () => {
-      const input = { environmentName: "production", styleProfileHash: "profile-1" };
-      const update = { ...input, status: "ready" as const, artifactHash: "hash-1" };
-      const build = { ...input, force: true };
-
-      const canonical = recordRequests();
-      const canonicalOps = createOps();
-      const canonicalResults = [
-        await canonicalOps.getStyleArtifact("project-slug", input),
-        await canonicalOps.updateStyleArtifact("project-slug", update),
-        await canonicalOps.startStyleArtifactBuild("project-slug", build),
-      ];
-      restoreMockFetch();
-
-      const deprecated = recordRequests();
-      const deprecatedOps = createOps();
-      const deprecatedResults = [
-        await deprecatedOps.resolveStyleArtifact("project-slug", input),
-        await deprecatedOps.upsertStyleArtifact("project-slug", update),
-        await deprecatedOps.ensureStyleArtifactBuild("project-slug", build),
-      ];
-
-      assertEquals(deprecated.length, 3);
-      assertEquals(deprecated, canonical);
-      assertEquals(deprecatedResults, canonicalResults);
-    });
-
-    it("passes the abort signal of the deprecated update alias to the request", async () => {
+    it("passes the update abort signal to the request", async () => {
       recordRequests();
       const controller = new AbortController();
       controller.abort();
 
       await assertRejects(() =>
-        createOps().upsertStyleArtifact(
+        createOps().updateStyleArtifact(
           "project-slug",
           { branch: "main", styleProfileHash: "profile-1" },
           controller.signal,

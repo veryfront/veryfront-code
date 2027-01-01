@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import { createRunBoundAgentManualPause } from "#veryfront/agent/hosted/manual-pause-credential.ts";
 import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
 import { toolRegistryInternal, toolToProviderDefinition } from "#veryfront/tool/registry.ts";
@@ -5183,7 +5184,7 @@ describe("internal-agents/run-stream", () => {
                 billableInputTokens: 15,
                 billableOutputTokens: 10,
                 providerCostUsd: 0.012,
-                veryfrontChargeUsd: 0.014,
+                ...legacyCharges,
                 costCredits: 2,
                 costSource: "gateway",
                 billingMode: "deferred",

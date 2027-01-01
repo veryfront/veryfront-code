@@ -287,7 +287,7 @@ function captureSourceMetadataHistoryReader(
   source: DependencyPinningSource,
   adapterFs: FileSystemAdapter,
 ): void {
-  const reader = snapshotGetOwnPropertyDescriptor(adapterFs, "readDependencyMetadataHistory");
+  const reader = snapshotGetOwnPropertyDescriptor(adapterFs, "getDependencyMetadataHistory");
   if (!reader) return;
   if (
     !snapshotHasOwn(reader, "value") ||

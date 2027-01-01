@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -13,10 +14,7 @@ import {
 
 const customerUsd = {
   costUsd: 0.0012,
-  veryfrontInputChargeUsd: 0.0001,
-  veryfrontOutputChargeUsd: 0.0002,
-  veryfrontChargeUsd: 0.0003,
-  veryfrontBilledUsd: 0.0012,
+  ...legacyCharges,
 };
 
 const providerCosts = {
@@ -154,7 +152,10 @@ describe("agent/ag-ui-chat-ui-chunk-encoder", () => {
 
   it("ignores customer USD as the only metadata on an update", () => {
     assertEquals(
-      getAgUiChatUiMessageChunkMetadata({ type: "message-metadata", messageMetadata: customerUsd }),
+      getAgUiChatUiMessageChunkMetadata({
+        type: "message-metadata",
+        messageMetadata: JSON.parse(JSON.stringify(customerUsd)),
+      }),
       null,
     );
   });
@@ -162,7 +163,7 @@ describe("agent/ag-ui-chat-ui-chunk-encoder", () => {
   it("keeps credits and internal provider costs on normalized chat events", () => {
     const expected = { costCredits: 0, ...providerCosts };
     const messageMetadata = { ...customerUsd, ...expected };
-    assertEquals(getMessageMetadataSchema().parse(messageMetadata), messageMetadata);
+    assertEquals(getMessageMetadataSchema().parse(messageMetadata), expected);
     for (const type of ["start", "message-metadata", "finish"] as const) {
       const event = normalizeChatUiMessageChunkToAgUiRuntimeEvent({ type, messageMetadata });
       assertEquals(event.messageMetadata, expected);

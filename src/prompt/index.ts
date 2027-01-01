@@ -1,5 +1,5 @@
 /**
- * Declare and register prompts exposable over MCP. `promptRegistry` is the
+ * Declare and register prompts exposable over MCP. `getPrompt` reads the
  * local registry. To manage the prompts of a hosted project, use the prompts
  * operations of the Veryfront API.
  *
@@ -31,4 +31,4 @@ export type {
   PromptRenderContext,
 } from "./types.ts";
 export { prompt } from "./factory.ts";
-export { promptRegistry } from "./registry.ts";
+export { getAllPrompts, getPrompt, registerPrompt } from "./registry.ts";

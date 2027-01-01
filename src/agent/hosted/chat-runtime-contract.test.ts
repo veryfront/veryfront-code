@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import type {
@@ -58,10 +59,7 @@ Deno.test("HostedChatRuntimeToUiMessageStreamOptions accepts finish metadata cal
       providerInputCostUsd: 0.02,
       providerOutputCostUsd: 0.01,
       providerCostUsd: 0.03,
-      veryfrontInputChargeUsd: 0.025,
-      veryfrontOutputChargeUsd: 0.015,
-      veryfrontChargeUsd: 0.04,
-      veryfrontBilledUsd: 0.04,
+      ...legacyCharges,
       costCredits: 40,
       reasoningTokens: 1,
       cachedInputTokens: 2,

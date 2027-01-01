@@ -110,7 +110,7 @@ export async function executeReleaseAssetBuildRun(input: {
         return Promise.resolve(releaseConfig);
       },
       client: {
-        beginReleaseAssetManifestBuild: (version) =>
+        startReleaseAssetManifestBuild: (version) =>
           runWhileActive(
             input.signal,
             () => apiClient.startReleaseAssetManifestBuild(version, undefined, input.signal),
@@ -137,7 +137,7 @@ export async function executeReleaseAssetBuildRun(input: {
           );
           return stored_content_hashes;
         },
-        uploadReleaseAsset: (version, hash, contentType, bytes) =>
+        writeReleaseAsset: (version, hash, contentType, bytes) =>
           runWhileActive(
             input.signal,
             () =>
@@ -150,12 +150,12 @@ export async function executeReleaseAssetBuildRun(input: {
                 input.signal,
               ),
           ),
-        putReleaseAssetManifest: (version, manifest) =>
+        writeReleaseAssetManifest: (version, manifest) =>
           runWhileActive(
             input.signal,
             () => apiClient.writeReleaseAssetManifest(version, manifest, undefined, input.signal),
           ),
-        reportReleaseAssetManifestState: (version, state, error, manifestVersion) =>
+        updateReleaseAssetManifestState: (version, state, error, manifestVersion) =>
           apiClient.updateReleaseAssetManifestState(
             version,
             state,

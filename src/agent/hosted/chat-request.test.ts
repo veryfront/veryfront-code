@@ -15,11 +15,10 @@ import {
   buildHostedChatRequestForwardedPropsFromRuntimeAgentInvocation,
   buildHostedChatRequestFromRuntimeAgentInvocation,
   buildParsedHostedChatRequest,
-  hostedChatRequestSchema,
-  hostedChatRuntimeOverridesSchema,
+  getHostedChatRuntimeOverridesSchema,
+  getRuntimeAgentRunInvocationSchema,
   parseHostedChatRequestFromRequest,
   parseRuntimeAgentRunInvocationHostedChatRequestFromRequest,
-  RuntimeAgentRunInvocationSchema,
 } from "../index.ts";
 import {
   computeToolExposureCheckpointSha256,
@@ -28,6 +27,7 @@ import {
 import {
   buildHostedChatRequestInputFromRuntimeAgentInvocation,
   getHostedChatRequestSchema,
+  type HostedChatRequest,
   MAX_HOSTED_CHAT_REQUEST_MESSAGE_PARTS,
   MAX_HOSTED_CHAT_REQUEST_MESSAGES,
 } from "./chat-request.ts";
@@ -85,7 +85,6 @@ const serverResolvedProviderReplayCheckpoint = {
 type ParsedHostedChatRequestMessagePart = ParsedHostedChatRequest["messages"][number]["parts"][
   number
 ];
-type HostedChatRequestSchemaParseResult = ReturnType<typeof hostedChatRequestSchema.parse>;
 type HostedChatRequestTestMessage = {
   id: string;
   role: string;
@@ -159,12 +158,12 @@ function userMessage(
   return createHostedChatRequestMessage("user", parts, id);
 }
 
-function parseHostedChatRequestMessages(messages: unknown[]): HostedChatRequestSchemaParseResult {
-  return hostedChatRequestSchema.parse(createHostedChatRequestBody(messages));
+function parseHostedChatRequestMessages(messages: unknown[]): HostedChatRequest {
+  return getHostedChatRequestSchema().parse(createHostedChatRequestBody(messages));
 }
 
 function assertHostedChatRequestError(messages: unknown[], expectedMessage: string): void {
-  const parsed = hostedChatRequestSchema.safeParse(createHostedChatRequestBody(messages));
+  const parsed = getHostedChatRequestSchema().safeParse(createHostedChatRequestBody(messages));
 
   assertEquals(parsed.success, false);
   if (!parsed.success) {
@@ -176,7 +175,7 @@ function assertHostedChatRequestError(messages: unknown[], expectedMessage: stri
 }
 
 function assertProviderMessages(
-  messages: HostedChatRequestSchemaParseResult["messages"] | ParsedHostedChatRequest["messages"],
+  messages: HostedChatRequest["messages"] | ParsedHostedChatRequest["messages"],
   expectedMessages: unknown,
 ): void {
   assertEquals(
@@ -236,8 +235,8 @@ function expectedRawReplayProviderMessages(extraMessages: unknown[] = []): unkno
   ];
 }
 
-function createRuntimeInvocation(): ReturnType<typeof RuntimeAgentRunInvocationSchema.parse> {
-  return RuntimeAgentRunInvocationSchema.parse({
+function createRuntimeInvocation(): RuntimeAgentRunInvocation {
+  return getRuntimeAgentRunInvocationSchema().parse({
     run: {
       agentServiceId: "runtime-provider",
       agentId: "builder",
@@ -273,7 +272,7 @@ function createRuntimeInvocation(): ReturnType<typeof RuntimeAgentRunInvocationS
 
 describe("agent/hosted-chat-request", () => {
   it("rejects client-supplied provider replay blocks", () => {
-    const result = hostedChatRequestSchema.safeParse(createHostedChatRequestBody([
+    const result = getHostedChatRequestSchema().safeParse(createHostedChatRequestBody([
       assistantMessage([{
         type: "provider-block",
         provider: "anthropic",
@@ -290,7 +289,7 @@ describe("agent/hosted-chat-request", () => {
   });
 
   it("validates hosted chat request runtime overrides", () => {
-    const parsed = hostedChatRuntimeOverridesSchema.parse({
+    const parsed = getHostedChatRuntimeOverridesSchema().parse({
       allowedTools: ["read_file"],
       thinking: 2048,
       maxSteps: 10,
@@ -302,11 +301,11 @@ describe("agent/hosted-chat-request", () => {
       thinking: 2048,
       maxSteps: 10,
     });
-    assertEquals(hostedChatRuntimeOverridesSchema.safeParse({ thinking: 0 }).success, false);
+    assertEquals(getHostedChatRuntimeOverridesSchema().safeParse({ thinking: 0 }).success, false);
   });
 
   it("validates hosted chat requests with durable root run descriptors", () => {
-    const parsed = hostedChatRequestSchema.parse({
+    const parsed = getHostedChatRequestSchema().parse({
       messages: [{ id: "m1", role: "user", parts: [{ type: "text", text: "Hello" }] }],
       context: {
         conversationId,
@@ -332,7 +331,7 @@ describe("agent/hosted-chat-request", () => {
     assertEquals(parsed.durableRootRun?.runId, "run_root_1");
     assertEquals(parsed.context.branchId, branchId);
     assertEquals(
-      hostedChatRequestSchema.safeParse({
+      getHostedChatRequestSchema().safeParse({
         messages: [],
         context: { projectId: null, branchId: null },
         durableRootRun: { runId: "run 1", messageId },
@@ -374,7 +373,7 @@ describe("agent/hosted-chat-request", () => {
   });
 
   it("accepts runtime context metadata on hosted chat request messages", () => {
-    const parsed = hostedChatRequestSchema.parse({
+    const parsed = getHostedChatRequestSchema().parse({
       messages: [
         {
           id: "context_compaction_summary:user-kept",
@@ -400,7 +399,7 @@ describe("agent/hosted-chat-request", () => {
   });
 
   it("preserves raw replay tool parts in hosted chat requests", () => {
-    const parsed = hostedChatRequestSchema.parse(
+    const parsed = getHostedChatRequestSchema().parse(
       createHostedChatRequestBody([
         {
           id: "assistant-message-1",
@@ -1082,7 +1081,7 @@ describe("agent/hosted-chat-request", () => {
   });
 
   it("rejects duplicate replay tool-call ids", () => {
-    const parsed = hostedChatRequestSchema.safeParse(
+    const parsed = getHostedChatRequestSchema().safeParse(
       createHostedChatRequestBody([
         {
           id: "assistant-message-1",
@@ -1119,7 +1118,7 @@ describe("agent/hosted-chat-request", () => {
   });
 
   it("does not let duplicate replay tool calls close prior unresolved completed calls", () => {
-    const parsed = hostedChatRequestSchema.safeParse(
+    const parsed = getHostedChatRequestSchema().safeParse(
       createHostedChatRequestBody([
         assistantMessage([
           rawReplayToolCallPart,
@@ -1162,7 +1161,7 @@ describe("agent/hosted-chat-request", () => {
   });
 
   it("rejects duplicate replay tool results", () => {
-    const parsed = hostedChatRequestSchema.safeParse(
+    const parsed = getHostedChatRequestSchema().safeParse(
       createHostedChatRequestBody([
         {
           id: "assistant-message-1",
@@ -1216,7 +1215,7 @@ describe("agent/hosted-chat-request", () => {
   });
 
   it("rejects orphan raw replay tool results without a tool name", () => {
-    const parsed = hostedChatRequestSchema.safeParse(
+    const parsed = getHostedChatRequestSchema().safeParse(
       createHostedChatRequestBody([
         {
           id: "tool-message-1",
@@ -1297,7 +1296,7 @@ describe("agent/hosted-chat-request", () => {
       (_, index) => userMessage([{ type: "text", text: "hello" }], `user-message-${index}`),
     );
 
-    const parsed = hostedChatRequestSchema.safeParse(createHostedChatRequestBody(messages));
+    const parsed = getHostedChatRequestSchema().safeParse(createHostedChatRequestBody(messages));
 
     assertEquals(parsed.success, false);
     if (!parsed.success) {
@@ -1311,7 +1310,7 @@ describe("agent/hosted-chat-request", () => {
       () => ({ type: "text", text: "hello" }),
     );
 
-    const parsed = hostedChatRequestSchema.safeParse(
+    const parsed = getHostedChatRequestSchema().safeParse(
       createHostedChatRequestBody([userMessage(parts)]),
     );
 
@@ -1645,7 +1644,7 @@ describe("agent/hosted-chat-request", () => {
 
   it("builds a hosted chat request from a runtime agent invocation", () => {
     const baseInvocation = createRuntimeInvocation();
-    const invocation = RuntimeAgentRunInvocationSchema.parse({
+    const invocation = getRuntimeAgentRunInvocationSchema().parse({
       ...baseInvocation,
       run: {
         ...baseInvocation.run,
@@ -1725,7 +1724,7 @@ describe("agent/hosted-chat-request", () => {
   }
 
   it("preserves explicit delegation denial from runtime invocations", () => {
-    const invocation = RuntimeAgentRunInvocationSchema.parse({
+    const invocation = getRuntimeAgentRunInvocationSchema().parse({
       ...createRuntimeInvocation(),
       allowDelegation: false,
     });
@@ -1770,7 +1769,7 @@ describe("agent/hosted-chat-request", () => {
   });
 
   it("accepts an exact resume tool call only through the verified runtime envelope", async () => {
-    const invocation = RuntimeAgentRunInvocationSchema.parse({
+    const invocation = getRuntimeAgentRunInvocationSchema().parse({
       ...createRuntimeInvocation(),
       resumeToolCall: {
         id: "call-1:resume-1",
@@ -1798,7 +1797,7 @@ describe("agent/hosted-chat-request", () => {
   });
 
   it("builds hosted chat requests with raw replay tool parts from runtime invocations", () => {
-    const invocation = RuntimeAgentRunInvocationSchema.parse({
+    const invocation = getRuntimeAgentRunInvocationSchema().parse({
       ...createRuntimeInvocation(),
       messages: [
         {
@@ -1819,7 +1818,7 @@ describe("agent/hosted-chat-request", () => {
       ...part,
       providerExecuted: true,
     }));
-    const invocation = RuntimeAgentRunInvocationSchema.parse({
+    const invocation = getRuntimeAgentRunInvocationSchema().parse({
       ...createRuntimeInvocation(),
       messages: [{
         id: "assistant-message-1",
@@ -1857,7 +1856,7 @@ describe("agent/hosted-chat-request", () => {
   });
 
   it("normalizes persisted uploaded file parts from runtime invocations", async () => {
-    const invocation = RuntimeAgentRunInvocationSchema.parse({
+    const invocation = getRuntimeAgentRunInvocationSchema().parse({
       ...createRuntimeInvocation(),
       messages: [
         {
@@ -1929,7 +1928,7 @@ describe("agent/hosted-chat-request", () => {
   });
 
   it("carries signed durable task identity into the parsed service request", async () => {
-    const invocation = RuntimeAgentRunInvocationSchema.parse({
+    const invocation = getRuntimeAgentRunInvocationSchema().parse({
       ...createRuntimeInvocation(),
       taskId: "issue-27-veryfront-studio-agent-implementation",
     });
@@ -1955,7 +1954,7 @@ describe("agent/hosted-chat-request", () => {
   });
 
   it("drops durable task identity without a verified server envelope", async () => {
-    const invocation = RuntimeAgentRunInvocationSchema.parse({
+    const invocation = getRuntimeAgentRunInvocationSchema().parse({
       ...createRuntimeInvocation(),
       taskId: "issue-27-veryfront-studio-agent-implementation",
     });
@@ -1981,7 +1980,7 @@ describe("agent/hosted-chat-request", () => {
 
   it("carries environment runtime target metadata from runtime invocations", () => {
     const baseInvocation = createRuntimeInvocation();
-    const invocation = RuntimeAgentRunInvocationSchema.parse({
+    const invocation = getRuntimeAgentRunInvocationSchema().parse({
       ...baseInvocation,
       run: {
         ...baseInvocation.run,
@@ -2011,7 +2010,7 @@ describe("agent/hosted-chat-request", () => {
     });
   });
   it("carries Studio environment context from runtime context into hosted chat context", () => {
-    const invocation = RuntimeAgentRunInvocationSchema.parse({
+    const invocation = getRuntimeAgentRunInvocationSchema().parse({
       ...createRuntimeInvocation(),
       context: [
         {
@@ -2039,7 +2038,7 @@ describe("agent/hosted-chat-request", () => {
   });
 
   it("ignores non-Studio JSON context environment fields", () => {
-    const invocation = RuntimeAgentRunInvocationSchema.parse({
+    const invocation = getRuntimeAgentRunInvocationSchema().parse({
       ...createRuntimeInvocation(),
       context: [
         {
@@ -2362,7 +2361,7 @@ describe("agent/hosted-chat-request", () => {
 
   it("trusts runtime environment targets only with a verified control-plane token", async () => {
     const baseInvocation = createRuntimeInvocation();
-    const invocation = RuntimeAgentRunInvocationSchema.parse({
+    const invocation = getRuntimeAgentRunInvocationSchema().parse({
       ...baseInvocation,
       run: {
         ...baseInvocation.run,
@@ -2421,7 +2420,7 @@ describe("agent/hosted-chat-request", () => {
 
   it("strips runtime targets from an invocation without a verified control-plane token", async () => {
     const baseInvocation = createRuntimeInvocation();
-    const invocation = RuntimeAgentRunInvocationSchema.parse({
+    const invocation = getRuntimeAgentRunInvocationSchema().parse({
       ...baseInvocation,
       run: {
         ...baseInvocation.run,
@@ -3125,7 +3124,7 @@ describe("agent/hosted-chat-request", () => {
   });
 
   it("rejects private checkpoint payloads as public message parts", () => {
-    const parsed = hostedChatRequestSchema.safeParse({
+    const parsed = getHostedChatRequestSchema().safeParse({
       messages: [{
         id: "m1",
         role: "assistant",
@@ -3359,7 +3358,7 @@ describe("agent/hosted-chat-request", () => {
 
   it("rejects parsed hosted chat requests when agent config does not match the requested agent", async () => {
     const response = await buildParsedHostedChatRequest({
-      chatRequest: hostedChatRequestSchema.parse({
+      chatRequest: getHostedChatRequestSchema().parse({
         messages: [{ id: "m1", role: "user", parts: [{ type: "text", text: "Hello" }] }],
         context: {
           conversationId,

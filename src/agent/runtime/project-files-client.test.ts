@@ -21,9 +21,7 @@ import {
   getStrictRuntimeProjectFiles,
   getStrictRuntimeProjectFileSchema,
   type RuntimeGetProjectFileOptions,
-  runtimeProjectFileListItemSchema,
   RuntimeProjectFilesApiAuthError,
-  runtimeProjectFileSchema,
   type RuntimeProjectFilesFetch,
 } from "./project-files-client.ts";
 
@@ -165,17 +163,8 @@ Deno.test("legacy runtime project file schemas preserve permissive string paths"
   ];
 
   for (const path of legacyPaths) {
-    for (const schema of [getRuntimeProjectFileSchema(), runtimeProjectFileSchema]) {
-      assertEquals(schema.safeParse({ path, content: "Body" }).success, true);
-    }
-    for (
-      const schema of [
-        getRuntimeProjectFileListItemSchema(),
-        runtimeProjectFileListItemSchema,
-      ]
-    ) {
-      assertEquals(schema.safeParse({ path }).success, true);
-    }
+    assertEquals(getRuntimeProjectFileSchema().safeParse({ path, content: "Body" }).success, true);
+    assertEquals(getRuntimeProjectFileListItemSchema().safeParse({ path }).success, true);
 
     assertEquals(
       getStrictRuntimeProjectFileSchema().safeParse({ path, content: "Body" }).success,

@@ -1381,22 +1381,6 @@
           "$ref": "#/$defs/MoneyAmountOutput",
           "description": "Internal provider cost in USD. Report usage with `costCredits`."
         },
-        "veryfrontInputChargeUsd": {
-          "$ref": "#/$defs/MoneyAmountOutput",
-          "description": "Deprecated. No longer populated. Report usage with `costCredits`."
-        },
-        "veryfrontOutputChargeUsd": {
-          "$ref": "#/$defs/MoneyAmountOutput",
-          "description": "Deprecated. No longer populated. Report usage with `costCredits`."
-        },
-        "veryfrontChargeUsd": {
-          "$ref": "#/$defs/MoneyAmountOutput",
-          "description": "Deprecated. No longer populated. Report usage with `costCredits`."
-        },
-        "veryfrontBilledUsd": {
-          "$ref": "#/$defs/MoneyAmountOutput",
-          "description": "Deprecated. No longer populated. Report usage with `costCredits`."
-        },
         "costCredits": {
           "$ref": "#/$defs/MoneyAmountOutput"
         },
@@ -1415,6 +1399,12 @@
         },
         "providerRequestId": {
           "type": "string"
+        }
+      },
+      "patternProperties": {
+        "^veryfront(?:(?:Input|Output)?Charge|Billed)Usd$": {
+          "$ref": "#/$defs/MoneyAmountOutput",
+          "description": "Historical customer charge accepted on replay."
         }
       },
       "required": [

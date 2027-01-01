@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -63,6 +64,15 @@ describe("eval/baseline", () => {
       })),
       [{ name: "answer.contains", baselinePassRate: 1, currentPassRate: 0.5 }],
     );
+  });
+
+  it("compares a saved USD-only baseline without inventing a credit delta", () => {
+    const baseline = createReport({ runId: "saved" });
+    baseline.summary.usage = { totalTokens: 10, ...legacyCharges };
+    const current = createReport();
+    current.summary.usage = { totalTokens: 8, costCredits: 1 };
+    const comparison = compareEvalReports(current, JSON.parse(JSON.stringify(baseline)));
+    assertEquals(comparison.budgetDeltas.map((delta) => delta.name), ["totalTokens"]);
   });
 
   it("compares a current report to a saved baseline", () => {
@@ -300,8 +310,7 @@ describe("eval/baseline", () => {
         usage: {
           totalTokens: 1000,
           costUsd: 0.1,
-          veryfrontChargeUsd: 0.05,
-          veryfrontBilledUsd: 0.2,
+          ...legacyCharges,
           costCredits: 1,
         },
         duration: {
@@ -325,8 +334,7 @@ describe("eval/baseline", () => {
         usage: {
           totalTokens: 1200,
           costUsd: 0.11,
-          veryfrontChargeUsd: 0.07,
-          veryfrontBilledUsd: 0.21,
+          ...legacyCharges,
           costCredits: 1.1,
         },
         duration: {

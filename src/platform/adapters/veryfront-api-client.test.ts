@@ -550,7 +550,7 @@ describe("VeryfrontApiClient", () => {
       );
     });
 
-    it("keeps the deprecated style artifact methods as aliases of styleArtifacts", async () => {
+    it("sends style artifact requests through the grouped client", async () => {
       const requests: string[] = [];
       await withMockFetch(
         (url, init) => {
@@ -566,20 +566,14 @@ describe("VeryfrontApiClient", () => {
         async () => {
           const input = { styleProfileHash: "profile-5", branch: "main" };
           await client.styleArtifacts.get(input, "other-project");
-          await client.resolveStyleArtifact(input, "other-project");
           await client.styleArtifacts.update(input);
-          await client.upsertStyleArtifact(input);
           await client.styleArtifacts.startBuild(input);
-          await client.ensureStyleArtifactBuild(input);
         },
       );
 
       assertEquals(requests, [
         "GET /projects/other-project/style-artifacts/current",
-        "GET /projects/other-project/style-artifacts/current",
         "PUT /projects/test-project/style-artifacts/current",
-        "PUT /projects/test-project/style-artifacts/current",
-        "POST /projects/test-project/style-artifacts/current/builds",
         "POST /projects/test-project/style-artifacts/current/builds",
       ]);
     });

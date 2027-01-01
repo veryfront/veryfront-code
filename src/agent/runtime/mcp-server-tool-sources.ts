@@ -46,8 +46,8 @@ import {
   isToolVisibleTo,
   type RemoteMCPToolSourceConfig,
   type RemoteToolSource,
-  toolRegistry,
 } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import type {
   AgentConfig,

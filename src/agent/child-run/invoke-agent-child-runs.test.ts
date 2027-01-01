@@ -6,7 +6,6 @@ import {
   buildInvokeAgentChildRunProgressEvents,
   buildInvokeAgentChildRunStateDelta,
   getInvokeAgentChildRunLifecycleCustomEventSchema,
-  InvokeAgentChildRunLifecycleCustomEventSchema,
   publishInvokeAgentChildRunProgress,
 } from "./invoke-agent-child-runs.ts";
 
@@ -142,7 +141,6 @@ describe("agent/invoke-agent-child-runs", () => {
     } as const;
     assertEquals(events[1], expected);
     assertEquals(getInvokeAgentChildRunLifecycleCustomEventSchema().parse(expected), expected);
-    assertEquals(InvokeAgentChildRunLifecycleCustomEventSchema.parse(expected), expected);
     assertEquals(
       buildInvokeAgentChildRunLifecycleCustomEvent({ ...BASE_INPUT, status: "completed" }),
       events[1],

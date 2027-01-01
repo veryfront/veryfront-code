@@ -220,14 +220,6 @@ export const getAgentResponseSchema = defineSchema((v) =>
         providerOutputCostUsd: v.number().nonnegative().optional(),
         /** Internal provider cost in USD. Report usage with `costCredits`. */
         providerCostUsd: v.number().nonnegative().optional(),
-        /** @deprecated No longer populated. Report usage with `costCredits`. */
-        veryfrontInputChargeUsd: v.number().nonnegative().optional(),
-        /** @deprecated No longer populated. Report usage with `costCredits`. */
-        veryfrontOutputChargeUsd: v.number().nonnegative().optional(),
-        /** @deprecated No longer populated. Report usage with `costCredits`. */
-        veryfrontChargeUsd: v.number().nonnegative().optional(),
-        /** @deprecated No longer populated. Report usage with `costCredits`. */
-        veryfrontBilledUsd: v.number().nonnegative().optional(),
         costCredits: v.number().nonnegative().optional(),
         costSource: v.enum(["gateway", "missing", "partial"] as const).optional(),
         billingMode: v.enum(["direct", "deferred"] as const).optional(),

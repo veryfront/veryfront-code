@@ -2,8 +2,8 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
-  AppendConversationRunEventsResponseSchema,
-  ConversationRunProjectionSchema,
+  getAppendConversationRunEventsResponseSchema,
+  getConversationRunProjectionSchema,
   resolveConversationRunTargets,
 } from "./durable-contracts.ts";
 
@@ -81,7 +81,7 @@ describe("agent/durable-contracts", () => {
 
   it("normalizes durable run projections from snake_case and camelCase responses", () => {
     assertEquals(
-      ConversationRunProjectionSchema.parse({
+      getConversationRunProjectionSchema().parse({
         run_id: "run_snake_1",
         conversation_id: CONVERSATION_ID,
         message_id: MESSAGE_ID,
@@ -105,7 +105,7 @@ describe("agent/durable-contracts", () => {
     );
 
     assertEquals(
-      ConversationRunProjectionSchema.parse({
+      getConversationRunProjectionSchema().parse({
         runId: "run_camel_1",
         conversationId: CONVERSATION_ID,
         messageId: MESSAGE_ID,
@@ -129,7 +129,7 @@ describe("agent/durable-contracts", () => {
 
   it("defaults unversioned and unknown run metadata to protocol version 1", () => {
     assertEquals(
-      ConversationRunProjectionSchema.parse({
+      getConversationRunProjectionSchema().parse({
         run_id: "run-old",
         conversation_id: CONVERSATION_ID,
         message_id: MESSAGE_ID,
@@ -141,7 +141,7 @@ describe("agent/durable-contracts", () => {
     );
 
     assertEquals(
-      ConversationRunProjectionSchema.parse({
+      getConversationRunProjectionSchema().parse({
         run_id: "run-unknown",
         conversation_id: CONVERSATION_ID,
         message_id: MESSAGE_ID,
@@ -159,7 +159,7 @@ describe("agent/durable-contracts", () => {
       const status of ["running", "completed", "failed", "cancelled"] as const
     ) {
       assertEquals(
-        ConversationRunProjectionSchema.parse({
+        getConversationRunProjectionSchema().parse({
           run_id: `run-v2-${status}`,
           conversation_id: CONVERSATION_ID,
           message_id: MESSAGE_ID,
@@ -174,7 +174,7 @@ describe("agent/durable-contracts", () => {
     }
 
     assertEquals(
-      ConversationRunProjectionSchema.parse({
+      getConversationRunProjectionSchema().parse({
         run_id: "run-stray-field",
         conversation_id: CONVERSATION_ID,
         message_id: MESSAGE_ID,
@@ -191,7 +191,7 @@ describe("agent/durable-contracts", () => {
   it("rejects durable run projections without external event sequence metadata", () => {
     assertThrows(
       () =>
-        ConversationRunProjectionSchema.parse({
+        getConversationRunProjectionSchema().parse({
           runId: "run_missing_sequence",
           conversationId: CONVERSATION_ID,
           messageId: MESSAGE_ID,
@@ -205,7 +205,7 @@ describe("agent/durable-contracts", () => {
 
   it("normalizes append-event responses from canonical snake_case payloads", () => {
     assertEquals(
-      AppendConversationRunEventsResponseSchema.parse({
+      getAppendConversationRunEventsResponseSchema().parse({
         latest_event_id: 11,
         latest_external_event_sequence: 13,
         appended_count: 2,
@@ -236,7 +236,7 @@ describe("agent/durable-contracts", () => {
 
   it("normalizes append-event tool admission receipts from canonical snake_case payloads", () => {
     assertEquals(
-      AppendConversationRunEventsResponseSchema.parse({
+      getAppendConversationRunEventsResponseSchema().parse({
         latest_event_id: 11,
         latest_external_event_sequence: 13,
         appended_count: 2,
@@ -270,7 +270,7 @@ describe("agent/durable-contracts", () => {
 
   it("rejects unknown wire fields in append-event tool admission receipts", () => {
     assertThrows(() =>
-      AppendConversationRunEventsResponseSchema.parse({
+      getAppendConversationRunEventsResponseSchema().parse({
         latest_event_id: 11,
         latest_external_event_sequence: 13,
         appended_count: 2,
@@ -316,7 +316,7 @@ it("normalizes embedding capture wire receipts without dropping kind or request 
       latest_external_event_sequence: 13,
     },
   };
-  assertEquals(AppendConversationRunEventsResponseSchema.parse(response).modelCallCaptures, [{
+  assertEquals(getAppendConversationRunEventsResponseSchema().parse(response).modelCallCaptures, [{
     eventId: wireReceipt.event_id,
     projectId: wireReceipt.project_id,
     runId: wireReceipt.run_id,
@@ -332,7 +332,7 @@ it("normalizes embedding capture wire receipts without dropping kind or request 
     ]
   ) {
     assertThrows(() =>
-      AppendConversationRunEventsResponseSchema.parse({
+      getAppendConversationRunEventsResponseSchema().parse({
         ...response,
         model_call_captures: [receipt],
       })

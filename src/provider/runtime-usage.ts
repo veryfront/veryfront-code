@@ -48,14 +48,6 @@ export interface RuntimeUsage {
   providerInputCostUsd?: number;
   /** Internal provider cost for output in USD. */
   providerOutputCostUsd?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
-  veryfrontChargeUsd?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
-  veryfrontInputChargeUsd?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
-  veryfrontOutputChargeUsd?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
-  veryfrontBilledUsd?: number;
   costCredits?: number;
   costSource?: RuntimeUsageCostSource;
   billingMode?: GatewayBillingMode;
@@ -76,10 +68,6 @@ const RUNTIME_USAGE_NUMERIC_FIELDS = [
   ["providerCostUsd", "cost"],
   ["providerInputCostUsd", "cost"],
   ["providerOutputCostUsd", "cost"],
-  ["veryfrontChargeUsd", "cost"],
-  ["veryfrontInputChargeUsd", "cost"],
-  ["veryfrontOutputChargeUsd", "cost"],
-  ["veryfrontBilledUsd", "cost"],
   ["costCredits", "cost"],
 ] as const satisfies readonly (
   readonly [keyof RuntimeUsage, "token" | "total" | "cost"]
@@ -114,10 +102,6 @@ export const RUNTIME_USAGE_OPTIONAL_TAIL_FIELDS = [
   "providerInputCostUsd",
   "providerOutputCostUsd",
   "providerCostUsd",
-  "veryfrontInputChargeUsd",
-  "veryfrontOutputChargeUsd",
-  "veryfrontChargeUsd",
-  "veryfrontBilledUsd",
   "costCredits",
   "costSource",
   "billingMode",

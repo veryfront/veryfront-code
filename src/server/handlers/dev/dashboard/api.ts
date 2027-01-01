@@ -7,9 +7,10 @@ import {
   getErrorMessage,
   REQUEST_ERROR,
 } from "#veryfront/errors";
-import { executeTool, isToolVisibleTo, toolRegistry } from "#veryfront/tool";
-import { resourceRegistry } from "#veryfront/resource";
-import { promptRegistry } from "#veryfront/prompt";
+import { executeTool, isToolVisibleTo } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
+import { resourceRegistry } from "#veryfront/resource/registry.ts";
+import { promptRegistry } from "#veryfront/prompt/registry.ts";
 import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import {
   getRegisteredModelProviders,

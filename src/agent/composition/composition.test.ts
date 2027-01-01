@@ -75,6 +75,10 @@ describe("globalThis agent registry bridges", () => {
 
       assertEquals(duplicate.getAgent(id), agent);
       assertEquals(duplicate.getAllAgentIds().includes(id), true);
+      const snapshot = duplicate.getAllAgents();
+      assertStrictEquals(snapshot.get(id), agent);
+      snapshot.delete(id);
+      assertStrictEquals(duplicate.getAgent(id), agent);
     } finally {
       agentRegistry.delete(id);
     }

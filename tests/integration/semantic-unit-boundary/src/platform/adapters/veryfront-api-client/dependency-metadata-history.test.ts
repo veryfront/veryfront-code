@@ -45,7 +45,7 @@ describe("dependency metadata history API", () => {
       return Promise.resolve(Response.json(response()));
     });
 
-    const history = await createOps().readDependencyMetadataHistory(
+    const history = await createOps().getDependencyMetadataHistory(
       "project-slug",
       PROJECT_ID,
       null,
@@ -71,7 +71,7 @@ describe("dependency metadata history API", () => {
       return Promise.resolve(Response.json(response(branch)));
     });
 
-    const history = await createOps().readDependencyMetadataHistory(
+    const history = await createOps().getDependencyMetadataHistory(
       "project-slug",
       PROJECT_ID,
       branch,
@@ -91,7 +91,7 @@ describe("dependency metadata history API", () => {
       )
     );
 
-    const history = await createOps().readDependencyMetadataHistory(
+    const history = await createOps().getDependencyMetadataHistory(
       "project-slug",
       PROJECT_ID,
       null,
@@ -145,9 +145,9 @@ describe("dependency metadata history API", () => {
           return apply(descriptor.value, this, args);
         },
       });
-      let history: Awaited<ReturnType<typeof ops.readDependencyMetadataHistory>>;
+      let history: Awaited<ReturnType<typeof ops.getDependencyMetadataHistory>>;
       try {
-        history = await ops.readDependencyMetadataHistory("project-slug", PROJECT_ID, null);
+        history = await ops.getDependencyMetadataHistory("project-slug", PROJECT_ID, null);
       } finally {
         define(Array.prototype, method, descriptor);
       }
@@ -185,9 +185,9 @@ describe("dependency metadata history API", () => {
           return apply(descriptor.value, this, args);
         },
       });
-      let history: Awaited<ReturnType<typeof ops.readDependencyMetadataHistory>>;
+      let history: Awaited<ReturnType<typeof ops.getDependencyMetadataHistory>>;
       try {
-        history = await ops.readDependencyMetadataHistory("project-slug", PROJECT_ID, null);
+        history = await ops.getDependencyMetadataHistory("project-slug", PROJECT_ID, null);
       } finally {
         if (ownDescriptor) define(target, method, ownDescriptor);
         else Reflect.deleteProperty(target, method);
@@ -228,7 +228,7 @@ describe("dependency metadata history API", () => {
     });
     try {
       const error = await assertRejects(
-        () => ops.readDependencyMetadataHistory("project-slug", PROJECT_ID, null),
+        () => ops.getDependencyMetadataHistory("project-slug", PROJECT_ID, null),
         Error,
         "Refused a credential-bearing request",
       );
@@ -263,9 +263,9 @@ describe("dependency metadata history API", () => {
         return apply(descriptor.value, JSON, args);
       },
     });
-    let history: Awaited<ReturnType<typeof ops.readDependencyMetadataHistory>>;
+    let history: Awaited<ReturnType<typeof ops.getDependencyMetadataHistory>>;
     try {
-      history = await ops.readDependencyMetadataHistory("project-slug", PROJECT_ID, null);
+      history = await ops.getDependencyMetadataHistory("project-slug", PROJECT_ID, null);
     } finally {
       define(JSON, "parse", descriptor);
     }
@@ -277,7 +277,7 @@ describe("dependency metadata history API", () => {
     const marker = "private-history-content";
     installMockFetch(() => Promise.resolve(new Response(marker)));
     const error = await assertRejects(
-      () => createOps().readDependencyMetadataHistory("project-slug", PROJECT_ID, null),
+      () => createOps().getDependencyMetadataHistory("project-slug", PROJECT_ID, null),
       Error,
     );
     assertInstanceOf(error, Error);
@@ -312,7 +312,7 @@ describe("dependency metadata history API", () => {
     });
     const controller = new AbortController();
     const cancellation = new Error("history read cancelled");
-    const request = createOps("project-token", 2).readDependencyMetadataHistory(
+    const request = createOps("project-token", 2).getDependencyMetadataHistory(
       "project-slug",
       PROJECT_ID,
       null,
@@ -340,7 +340,7 @@ describe("dependency metadata history API", () => {
 
     await assertRejects(
       () =>
-        createOps().readDependencyMetadataHistory(
+        createOps().getDependencyMetadataHistory(
           "project-slug",
           PROJECT_ID,
           null,
@@ -359,7 +359,7 @@ describe("dependency metadata history API", () => {
       return Promise.resolve(Response.json(response()));
     });
 
-    await createOps().readDependencyMetadataHistory("project-slug", PROJECT_ID, "main");
+    await createOps().getDependencyMetadataHistory("project-slug", PROJECT_ID, "main");
 
     assertEquals(new URL(requestedUrl).searchParams.has("branch"), false);
   });
@@ -373,7 +373,7 @@ describe("dependency metadata history API", () => {
     );
 
     await assertRejects(
-      () => createOps().readDependencyMetadataHistory("project-slug", PROJECT_ID, "expected"),
+      () => createOps().getDependencyMetadataHistory("project-slug", PROJECT_ID, "expected"),
       Error,
       "identity",
     );
@@ -381,7 +381,7 @@ describe("dependency metadata history API", () => {
     restoreMockFetch();
     installMockFetch(() => Promise.resolve(Response.json(response("other"))));
     await assertRejects(
-      () => createOps().readDependencyMetadataHistory("project-slug", PROJECT_ID, "expected"),
+      () => createOps().getDependencyMetadataHistory("project-slug", PROJECT_ID, "expected"),
       Error,
       "identity",
     );
@@ -405,7 +405,7 @@ describe("dependency metadata history API", () => {
     ) {
       installMockFetch(() => Promise.resolve(Response.json(value)));
       const error = await assertRejects(() =>
-        createOps().readDependencyMetadataHistory("project-slug", PROJECT_ID, null)
+        createOps().getDependencyMetadataHistory("project-slug", PROJECT_ID, null)
       );
       assertInstanceOf(error, Error);
       assertEquals(error.cause, undefined);
@@ -423,7 +423,7 @@ describe("dependency metadata history API", () => {
     ) {
       installMockFetch(() => Promise.resolve(Response.json({ ...response(), entries })));
       await assertRejects(() =>
-        createOps().readDependencyMetadataHistory("project-slug", PROJECT_ID, null)
+        createOps().getDependencyMetadataHistory("project-slug", PROJECT_ID, null)
       );
       restoreMockFetch();
     }
@@ -434,7 +434,7 @@ describe("dependency metadata history API", () => {
     installMockFetch(() => Promise.resolve(new Response(oversized)));
 
     const error = await assertRejects(
-      () => createOps().readDependencyMetadataHistory("project-slug", PROJECT_ID, null),
+      () => createOps().getDependencyMetadataHistory("project-slug", PROJECT_ID, null),
       Error,
     );
     assertStringIncludes(String(error), "exceeded");
@@ -451,7 +451,7 @@ describe("dependency metadata history API", () => {
     );
 
     const error = await assertRejects(
-      () => createOps().readDependencyMetadataHistory("project-slug", PROJECT_ID, null),
+      () => createOps().getDependencyMetadataHistory("project-slug", PROJECT_ID, null),
       Error,
     );
     assertStringIncludes(String(error), "403 Forbidden");

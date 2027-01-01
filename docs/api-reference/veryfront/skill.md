@@ -1,11 +1,11 @@
 ---
 title: "veryfront/skill"
-description: "Agent skills. Public API for the agent skills system. Skills are project-level capabilities defined as SKILL.md files following the agentskills.io specification. `getSkill` and `skillRegistry` read the local registry. To manage the skills of a hosted project, use the skills operations of the Veryfront API."
+description: "Agent skills. Public API for the agent skills system. Skills are project-level capabilities defined as SKILL.md files following the agentskills.io specification. `getSkill` and `getAllSkills` read the local registry. To manage the skills of a hosted project, use the skills operations of the Veryfront API."
 order: 39
 status: stable
 ---
 
-**Only these names are stable:** `getAllSkills`, `getSkill`, `registerSkill`, `Skill`, `SkillContent`, `SkillMetadata`, `skillRegistry`, `SkillSelector`. Every other name on this page can change or move in a minor release.
+**Only these names are stable:** `getAllSkills`, `getSkill`, `registerSkill`, `Skill`, `SkillContent`, `SkillMetadata`, `SkillSelector`. Every other name on this page can change or move in a minor release.
 
 ## Import
 
@@ -92,9 +92,3 @@ validateSkillMetadata(parsed.frontmatter, "review");
 | `SkillScriptSnapshot`      | Bounded, validated script tree used to preserve same-directory imports.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/skill/types.ts)           |
 | `SkillScriptSnapshotFile`  | One validated text file retained in an executable skill-script snapshot. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/skill/types.ts)           |
 | `SkillSelector`            |                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/skill/selector.ts)        |
-
-### Constants
-
-| Name            | Description | Source                                                                                |
-| --------------- | ----------- | ------------------------------------------------------------------------------------- |
-| `skillRegistry` |             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/skill/registry.ts) |
