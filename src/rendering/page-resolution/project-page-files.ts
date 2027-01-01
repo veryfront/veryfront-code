@@ -85,7 +85,9 @@ async function hasLinkedFolder(
   folders: string[],
 ): Promise<boolean> {
   if (!fs.realPath || folders.length === 0) return false;
-  return await fs.realPath(join(root, ...folders)) !== join(await fs.realPath(root), ...folders);
+  const folder = await fs.realPath(join(root, ...folders));
+  const expected = join(await fs.realPath(root), ...folders);
+  return folder.replaceAll("\\", "/") !== expected.replaceAll("\\", "/");
 }
 
 /**
@@ -105,7 +107,7 @@ export async function findProjectPageFile(
     if (slug === undefined) continue;
     const { adapter, projectDir } = input;
     await assertInProject(adapter, projectDir, root);
-    return await hasLinkedFolder(adapter, root, folders) ? [] : [{ path, slug }];
+    if (!await hasLinkedFolder(adapter, root, folders)) return [{ path, slug }];
   }
   return [];
 }

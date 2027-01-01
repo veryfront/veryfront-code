@@ -122,6 +122,36 @@ describe("rendering/page-resolution/project-page-files", () => {
     });
   });
 
+  it("finds a page in a route folder that is a link below the other one", async () => {
+    await withProject(["app/page.tsx", "lib/page.tsx"], async (projectDir, adapter) => {
+      await symlink(join(projectDir, "lib"), join(projectDir, "app/linked"));
+      const config = { directories: { pages: "app/linked" } };
+      const input = { projectDir, adapter, config };
+      const path = join(projectDir, "app/linked/page.tsx");
+      const listed = await listProjectPageFiles(input);
+      assertEquals(
+        await findProjectPageFile(input, path),
+        listed.filter((page) => page.path === path),
+      );
+      assertEquals(listed.length, 2);
+    });
+  });
+
+  it("finds a page when real paths have backslashes", async () => {
+    await withProject(["pages/a/index.tsx"], async (projectDir, adapter) => {
+      const fs = Object.create(adapter.fs, {
+        realPath: { value: (path: string) => Promise.resolve(path.replaceAll("/", "\\")) },
+      });
+      const input = {
+        projectDir,
+        adapter: { ...adapter, fs } as RuntimeAdapter,
+        config: undefined,
+      };
+      const path = join(projectDir, "pages/a/index.tsx");
+      assertEquals(await findProjectPageFile(input, path), [{ path, slug: "a" }]);
+    });
+  });
+
   it("lets other work go first before each folder and within a large one", async () => {
     const files = Array.from({ length: 250 }, (_, index) => `pages/blog/${index}.tsx`);
     await withProject(files, async (projectDir, adapter) => {
