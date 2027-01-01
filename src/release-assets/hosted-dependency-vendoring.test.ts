@@ -51,7 +51,7 @@ function envReader(values: Record<string, string>): (name: string) => string | u
 
 function makeClient(calls: string[]): ReleaseAssetBuildClient {
   return {
-    beginReleaseAssetManifestBuild: () => {
+    startReleaseAssetManifestBuild: () => {
       calls.push("begin");
       return Promise.resolve({ id: "b1", manifest_version: 7, state: "building" });
     },
@@ -59,15 +59,15 @@ function makeClient(calls: string[]): ReleaseAssetBuildClient {
       calls.push("list");
       return Promise.resolve([]);
     },
-    uploadReleaseAsset: () => {
+    writeReleaseAsset: () => {
       calls.push("upload");
       return Promise.resolve({ stored: true, existed: false });
     },
-    putReleaseAssetManifest: () => {
+    writeReleaseAssetManifest: () => {
       calls.push("put");
       return Promise.resolve({ state: "ready", manifest_version: 7 });
     },
-    reportReleaseAssetManifestState: () => {
+    updateReleaseAssetManifestState: () => {
       calls.push("report");
       return Promise.resolve(undefined);
     },
@@ -294,7 +294,7 @@ describe("release-assets/hosted-dependency-vendoring", () => {
         now: () => clock,
         run: async (input) => {
           clock += 42;
-          await input.client.putReleaseAssetManifest("rel-uuid", {
+          await input.client.writeReleaseAssetManifest("rel-uuid", {
             dependencies: { a: {}, b: {}, c: {} },
           });
           return READY;
@@ -315,14 +315,14 @@ describe("release-assets/hosted-dependency-vendoring", () => {
       await runHostedReleaseAssetBuild(hostedInput(makeClient(calls)), TEMP_DIR, {
         enabled: false,
         run: async (input) => {
-          await input.client.beginReleaseAssetManifestBuild("v");
+          await input.client.startReleaseAssetManifestBuild("v");
           await input.client.listAllReleaseFiles("v");
-          await input.client.uploadReleaseAsset("v", "h", "text/javascript", new Uint8Array());
+          await input.client.writeReleaseAsset("v", "h", "text/javascript", new Uint8Array());
           await input.client.compileProjectCss(new Set(), undefined, {
             config: {} as VeryfrontConfig,
           });
-          await input.client.putReleaseAssetManifest("v", {});
-          await input.client.reportReleaseAssetManifestState("v", "failed");
+          await input.client.writeReleaseAssetManifest("v", {});
+          await input.client.updateReleaseAssetManifestState("v", "failed");
           return READY;
         },
         record: () => {},
@@ -362,12 +362,12 @@ describe("release-assets/hosted-dependency-vendoring", () => {
         now: () => 0,
         run: async (input) => {
           seen.push(input);
-          await input.client.beginReleaseAssetManifestBuild("v");
+          await input.client.startReleaseAssetManifestBuild("v");
           if (input.dependencyMode === "source") {
-            await input.client.putReleaseAssetManifest("v", { dependencies: {} });
+            await input.client.writeReleaseAssetManifest("v", { dependencies: {} });
             return READY;
           }
-          await input.client.reportReleaseAssetManifestState("v", "failed", "graph_cycle");
+          await input.client.updateReleaseAssetManifestState("v", "failed", "graph_cycle");
           return { ...READY, success: false, state: "failed", error: "graph_cycle" };
         },
         record: (metric) => metrics.push(metric),
@@ -405,7 +405,7 @@ describe("release-assets/hosted-dependency-vendoring", () => {
         resolveVendor: () => fakeVendor,
         run: async (input) => {
           modes.push(input.dependencyMode);
-          await input.client.beginReleaseAssetManifestBuild("v");
+          await input.client.startReleaseAssetManifestBuild("v");
           assertEquals(await input.client.lookupReleaseAssets?.("v", ["a", "b"]), ["a"]);
           return input.dependencyMode === "source"
             ? READY
@@ -425,8 +425,8 @@ describe("release-assets/hosted-dependency-vendoring", () => {
         enabled: true,
         resolveVendor: () => fakeVendor,
         run: async (input) => {
-          await input.client.beginReleaseAssetManifestBuild("v");
-          await input.client.reportReleaseAssetManifestState("v", "failed", "broken page");
+          await input.client.startReleaseAssetManifestBuild("v");
+          await input.client.updateReleaseAssetManifestState("v", "failed", "broken page");
           return {
             ...READY,
             success: false,
@@ -450,9 +450,9 @@ describe("release-assets/hosted-dependency-vendoring", () => {
         resolveVendor: () => fakeVendor,
         run: async (input) => {
           runs++;
-          await input.client.beginReleaseAssetManifestBuild("v");
-          await input.client.uploadReleaseAsset("v", "h", "text/javascript", new Uint8Array());
-          await input.client.reportReleaseAssetManifestState("v", "failed", "upload rejected");
+          await input.client.startReleaseAssetManifestBuild("v");
+          await input.client.writeReleaseAsset("v", "h", "text/javascript", new Uint8Array());
+          await input.client.updateReleaseAssetManifestState("v", "failed", "upload rejected");
           return { ...READY, success: false, state: "failed", error: "upload rejected" };
         },
         record: (metric) => outcomes.push(metric.outcome),

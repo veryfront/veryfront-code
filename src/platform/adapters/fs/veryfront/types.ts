@@ -73,7 +73,7 @@ export interface FSAdapter {
    * `#veryfront/platform/adapters/base.ts` for the contract.
    */
   getSourceSnapshotIdentity?(): string | undefined | Promise<string | undefined>;
-  readDependencyMetadataHistory?(signal?: AbortSignal): Promise<DependencyMetadataHistory>;
+  getDependencyMetadataHistory?(signal?: AbortSignal): Promise<DependencyMetadataHistory>;
 }
 
 export interface ProjectContextOptions {

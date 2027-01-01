@@ -118,18 +118,13 @@ export interface VeryfrontApiStyleArtifacts {
 /**
  * Typed client for the Veryfront API. `dependencies.getHistory()` and
  * `dependencies.resolve()` read and pin a project's npm dependencies;
- * `readDependencyMetadataHistory()` is a deprecated alias of `dependencies.getHistory()`.
  * `styleArtifacts.get()`, `styleArtifacts.update()` and `styleArtifacts.startBuild()`
- * manage the compiled-CSS record that the Veryfront runtime uses;
- * `resolveStyleArtifact()`, `upsertStyleArtifact()` and `ensureStyleArtifactBuild()`
- * are their deprecated aliases.
+ * manage the compiled-CSS record that the Veryfront runtime uses.
  * `listReleaseFiles()`, `listAllReleaseFiles()` and `getReleaseFile()` read the files a
  * release pins; the release is an ID, a version or `latest`, and the results keep their
  * snake_case fields. `startReleaseAssetManifestBuild()`, `lookupReleaseAssets()`,
  * `writeReleaseAsset()`, `writeReleaseAssetManifest()` and `updateReleaseAssetManifestState()` build a release's
- * asset manifest; `beginReleaseAssetManifestBuild()`, `uploadReleaseAsset()`,
- * `putReleaseAssetManifest()` and `reportReleaseAssetManifestState()` are their deprecated
- * aliases. `listEnvironmentFiles()`, `listAllEnvironmentFiles()` and
+ * asset manifest. `listEnvironmentFiles()`, `listAllEnvironmentFiles()` and
  * `getEnvironmentFile()` read the files an environment serves, addressed by environment
  * name; `lookupProjectByDomain()` finds the project and environment behind a custom
  * domain. See https://veryfront.com/docs/cloud/apis/environments.
@@ -439,27 +434,17 @@ export class VeryfrontApiClient {
     if (!this.#dependencies) {
       this.#dependencies = IntrinsicObjectFreeze({
         getHistory: (input: GetDependencyHistoryInput = {}) =>
-          // Dispatch through the instance method so a reader installed on this
-          // client applies to both names.
-          this.readDependencyMetadataHistory(input.branch ?? null, input.signal),
+          this.operations.getDependencyMetadataHistory(
+            this.requireProjectSlug(),
+            this.getProjectId(),
+            input.branch ?? null,
+            input.signal,
+          ),
         resolve: (input: ResolveDependenciesInput) =>
           this.operations.resolveDependencies(this.requireProjectSlug(), input),
       });
     }
     return this.#dependencies;
-  }
-
-  /** @deprecated Use `client.dependencies.getHistory({ branch, signal })`. */
-  readDependencyMetadataHistory(
-    branch: string | null,
-    signal?: AbortSignal,
-  ): Promise<DependencyMetadataHistory> {
-    return this.operations.readDependencyMetadataHistory(
-      this.requireProjectSlug(),
-      this.getProjectId(),
-      branch,
-      signal,
-    );
   }
 
   // =============================================================================
@@ -652,43 +637,20 @@ export class VeryfrontApiClient {
    */
   get styleArtifacts(): VeryfrontApiStyleArtifacts {
     if (!this.#styleArtifacts) {
-      // Dispatch through the instance methods so a replacement installed on a
-      // deprecated name applies to both names.
       this.#styleArtifacts = IntrinsicObjectFreeze({
         get: (input: GetStyleArtifactInput, projectRef?: string) =>
-          this.resolveStyleArtifact(input, projectRef),
+          this.operations.getStyleArtifact(projectRef ?? this.requireProjectSlug(), input),
         update: (input: UpdateStyleArtifactInput, projectRef?: string, signal?: AbortSignal) =>
-          this.upsertStyleArtifact(input, projectRef, signal),
+          this.operations.updateStyleArtifact(
+            projectRef ?? this.requireProjectSlug(),
+            input,
+            signal,
+          ),
         startBuild: (input: StartStyleArtifactBuildInput, projectRef?: string) =>
-          this.ensureStyleArtifactBuild(input, projectRef),
+          this.operations.startStyleArtifactBuild(projectRef ?? this.requireProjectSlug(), input),
       });
     }
     return this.#styleArtifacts;
-  }
-
-  /** @deprecated Use `client.styleArtifacts.get(input, projectRef)`. */
-  resolveStyleArtifact(
-    input: GetStyleArtifactInput,
-    projectRef = this.requireProjectSlug(),
-  ): Promise<StyleArtifact> {
-    return this.operations.getStyleArtifact(projectRef, input);
-  }
-
-  /** @deprecated Use `client.styleArtifacts.startBuild(input, projectRef)`. */
-  ensureStyleArtifactBuild(
-    input: StartStyleArtifactBuildInput,
-    projectRef = this.requireProjectSlug(),
-  ): Promise<StyleArtifact> {
-    return this.operations.startStyleArtifactBuild(projectRef, input);
-  }
-
-  /** @deprecated Use `client.styleArtifacts.update(input, projectRef, signal)`. */
-  upsertStyleArtifact(
-    input: UpdateStyleArtifactInput,
-    projectRef = this.requireProjectSlug(),
-    signal?: AbortSignal,
-  ): Promise<StyleArtifact> {
-    return this.operations.updateStyleArtifact(projectRef, input, signal);
   }
 
   // =============================================================================
@@ -725,35 +687,6 @@ export class VeryfrontApiClient {
       result,
       signal,
     );
-  }
-
-  /** @deprecated Use `client.writeDependencyArtifactAsset(...)`. */
-  uploadDependencyArtifactAsset(
-    artifactId: string,
-    attemptCount: number,
-    contentHash: string,
-    contentType: DependencyArtifactContentType,
-    bytes: Uint8Array<ArrayBuffer>,
-    signal?: AbortSignal,
-  ): ReturnType<VeryfrontApiClient["writeDependencyArtifactAsset"]> {
-    return this.writeDependencyArtifactAsset(
-      artifactId,
-      attemptCount,
-      contentHash,
-      contentType,
-      bytes,
-      signal,
-    );
-  }
-
-  /** @deprecated Use `client.createDependencyArtifactBuildResult(...)`. */
-  reportDependencyArtifactBuildResult(
-    artifactId: string,
-    attemptCount: number,
-    result: DependencyArtifactBuildResultBody,
-    signal?: AbortSignal,
-  ): ReturnType<VeryfrontApiClient["createDependencyArtifactBuildResult"]> {
-    return this.createDependencyArtifactBuildResult(artifactId, attemptCount, result, signal);
   }
 
   // =============================================================================
@@ -818,56 +751,6 @@ export class VeryfrontApiClient {
       version,
       state,
       error,
-      signal,
-      manifestVersion,
-    );
-  }
-
-  /** @deprecated Use `client.startReleaseAssetManifestBuild(...)`. */
-  beginReleaseAssetManifestBuild(
-    version: string,
-    projectRef = this.requireProjectSlug(),
-    signal?: AbortSignal,
-  ): ReturnType<VeryfrontApiClient["startReleaseAssetManifestBuild"]> {
-    return this.startReleaseAssetManifestBuild(version, projectRef, signal);
-  }
-
-  /** @deprecated Use `client.writeReleaseAsset(...)`. */
-  uploadReleaseAsset(
-    version: string,
-    contentHash: string,
-    contentType: string,
-    bytes: Uint8Array,
-    projectRef = this.requireProjectSlug(),
-    signal?: AbortSignal,
-  ): ReturnType<VeryfrontApiClient["writeReleaseAsset"]> {
-    return this.writeReleaseAsset(version, contentHash, contentType, bytes, projectRef, signal);
-  }
-
-  /** @deprecated Use `client.writeReleaseAssetManifest(...)`. */
-  putReleaseAssetManifest(
-    version: string,
-    manifest: unknown,
-    projectRef = this.requireProjectSlug(),
-    signal?: AbortSignal,
-  ): ReturnType<VeryfrontApiClient["writeReleaseAssetManifest"]> {
-    return this.writeReleaseAssetManifest(version, manifest, projectRef, signal);
-  }
-
-  /** @deprecated Use `client.updateReleaseAssetManifestState(...)`. */
-  reportReleaseAssetManifestState(
-    version: string,
-    state: "partial" | "failed",
-    error?: string,
-    projectRef = this.requireProjectSlug(),
-    signal?: AbortSignal,
-    manifestVersion?: number,
-  ): ReturnType<VeryfrontApiClient["updateReleaseAssetManifestState"]> {
-    return this.updateReleaseAssetManifestState(
-      version,
-      state,
-      error,
-      projectRef,
       signal,
       manifestVersion,
     );

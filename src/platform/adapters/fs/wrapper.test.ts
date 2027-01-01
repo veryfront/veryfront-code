@@ -113,7 +113,7 @@ describe("isExtendedFSAdapter", () => {
 });
 
 describe("FSAdapterWrapper", () => {
-  describe("readDependencyMetadataHistory", () => {
+  describe("getDependencyMetadataHistory", () => {
     it("captures and forwards the optional reader as a frozen data-property method", async () => {
       const expected = {
         version: 1 as const,
@@ -124,18 +124,18 @@ describe("FSAdapterWrapper", () => {
       const controller = new AbortController();
       let observedSignal: AbortSignal | undefined;
       const fsAdapter = createMockFSAdapter({
-        readDependencyMetadataHistory(signal?: AbortSignal) {
+        getDependencyMetadataHistory(signal?: AbortSignal) {
           observedSignal = signal;
           return Promise.resolve(expected);
         },
       });
       const wrapper = new FSAdapterWrapper(fsAdapter);
 
-      assertEquals(await wrapper.readDependencyMetadataHistory?.(controller.signal), expected);
+      assertEquals(await wrapper.getDependencyMetadataHistory?.(controller.signal), expected);
       assertEquals(observedSignal, controller.signal);
       const descriptor = Object.getOwnPropertyDescriptor(
         wrapper,
-        "readDependencyMetadataHistory",
+        "getDependencyMetadataHistory",
       );
       assertEquals(typeof descriptor?.value, "function");
       assertEquals(descriptor?.writable, false);
@@ -145,7 +145,7 @@ describe("FSAdapterWrapper", () => {
     it("rejects an accessor-valued reader without invoking its getter", () => {
       let getterCalls = 0;
       const fsAdapter = createMockFSAdapter();
-      Object.defineProperty(fsAdapter, "readDependencyMetadataHistory", {
+      Object.defineProperty(fsAdapter, "getDependencyMetadataHistory", {
         configurable: true,
         get() {
           getterCalls++;

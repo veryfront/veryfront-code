@@ -93,7 +93,7 @@ The provider, handle, record types, and handle factory are exported by
 
 ## API-derived dependency metadata history
 
-`FileSystemAdapter.readDependencyMetadataHistory()` is an optional read-only
+`FileSystemAdapter.getDependencyMetadataHistory()` is an optional read-only
 capability, separate from `RuntimeAdapter.dependencySnapshotStore`. The Veryfront
 filesystem implements it through the existing authenticated project API and the
 same project-scoped token used for file reads. It does not obtain shared internal
@@ -110,8 +110,7 @@ branch retained in the response for matching.
 The Veryfront filesystem reads the history through
 `VeryfrontApiClient.dependencies.getHistory({ branch, signal })`. The client
 checks that the response names the client's project and the requested branch.
-`VeryfrontApiClient.readDependencyMetadataHistory(branch, signal)` remains as a
-deprecated alias of `dependencies.getHistory`. The framework import rewriter
+The framework import rewriter
 posts its pins through a separate host-owned transport, not through
 `dependencies.resolve`, so the host-private token never reaches project code.
 

@@ -65,8 +65,8 @@ const VeryfrontFSAdapterGetSourceSnapshotFingerprint =
   VeryfrontFSAdapterPrototype.getSourceSnapshotFingerprint;
 const VeryfrontFSAdapterGetSourceSnapshotIdentity =
   VeryfrontFSAdapterPrototype.getSourceSnapshotIdentity;
-const VeryfrontFSAdapterReadDependencyMetadataHistory =
-  VeryfrontFSAdapterPrototype.readDependencyMetadataHistory;
+const VeryfrontFSAdapterGetDependencyMetadataHistory =
+  VeryfrontFSAdapterPrototype.getDependencyMetadataHistory;
 type CapturedAdapterMethod = (...args: never[]) => unknown;
 type CapturedManagerMethod = (...args: never[]) => unknown;
 
@@ -104,7 +104,7 @@ function captureEffectiveAdapterMethod(
     | "getSourceSnapshotVersion"
     | "getSourceSnapshotFingerprint"
     | "getSourceSnapshotIdentity"
-    | "readDependencyMetadataHistory",
+    | "getDependencyMetadataHistory",
   concreteMethod: CapturedAdapterMethod,
 ): CapturedAdapterMethod {
   const ownDescriptor = IntrinsicReflectApply(
@@ -638,11 +638,11 @@ export class MultiProjectFSAdapter implements FSAdapter {
     return `adapter:${generation}:${sourceIdentity}`;
   }
 
-  async readDependencyMetadataHistory(signal?: AbortSignal): Promise<DependencyMetadataHistory> {
+  async getDependencyMetadataHistory(signal?: AbortSignal): Promise<DependencyMetadataHistory> {
     throwIfAborted(signal);
     const adapter = await this.#getAdapter(undefined, signal);
     if (!isConcreteVeryfrontFSAdapter(adapter)) {
-      const reader = adapter.readDependencyMetadataHistory;
+      const reader = adapter.getDependencyMetadataHistory;
       if (typeof reader !== "function") {
         throw new TypeError(
           "Selected Veryfront filesystem adapter cannot read dependency metadata history",
@@ -652,8 +652,8 @@ export class MultiProjectFSAdapter implements FSAdapter {
     }
     const reader = captureEffectiveAdapterMethod(
       adapter,
-      "readDependencyMetadataHistory",
-      VeryfrontFSAdapterReadDependencyMetadataHistory,
+      "getDependencyMetadataHistory",
+      VeryfrontFSAdapterGetDependencyMetadataHistory,
     );
     return await IntrinsicReflectApply(reader, adapter, [signal]) as DependencyMetadataHistory;
   }

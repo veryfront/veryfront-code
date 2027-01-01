@@ -1,3 +1,4 @@
+import type { VeryfrontAPIOperations } from "./operations.ts";
 import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
@@ -659,11 +660,23 @@ describe("VeryfrontApiClient", () => {
   describe("dependencies", () => {
     const PROJECT_ID = "00000000-0000-4000-8000-000000000123";
 
-    it("keeps readDependencyMetadataHistory as an alias of dependencies.getHistory", async () => {
+    it("passes dependency history context and signal to operations", async () => {
       const client = createClient({ ...baseConfig, projectId: PROJECT_ID });
       const calls: Array<[string | null, AbortSignal | undefined]> = [];
       const history = { version: 1 as const, projectId: PROJECT_ID, branch: null, entries: [] };
-      client.readDependencyMetadataHistory = (branch, signal) => {
+      const operations = (client as unknown as {
+        operations: {
+          getDependencyMetadataHistory: (
+            project: string,
+            id: string,
+            branch: string | null,
+            signal?: AbortSignal,
+          ) => Promise<typeof history>;
+        };
+      }).operations;
+      operations.getDependencyMetadataHistory = (project, id, branch, signal) => {
+        assertEquals(project, "config-slug");
+        assertEquals(id, PROJECT_ID);
         calls.push([branch, signal]);
         return Promise.resolve(history);
       };
@@ -674,22 +687,24 @@ describe("VeryfrontApiClient", () => {
       assertEquals(Object.isFrozen(client.dependencies), true);
     });
 
-    it("keeps the previous dependency artifact method names as aliases", async () => {
+    it("forwards dependency artifact arguments and signals", async () => {
       const client = createClient({ ...baseConfig, projectId: PROJECT_ID });
       const calls: unknown[][] = [];
-      client.writeDependencyArtifactAsset = (...args) => {
-        calls.push(["write", ...args]);
-        return Promise.resolve(undefined as never);
-      };
-      client.createDependencyArtifactBuildResult = (...args) => {
-        calls.push(["create", ...args]);
-        return Promise.resolve(undefined as never);
-      };
+      (client as unknown as { operations: VeryfrontAPIOperations }).operations
+        .writeDependencyArtifactAsset = (...args) => {
+          calls.push(["write", ...args]);
+          return Promise.resolve(undefined as never);
+        };
+      (client as unknown as { operations: VeryfrontAPIOperations }).operations
+        .createDependencyArtifactBuildResult = (...args) => {
+          calls.push(["create", ...args]);
+          return Promise.resolve(undefined as never);
+        };
       const bytes = new Uint8Array(new ArrayBuffer(1));
       const result = { status: "failed" } as never;
       const controller = new AbortController();
 
-      await client.uploadDependencyArtifactAsset(
+      await client.writeDependencyArtifactAsset(
         "artifact",
         1,
         "hash",
@@ -697,7 +712,7 @@ describe("VeryfrontApiClient", () => {
         bytes,
         controller.signal,
       );
-      await client.reportDependencyArtifactBuildResult("artifact", 2, result, controller.signal);
+      await client.createDependencyArtifactBuildResult("artifact", 2, result, controller.signal);
 
       assertEquals(calls, [
         ["write", "artifact", 1, "hash", "application/javascript", bytes, controller.signal],
@@ -705,31 +720,36 @@ describe("VeryfrontApiClient", () => {
       ]);
     });
 
-    it("keeps the previous release asset method names as aliases", async () => {
+    it("forwards release asset arguments, signals and manifest versions", async () => {
       const client = createClient({ ...baseConfig, projectId: PROJECT_ID });
       const calls: unknown[][] = [];
-      client.startReleaseAssetManifestBuild = (...args) => {
-        calls.push(["start", ...args]);
-        return Promise.resolve(undefined as never);
-      };
-      client.writeReleaseAsset = (...args) => {
+      (client as unknown as { operations: VeryfrontAPIOperations }).operations
+        .startReleaseAssetManifestBuild = (...args) => {
+          calls.push(["start", ...args]);
+          return Promise.resolve(undefined as never);
+        };
+      (client as unknown as { operations: VeryfrontAPIOperations }).operations.writeReleaseAsset = (
+        ...args
+      ) => {
         calls.push(["write asset", ...args]);
         return Promise.resolve(undefined as never);
       };
-      client.writeReleaseAssetManifest = (...args) => {
-        calls.push(["write manifest", ...args]);
-        return Promise.resolve(undefined as never);
-      };
-      client.updateReleaseAssetManifestState = (...args) => {
-        calls.push(["update state", ...args]);
-        return Promise.resolve(undefined as never);
-      };
+      (client as unknown as { operations: VeryfrontAPIOperations }).operations
+        .writeReleaseAssetManifest = (...args) => {
+          calls.push(["write manifest", ...args]);
+          return Promise.resolve(undefined as never);
+        };
+      (client as unknown as { operations: VeryfrontAPIOperations }).operations
+        .updateReleaseAssetManifestState = (...args) => {
+          calls.push(["update state", ...args]);
+          return Promise.resolve(undefined as never);
+        };
       const bytes = new Uint8Array(new ArrayBuffer(1));
       const manifest = { schemaVersion: 1 };
       const controller = new AbortController();
 
-      await client.beginReleaseAssetManifestBuild("rel-1", "project-slug", controller.signal);
-      await client.uploadReleaseAsset(
+      await client.startReleaseAssetManifestBuild("rel-1", "project-slug", controller.signal);
+      await client.writeReleaseAsset(
         "rel-1",
         "hash",
         "text/javascript",
@@ -737,8 +757,8 @@ describe("VeryfrontApiClient", () => {
         "project-slug",
         controller.signal,
       );
-      await client.putReleaseAssetManifest("rel-1", manifest, "project-slug", controller.signal);
-      await client.reportReleaseAssetManifestState(
+      await client.writeReleaseAssetManifest("rel-1", manifest, "project-slug", controller.signal);
+      await client.updateReleaseAssetManifestState(
         "rel-1",
         "failed",
         "boom",
@@ -746,7 +766,7 @@ describe("VeryfrontApiClient", () => {
         controller.signal,
       );
 
-      await client.reportReleaseAssetManifestState(
+      await client.updateReleaseAssetManifestState(
         "rel-1",
         "failed",
         "boom",
@@ -756,19 +776,19 @@ describe("VeryfrontApiClient", () => {
       );
 
       assertEquals(calls, [
-        ["start", "rel-1", "project-slug", controller.signal],
+        ["start", "project-slug", "rel-1", controller.signal],
         [
           "write asset",
+          "project-slug",
           "rel-1",
           "hash",
           "text/javascript",
           bytes,
-          "project-slug",
           controller.signal,
         ],
-        ["write manifest", "rel-1", manifest, "project-slug", controller.signal],
-        ["update state", "rel-1", "failed", "boom", "project-slug", controller.signal, undefined],
-        ["update state", "rel-1", "failed", "boom", "project-slug", controller.signal, 7],
+        ["write manifest", "project-slug", "rel-1", manifest, controller.signal],
+        ["update state", "project-slug", "rel-1", "failed", "boom", controller.signal, undefined],
+        ["update state", "project-slug", "rel-1", "failed", "boom", controller.signal, 7],
       ]);
     });
   });

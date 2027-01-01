@@ -292,7 +292,7 @@ export type ReleaseAssetHttpDependencyVendor = (
 
 /** Subset of the API client used by the builder (eases testing). */
 export interface ReleaseAssetBuildClient {
-  beginReleaseAssetManifestBuild(
+  startReleaseAssetManifestBuild(
     version: string,
   ): Promise<{ id: string; manifest_version: number; state: string }>;
   listAllReleaseFiles(
@@ -306,17 +306,17 @@ export interface ReleaseAssetBuildClient {
     version: string,
     contentHashes: readonly string[],
   ): Promise<readonly string[]>;
-  uploadReleaseAsset(
+  writeReleaseAsset(
     version: string,
     contentHash: string,
     contentType: ReleaseAssetContentType,
     bytes: Uint8Array,
   ): Promise<{ stored: boolean; existed: boolean }>;
-  putReleaseAssetManifest(
+  writeReleaseAssetManifest(
     version: string,
     manifest: unknown,
   ): Promise<{ state: string; manifest_version?: number }>;
-  reportReleaseAssetManifestState(
+  updateReleaseAssetManifestState(
     version: string,
     state: "failed",
     error?: string,
@@ -3103,11 +3103,11 @@ async function collectRouteClosure(
 
 function validateReleaseBuildClient(input: ReleaseAssetBuildInput): void {
   if (
-    typeof input.client?.beginReleaseAssetManifestBuild !== "function" ||
+    typeof input.client?.startReleaseAssetManifestBuild !== "function" ||
     typeof input.client.listAllReleaseFiles !== "function" ||
-    typeof input.client.uploadReleaseAsset !== "function" ||
-    typeof input.client.putReleaseAssetManifest !== "function" ||
-    typeof input.client.reportReleaseAssetManifestState !== "function" ||
+    typeof input.client.writeReleaseAsset !== "function" ||
+    typeof input.client.writeReleaseAssetManifest !== "function" ||
+    typeof input.client.updateReleaseAssetManifestState !== "function" ||
     typeof input.client.compileProjectCss !== "function"
   ) {
     throw new Error("Release asset build client is incomplete");
@@ -3173,7 +3173,7 @@ interface ValidatedReleaseAssetBuildStart {
 }
 
 function validateBuildStart(
-  value: Awaited<ReturnType<ReleaseAssetBuildClient["beginReleaseAssetManifestBuild"]>>,
+  value: Awaited<ReturnType<ReleaseAssetBuildClient["startReleaseAssetManifestBuild"]>>,
 ): ValidatedReleaseAssetBuildStart {
   const id = readOwnDataProperty(value, "id");
   const manifestVersion = readOwnDataProperty(value, "manifest_version");
@@ -3204,7 +3204,7 @@ export async function runReleaseAssetBuild(
     validateReleaseAssetBuildInput(input, tempDir);
     const transform = input.transform;
     validatedStart = validateBuildStart(
-      await client.beginReleaseAssetManifestBuild(input.releaseVersionRef),
+      await client.startReleaseAssetManifestBuild(input.releaseVersionRef),
     );
 
     // Wrap the whole build so any non-transform failure also reports failed.
@@ -3223,7 +3223,7 @@ export async function runReleaseAssetBuild(
     });
     if (validatedStart) {
       try {
-        await client.reportReleaseAssetManifestState(
+        await client.updateReleaseAssetManifestState(
           input.releaseVersionRef,
           "failed",
           sanitized,
@@ -4113,7 +4113,7 @@ async function runBuildInner(
   let uploadedCount = 0;
   const uploadAsset = async (asset: PreparedAsset): Promise<void> => {
     const stored = requirePendingAsset(pendingBytes, asset);
-    const acknowledgement = await client.uploadReleaseAsset(
+    const acknowledgement = await client.writeReleaseAsset(
       input.releaseVersionRef,
       asset.contentHash,
       stored.contentType,
@@ -4176,7 +4176,7 @@ async function runBuildInner(
     throw new Error("Release asset manifest failed internal validation");
   }
   const putManifest = () =>
-    client.putReleaseAssetManifest(input.releaseVersionRef, verifiedManifest);
+    client.writeReleaseAssetManifest(input.releaseVersionRef, verifiedManifest);
   let result: Awaited<ReturnType<typeof putManifest>>;
   try {
     result = await putManifest();
