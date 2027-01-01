@@ -161,7 +161,7 @@ import { defineSchema } from "veryfront/schemas";
 
 export default resource({
   description: "Project documentation",
-  pattern: "/docs",
+  pattern: "project://docs",
   paramsSchema: defineSchema((v) => v.object({}))(),
   load: async () => {
     const docs = await Deno.readTextFile("README.md");
@@ -170,7 +170,14 @@ export default resource({
 });
 ```
 
-Auto-discovered resources use their file path as the pattern: `resources/docs.ts` is `/docs`, and `resources/users/[id].ts` is `/users/:id`. An authored `pattern` does not override discovery. Explicitly registered resources use the pattern you supply.
+MCP lists this resource at `project://docs`. Clients can also read it at `/docs` unless
+another resource declares a matching pattern. Declared patterns take priority over file
+paths, even when a template matches an exact file path.
+
+Omit `pattern` to use the file path. For example, `resources/users/[id].ts` becomes
+`/users/:id`, listed as `/users/{id}` by `resources/templates/list`. Nested resource names
+include the folders, so `resources/menus/list.ts` and `resources/wine/list.ts` appear as
+`menus::list` and `wine::list`.
 
 Resource patterns use `:name` URI-template parameters. Common forms include:
 

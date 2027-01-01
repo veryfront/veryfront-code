@@ -1,3 +1,4 @@
+import { localKnowledgeEmbeddingModel } from "./knowledge-embedding.ts";
 import { createVeryfrontCloudInferenceEmbeddingModel } from "#veryfront/embedding/veryfront-cloud/provider.ts";
 import type { EmbeddingRuntime } from "#veryfront/provider/types.ts";
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
@@ -155,7 +156,7 @@ export function createProjectRunInferenceModelResolver(): AgentModelRuntimeResol
 /** @internal Build a managed embedding model from the active signed execution scope. */
 export function createProjectRunInferenceEmbeddingModel(
   modelId: string,
-  options: { captureModelCalls?: boolean } = {},
+  options: { captureModelCalls?: boolean; purpose?: "knowledge-index" } = {},
 ): EmbeddingRuntime | undefined {
   const scope = IntrinsicReflectApply(AsyncLocalStorageGetStore, projectRunInferenceScopes, []) as
     | ProjectRunInferenceScope
@@ -172,6 +173,12 @@ export function createProjectRunInferenceEmbeddingModel(
     }
   };
   assertInferenceCredentialActive();
+  if (
+    options.purpose === "knowledge-index" && modelId === "veryfront-cloud/ollama/nomic-embed-text"
+  ) {
+    const local = localKnowledgeEmbeddingModel(scope.apiBaseUrl, assertInferenceCredentialActive);
+    if (local) return local;
+  }
   return createVeryfrontCloudInferenceEmbeddingModel(
     IntrinsicReflectApply(StringSlice, modelId, [VERYFRONT_CLOUD_MODEL_PREFIX.length]) as string,
     scope.credential,

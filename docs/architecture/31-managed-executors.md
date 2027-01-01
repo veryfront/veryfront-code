@@ -625,3 +625,16 @@ A duplicate acceptance returns 409. Ordinary heartbeats omit this header.
 User tokens and project API keys do not grant heartbeat execution authority.
 Dispatch acceptance is HTTP bootstrap metadata; GraphQL and MCP retain ordinary
 heartbeat behavior.
+
+## Index Knowledge on a local development host
+
+For a local signed renderer talking to a loopback API, run Ollama on
+`http://127.0.0.1:11434` with `nomic-embed-text:latest` installed. At renderer startup set
+`APP_ENVIRONMENT=local`, `KNOWLEDGE_LOCAL_EMBEDDING_MODEL=ollama/nomic-embed-text` and
+`VERYFRONT_DEFAULT_EMBEDDING_MODEL=ollama/nomic-embed-text`. Include the Ollama origin in
+`VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS` alongside the existing internal origins.
+Enable the same Knowledge model on the development API with a local database.
+
+Only signed Knowledge indexing uses this path. It sends document chunks with the Nomic
+`search_document:` prefix and no run credentials. The index stores 768-dimensional vectors.
+Use the same model with `search_query:` for retrieval. Reindex after replacing the model.

@@ -14,7 +14,9 @@ import { hostedPlatformDependencyCredential } from "./platform-dependency-creden
 import { bindHostedToolRunAuthorization, createHostedApiDiscovery } from "./terminal-credential.ts";
 import { hasHostedToolRunAuthorization } from "./tool-run-authorization.ts";
 
-/** Start just the ordinary API listing. Assembly still owns policy, profile and validation. */
+const profileName = "veryfront__get_tool_access_profile";
+
+/** Start ordinary discovery. Assembly still owns profile validation, freshness and policy. */
 export function preloadHostedCatalog(input: {
   request: ParsedHostedChatRequest;
   branchId?: string | null;
@@ -57,25 +59,34 @@ export function preloadHostedCatalog(input: {
     credential,
   );
   const source = discovery.ordinary;
+  const discoveryContext = () => ({
+    ...scope,
+    runIdBindsToolAuthorization: true,
+    ...signalFields(signal),
+  });
   async function fetchCatalog() {
     return await input.trace(
       "chat.preloadRemoteCatalog",
-      () =>
-        source.listTools({
-          ...scope,
-          runIdBindsToolAuthorization: true,
-          ...signalFields(signal),
-        }),
+      () => source.listTools(discoveryContext()),
+    );
+  }
+  async function fetchProfile() {
+    return await input.trace(
+      "chat.preloadToolAccessProfile",
+      () => source.executeTool(profileName, { project_reference: projectId }, discoveryContext()),
     );
   }
   let pending: ReturnType<typeof fetchCatalog> | undefined = fetchCatalog();
-  // Steering or model resolution can fail before assembly consumes the result.
-  const settled = pending.then(() => undefined, () => undefined);
+  let profile: Promise<unknown> | undefined = fetchProfile();
+  let listingContext: ToolExecutionContext | undefined;
+  // Steering or model resolution can fail before assembly consumes either result.
+  const settled = Promise.allSettled([pending, profile]).then(() => undefined);
   let attached = false;
   let disposed = false;
 
-  async function cancelListing() {
+  async function cancelDiscovery() {
     pending = undefined;
+    profile = undefined;
     controller.abort();
     await settled;
   }
@@ -83,8 +94,14 @@ export function preloadHostedCatalog(input: {
   async function dispose(context?: ToolExecutionContext) {
     if (disposed) return;
     disposed = true;
-    if (pending) await cancelListing();
+    if (pending || profile) await cancelDiscovery();
     await source.dispose?.(context);
+  }
+
+  function matchesScope(context: ToolExecutionContext) {
+    return context.projectId === projectId && context.runId === runId &&
+      context.runIdBindsToolAuthorization === true && !("authToken" in context) &&
+      !context.branch && initialToken === credential();
   }
 
   async function listTools(context?: ToolExecutionContext) {
@@ -92,21 +109,39 @@ export function preloadHostedCatalog(input: {
     // subsequent reuse and invalidation, including refreshes in this project.
     const first = pending;
     if (first) {
-      if (
-        context?.projectId === projectId && context.runId === runId &&
-        context.runIdBindsToolAuthorization === true && !("authToken" in context) &&
-        !context.branch && initialToken === credential()
-      ) {
+      if (context && matchesScope(context)) {
         pending = undefined;
-        const definitions = await first;
-        signal.throwIfAborted();
-        if (initialToken === credential()) return definitions;
+        listingContext = context;
+        try {
+          const definitions = await first;
+          signal.throwIfAborted();
+          if (matchesScope(context)) return definitions;
+        } finally {
+          listingContext = undefined;
+        }
       } else {
-        await cancelListing();
+        await cancelDiscovery();
       }
     }
     return await source.listTools(context);
   }
+
+  // The API wrapper requests the profile with the first listing's context.
+  // A refresh, alternate operation or credential change must reach the live source.
+  const executeTool: RemoteToolSource["executeTool"] = async (name, args, context) => {
+    if (
+      profile && context && context === listingContext && name === profileName &&
+      args.project_reference === projectId && Object.keys(args).length === 1 &&
+      matchesScope(context)
+    ) {
+      const first = profile;
+      profile = undefined;
+      const result = await first;
+      signal.throwIfAborted();
+      if (matchesScope(context)) return result;
+    }
+    return await source.executeTool(name, args, context);
+  };
 
   return {
     take(
@@ -136,7 +171,7 @@ export function preloadHostedCatalog(input: {
           id: source.id,
           dispose,
           listTools,
-          executeTool: (name, args, context) => source.executeTool(name, args, context),
+          executeTool,
         } satisfies RemoteToolSource,
       };
     },
@@ -145,7 +180,7 @@ export function preloadHostedCatalog(input: {
     abandon: dispose,
     async finish() {
       if (!attached) await dispose();
-      else if (pending) await cancelListing();
+      else if (pending || profile) await cancelDiscovery();
     },
   };
 }

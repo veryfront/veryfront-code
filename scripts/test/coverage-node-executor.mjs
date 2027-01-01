@@ -1,7 +1,16 @@
 import { spawn } from "node:child_process";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import process from "node:process";
+import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ensureNpmNodeModulesLinks } from "../../tests/ensure-npm-links.mjs";
 import { executorBootstrapTestGroups } from "../../tests/integration/agent/executor-node-bootstrap-groups.fixture.ts";
@@ -75,7 +84,49 @@ export function buildNativeCoverageGroups() {
   ];
 }
 
-/** Owned children inherit the collector's V8 directory for range-aware merging. */
+function signalGroup(pid, signal) {
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch (error) {
+    if (error.code !== "ESRCH") throw error;
+    return false;
+  }
+}
+
+async function waitForGroupExit(pid) {
+  const deadline = performance.now() + 10_000;
+  // The runner's close event does not imply that its descendants have exited.
+  while (signalGroup(pid, 0)) {
+    if (performance.now() >= deadline) {
+      throw new Error("Native executor coverage process group did not exit");
+    }
+    await wait(25);
+  }
+}
+
+async function publishGroupCoverage(directory, collector) {
+  for (const name of await readdir(directory)) {
+    if (!/^coverage-\d+-\d{13}-\d+\.json$/.test(name)) continue;
+    const contents = await readFile(resolve(directory, name));
+    try {
+      if (!Array.isArray(JSON.parse(contents.toString()).result)) {
+        throw new Error("Missing V8 coverage result");
+      }
+    } catch (error) {
+      throw new Error(`Invalid native coverage file: ${name}`, {
+        cause: error,
+      });
+    }
+    // Publish the validated snapshot atomically, even if a writer modifies its
+    // original file. Node can merge the unmodified V8 ranges and source maps.
+    const snapshot = resolve(directory, `${name}.complete`);
+    await writeFile(snapshot, contents);
+    await rename(snapshot, resolve(collector, name));
+  }
+}
+
+/** Each owned group publishes complete V8 files for range-aware merging. */
 export async function runNativeCoverageGroups(
   root = ROOT,
   groups = buildNativeCoverageGroups(),
@@ -83,56 +134,89 @@ export async function runNativeCoverageGroups(
   if (!process.env.NODE_V8_COVERAGE) {
     throw new Error("Native coverage collector is required");
   }
+  const collector = resolve(process.env.NODE_V8_COVERAGE);
   for (const group of groups) {
-    // An owned child is a new test runner, while V8 coverage remains inherited.
-    const env = buildRuntimeTestProcessEnv(process.env);
-    delete env.NODE_TEST_CONTEXT;
-    const child = spawn(process.execPath, [
-      "--enable-source-maps",
-      "--import",
-      resolve(root, "tests/node/resolver.mjs"),
-      "--test",
-      "--test-concurrency=1",
-      "--test-timeout=30000",
-      "--test-reporter=spec",
-      ...(group.pattern ? [`--test-name-pattern=${group.pattern}`] : []),
-      ...group.testFiles,
-    ], {
-      cwd: root,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let output = "";
-    child.stdout.on("data", (chunk) => {
-      output += chunk;
-      process.stdout.write(chunk);
-    });
-    child.stderr.on("data", (chunk) => {
-      output += chunk;
-      process.stderr.write(chunk);
-    });
-    const timer = group.pattern
-      ? setTimeout(() => child.kill("SIGKILL"), 25_000)
-      : undefined;
+    const directory = await mkdtemp(
+      resolve(dirname(collector), "native-coverage-group-"),
+    );
     try {
-      const code = await new Promise((resolveCode, reject) => {
-        child.once("error", reject);
-        child.once("close", resolveCode);
-      });
-      const count = Number(/^ℹ tests (\d+)$/m.exec(output)?.[1]);
-      const complete = ["fail", "cancelled", "skipped", "todo"].every((key) =>
-        output.includes(`ℹ ${key} 0\n`)
-      );
-      if (
-        code !== 0 || count !== group.expectedTests || !complete ||
-        !output.includes(`ℹ pass ${count}\n`)
-      ) {
-        throw new Error("Incomplete native executor coverage group");
-      }
+      await runNativeCoverageGroup(root, group, directory, collector);
     } finally {
-      clearTimeout(timer);
-      child.kill("SIGKILL");
+      await rm(directory, { recursive: true, force: true });
     }
+  }
+}
+
+async function runNativeCoverageGroup(root, group, directory, collector) {
+  // POSIX process groups include descendants even after the runner exits.
+  const detached = process.platform !== "win32";
+  const env = buildRuntimeTestProcessEnv(process.env, {
+    NODE_V8_COVERAGE: directory,
+  });
+  delete env.NODE_TEST_CONTEXT;
+  const child = spawn(process.execPath, [
+    "--enable-source-maps",
+    "--import",
+    resolve(root, "tests/node/resolver.mjs"),
+    "--test",
+    "--test-concurrency=1",
+    "--test-timeout=30000",
+    "--test-reporter=spec",
+    ...(group.pattern ? [`--test-name-pattern=${group.pattern}`] : []),
+    ...group.testFiles,
+  ], {
+    cwd: root,
+    env,
+    detached,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let output = "";
+  child.stdout.on("data", (chunk) => {
+    output += chunk;
+    process.stdout.write(chunk);
+  });
+  child.stderr.on("data", (chunk) => {
+    output += chunk;
+    process.stderr.write(chunk);
+  });
+  let retired = false;
+  const terminate = () => {
+    if (retired) return;
+    if (detached && child.pid) signalGroup(child.pid, "SIGKILL");
+    else child.kill("SIGKILL");
+  };
+  // The owned group has a separate process group; forward cancellation before
+  // restoring the test runner's normal signal handling.
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+  const cancel = (signal) => {
+    terminate();
+    process.kill(process.pid, signal);
+  };
+  for (const signal of signals) process.once(signal, cancel);
+  const timer = group.pattern ? setTimeout(terminate, 25_000) : undefined;
+  try {
+    const code = await new Promise((resolveCode, reject) => {
+      child.once("error", reject);
+      child.once("close", resolveCode);
+    });
+    clearTimeout(timer);
+    const count = Number(/^ℹ tests (\d+)$/m.exec(output)?.[1]);
+    const complete = ["fail", "cancelled", "skipped", "todo"].every((key) =>
+      output.includes(`ℹ ${key} 0\n`)
+    );
+    if (
+      code !== 0 || count !== group.expectedTests || !complete ||
+      !output.includes(`ℹ pass ${count}\n`)
+    ) {
+      throw new Error("Incomplete native executor coverage group");
+    }
+    if (detached && child.pid) await waitForGroupExit(child.pid);
+    retired = true;
+    await publishGroupCoverage(directory, collector);
+  } finally {
+    clearTimeout(timer);
+    for (const signal of signals) process.removeListener(signal, cancel);
+    terminate();
   }
 }
 

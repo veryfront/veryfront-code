@@ -6,6 +6,15 @@ versions are listed at
 
 ## Unreleased
 
+### Fixed: MCP resources use their declared addresses
+
+MCP lists resources and resource templates at the `pattern` you declare in
+`resource()`. A resource with no declared pattern keeps its file path address.
+Clients can still read resources at their previous file path addresses unless
+another resource declares a matching pattern. Nested resource names now include
+the folder path, such as `menus::list` instead of `list`. Update clients that
+use the names or addresses from resource and template listings.
+
 ## 0.1.1299 - 2027-01-01
 
 ### Breaking
