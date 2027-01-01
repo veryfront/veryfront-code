@@ -98,6 +98,7 @@ export function createCanonicalManagedBrokerHandler<T>(
     approvalFetch: options.approvalFetch ?? transport,
     resolveIngressOptions: (input) => ({
       ...resolveIngressOptions(input),
+      allowRequesterFreeRuns: true,
       pauseApiBaseUrl: apiUrl,
       pauseFetch: transport,
     }),
@@ -293,7 +294,7 @@ export function createCanonicalManagedBrokerHandler<T>(
                 ...start.installation.grant,
                 execution: {
                   ...execution,
-                  userId: run.requestedByUserId,
+                  userId: run.requestedByUserId ?? undefined,
                   projectSlug: run.project.projectSlug,
                 },
               },

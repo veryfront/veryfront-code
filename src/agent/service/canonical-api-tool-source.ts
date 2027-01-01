@@ -29,7 +29,7 @@ export function createCanonicalApiToolSource<T>(input: {
     agentId: run.agentId,
     runId: run.runId,
     projectId: run.project.projectId,
-    userId: run.requestedByUserId,
+    userId: run.requestedByUserId ?? undefined,
     runIdBindsToolAuthorization: true,
   });
   const limits = executorToolLimits();

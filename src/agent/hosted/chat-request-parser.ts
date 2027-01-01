@@ -1179,6 +1179,10 @@ export async function parseRuntimeAgentRunInvocationHostedChatRequestFromRequest
     });
   }
 
+  if (invocation.data.run.requestedByUserId === null) {
+    return Response.json({ errorCode: "INVALID_RUNTIME_AGENT_INVOCATION" }, { status: 403 });
+  }
+
   // Verify any typed binding before project/source discovery. Body fields never
   // supply authority: the root and digest must come from the signed verifier.
   const writerToken = readRequestHeader(request, RUN_EVENT_APPEND_TOKEN_HEADER);

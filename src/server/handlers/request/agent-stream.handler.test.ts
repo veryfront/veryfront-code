@@ -1625,6 +1625,41 @@ describe("server/handlers/request/agent-stream.handler", () => {
     assertEquals(discoveryCalls, 0);
   });
 
+  it("refuses a requester-free invocation on the legacy stream before discovery", async () => {
+    const handler = createTestAgentStreamHandler({
+      ensureProjectDiscovery: () => {
+        throw new Error("Unexpected discovery");
+      },
+      getAgent: () => undefined,
+      getAllAgentIds: () => [],
+      sessionManager: new AgentRunSessionManager(),
+    });
+    const invocation = JSON.parse(createRuntimeAgentRunInvocationBody());
+    invocation.run.requestedByUserId = null;
+    delete invocation.run.validatedClaims;
+    invocation.run.eventCursor = {
+      canonicalRunId: "30000000-3000-4000-8000-300000000001",
+      latestEventId: 0,
+      latestExternalEventSequence: 0,
+    };
+    invocation.allowDelegation = false;
+    const body = JSON.stringify(invocation);
+    const { jws, publicKeyPem } = await createControlPlaneSignature(body, { requestId: "run_1" });
+    const result = await handler.handle(
+      new Request("https://example.com/api/control-plane/runs/run_1/stream", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-veryfront-control-plane-jws": jws,
+        },
+        body,
+      }),
+      createCtx(publicKeyPem),
+    );
+    assertExists(result.response);
+    assertEquals(result.response.status, 403);
+  });
+
   it("accepts canonical runtime invocations with durable task identity", async () => {
     let streamContext: Record<string, unknown> | undefined;
     let streamMessages: Array<Record<string, unknown>> | undefined;

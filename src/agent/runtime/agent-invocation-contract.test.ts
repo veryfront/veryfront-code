@@ -82,6 +82,41 @@ function createInvocation(overrides: Record<string, unknown> = {}) {
 }
 
 describe("agent/runtime-agent-invocation-contract", () => {
+  it("accepts a canonical invocation without a personal requester or claims", () => {
+    const invocation = createInvocation();
+    const run = {
+      ...invocation.run,
+      requestedByUserId: null,
+      validatedClaims: undefined,
+      eventCursor: {
+        canonicalRunId: "30000000-3000-4000-8000-300000000001",
+        latestEventId: 0,
+        latestExternalEventSequence: 0,
+      },
+    };
+    assertEquals(
+      RuntimeAgentRunInvocationSchema.parse({ ...invocation, run, allowDelegation: false }).run
+        .requestedByUserId,
+      null,
+    );
+    assertThrows(() => RuntimeAgentRunInvocationSchema.parse({ ...invocation, run }));
+    for (
+      const invalid of [
+        { ...run, eventCursor: undefined },
+        { ...run, validatedClaims: invocation.run.validatedClaims },
+        { ...run, parentRunId: "run_parent" },
+      ]
+    ) {
+      assertThrows(() =>
+        RuntimeAgentRunInvocationSchema.parse({
+          ...invocation,
+          run: invalid,
+          allowDelegation: false,
+        })
+      );
+    }
+  });
+
   it("retains canonical admission cursors and rejects incomplete or unsafe counters", () => {
     const invocation = createInvocation();
     const eventCursor = {

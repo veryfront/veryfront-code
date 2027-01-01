@@ -74,6 +74,12 @@ the trusted broker owns the agent loop and privileged operations.
 
 The fixed context also accepts optional `userId` and `projectSlug` from the approved
 execution grant. Project tools receive those captured values; caller conflicts fail.
+A signed invocation with `requestedByUserId: null` requires the canonical broker,
+a durable admission cursor, and explicit delegation denial. It must use its own
+project and omit personal claims, parent run and publication binding. The broker
+consumes live API admission before allocating an executor and omits `userId`
+from tool and execution contexts. User-dependent hosted and legacy stream paths
+refuse this invocation.
 For canonical execution using a globally owned source, `context.projectId` may be
 explicitly `null`.
 

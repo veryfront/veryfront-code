@@ -341,7 +341,7 @@ export const getRuntimeAgentRunContextSchema = defineSchema((v) =>
       latestEventId: v.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
       latestExternalEventSequence: v.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     }).strict().optional(),
-    requestedByUserId: v.string().uuid(),
+    requestedByUserId: v.string().uuid().nullable(),
     effectiveDeadlineAt: getRuntimeAgentDeadlineSchema().optional(),
     project: getRuntimeAgentProjectContextSchema(),
     parentConversationId: v.string().uuid().nullable().optional(),
@@ -354,6 +354,19 @@ export const getRuntimeAgentRunContextSchema = defineSchema((v) =>
     const validatedClaims = ownField(input, "validatedClaims");
     const claimedProjectId = validatedClaims && ownField(validatedClaims, "projectId");
     const claimedProjectSlug = validatedClaims && ownField(validatedClaims, "projectSlug");
+    if (
+      input.requestedByUserId === null && (
+        !ownField(input, "eventCursor") || validatedClaims || parentRunId
+      )
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "A run without a requester requires canonical admission and cannot carry personal claims or a parent",
+        path: ["requestedByUserId"],
+      });
+    }
+
     if (parentRunId && parentRunId === input.runId) {
       ctx.addIssue({
         code: "custom",
@@ -488,6 +501,19 @@ export const getRuntimeAgentRunInvocationSchema = defineSchema((v) =>
     // Optional fields are read as own properties: one the invocation leaves
     // out is undefined here too.
     const sourceProject = ownField(input, "sourceProject");
+    if (
+      input.run.requestedByUserId === null && (
+        ownField(input, "allowDelegation") !== false ||
+        (sourceProject && sourceProject.projectId !== input.run.project.projectId)
+      )
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "A run without a requester requires its own project and explicit denial of delegation",
+        path: ["run", "requestedByUserId"],
+      });
+    }
     const configuration = ownField(input, "runtimeConfiguration");
     if (configuration) {
       const source = sourceProject ?? input.run.project;
