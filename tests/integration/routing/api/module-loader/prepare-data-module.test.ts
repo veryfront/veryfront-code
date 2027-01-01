@@ -271,7 +271,8 @@ ${MARKDOWN_RENDERER}`,
       return readFile(path, ...args);
     };
     for (const modulePath of ["app/page.tsx", "app/layout.tsx"]) {
-      await prepareDataModule({ ...project, modulePath });
+      const { noDataFunction } = await prepareDataModule({ ...project, modulePath });
+      assertEquals(noDataFunction, true);
     }
     assertEquals(reads, []);
   });
@@ -296,8 +297,28 @@ ${MARKDOWN_RENDERER}`,
         modulePath: "app/page.tsx",
       });
       assertStringIncludes(prepared.source, "worker-data");
+      assertEquals(prepared.noDataFunction, undefined);
     });
   }
+
+  it("still says that there is no data function when it reuses a build", async () => {
+    const project = hostedProject({ "app/page.tsx": "export default () => null;" });
+    let reads = 0;
+    const readFile = project.adapter.fs.readFile.bind(project.adapter.fs);
+    project.adapter.fs.readFile = (...args) => {
+      reads++;
+      return readFile(...args);
+    };
+    Object.assign(project.adapter.fs, {
+      getSourceSnapshotIdentity: () => "no-data-function",
+      getSourceSnapshotFingerprint: () => "1",
+    });
+    const first = await prepareDataModule({ ...project, modulePath: "app/page.tsx" });
+    const readsOfBuild = reads;
+    const reused = await prepareDataModule({ ...project, modulePath: "app/page.tsx" });
+    assertEquals([first.noDataFunction, reused.noDataFunction], [true, true]);
+    assertEquals(reads, readsOfBuild);
+  });
 
   it("builds a page that exports no data function", async () => {
     const prepared = await prepareDataModule({

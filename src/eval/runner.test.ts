@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
@@ -163,10 +164,7 @@ describe("eval/runner", () => {
     } as const;
     const usage = Object.freeze({
       ...retained,
-      veryfrontInputChargeUsd: 0.001,
-      veryfrontOutputChargeUsd: 0.0015,
-      veryfrontChargeUsd: 0.0025,
-      veryfrontBilledUsd: 0.1,
+      ...legacyCharges,
     });
 
     const report = await runEval(definition, {
@@ -190,7 +188,10 @@ describe("eval/runner", () => {
     const candidate = await runEval(definition, {
       metadata: { model: "candidate" },
       adapters: {
-        agent: () => ({ text: "Paris", usage: { totalTokens: 50, veryfrontBilledUsd: 0 } }),
+        agent: () => ({
+          text: "Paris",
+          usage: { totalTokens: 50, [Object.keys(legacyCharges)[0]!]: 0 },
+        }),
       },
     });
 

@@ -6,7 +6,7 @@ import * as promptModule from "./index.ts";
 import * as publicPromptModule from "veryfront/prompt";
 import * as registryModule from "./registry.ts";
 
-const expectedRuntimeExports = ["prompt", "promptRegistry"];
+const expectedRuntimeExports = ["getAllPrompts", "getPrompt", "prompt", "registerPrompt"];
 
 describe("prompt/index.ts exports", () => {
   it("preserves the runtime export surface for veryfront/prompt", () => {
@@ -16,11 +16,10 @@ describe("prompt/index.ts exports", () => {
 
   it("keeps public exports wired to their owning modules", () => {
     assertStrictEquals(promptModule.prompt, factoryModule.prompt);
-    assertStrictEquals(promptModule.promptRegistry, registryModule.promptRegistry);
     assertStrictEquals(publicPromptModule.prompt, promptModule.prompt);
-    assertStrictEquals(
-      publicPromptModule.promptRegistry,
-      promptModule.promptRegistry,
-    );
+    for (const name of ["getPrompt", "getAllPrompts", "registerPrompt"] as const) {
+      assertStrictEquals(promptModule[name], registryModule[name]);
+      assertStrictEquals(publicPromptModule[name], promptModule[name]);
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 
 /** Zod schema for get runtime client type. */
@@ -28,19 +28,6 @@ export const getRuntimeClientProfileSchema = defineSchema((v) =>
     capabilities: v.array(getRuntimeClientCapabilitySchema()),
   })
 );
-
-/** Schema for runtime client type.
- * @deprecated Use getRuntimeClientTypeSchema()
- */
-export const runtimeClientTypeSchema = lazySchema(getRuntimeClientTypeSchema);
-/** Schema for runtime client capability.
- * @deprecated Use getRuntimeClientCapabilitySchema()
- */
-export const runtimeClientCapabilitySchema = lazySchema(getRuntimeClientCapabilitySchema);
-/** Schema for runtime client profile.
- * @deprecated Use getRuntimeClientProfileSchema()
- */
-export const runtimeClientProfileSchema = lazySchema(getRuntimeClientProfileSchema);
 
 /** Public API contract for runtime client type. */
 export type RuntimeClientType = InferSchema<ReturnType<typeof getRuntimeClientTypeSchema>>;

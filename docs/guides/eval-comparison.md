@@ -125,9 +125,9 @@ Use `costCredits` for credits-only gateway runs. When you migrate a policy
 from `costUsd`, change the metric key and set thresholds in credits. Recalculate
 each limit from your credit budget before you compare models.
 
-The CLI accepts `costUsd` in existing policies. A `costUsd` constraint fails
-with `costUsd was not measured` and a `costUsd` objective cannot score the
-report, even if a historical run includes USD charges.
+The CLI and `compareEvalModelReports` reject `costUsd` and retired customer
+USD metrics in constraints and objectives. You can still read saved reports
+and baselines. Historical USD amounts do not count as credits.
 
 Each report includes provenance metadata. Local runs record git SHA, branch,
 dirty state, and a dirty hash. Cloud runs prefer release, deployment, or preview

@@ -1,9 +1,3 @@
-import { isCallableContractSchema } from "#veryfront/schemas/schema-input.ts";
-import {
-  schemaToInputJsonSchema,
-  tryCompileJsonSchemaValidator,
-} from "#veryfront/schemas/json-schema.ts";
-import { withPristineIntrinsics } from "#veryfront/schemas/pristine-intrinsics.ts";
 import { proxyInputGuidance, proxyUnknownToolGuidance } from "./tool-proxy-guidance.ts";
 import {
   cloneMessageForCommit,
@@ -68,9 +62,7 @@ import {
   measureAgentPauseContinuationBytes,
   parseAgentPauseCheckpoint,
 } from "./manual-pause.ts";
-import { getAgentRuntimeToolCallPart } from "./message-adapter.ts";
 import {
-  admitTerminalDispatch,
   createTerminalRunControl,
   inheritTerminalRunControl,
   isTerminalRunControlError,
@@ -82,14 +74,12 @@ import {
   appendPrivateArray,
   concatPrivateArrays,
   filterPrivateArray,
-  flatMapPrivateArray,
   forEachPrivateArray,
   mapPrivateArray,
   pushPrivateArray,
   slicePrivateArray,
   somePrivateArray,
 } from "#veryfront/security/private-array.ts";
-import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 import {
   PrivateTextEncoder,
   privateTextSlice,
@@ -141,12 +131,7 @@ import {
   type ToolResultPart,
 } from "../types.ts";
 import { ensureModelReady, type ModelRuntime, resolveModel } from "#veryfront/provider";
-import {
-  CONFIG_INVALID,
-  DURABLE_RUN_EVENT_PERSISTENCE_FAILED,
-  INVALID_ARGUMENT,
-  isVeryfrontError,
-} from "#veryfront/errors";
+import { CONFIG_INVALID, INVALID_ARGUMENT } from "#veryfront/errors";
 import { readStreamFailureDiagnosticCause } from "#veryfront/runtime/provider-stream-error-provenance.ts";
 import { generateId } from "#veryfront/utils/id.ts";
 import { detectPlatform, getPlatformCapabilities } from "#veryfront/platform/core-platform.ts";
@@ -171,14 +156,8 @@ import {
   withSpan,
 } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { setActiveSpanAttributes as setOtelActiveSpanAttributes } from "#veryfront/observability/tracing/otlp-setup.ts";
-import {
-  buildAttachmentContextFromParts,
-  convertToTextGenerationRuntimeRequestMessages,
-} from "./text-generation-runtime-message-converter.ts";
-import {
-  isOversizedAttachment,
-  recordOversizedAttachmentsOnRefusal,
-} from "./oversized-attachments.ts";
+import { convertToTextGenerationRuntimeRequestMessages } from "./text-generation-runtime-message-converter.ts";
+import { recordOversizedAttachmentsOnRefusal } from "./oversized-attachments.ts";
 import {
   attachProviderMetadata,
   isProviderReplayDelivered,
@@ -193,18 +172,12 @@ import {
 import { isRuntimeProviderSchemaHiddenTool } from "./local-tool.ts";
 import { convertToolsToRuntimeTools } from "./model-tool-converter.ts";
 import {
-  bindRuntimeRemoteToolSourcesToCredentialOwner,
-  constrainRuntimeRemoteToolSources,
   createRuntimeMcpSourceCleanup,
   getRuntimeRemoteToolSources,
   getRuntimeUnavailableOptionalRemoteTools,
   isInlineMcpServersBlocked,
   reportBlockedInlineMcpServers,
 } from "./mcp-server-tool-sources.ts";
-import {
-  runWithInlineMcpServersBlocked,
-  runWithRuntimeRemoteToolSources,
-} from "./remote-tool-source-context.ts";
 import {
   hasRuntimeObservationCapability,
   type RuntimeObservationCapability,
@@ -321,26 +294,18 @@ import {
 } from "./empty-response-recovery.ts";
 import {
   closeAgentConfigToolSelector,
-  getChildToolBoundary,
   getProviderReplayInvokeAgentToolCallsSchema,
   getRuntimeAllowedRemoteTools,
   getRuntimeForwardedIntegrationToolDefs,
-  getRuntimeProviderReplayCheckpointMessageId,
-  getRuntimeProviderReplayCheckpointPersister,
   getRuntimeProviderReplayCheckpoints,
-  getRuntimeProviderReplayCheckpointTurnComplete,
-  getRuntimeProviderReplayCheckpointTurnFailed,
-  getRuntimeProviderReplayInvokeAgentToolNames,
   getRuntimeProviderTools,
   getRuntimeSourceIntegrationPolicy,
   getRuntimeToolExposureCheckpoint,
   getRuntimeToolExposureCheckpointPersister,
   getRuntimeToolSchemaTarget,
-  isRuntimeProviderReplayCheckpointPersistenceRequired,
   isRuntimeToolExposureCheckpointPersistenceRequired,
   type ProviderReplayInvokeAgentToolCall,
   type ProviderReplayInvokeAgentToolName,
-  type ProviderReplayTurnFailure,
   resolveRuntimeToolLoading,
   type RuntimeToolFilterConfig,
 } from "./runtime-tool-config.ts";
@@ -378,12 +343,15 @@ import {
   captureProviderReplayCheckpoint,
   createProviderReplayCheckpointEmissionState,
   type ProviderReplayCheckpoint,
-  type ProviderReplayCheckpointEmissionState,
 } from "./provider-replay.ts";
 import {
-  applySourceIntegrationPolicy,
-  type SourceIntegrationPolicyManifest,
-} from "#veryfront/integrations/source-policy.ts";
+  completeDeferredProviderReplayCheckpointTurn,
+  failProviderReplayCheckpointTurn,
+  persistProviderReplayCheckpointAfterTurn,
+  resolveRuntimeProviderReplayCheckpointEmission,
+  type RuntimeProviderReplayCheckpointEmission,
+} from "./provider-replay-turn.ts";
+import { applySourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
 import { runWithRemoteIntegrationToolDiscoveryScope } from "#veryfront/integrations/remote-tools.ts";
 import {
   isFinalAnswerStep,
@@ -473,6 +441,17 @@ export {
   type StreamedToolCallMaterialization,
 } from "./tool-result-continuation.ts";
 
+import {
+  type AdmittedToolTurn,
+  compactRuntimeTraceAttributes,
+  estimateSerializedSizeBytes,
+  findAdmittedToolResult,
+  ProxyInputValidationError,
+  snapshotAdmittedToolTurn,
+  traceConfiguredToolExecution,
+  traceProviderExecutedTool,
+} from "./tool-execution-trace.ts";
+
 const NativeError = Error;
 
 export { enforceSkillPolicy, type SkillPolicyResult } from "./skill-policy-enforcement.ts";
@@ -480,7 +459,6 @@ export { enforceSkillPolicy, type SkillPolicyResult } from "./skill-policy-enfor
 import { DEFAULT_MAX_TOKENS, DEFAULT_TEMPERATURE, getModelMaxOutputTokens } from "./constants.ts";
 import { closeSSEStream, generateMessageId, sendSSE } from "./sse-utils.ts";
 import {
-  executeConfiguredTool,
   getAvailableTools,
   getToolDisplay,
   getToolSensitiveArguments,
@@ -522,7 +500,6 @@ import {
   revokeModelRuntimeResolver,
   routeModelRuntimeResolver,
 } from "./model-transport.ts";
-import { readReceivedCatalogScopeForModel } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import { createProjectRunInferenceModelResolver } from "./project-run-inference-credential.ts";
 import { resolveHostManagedModel } from "./host-model-resolver.ts";
 import { buildRuntimeUsageTraceAttributes, type RuntimeUsageTraceInput } from "./trace-usage.ts";
@@ -539,7 +516,6 @@ import {
   TOOL_SEARCH_TOOL_NAME,
   type ToolExposureCheckpoint,
   type ToolExposurePlan,
-  type ToolExposureState,
 } from "./tool-exposure.ts";
 import { startupModelTools } from "./startup-model-tools.ts";
 import {
@@ -552,23 +528,20 @@ import { createToolResultContext, type ToolResultContext } from "./tool-result-c
 import {
   type PermanentToolFailureRecord,
   permanentToolFailureRecordFor,
-  type RunHasTool,
 } from "./permanent-tool-failures.ts";
 import { createModelToolResultContextMessages } from "./tool-result-context-messages.ts";
+import { enforceProviderRequestBudget } from "./final-request-budget.ts";
 import {
-  enforceProviderRequestBudget,
-  inspectProviderRequestBudget,
-  memoizeRequestBudgetInspection,
-  type ProviderRequestBudgetInput,
-  type ServedRequestLimit,
-} from "./final-request-budget.ts";
-import { projectHistoricalToolResultsForBudget } from "./aggregate-tool-result-projection.ts";
-import { fitDeferredToolSchemasToBudget } from "./deferred-schema-budget.ts";
+  admitWithoutServedLimit,
+  fitRuntimeStepRequestToServedBudget,
+  persistToolExposureCheckpointBeforeContinuation,
+  projectOversizedAttachments,
+  readServedModelLimit,
+  requiresServedModelAdmission,
+  type TurnProviderRequestAdmission,
+} from "./served-request-budget.ts";
 import { resolveAdditiveReasoningOutputTokens } from "#veryfront/runtime/model-call-context-request.ts";
 import {
-  currentVeryfrontCloudCatalogScopeKey,
-  isVeryfrontCloudCatalogLoadedForScope,
-  readServedVeryfrontCloudCatalogModel,
   readVeryfrontCloudModelFacts,
   type VeryfrontCloudSurfaceId,
 } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
@@ -659,164 +632,6 @@ function buildGeneratedAssistantMessage(
     role: "assistant",
     parts,
   }, response.providerMetadata);
-}
-
-async function persistToolExposureCheckpointBeforeContinuation(input: {
-  checkpoint: ToolExposureCheckpoint;
-  persist: ((checkpoint: ToolExposureCheckpoint) => void | Promise<void>) | undefined;
-  required: boolean;
-}): Promise<void> {
-  if (!input.persist) {
-    if (input.required) {
-      throw new Error("Tool exposure checkpoint persistence is required before continuation");
-    }
-    return;
-  }
-  await input.persist(input.checkpoint);
-}
-
-type RuntimeProviderReplayCheckpointEmission = {
-  state: ProviderReplayCheckpointEmissionState | undefined;
-  persist: ((checkpoint: ProviderReplayCheckpoint) => void | Promise<void>) | undefined;
-  complete:
-    | ((invokeAgentToolCalls?: ProviderReplayInvokeAgentToolCall[]) => void | Promise<void>)
-    | undefined;
-  invokeAgentToolNames: ReadonlySet<ProviderReplayInvokeAgentToolName>;
-  fail: ((failure?: ProviderReplayTurnFailure) => void | Promise<void>) | undefined;
-  failed: boolean;
-  required: boolean;
-};
-
-function resolveRuntimeProviderReplayCheckpointEmission(
-  config: AgentConfig,
-): RuntimeProviderReplayCheckpointEmission {
-  const messageId = getRuntimeProviderReplayCheckpointMessageId(config);
-  const checkpoints = getRuntimeProviderReplayCheckpoints(config);
-  let existingCheckpoint: ProviderReplayCheckpoint | undefined;
-  if (messageId && checkpoints) {
-    for (let index = 0; index < checkpoints.length; index++) {
-      if (!ObjectHasOwn(checkpoints, index)) continue;
-      const checkpoint = checkpoints[index];
-      if (checkpoint?.messageId === messageId) {
-        existingCheckpoint = checkpoint;
-        break;
-      }
-    }
-  }
-  return {
-    state: messageId
-      ? createProviderReplayCheckpointEmissionState({ messageId, existingCheckpoint })
-      : undefined,
-    persist: getRuntimeProviderReplayCheckpointPersister(config),
-    complete: getRuntimeProviderReplayCheckpointTurnComplete(config),
-    invokeAgentToolNames: createPrivateSet(getRuntimeProviderReplayInvokeAgentToolNames(config)),
-    fail: getRuntimeProviderReplayCheckpointTurnFailed(config),
-    failed: false,
-    required: isRuntimeProviderReplayCheckpointPersistenceRequired(config),
-  };
-}
-
-async function failProviderReplayCheckpointTurn(
-  emission: RuntimeProviderReplayCheckpointEmission,
-  failure?: ProviderReplayTurnFailure,
-): Promise<void> {
-  if (emission.failed) return;
-  emission.failed = true;
-  await emission.fail?.(failure);
-}
-
-async function persistProviderReplayCheckpointAfterTurn(input: {
-  emission: RuntimeProviderReplayCheckpointEmission;
-  providerMetadata: Record<string, unknown> | undefined;
-  invokeAgentToolCalls?: ProviderReplayInvokeAgentToolCall[];
-  deferCompletion?: boolean;
-}): Promise<void> {
-  try {
-    await persistProviderReplayCheckpointAfterTurnUnsafe(input);
-  } catch (error) {
-    await failProviderReplayCheckpointTurn(
-      input.emission,
-      resolveProviderReplayPersistenceFailure(error),
-    );
-    throw error;
-  }
-}
-
-/**
- * Attribute a checkpoint persistence failure to Veryfront, not to the provider.
- *
- * Only the curated title and code of our own durable-run-event error cross the
- * boundary; anything else falls back to the relay's neutral default.
- */
-function resolveProviderReplayPersistenceFailure(
-  error: unknown,
-): ProviderReplayTurnFailure | undefined {
-  if (
-    !isVeryfrontError(error) ||
-    error.slug !== DURABLE_RUN_EVENT_PERSISTENCE_FAILED.slug
-  ) {
-    return undefined;
-  }
-  return {
-    message: error.title,
-    code: "DURABLE_RUN_EVENT_PERSISTENCE_FAILED",
-  };
-}
-
-async function persistProviderReplayCheckpointAfterTurnUnsafe(input: {
-  emission: RuntimeProviderReplayCheckpointEmission;
-  providerMetadata: Record<string, unknown> | undefined;
-  invokeAgentToolCalls?: ProviderReplayInvokeAgentToolCall[];
-  deferCompletion?: boolean;
-}): Promise<void> {
-  if (!input.emission.state) {
-    if (input.emission.required) {
-      throw DURABLE_RUN_EVENT_PERSISTENCE_FAILED.create({
-        detail: "provider replay checkpoint message identity is required",
-      });
-    }
-    if (input.deferCompletion !== true) {
-      await input.emission.complete?.(input.invokeAgentToolCalls);
-    }
-    return;
-  }
-  const checkpoint = captureProviderReplayCheckpoint(
-    input.emission.state,
-    input.providerMetadata,
-  );
-  if (!checkpoint) {
-    if (input.deferCompletion !== true) {
-      await input.emission.complete?.(input.invokeAgentToolCalls);
-    }
-    return;
-  }
-  if (!input.emission.persist) {
-    if (input.emission.required) {
-      throw DURABLE_RUN_EVENT_PERSISTENCE_FAILED.create({
-        detail: "provider replay checkpoint persistence is required before continuation",
-      });
-    }
-    return;
-  }
-  await input.emission.persist(checkpoint);
-  if (input.deferCompletion !== true) {
-    await input.emission.complete?.(input.invokeAgentToolCalls);
-  }
-}
-
-async function completeDeferredProviderReplayCheckpointTurn(
-  emission: RuntimeProviderReplayCheckpointEmission,
-  invokeAgentToolCalls: ProviderReplayInvokeAgentToolCall[] | undefined,
-): Promise<void> {
-  try {
-    await emission.complete?.(invokeAgentToolCalls);
-  } catch (error) {
-    await failProviderReplayCheckpointTurn(
-      emission,
-      resolveProviderReplayPersistenceFailure(error),
-    );
-    throw error;
-  }
 }
 
 type ProviderReplayDelegationArgsContext = {
@@ -1108,18 +923,6 @@ function getRequiredRuntimeToolNames(
   return reader === undefined ? bootstrapToolNames : [...reader, ...bootstrapToolNames];
 }
 
-/** Internal admission boundary: external validators never receive preparation callbacks. */
-type TurnProviderRequestAdmission = (
-  system: AgentSystem,
-  messages: Message[],
-  preparation?: {
-    /** Prepare durable state; false means no dispatch or pause was accepted. */
-    beforeAcceptance?: () => Promise<void | boolean>;
-    /** Validate a pause preview without accepting a provider request. */
-    deferAcceptance?: boolean;
-  },
-) => Promise<void>;
-
 type RuntimeStepRequestInput = {
   messages: Message[];
   plan: ToolExposurePlan;
@@ -1194,202 +997,6 @@ function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
       requireInternetReachableAttachments: !isLocalModelRuntime(input.languageModel),
     }),
   };
-}
-
-/**
- * Served token limits for a Veryfront Cloud model, when its served catalog
- * declares them. A model built here names its own catalog; a managed hosted
- * proxy registers no facts, so it reads the catalog its run scope carries.
- */
-/** Catalog scope of a model this process did not build: one it received, else the ambient one. */
-function readUnbuiltModelCatalogScopeKey(languageModel: ModelRuntime) {
-  const received = readReceivedCatalogScopeForModel(languageModel);
-  if (received !== undefined) return received;
-  return languageModel.provider === "veryfront-cloud"
-    ? currentVeryfrontCloudCatalogScopeKey()
-    : undefined;
-}
-
-function readServedModelLimit(
-  languageModel: ModelRuntime,
-  model: string,
-): ServedRequestLimit | undefined {
-  const facts = readVeryfrontCloudModelFacts(languageModel);
-  const catalogScopeKey = facts
-    ? facts.catalogScopeKey
-    : readUnbuiltModelCatalogScopeKey(languageModel);
-  if (catalogScopeKey === undefined) return facts?.servedLimit;
-  // A settled model keeps the limit it was built with, so a bounded catalog
-  // cache evicting its scope cannot turn the budget check off.
-  return isVeryfrontCloudCatalogLoadedForScope(catalogScopeKey)
-    ? readServedVeryfrontCloudCatalogModel(catalogScopeKey, model)?.limit
-    : facts?.servedLimit;
-}
-
-/**
- * Whether a turn on this model needs transactional admission for the served
- * request budget. It does when the served catalog declares any limit, since
- * either an output or a context ceiling can reject the request before
- * dispatch, and, conservatively, while that catalog has not loaded yet, since
- * a limit may still arrive. A loaded catalog without a limit can never reject
- * a request on size, so the turn keeps the cheaper, concurrent
- * non-transactional path.
- */
-function requiresServedModelAdmission(languageModel: ModelRuntime, model: string): boolean {
-  const facts = readVeryfrontCloudModelFacts(languageModel);
-  if (!facts && languageModel.provider !== "veryfront-cloud") return false;
-  if (readServedModelLimit(languageModel, model) !== undefined) return true;
-  const catalogScopeKey = facts
-    ? facts.catalogScopeKey
-    : readUnbuiltModelCatalogScopeKey(languageModel);
-  return catalogScopeKey !== undefined && !isVeryfrontCloudCatalogLoadedForScope(catalogScopeKey);
-}
-
-/**
- * Turns admitted on the non-transactional path because their served catalog
- * declared no limit when the turn started. Such a turn has already committed
- * its input, so a limit that a concurrent catalog refresh adds mid-turn must
- * not reject it: that rejection could not roll the input back. The admission
- * snapshot (no limit) holds for the whole turn; the next turn reads the
- * refreshed catalog and is admitted transactionally.
- */
-const unlimitedServedAdmissions = new WeakSet<TurnProviderRequestAdmission>();
-
-function admitWithoutServedLimit(admission: TurnProviderRequestAdmission): void {
-  unlimitedServedAdmissions.add(admission);
-}
-
-/** Project the same upload references for budget inspection, validation and dispatch. */
-function projectOversizedAttachments(messages: Message[], context?: number): Message[] {
-  return mapPrivateArray(messages, (message) => {
-    if (
-      message.role !== "user" ||
-      !somePrivateArray(message.parts, (part) => isOversizedAttachment(part, context))
-    ) {
-      return message;
-    }
-    const parts = filterPrivateArray(
-      message.parts,
-      (part) => !isOversizedAttachment(part, context),
-    );
-    const annotation = buildAttachmentContextFromParts(message.parts, context);
-    if (annotation) pushPrivateArray(parts, { type: "text", text: annotation });
-    const projected = { ...message, parts };
-    propagateSyntheticMessageMarks(message, projected);
-    if (isRuntimeGeneratedUserMessage(message)) markRuntimeGeneratedUserMessage(projected);
-    return projected;
-  });
-}
-
-/**
- * Fit one step's request to the served context window before dispatch: first
- * project old tool results to retrievable references, then unload previously
- * loaded deferred schemas. Source history and authorization stay unchanged.
- */
-async function fitRuntimeStepRequestToServedBudget(input: {
-  sourceMessages: Message[];
-  modelMessages: Message[];
-  plan: ToolExposurePlan;
-  assembleRequest: (
-    messages: Message[],
-    plan?: ToolExposurePlan,
-  ) => ReturnType<typeof assembleRuntimeStepRequest>;
-  toolResultContext: ToolResultContext | undefined;
-  supportsToolCalling: boolean;
-  deferredToolLoading: boolean;
-  languageModel: ModelRuntime;
-  model: string;
-  reasoning: unknown;
-  providerOptions: unknown;
-  responseFormat: unknown;
-  requestedOutputTokens: number;
-  explicitOutputTokens: boolean;
-  additionalOutputTokens: number;
-  toolExposureState: ToolExposureState;
-  persistToolExposureCheckpoint: Parameters<
-    typeof persistToolExposureCheckpointBeforeContinuation
-  >[0]["persist"];
-  requireToolExposureCheckpointPersistence: boolean;
-  /** The turn's provider admission, whose served-limit snapshot applies. */
-  turnAdmission: TurnProviderRequestAdmission;
-}): Promise<{
-  modelMessages: Message[];
-  plan: ToolExposurePlan;
-  budgetFor: (request: ReturnType<typeof assembleRuntimeStepRequest>) => ProviderRequestBudgetInput;
-  /**
-   * Apply and checkpoint schema evictions. Call only once the request has
-   * passed final enforcement and provider-request validation, so a rejected
-   * turn keeps its previously loaded tools for a corrected retry.
-   */
-  commitToolExposure: () => Promise<void>;
-}> {
-  const servedLimit = unlimitedServedAdmissions.has(input.turnAdmission)
-    ? undefined
-    : readServedModelLimit(input.languageModel, input.model);
-  let modelMessages = projectOversizedAttachments(input.modelMessages, servedLimit?.context);
-  let plan = input.plan;
-  let commitToolExposure = async () => {};
-  // Inspection, initial dispatch and upload recovery must use the same served limits.
-  const budgetFor = (
-    request: ReturnType<typeof assembleRuntimeStepRequest>,
-  ): ProviderRequestBudgetInput => ({
-    model: input.languageModel,
-    ...(input.reasoning === undefined ? {} : { reasoning: input.reasoning }),
-    ...(input.providerOptions === undefined ? {} : { providerOptions: input.providerOptions }),
-    system: request.providerSystemPrompt,
-    messages: request.providerMessages,
-    tools: request.runtimeTools,
-    responseFormat: input.responseFormat,
-    limit: servedLimit,
-    requestedOutputTokens: input.requestedOutputTokens,
-    explicitOutputTokens: input.explicitOutputTokens,
-    additionalOutputTokens: input.additionalOutputTokens,
-  });
-  if (servedLimit?.context === undefined) {
-    return { modelMessages, plan, budgetFor, commitToolExposure };
-  }
-  const inspect = memoizeRequestBudgetInspection(
-    (
-      messages: Message[],
-      candidatePlan: ToolExposurePlan,
-    ) => inspectProviderRequestBudget(budgetFor(input.assembleRequest(messages, candidatePlan))),
-    () => (input.toolResultContext?.size ?? 0) > 0,
-  );
-  if (input.supportsToolCalling && input.toolResultContext) {
-    modelMessages = projectHistoricalToolResultsForBudget({
-      sourceMessages: input.sourceMessages,
-      modelMessages,
-      context: input.toolResultContext,
-      inspect: (messages) => inspect(messages, plan),
-    });
-  }
-  if (input.deferredToolLoading) {
-    const fitted = fitDeferredToolSchemasToBudget({
-      plan,
-      sourceMessages: input.sourceMessages,
-      inspect: (candidatePlan) => inspect(modelMessages, candidatePlan),
-    });
-    plan = fitted.plan;
-    // Keep loaded schemas when the request still cannot fit: final enforcement
-    // rejects it, and a smaller retry must not lose previously loaded tools.
-    if (fitted.evictedNames.length > 0 && inspect(modelMessages, plan).fits) {
-      commitToolExposure = async () => {
-        await persistToolExposureCheckpointBeforeContinuation({
-          checkpoint: createToolExposureCheckpoint(fitted.plan.authorized, {
-            loadedToolNames: fitted.plan.loadedToolNames,
-          }),
-          persist: input.persistToolExposureCheckpoint,
-          required: input.requireToolExposureCheckpointPersistence,
-        });
-        // Publish the in-memory exposure only after its durable checkpoint exists.
-        input.toolExposureState.loadedToolNames.clear();
-        for (const name of fitted.plan.loadedToolNames) {
-          input.toolExposureState.loadedToolNames.add(name);
-        }
-      };
-    }
-  }
-  return { modelMessages, plan, budgetFor, commitToolExposure };
 }
 
 function shouldHandleToolResultRead(input: {
@@ -1704,70 +1311,6 @@ function isSubmittedFormInputExecutionResult(
     containsSubmittedFormInputExecutionResult(result);
 }
 
-type RuntimeTraceAttributes = Record<string, string | number | boolean | undefined | null>;
-
-function estimateSerializedSizeBytes(value: unknown): number | undefined {
-  try {
-    const serialized = typeof value === "string" ? value : privateJsonStringify(value);
-    if (serialized === undefined) return undefined;
-    return utf8ByteLength(serialized);
-  } catch {
-    return undefined;
-  }
-}
-
-function compactRuntimeTraceAttributes(
-  attributes: RuntimeTraceAttributes,
-): Record<string, string | number | boolean> {
-  return Object.fromEntries(
-    Object.entries(attributes).filter(([, value]) =>
-      typeof value === "string" || typeof value === "number" || typeof value === "boolean"
-    ),
-  ) as Record<string, string | number | boolean>;
-}
-
-function buildRuntimeToolTraceAttributes(input: {
-  mode: "generate" | "stream";
-  agentId: string;
-  toolName: string;
-  toolCallId: string;
-  context?: ToolExecutionContext;
-  status?: "executing" | "completed" | "failed" | "blocked";
-  providerExecuted?: boolean;
-  inputSizeBytes?: number;
-  outputSizeBytes?: number;
-  errorType?: string;
-}): Record<string, string | number | boolean> {
-  return compactRuntimeTraceAttributes({
-    "agent.id": input.agentId,
-    "run.id": input.context?.runId,
-    "project.id": input.context?.projectId,
-    "project.slug": input.context?.projectSlug,
-    "tool.name": input.toolName,
-    "tool.call.id": input.toolCallId,
-    "tool.id": input.toolCallId,
-    "tool.status": input.status,
-    "tool.provider_executed": input.providerExecuted,
-    "tool.input.size_bytes": input.inputSizeBytes,
-    "tool.output.size_bytes": input.outputSizeBytes,
-    "agent.tool.execution_mode": input.mode,
-    "agent.tool.status": input.status,
-    "agent.tool.provider_executed": input.providerExecuted,
-    "agent.tool.input.size_bytes": input.inputSizeBytes,
-    "agent.tool.output.size_bytes": input.outputSizeBytes,
-    "gen_ai.operation.name": "execute_tool",
-    "gen_ai.agent.id": input.agentId,
-    "gen_ai.tool.name": input.toolName,
-    "gen_ai.tool.type": "function",
-    "gen_ai.tool.call.id": input.toolCallId,
-    // Deliberately no "error.message". Tool and provider error text is
-    // caller-supplied and telemetry leaves the process; "error.type" is the
-    // bounded classification, the same trade the workflow retry events make.
-    "error.type": input.errorType,
-  });
-}
-
-const freezeAdmitted = Object.freeze;
 const ownContextKeys = Reflect.ownKeys;
 const contextDescriptor = Object.getOwnPropertyDescriptor;
 const defineContextProperty = Object.defineProperty;
@@ -1793,46 +1336,6 @@ function applicationExecutionContext(
     });
   });
   return projected;
-}
-
-interface AdmittedToolTurn {
-  readonly start: number;
-  readonly calls: readonly {
-    toolCallId: string;
-    toolName: string;
-    input: Record<string, unknown>;
-  }[];
-}
-
-function snapshotAdmittedToolTurn(message: Message, start: number): AdmittedToolTurn {
-  const calls = flatMapPrivateArray(message.parts, (part) => {
-    const call = getAgentRuntimeToolCallPart(part);
-    return call
-      ? [freezeAdmitted({
-        toolCallId: call.toolCallId,
-        toolName: call.toolName,
-        input: cloneStructuredValuePreservingOpaque(call.input),
-      })]
-      : [];
-  });
-  return freezeAdmitted({ start, calls: freezeAdmitted(calls) });
-}
-
-function findAdmittedToolResult(
-  messages: Message[],
-  turn: AdmittedToolTurn,
-  callId: string,
-): ToolResultPart | undefined {
-  for (let index = turn.start; index < messages.length; index++) {
-    let result: ToolResultPart | undefined;
-    const found = somePrivateArray(messages[index]!.parts, (part) => {
-      if (part.type !== "tool-result" || part.toolCallId !== callId) return false;
-      result = part as ToolResultPart;
-      return true;
-    });
-    if (found) return result;
-  }
-  return undefined;
 }
 
 function createRuntimeFrameworkLocalTools(config: AgentConfig): Record<string, Tool> | undefined {
@@ -1933,20 +1436,6 @@ async function executeStartupSkill(input: {
   if (input.recoveryResult) await input.recoveryResult(toolCall);
 }
 
-/** Whether the run's tool catalog has its own tool of this exact name. */
-function configuredCatalogHasTool(input: {
-  toolsConfig: boolean | Record<string, ToolConfigEntry> | undefined;
-  frameworkLocalTools?: Record<string, Tool>;
-  context: ToolExecutionContext;
-}): RunHasTool {
-  return (name) => {
-    const config = input.toolsConfig;
-    if (typeof config === "object" && Object.hasOwn(config, name)) return config[name] !== false;
-    if (input.frameworkLocalTools && Object.hasOwn(input.frameworkLocalTools, name)) return true;
-    return config === true && resolveConfiguredTool(config, name, input.context) !== null;
-  };
-}
-
 /** The arguments a tool marks as sensitive, from the step's own definitions, its config and the registry. */
 function namedSensitiveArguments(
   toolName: string,
@@ -1982,278 +1471,6 @@ function stepSensitiveArguments(
   return platformName === undefined
     ? names
     : concatPrivateArrays(names, namedSensitiveArguments(platformName, plan, toolsConfig));
-}
-
-/** Validate the full server contract without applying its defaults or transforms twice. */
-class ProxyInputValidationError extends NativeError {}
-
-// Input contracts annotate coercion; that annotation is informational, not a validation keyword.
-function stripInputContractAnnotations<T>(value: T): T {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-  const schemaMaps = [
-    "properties",
-    "patternProperties",
-    "$defs",
-    "definitions",
-    "dependentSchemas",
-  ];
-  const schemaArrays = ["allOf", "anyOf", "oneOf", "prefixItems"];
-  const schemaNodes = [
-    "items",
-    "additionalItems",
-    "additionalProperties",
-    "unevaluatedProperties",
-    "unevaluatedItems",
-    "contains",
-    "not",
-    "if",
-    "then",
-    "else",
-    "propertyNames",
-  ];
-  return Object.fromEntries(
-    Object.entries(value).filter(([key]) => key !== "x-veryfront-coerce").map(([key, child]) => {
-      if (schemaMaps.includes(key) && child && typeof child === "object" && !Array.isArray(child)) {
-        return [
-          key,
-          Object.fromEntries(
-            Object.entries(child).map((
-              [name, schema],
-            ) => [name, stripInputContractAnnotations(schema)]),
-          ),
-        ];
-      }
-      if ((schemaArrays.includes(key) || key === "items") && Array.isArray(child)) {
-        return [key, child.map(stripInputContractAnnotations)];
-      }
-      return [key, schemaNodes.includes(key) ? stripInputContractAnnotations(child) : child];
-    }),
-  ) as T;
-}
-
-async function validateProxyToolInput(
-  definition: ToolDefinition,
-  args: Record<string, unknown>,
-  localTool?: Tool | null,
-): Promise<void> {
-  let accepted = false;
-  try {
-    const validator = withPristineIntrinsics(() => {
-      let parameters = definition.parameters;
-      if (localTool) {
-        parameters = localTool.inputSchemaJson ?? definition.parameters;
-        if (isCallableContractSchema(localTool.inputSchema)) {
-          const inputContract = schemaToInputJsonSchema(localTool.inputSchema);
-          if (!inputContract) throw new NativeError("Unavailable input contract");
-          parameters = stripInputContractAnnotations(inputContract);
-        }
-      }
-      return tryCompileJsonSchemaValidator(parameters);
-    });
-    if (!validator) throw new NativeError("Unavailable validator");
-    const result = await withPristineIntrinsics(() => validator(args));
-    accepted = result.success;
-  } catch {
-    throw new ProxyInputValidationError(
-      "Proxy input schema cannot be validated; the tool did not run.",
-    );
-  }
-  if (!accepted) {
-    throw new ProxyInputValidationError("Proxy input validation failed; the tool did not run.");
-  }
-}
-
-async function traceConfiguredToolExecution(input: {
-  mode: "generate" | "stream";
-  agentId: string;
-  toolName: string;
-  envelopeName?: string;
-  proxyDefinition?: ToolDefinition;
-  toolCallId: string;
-  args: Record<string, unknown>;
-  admittedTurn: AdmittedToolTurn;
-  owner: Message[];
-  /** The run's permanent tool failure record. */
-  failures: PermanentToolFailureRecord;
-  prepareTerminalDispatch: () => Promise<void>;
-  toolsConfig: boolean | Record<string, ToolConfigEntry> | undefined;
-  context: ToolExecutionContext;
-  allowedRemoteToolNames: string[] | undefined;
-  remoteToolSources: ReturnType<typeof getRuntimeRemoteToolSources>;
-  /** The run blocks inline MCP servers; agents this tool invokes inherit the block. */
-  inlineMcpServersBlocked: boolean;
-  sourceIntegrationPolicy: SourceIntegrationPolicyManifest | undefined;
-  strictConfiguredToolsOnly?: boolean;
-  frameworkLocalTools?: Record<string, Tool>;
-  /** The agent's tool approval rules, applied to this call. */
-  toolApprovalRules?: readonly SnapshotAgentToolApprovalRule[];
-  forwardedRemoteToolDefinitions?: ToolDefinition[];
-  /** Holds the values `args` has masked; the tool runs with the exact ones. */
-  sensitiveInputs?: SensitiveToolInputs;
-}): Promise<unknown> {
-  admitTerminalDispatch(input.context, {
-    callId: input.toolCallId,
-    callName: input.envelopeName ?? input.toolName,
-    agentId: input.agentId,
-    turn: input.admittedTurn,
-    owner: input.owner,
-  }, input.prepareTerminalDispatch);
-  const inputSizeBytes = estimateSerializedSizeBytes(input.args);
-  return await withSpan(
-    "agent.tool_execute",
-    async () => {
-      setOtelActiveSpanAttributes(
-        buildRuntimeToolTraceAttributes({
-          mode: input.mode,
-          agentId: input.agentId,
-          toolName: input.toolName,
-          toolCallId: input.toolCallId,
-          context: input.context,
-          status: "executing",
-          providerExecuted: false,
-          inputSizeBytes,
-        }),
-      );
-      // A tool that already failed for good in this run is not called again.
-      const hasTool = configuredCatalogHasTool(input);
-      const refusal = input.failures.refuse(input.toolName, input.args, hasTool);
-      try {
-        if (refusal !== undefined) throw refusal;
-        const exactArgs = input.sensitiveInputs?.exactInput(
-          input.toolCallId,
-          input.toolName,
-          input.args,
-        ) ?? input.args;
-        if (input.proxyDefinition) {
-          const localTool = input.frameworkLocalTools?.[input.toolName] ??
-            resolveConfiguredTool(input.toolsConfig, input.toolName, input.context, {
-              allowIntegrationStyleConcreteTools: true,
-            });
-          await validateProxyToolInput(input.proxyDefinition, exactArgs, localTool);
-        }
-        const inheritedRemoteToolSources = bindRuntimeRemoteToolSourcesToCredentialOwner(
-          constrainRuntimeRemoteToolSources(
-            input.remoteToolSources,
-            input.allowedRemoteToolNames,
-            getChildToolBoundary(input.allowedRemoteToolNames, input.toolName),
-          ),
-          input.context,
-        );
-        const executeTool = () =>
-          runWithRuntimeRemoteToolSources(
-            inheritedRemoteToolSources,
-            () =>
-              executeConfiguredTool(
-                input.toolName,
-                exactArgs,
-                input.toolsConfig,
-                input.context,
-                input.allowedRemoteToolNames,
-                input.remoteToolSources,
-                input.sourceIntegrationPolicy,
-                {
-                  strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
-                  frameworkLocalTools: input.frameworkLocalTools,
-                  toolApprovalRules: input.toolApprovalRules,
-                  forwardedRemoteToolDefinitions: input.forwardedRemoteToolDefinitions,
-                },
-              ),
-          );
-        // Agents this tool invokes inherit the run's inline MCP servers block.
-        const result = await (input.inlineMcpServersBlocked
-          ? runWithInlineMcpServersBlocked(executeTool)
-          : executeTool());
-        const resultError = getToolResultError(result);
-        if (resultError !== undefined) {
-          // Identify the tool, not the failure text: `resultError` is a raw
-          // string, which reaches the wire unchanged through both the span
-          // status and the recorded exception.
-          setOtelActiveSpanErrorStatus(new NativeError(`Tool "${input.toolName}" failed`));
-        }
-        setOtelActiveSpanAttributes(
-          buildRuntimeToolTraceAttributes({
-            mode: input.mode,
-            agentId: input.agentId,
-            toolName: input.toolName,
-            toolCallId: input.toolCallId,
-            context: input.context,
-            status: resultError === undefined ? "completed" : "failed",
-            providerExecuted: false,
-            inputSizeBytes,
-            outputSizeBytes: estimateSerializedSizeBytes(result),
-            errorType: resultError === undefined ? undefined : "ToolResultError",
-          }),
-        );
-        return result;
-      } catch (thrown) {
-        const error = input.sensitiveInputs?.scrubError(input.toolCallId, thrown) ?? thrown;
-        setOtelActiveSpanAttributes({
-          ...buildRuntimeToolTraceAttributes({
-            mode: input.mode,
-            agentId: input.agentId,
-            toolName: input.toolName,
-            toolCallId: input.toolCallId,
-            context: input.context,
-            status: "failed",
-            providerExecuted: false,
-            inputSizeBytes,
-            errorType: telemetryErrorType(error),
-          }),
-        });
-        throw error === refusal ? error : input.failures.record(input.toolName, error, hasTool);
-      }
-    },
-    buildRuntimeToolTraceAttributes({
-      mode: input.mode,
-      agentId: input.agentId,
-      toolName: input.toolName,
-      toolCallId: input.toolCallId,
-      context: input.context,
-      status: "executing",
-      providerExecuted: false,
-      inputSizeBytes,
-    }),
-  );
-}
-
-async function traceProviderExecutedTool(input: {
-  mode: "generate" | "stream";
-  agentId: string;
-  toolName: string;
-  toolCallId: string;
-  context?: ToolExecutionContext;
-  args?: unknown;
-  result?: unknown;
-  isError?: boolean;
-}): Promise<void> {
-  const status = input.isError === true ? "failed" : "completed";
-  const hasError = input.isError === true;
-  await withSpan(
-    "agent.tool_execute",
-    async () => {
-      if (hasError) {
-        setOtelActiveSpanErrorStatus(new NativeError(`Tool "${input.toolName}" failed`));
-      }
-      setOtelActiveSpanAttributes(
-        buildRuntimeToolTraceAttributes({
-          ...input,
-          status,
-          providerExecuted: true,
-          inputSizeBytes: estimateSerializedSizeBytes(input.args),
-          outputSizeBytes: estimateSerializedSizeBytes(input.result),
-          errorType: hasError ? "ProviderExecutedToolError" : undefined,
-        }),
-      );
-    },
-    buildRuntimeToolTraceAttributes({
-      ...input,
-      status,
-      providerExecuted: true,
-      inputSizeBytes: estimateSerializedSizeBytes(input.args),
-      outputSizeBytes: estimateSerializedSizeBytes(input.result),
-      errorType: hasError ? "ProviderExecutedToolError" : undefined,
-    }),
-  );
 }
 
 function markSubmittedFormInputRuntimeContext(

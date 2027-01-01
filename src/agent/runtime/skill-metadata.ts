@@ -1,4 +1,4 @@
-import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import { snapshotThrowableDiagnostic } from "#veryfront/errors/safe-diagnostics.ts";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { tryResolve } from "#veryfront/extensions/contracts.ts";
@@ -268,13 +268,6 @@ export const getRuntimeSkillFrontmatterSchema = defineSchema((v) => {
       };
     });
 });
-
-/** Schema for runtime skill frontmatter.
- * @deprecated Use {@link getRuntimeSkillFrontmatterSchema}.
- */
-export const RuntimeSkillFrontmatterSchema = lazySchema(
-  getRuntimeSkillFrontmatterSchema,
-);
 
 /** Definition for runtime skill. */
 export type RuntimeSkillDefinition = {

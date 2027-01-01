@@ -3,9 +3,14 @@ import type { CommandHelp } from "../../help/types.ts";
 export const knowledgeHelp: CommandHelp = {
   name: "knowledge",
   category: "files",
-  description: "Ingest documents into the project knowledge base",
-  usage: "veryfront knowledge ingest <source...> [options]",
+  description: "Ingest documents or export project knowledge as an OKF archive",
+  usage:
+    "veryfront knowledge ingest <source...> [options]\n         veryfront knowledge export --output <file> [options]",
   options: [
+    {
+      flag: "--output, -o <file>",
+      description: "Required for export. Replace the file only after the download completes.",
+    },
     {
       flag: "--output-dir <directory>",
       description: "Write generated knowledge files to a local directory",
@@ -46,6 +51,7 @@ export const knowledgeHelp: CommandHelp = {
     },
   ],
   examples: [
+    "veryfront knowledge export --output knowledge.tar",
     "veryfront knowledge ingest uploads/contracts/q1.pdf --json",
     "veryfront knowledge ingest uploads/contracts/a.pdf uploads/contracts/b.pdf uploads/contracts/c.pdf --json",
     "veryfront knowledge ingest /workspace/uploads/q1.pdf --json",
@@ -53,6 +59,8 @@ export const knowledgeHelp: CommandHelp = {
     "veryfront knowledge ingest --path uploads/ga4 --all --okf-bundle --branch feature/docs --json",
   ],
   notes: [
+    "Export downloads readable knowledge from main as an OKF tar archive. An interruption discards partial output. With --json, status goes to stdout.",
+    "Export limits are 10,000 files, 8 MiB per file and 1 GiB of source text.",
     "Other programs must not change the output directory during ingestion; compatible CLI writers coordinate through reservations. Start a new run after external changes.",
     "Unverifiable output reservations stay busy. Stop all writers before inspecting or manually recovering reservation metadata; reservations do not expire by age.",
     "Primary subcommand: ingest",

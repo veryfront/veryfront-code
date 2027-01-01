@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -261,10 +262,7 @@ describe("stream lifecycle shadow", () => {
       totalTokens: 3,
       providerCostUsd: 0.5,
       costCredits: 2,
-      veryfrontInputChargeUsd: 0.2,
-      veryfrontOutputChargeUsd: 0.4,
-      veryfrontChargeUsd: 0.6,
-      veryfrontBilledUsd: 0.6,
+      ...legacyCharges,
     };
     const snapshot = { ...createStreamState(), finishReason: "stop" as const, usage };
     assertEquals(shadow.compareLegacySnapshot(snapshot), { count: 0, categories: [] });

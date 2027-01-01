@@ -115,9 +115,11 @@ export interface DiscoveryHandler<T, Candidate = T, Prepared = Candidate> {
   validate: (item: unknown) => item is Candidate;
   /** Validate and capture a candidate before it participates in ID fallback selection. */
   prepare?: (item: Candidate) => Prepared;
-  getId: (item: Candidate, file: string, dir: string) => string;
+  getId: (item: Candidate, file: string, dir: string, exportNameFallback?: string) => string;
   /** Whether the item declares its own id, which then wins over the export-name fallback. */
   hasDeclaredId?: (item: Candidate) => boolean;
+  /** Whether an index-module export under `id` only re-exports an already registered item. */
+  isReexport?: (id: string, item: Candidate, registered: ReadonlyMap<string, T>) => boolean;
   register: (
     id: string,
     item: Candidate,

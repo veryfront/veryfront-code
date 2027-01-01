@@ -5,6 +5,7 @@ import * as resourceApi from "./index.ts";
 
 it("exports the resource factory and registry from the public barrel", () => {
   assertEquals(typeof resourceApi.resource, "function");
-  assertEquals(typeof resourceApi.resourceRegistry.register, "function");
-  assertEquals(typeof resourceApi.resourceRegistry.findByPattern, "function");
+  assertEquals(typeof resourceApi.getAllResources, "function");
+  assertEquals(typeof resourceApi.registerResource, "function");
+  assertEquals(typeof resourceApi.getResource, "function");
 });

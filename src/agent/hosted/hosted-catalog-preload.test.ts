@@ -14,7 +14,16 @@ const apiMcpUrl = "https://api.example.test/mcp";
 const server = { kind: "veryfront-api" } as const;
 const scope = { projectId, runId, runIdBindsToolAuthorization: true };
 
-function fixture(listTools: RemoteToolSource["listTools"]) {
+const profileName = "veryfront__get_tool_access_profile";
+const profileArgs = { project_reference: projectId };
+
+function fixture(
+  listTools: RemoteToolSource["listTools"],
+  executeTool: RemoteToolSource["executeTool"] = (name) =>
+    name === profileName
+      ? Promise.resolve(null)
+      : Promise.reject(new Error("unexpected execution")),
+) {
   const request = {
     projectId,
     authToken: "fixture",
@@ -45,7 +54,7 @@ function fixture(listTools: RemoteToolSource["listTools"]) {
       );
       return await listTools(context);
     },
-    executeTool: () => Promise.reject(new Error("unexpected execution")),
+    executeTool,
     dispose() {
       releases++;
       return Promise.resolve();
@@ -71,7 +80,11 @@ function rejectOnAbort(signal: AbortSignal): Promise<never> {
 
 describe("hosted catalog preload", () => {
   it("only starts for a privately admitted project run with an API source", () => {
-    const { input, endpoints } = fixture(() => Promise.resolve([]));
+    const calls: string[] = [];
+    const { input, endpoints } = fixture(() => Promise.resolve([]), (name) => {
+      calls.push(name);
+      return Promise.resolve(null);
+    });
     assertEquals(preloadHostedCatalog({ ...input, request: { ...input.request } }), undefined);
     assertEquals(
       preloadHostedCatalog({ ...input, server: { kind: "veryfront-studio" } }),
@@ -79,6 +92,63 @@ describe("hosted catalog preload", () => {
     );
     assertEquals(preloadHostedCatalog({ ...input, server: undefined }), undefined);
     assertEquals(endpoints, []);
+    assertEquals(calls, []);
+  });
+
+  it("starts both reads before handoff and consumes the profile once during listing", async () => {
+    const catalog = Promise.withResolvers<[]>();
+    const calls: string[] = [];
+    const { input, options, factory } = fixture(() => catalog.promise, (name, args, context) => {
+      calls.push(name);
+      assertEquals(args, profileArgs);
+      assertEquals(context?.projectId, projectId);
+      assertEquals(context?.runId, runId);
+      return Promise.resolve(calls.length);
+    });
+    const preload = preloadHostedCatalog(input)!;
+    assertEquals(calls, [profileName]);
+    const source =
+      preload.take(options, apiMcpUrl, factory, { endpoint: apiMcpUrl }, server)!.ordinary;
+    const listing = source.listTools(scope);
+    assertEquals(await source.executeTool(profileName, profileArgs, scope), 1);
+    catalog.resolve([]);
+    await listing;
+    assertEquals(await source.executeTool(profileName, profileArgs, scope), 2);
+    await preload.finish();
+    await source.dispose();
+  });
+
+  it("does not reuse the profile if the listing context changes scope", async () => {
+    let calls = 0;
+    const { input, options, factory } = fixture(
+      () => Promise.resolve([]),
+      () => Promise.resolve(++calls),
+    );
+    const preload = preloadHostedCatalog(input)!;
+    const source =
+      preload.take(options, apiMcpUrl, factory, { endpoint: apiMcpUrl }, server)!.ordinary;
+    const context = { ...scope };
+    const listing = source.listTools(context);
+    context.runId = "other-run";
+    assertEquals(await source.executeTool(profileName, profileArgs, context), 2);
+    await listing;
+    await preload.finish();
+    await source.dispose();
+  });
+
+  it("drains the unused profile before releasing an abandoned source", async () => {
+    let releasesAtCancellation: number | undefined;
+    const { input, releases } = fixture(() => Promise.resolve([]), async (_, __, context) => {
+      try {
+        return await rejectOnAbort(context!.signal!);
+      } finally {
+        releasesAtCancellation = releases();
+      }
+    });
+    const preload = preloadHostedCatalog(input)!;
+    await preload.abandon();
+    assertEquals(releasesAtCancellation, 0);
+    assertEquals(releases(), 1);
   });
 
   it("discards a listing on a changed scope and releases the abandoned source", async () => {

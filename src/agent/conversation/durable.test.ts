@@ -5,13 +5,13 @@ import { FakeTime } from "#std/testing/time";
 import {
   appendConversationRunEvents,
   AppendConversationRunEventsError,
-  ConversationRunProjectionSchema,
   ConversationRunTerminalStateError,
   createConversationRunEventQueueController,
   finalizeConversationAgentRun,
   flushConversationRunEventBatches,
   flushConversationRunEventQueue,
   getCanonicalRunStatus,
+  getConversationRunProjectionSchema,
   isActiveConversationRunStatus,
   isAppendableConversationRunProjection,
   isCursorMismatchConversationRunAppendError,
@@ -270,7 +270,7 @@ describe("agent/durable", () => {
   });
 
   it("preserves waiting-tool fields on conversation run projections", () => {
-    const result = ConversationRunProjectionSchema.parse(
+    const result = getConversationRunProjectionSchema().parse(
       durableRunProjection({
         run_id: "run_waiting_1",
         status: "waiting_for_tool",
@@ -1617,13 +1617,13 @@ describe("agent/durable", () => {
     assertEquals(isActiveConversationRunStatus("completed"), false);
     assertEquals(
       isAppendableConversationRunProjection(
-        ConversationRunProjectionSchema.parse(camelCaseDurableRunProjection()),
+        getConversationRunProjectionSchema().parse(camelCaseDurableRunProjection()),
       ),
       true,
     );
     assertEquals(
       isAppendableConversationRunProjection(
-        ConversationRunProjectionSchema.parse(
+        getConversationRunProjectionSchema().parse(
           camelCaseDurableRunProjection({
             status: "waiting_for_tool",
             waitingToolCallId: "tool-call-1",

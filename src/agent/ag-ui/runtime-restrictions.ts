@@ -11,7 +11,8 @@ import type {
   AgentMcpServerConfig,
   AgentMcpToolPolicy,
 } from "#veryfront/agent/types.ts";
-import { isToolVisibleTo, toolRegistry } from "#veryfront/tool";
+import { isToolVisibleTo } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { getRemoteToolProvenance } from "#veryfront/tool/remote-tool-provenance.ts";
 import { AGENT_DELEGATE_TOOL_PREFIX } from "#veryfront/agent/runtime/agent-delegation-names.ts";
 import {

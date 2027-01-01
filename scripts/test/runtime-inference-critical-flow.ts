@@ -398,7 +398,7 @@ export default workflow({
   await Deno.writeTextFile(
     `${projectDir}/lib/workflows.ts`,
     `import { getAgent, getAllAgentIds } from "veryfront/agent";
-import { toolRegistry } from "veryfront/tool";
+import { getTool } from "veryfront/tool";
 import { createWorkflowClient, MemoryBackend, type Workflow } from "veryfront/workflow";
 import "../agents/content-agent.ts";
 import contentPipeline from "../workflows/content-pipeline.ts";
@@ -412,7 +412,7 @@ export const workflows = globalScope.runtimeCriticalFlowWorkflowClient ??= creat
   executor: {
     stepExecutor: {
       agentRegistry: { get: getAgent, list: getAllAgentIds },
-      toolRegistry,
+      toolRegistry: { get: getTool },
     },
   },
 });

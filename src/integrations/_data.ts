@@ -47365,7 +47365,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "klaviyo",
     "displayName": "Klaviyo",
     "icon": "klaviyo.svg",
-    "description": "Manage profiles, lists, and events in Klaviyo for email and SMS marketing",
+    "description":
+      "Manage profiles and audiences, inspect events, campaigns and flows, and query Klaviyo analytics",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -47389,6 +47390,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Profiles",
       "description": "List profiles",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://a.klaviyo.com/api/profiles",
@@ -47433,6 +47435,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Profile",
       "description": "Get profile",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://a.klaviyo.com/api/profiles/{profileId}",
@@ -47457,6 +47460,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Profile",
       "description": "Create profile",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://a.klaviyo.com/api/profiles",
@@ -47483,6 +47487,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Lists",
       "description": "List lists",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://a.klaviyo.com/api/lists",
@@ -47515,6 +47520,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Segments",
       "description": "List segments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://a.klaviyo.com/api/segments",
@@ -47538,6 +47544,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Metrics",
       "description": "List metrics",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://a.klaviyo.com/api/metrics",
@@ -47561,6 +47568,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Event",
       "description": "Create event",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://a.klaviyo.com/api/events",
@@ -47580,6 +47588,917 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
           },
         },
+      },
+    }, {
+      "id": "klaviyo__update_profile",
+      "name": "Update Profile",
+      "description": "Update profile attributes",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://a.klaviyo.com/api/profiles/{profileId}",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "profileId": {
+            "type": "string",
+            "in": "path",
+            "description": "Klaviyo profile ID. Match data.id.",
+            "required": true,
+          },
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "Profile with the same ID as profileId and the attributes to change",
+            "inputSchema": {
+              "description": "Profile with the same ID as profileId and the attributes to change",
+              "type": "object",
+              "properties": {
+                "type": { "const": "profile" },
+                "id": { "type": "string", "minLength": 1 },
+                "attributes": {
+                  "type": "object",
+                  "properties": {
+                    "email": { "type": ["string", "null"], "minLength": 1 },
+                    "phone_number": { "type": ["string", "null"], "minLength": 1 },
+                    "external_id": { "type": ["string", "null"], "minLength": 1 },
+                    "first_name": { "type": ["string", "null"], "minLength": 1 },
+                    "last_name": { "type": ["string", "null"], "minLength": 1 },
+                    "organization": { "type": ["string", "null"], "minLength": 1 },
+                    "locale": { "type": ["string", "null"], "minLength": 1 },
+                    "title": { "type": ["string", "null"], "minLength": 1 },
+                    "image": { "type": ["string", "null"], "minLength": 1 },
+                    "location": { "type": ["object", "null"] },
+                    "properties": { "type": ["object", "null"] },
+                  },
+                  "required": [],
+                  "additionalProperties": false,
+                  "minProperties": 1,
+                },
+              },
+              "required": ["type", "id", "attributes"],
+              "additionalProperties": false,
+            },
+            "required": true,
+          },
+        },
+        "contentType": "application/vnd.api+json",
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "klaviyo__upsert_profile",
+      "name": "Upsert Profile",
+      "description": "Create or update a profile",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://a.klaviyo.com/api/profile-import",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "Identify the profile by email, phone_number or external_id",
+            "inputSchema": {
+              "description": "Identify the profile by email, phone_number or external_id",
+              "type": "object",
+              "properties": {
+                "type": { "const": "profile" },
+                "attributes": {
+                  "type": "object",
+                  "properties": {
+                    "email": { "type": ["string", "null"], "minLength": 1 },
+                    "phone_number": { "type": ["string", "null"], "minLength": 1 },
+                    "external_id": { "type": ["string", "null"], "minLength": 1 },
+                    "first_name": { "type": ["string", "null"], "minLength": 1 },
+                    "last_name": { "type": ["string", "null"], "minLength": 1 },
+                    "organization": { "type": ["string", "null"], "minLength": 1 },
+                    "locale": { "type": ["string", "null"], "minLength": 1 },
+                    "title": { "type": ["string", "null"], "minLength": 1 },
+                    "image": { "type": ["string", "null"], "minLength": 1 },
+                    "location": { "type": ["object", "null"] },
+                    "properties": { "type": ["object", "null"] },
+                  },
+                  "required": [],
+                  "additionalProperties": false,
+                  "minProperties": 1,
+                  "anyOf": [{
+                    "properties": { "email": { "type": "string", "minLength": 1 } },
+                    "required": ["email"],
+                  }, {
+                    "properties": { "phone_number": { "type": "string", "minLength": 1 } },
+                    "required": ["phone_number"],
+                  }, {
+                    "properties": { "external_id": { "type": "string", "minLength": 1 } },
+                    "required": ["external_id"],
+                  }],
+                },
+              },
+              "required": ["type", "attributes"],
+              "additionalProperties": false,
+            },
+            "required": true,
+          },
+        },
+        "contentType": "application/vnd.api+json",
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "klaviyo__create_list",
+      "name": "Create List",
+      "description": "Create a list",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://a.klaviyo.com/api/lists",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "List with a name",
+            "inputSchema": {
+              "description": "List with a name",
+              "type": "object",
+              "properties": {
+                "type": { "const": "list" },
+                "attributes": {
+                  "type": "object",
+                  "properties": { "name": { "type": "string", "minLength": 1 } },
+                  "required": ["name"],
+                  "additionalProperties": false,
+                },
+              },
+              "required": ["type", "attributes"],
+              "additionalProperties": false,
+            },
+            "required": true,
+          },
+        },
+        "contentType": "application/vnd.api+json",
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "klaviyo__update_list",
+      "name": "Update List",
+      "description": "Rename a list",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://a.klaviyo.com/api/lists/{listId}",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "listId": {
+            "type": "string",
+            "in": "path",
+            "description": "Klaviyo list ID. Match data.id.",
+            "required": true,
+          },
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "List with the same ID as listId and a new name",
+            "inputSchema": {
+              "description": "List with the same ID as listId and a new name",
+              "type": "object",
+              "properties": {
+                "type": { "const": "list" },
+                "id": { "type": "string", "minLength": 1 },
+                "attributes": {
+                  "type": "object",
+                  "properties": { "name": { "type": "string", "minLength": 1 } },
+                  "required": ["name"],
+                  "additionalProperties": false,
+                },
+              },
+              "required": ["type", "id", "attributes"],
+              "additionalProperties": false,
+            },
+            "required": true,
+          },
+        },
+        "contentType": "application/vnd.api+json",
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "klaviyo__add_profiles_to_list",
+      "name": "Add Profiles To List",
+      "description": "Add profiles to a list",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://a.klaviyo.com/api/lists/{listId}/relationships/profiles",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "listId": {
+            "type": "string",
+            "in": "path",
+            "description": "Klaviyo list ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "data": {
+            "type": "array",
+            "description": "One to 1,000 profile identifiers. Membership changes preserve consent.",
+            "inputSchema": {
+              "description":
+                "One to 1,000 profile identifiers. Membership changes preserve consent.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": { "const": "profile" },
+                  "id": { "type": "string", "minLength": 1 },
+                },
+                "required": ["type", "id"],
+                "additionalProperties": false,
+              },
+              "minItems": 1,
+              "maxItems": 1000,
+            },
+            "required": true,
+          },
+        },
+        "contentType": "application/vnd.api+json",
+      },
+    }, {
+      "id": "klaviyo__remove_profiles_from_list",
+      "name": "Remove Profiles From List",
+      "description": "Remove profiles from a list",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://a.klaviyo.com/api/lists/{listId}/relationships/profiles",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "listId": {
+            "type": "string",
+            "in": "path",
+            "description": "Klaviyo list ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "data": {
+            "type": "array",
+            "description": "One to 1,000 profile identifiers. Membership changes preserve consent.",
+            "inputSchema": {
+              "description":
+                "One to 1,000 profile identifiers. Membership changes preserve consent.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": { "const": "profile" },
+                  "id": { "type": "string", "minLength": 1 },
+                },
+                "required": ["type", "id"],
+                "additionalProperties": false,
+              },
+              "minItems": 1,
+              "maxItems": 1000,
+            },
+            "required": true,
+          },
+        },
+        "contentType": "application/vnd.api+json",
+      },
+    }, {
+      "id": "klaviyo__get_list",
+      "name": "Get List",
+      "description": "Get a list",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://a.klaviyo.com/api/lists/{listId}",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "listId": {
+            "type": "string",
+            "in": "path",
+            "description": "Klaviyo list ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "klaviyo__get_segment",
+      "name": "Get Segment",
+      "description": "Get a segment",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://a.klaviyo.com/api/segments/{segmentId}",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "segmentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Klaviyo segment ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "klaviyo__get_event",
+      "name": "Get Event",
+      "description": "Get an event",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://a.klaviyo.com/api/events/{eventId}",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "Klaviyo event ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "klaviyo__get_campaign",
+      "name": "Get Campaign",
+      "description": "Get a campaign",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://a.klaviyo.com/api/campaigns/{campaignId}",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "campaignId": {
+            "type": "string",
+            "in": "path",
+            "description": "Klaviyo campaign ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "klaviyo__get_flow",
+      "name": "Get Flow",
+      "description": "Get a flow",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://a.klaviyo.com/api/flows/{flowId}",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "flowId": {
+            "type": "string",
+            "in": "path",
+            "description": "Klaviyo flow ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "klaviyo__list_segment_profiles",
+      "name": "List Segment Profiles",
+      "description": "List segment profiles",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://a.klaviyo.com/api/segments/{segmentId}/profiles",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "segmentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Klaviyo segment ID",
+            "required": true,
+          },
+          "filter": { "type": "string", "in": "query", "description": "Klaviyo filter expression" },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (maximum 100)",
+            "default": 20,
+            "queryName": "page[size]",
+          },
+          "page_cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor from the next page link",
+            "queryName": "page[cursor]",
+          },
+        },
+      },
+    }, {
+      "id": "klaviyo__list_events",
+      "name": "List Events",
+      "description": "List events",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://a.klaviyo.com/api/events",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "filter": { "type": "string", "in": "query", "description": "Klaviyo filter expression" },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (maximum 1000)",
+            "default": 20,
+            "queryName": "page[size]",
+          },
+          "page_cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor from the next page link",
+            "queryName": "page[cursor]",
+          },
+        },
+      },
+    }, {
+      "id": "klaviyo__list_campaigns",
+      "name": "List Campaigns",
+      "description": "List campaigns",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://a.klaviyo.com/api/campaigns",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "filter": { "type": "string", "in": "query", "description": "Klaviyo filter expression" },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (maximum 100)",
+            "default": 20,
+            "queryName": "page[size]",
+          },
+          "page_cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor from the next page link",
+            "queryName": "page[cursor]",
+          },
+        },
+      },
+    }, {
+      "id": "klaviyo__list_campaign_messages",
+      "name": "List Campaign Messages",
+      "description": "List campaign messages",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://a.klaviyo.com/api/campaign-messages",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "filter": { "type": "string", "in": "query", "description": "Klaviyo filter expression" },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (maximum 100)",
+            "default": 20,
+            "queryName": "page[size]",
+          },
+          "page_cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor from the next page link",
+            "queryName": "page[cursor]",
+          },
+        },
+      },
+    }, {
+      "id": "klaviyo__list_flows",
+      "name": "List Flows",
+      "description": "List flows",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://a.klaviyo.com/api/flows",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "filter": { "type": "string", "in": "query", "description": "Klaviyo filter expression" },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (maximum 50)",
+            "default": 20,
+            "queryName": "page[size]",
+          },
+          "page_cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor from the next page link",
+            "queryName": "page[cursor]",
+          },
+        },
+      },
+    }, {
+      "id": "klaviyo__query_metric_aggregates",
+      "name": "Query Metric Aggregates",
+      "description": "Aggregate event metrics",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://a.klaviyo.com/api/metric-aggregates",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description":
+              "Metric, measurements and time range. Supply page_cursor inside attributes.",
+            "inputSchema": {
+              "description":
+                "Metric, measurements and time range. Supply page_cursor inside attributes.",
+              "type": "object",
+              "properties": {
+                "type": { "const": "metric-aggregate" },
+                "attributes": {
+                  "type": "object",
+                  "properties": {
+                    "metric_id": { "type": "string", "minLength": 1 },
+                    "measurements": {
+                      "type": "array",
+                      "items": { "type": "string", "enum": ["count", "sum_value", "unique"] },
+                      "minItems": 1,
+                    },
+                    "filter": {
+                      "type": "array",
+                      "items": { "type": "string", "minLength": 1 },
+                      "minItems": 1,
+                      "description": "Include lower and upper datetime bounds.",
+                    },
+                    "page_cursor": { "type": "string", "minLength": 1 },
+                    "interval": { "type": "string", "enum": ["hour", "day", "week", "month"] },
+                    "page_size": { "type": "integer", "minimum": 1 },
+                    "by": {
+                      "type": "array",
+                      "items": { "type": "string", "minLength": 1 },
+                      "minItems": 1,
+                    },
+                    "return_fields": {
+                      "type": "array",
+                      "items": { "type": "string", "minLength": 1 },
+                      "minItems": 1,
+                    },
+                    "timezone": { "type": "string", "minLength": 1 },
+                    "sort": { "type": "string", "minLength": 1 },
+                  },
+                  "required": ["metric_id", "measurements", "filter"],
+                  "additionalProperties": false,
+                },
+              },
+              "required": ["type", "attributes"],
+              "additionalProperties": false,
+            },
+            "required": true,
+          },
+        },
+        "contentType": "application/vnd.api+json",
+      },
+    }, {
+      "id": "klaviyo__query_campaign_values",
+      "name": "Query Campaign Values",
+      "description": "Query campaign values report",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://a.klaviyo.com/api/campaign-values-reports",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "page_cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor from the next page link",
+          },
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description":
+              "Report statistics, timeframe and conversion metric. Use a timeframe key or start and end timestamps.",
+            "inputSchema": {
+              "description":
+                "Report statistics, timeframe and conversion metric. Use a timeframe key or start and end timestamps.",
+              "type": "object",
+              "properties": {
+                "type": { "const": "campaign-values-report" },
+                "attributes": {
+                  "type": "object",
+                  "properties": {
+                    "statistics": {
+                      "type": "array",
+                      "items": { "type": "string", "minLength": 1 },
+                      "minItems": 1,
+                    },
+                    "timeframe": {
+                      "oneOf": [{
+                        "type": "object",
+                        "properties": { "key": { "type": "string", "minLength": 1 } },
+                        "required": ["key"],
+                        "additionalProperties": false,
+                      }, {
+                        "type": "object",
+                        "properties": {
+                          "start": { "type": "string", "minLength": 1 },
+                          "end": { "type": "string", "minLength": 1 },
+                        },
+                        "required": ["start", "end"],
+                        "additionalProperties": false,
+                      }],
+                    },
+                    "conversion_metric_id": { "type": "string", "minLength": 1 },
+                    "group_by": {
+                      "type": "array",
+                      "items": { "type": "string", "minLength": 1 },
+                      "minItems": 1,
+                    },
+                    "filter": { "type": "string", "minLength": 1 },
+                  },
+                  "required": ["statistics", "timeframe", "conversion_metric_id"],
+                  "additionalProperties": false,
+                },
+              },
+              "required": ["type", "attributes"],
+              "additionalProperties": false,
+            },
+            "required": true,
+          },
+        },
+        "contentType": "application/vnd.api+json",
+      },
+    }, {
+      "id": "klaviyo__query_flow_values",
+      "name": "Query Flow Values",
+      "description": "Query flow values report",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://a.klaviyo.com/api/flow-values-reports",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "page_cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor from the next page link",
+          },
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description":
+              "Report statistics, timeframe and conversion metric. Use a timeframe key or start and end timestamps.",
+            "inputSchema": {
+              "description":
+                "Report statistics, timeframe and conversion metric. Use a timeframe key or start and end timestamps.",
+              "type": "object",
+              "properties": {
+                "type": { "const": "flow-values-report" },
+                "attributes": {
+                  "type": "object",
+                  "properties": {
+                    "statistics": {
+                      "type": "array",
+                      "items": { "type": "string", "minLength": 1 },
+                      "minItems": 1,
+                    },
+                    "timeframe": {
+                      "oneOf": [{
+                        "type": "object",
+                        "properties": { "key": { "type": "string", "minLength": 1 } },
+                        "required": ["key"],
+                        "additionalProperties": false,
+                      }, {
+                        "type": "object",
+                        "properties": {
+                          "start": { "type": "string", "minLength": 1 },
+                          "end": { "type": "string", "minLength": 1 },
+                        },
+                        "required": ["start", "end"],
+                        "additionalProperties": false,
+                      }],
+                    },
+                    "conversion_metric_id": { "type": "string", "minLength": 1 },
+                    "group_by": {
+                      "type": "array",
+                      "items": { "type": "string", "minLength": 1 },
+                      "minItems": 1,
+                    },
+                    "filter": { "type": "string", "minLength": 1 },
+                  },
+                  "required": ["statistics", "timeframe", "conversion_metric_id"],
+                  "additionalProperties": false,
+                },
+              },
+              "required": ["type", "attributes"],
+              "additionalProperties": false,
+            },
+            "required": true,
+          },
+        },
+        "contentType": "application/vnd.api+json",
+      },
+    }, {
+      "id": "klaviyo__query_flow_series",
+      "name": "Query Flow Series",
+      "description": "Query flow series report",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://a.klaviyo.com/api/flow-series-reports",
+        "params": {
+          "revision": {
+            "type": "string",
+            "in": "header",
+            "description": "Klaviyo API revision",
+            "default": "2026-10-15",
+          },
+          "page_cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor from the next page link",
+          },
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description":
+              "Report statistics, timeframe and conversion metric. Use a timeframe key or start and end timestamps.",
+            "inputSchema": {
+              "description":
+                "Report statistics, timeframe and conversion metric. Use a timeframe key or start and end timestamps.",
+              "type": "object",
+              "properties": {
+                "type": { "const": "flow-series-report" },
+                "attributes": {
+                  "type": "object",
+                  "properties": {
+                    "statistics": {
+                      "type": "array",
+                      "items": { "type": "string", "minLength": 1 },
+                      "minItems": 1,
+                    },
+                    "timeframe": {
+                      "oneOf": [{
+                        "type": "object",
+                        "properties": { "key": { "type": "string", "minLength": 1 } },
+                        "required": ["key"],
+                        "additionalProperties": false,
+                      }, {
+                        "type": "object",
+                        "properties": {
+                          "start": { "type": "string", "minLength": 1 },
+                          "end": { "type": "string", "minLength": 1 },
+                        },
+                        "required": ["start", "end"],
+                        "additionalProperties": false,
+                      }],
+                    },
+                    "conversion_metric_id": { "type": "string", "minLength": 1 },
+                    "interval": {
+                      "type": "string",
+                      "enum": ["daily", "hourly", "monthly", "weekly"],
+                    },
+                    "group_by": {
+                      "type": "array",
+                      "items": { "type": "string", "minLength": 1 },
+                      "minItems": 1,
+                    },
+                    "filter": { "type": "string", "minLength": 1 },
+                  },
+                  "required": ["statistics", "timeframe", "conversion_metric_id", "interval"],
+                  "additionalProperties": false,
+                },
+              },
+              "required": ["type", "attributes"],
+              "additionalProperties": false,
+            },
+            "required": true,
+          },
+        },
+        "contentType": "application/vnd.api+json",
       },
     }],
     "prompts": [{
@@ -47601,7 +48520,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 2,
         "title": "Create a private API key",
         "description":
-          "Open Settings → Account → API Keys (https://www.klaviyo.com/settings/account/api-keys) and create a private key. Grant it read/write access to Profiles, Lists, Segments, Metrics, and Events.",
+          "Open Settings → Account → API Keys (https://www.klaviyo.com/settings/account/api-keys) and create a private key. Grant read access to Profiles, Lists, Segments, Metrics, Events, Campaigns and Flows as needed. For writes, grant write access to Profiles, Lists or Events. List membership changes require both Lists and Profiles write access.",
       }, {
         "step": 3,
         "title": "Set the environment variable",
@@ -47613,7 +48532,7 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "Klaviyo authenticates with 'Authorization: Klaviyo-API-Key <key>' — not a Bearer token",
-        "Every request requires a 'revision' header; tools default it to 2026-04-15",
+        "Each tool supplies its required Klaviyo revision header.",
       ],
       "documentation": "https://developers.klaviyo.com/en/reference/api_overview",
     },
@@ -82437,7 +83356,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Shopware",
     "icon": "shopware.svg",
     "description":
-      "Manage Shopware 6 shop data - search products and orders, create products, and transition order states via the Admin API",
+      "Manage Shopware 6 shop data - search products, orders, customers, categories, manufacturers, media, deliveries, documents and reviews, create products, and transition order states via the Admin API",
     "auth": {
       "type": "oauth2",
       "provider": "shopware",
@@ -82597,6 +83516,314 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__get_customer",
+      "name": "Get Customer",
+      "description": "Get customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/customer/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Customer UUID (32-char hex)",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_categories",
+      "name": "Search Categories",
+      "description": "Search categories",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/category",
+        "body": {
+          "term": {
+            "type": "string",
+            "description": "Free-text search term matched against category names",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"parentId","value":null}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"level","order":"ASC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of categories to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"children":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__get_category",
+      "name": "Get Category",
+      "description": "Get category",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/category/{categoryId}",
+        "params": {
+          "categoryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Category UUID (32-char hex)",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_manufacturers",
+      "name": "Search Manufacturers",
+      "description": "Search manufacturers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/product-manufacturer",
+        "body": {
+          "term": {
+            "type": "string",
+            "description": "Free-text search term matched against manufacturer names",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"contains","field":"name","value":"Acme"}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"name","order":"ASC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of manufacturers to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"media":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_media",
+      "name": "Search Media",
+      "description": "Search media files",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/media",
+        "body": {
+          "term": {
+            "type": "string",
+            "description": "Free-text search term matched against file names, titles and alt texts",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"mimeType","value":"image/png"}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"uploadedAt","order":"DESC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of media files to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"mediaFolder":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__get_media",
+      "name": "Get Media",
+      "description": "Get media file",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/media/{mediaId}",
+        "params": {
+          "mediaId": {
+            "type": "string",
+            "in": "path",
+            "description": "Media file UUID (32-char hex)",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_order_deliveries",
+      "name": "Search Order Deliveries",
+      "description": "Search order deliveries",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/order-delivery",
+        "body": {
+          "term": {
+            "type": "string",
+            "description":
+              "Free-text search term matched against the delivery's ranked search fields; use filter for an exact order",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"orderId","value":"<order uuid>"}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"shippingDateEarliest","order":"DESC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of order deliveries to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description":
+              'Associations to load, e.g. {"stateMachineState":{},"shippingMethod":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_order_documents",
+      "name": "Search Order Documents",
+      "description": "Search order documents",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/document",
+        "body": {
+          "term": {
+            "type": "string",
+            "description":
+              "Free-text search term matched against the document's ranked search fields; use filter for an exact document number",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"documentNumber","value":"10001"}] or [{"type":"equals","field":"orderId","value":"<order uuid>"}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"createdAt","order":"DESC"}]',
+          },
+          "limit": {
+            "type": "number",
+            "description":
+              "Number of order documents (invoices, delivery notes, credit notes, cancellations) to return",
+          },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"documentType":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_product_reviews",
+      "name": "Search Product Reviews",
+      "description": "Search product reviews",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/product-review",
+        "body": {
+          "term": {
+            "type": "string",
+            "description": "Free-text search term matched against review titles and content",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"status","value":false}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"createdAt","order":"DESC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of product reviews to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"product":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_sales_channels",
+      "name": "Search Sales Channels",
+      "description": "Search sales channels",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/sales-channel",
+        "body": {
+          "term": {
+            "type": "string",
+            "description": "Free-text search term matched against sales channel names",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"active","value":true}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"name","order":"ASC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of sales channels to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"domains":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__get_order_transitions",
+      "name": "Get Order Transitions",
+      "description": "Get order state transitions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/_action/state-machine/order/{orderId}/state",
+        "params": {
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Order UUID (32-char hex). The response's transitions array lists each transition available from the order's current state with its actionName, fromStateName and toStateName; actionName is what Transition Order State accepts",
+            "required": true,
+          },
+        },
       },
     }, {
       "id": "shopware__create_product",
@@ -90617,6 +91844,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send Text Message",
       "description": "Send text within 24-hour window",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://graph.facebook.com/v25.0/{phoneNumberId}/messages",
@@ -90658,6 +91886,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send Template Message",
       "description": "Send template to start conversation",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://graph.facebook.com/v25.0/{phoneNumberId}/messages",
@@ -90694,6 +91923,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send Media Message",
       "description": "Send media within 24-hour window",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://graph.facebook.com/v25.0/{phoneNumberId}/messages",
@@ -90749,6 +91979,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Media URL",
       "description": "Get temporary media download URL",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.facebook.com/v25.0/{mediaId}",
@@ -90772,6 +92003,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Business Profile",
       "description": "Update business profile",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://graph.facebook.com/v25.0/{phoneNumberId}/whatsapp_business_profile",
@@ -90815,6 +92047,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Mark Message as Read",
       "description": "Mark message as read",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://graph.facebook.com/v25.0/{phoneNumberId}/messages",
@@ -90846,6 +92079,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Business Profile",
       "description": "Get business profile",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.facebook.com/v25.0/{phoneNumberId}/whatsapp_business_profile",
@@ -90870,6 +92104,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Message Templates",
       "description": "List message templates",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.facebook.com/v25.0/{wabaId}/message_templates",
@@ -90904,6 +92139,64 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "response": { "transform": "data" },
+      },
+    }, {
+      "id": "whatsapp__list_phone_numbers",
+      "name": "List Phone Numbers",
+      "description": "List business phone numbers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.facebook.com/v25.0/{wabaId}/phone_numbers",
+        "params": {
+          "wabaId": {
+            "type": "string",
+            "in": "path",
+            "description": "WhatsApp Business Account ID (the WHATSAPP_BUSINESS_ACCOUNT_ID value)",
+            "required": true,
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated phone number fields, e.g. id,display_phone_number,verified_name,quality_rating",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum phone numbers to return",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from paging.cursors.after of the previous page",
+          },
+        },
+      },
+    }, {
+      "id": "whatsapp__get_phone_number",
+      "name": "Get Phone Number",
+      "description": "Get business phone number",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.facebook.com/v25.0/{phoneNumberId}",
+        "params": {
+          "phoneNumberId": {
+            "type": "string",
+            "in": "path",
+            "description": "Business phone number ID (the WHATSAPP_PHONE_NUMBER_ID value)",
+            "required": true,
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated phone number fields, e.g. display_phone_number,verified_name,quality_rating",
+          },
+        },
       },
     }],
     "prompts": [{
@@ -93452,6 +94745,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Records",
       "description": "List records",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "{{oauth.raw.api_domain}}/crm/v8/{module}",
@@ -93499,6 +94793,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Record",
       "description": "Get record",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "{{oauth.raw.api_domain}}/crm/v8/{module}/{recordId}",
@@ -93528,6 +94823,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Records",
       "description": "Search records",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "{{oauth.raw.api_domain}}/crm/v8/{module}/search",
@@ -93584,6 +94880,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Fields Metadata",
       "description": "Get fields metadata",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "{{oauth.raw.api_domain}}/crm/v8/settings/fields",
@@ -93603,6 +94900,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Run COQL Query",
       "description": "Run COQL query",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "{{oauth.raw.api_domain}}/crm/v8/coql",
@@ -93621,6 +94919,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Records",
       "description": "Create up to 100 CRM records",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "{{oauth.raw.api_domain}}/crm/v8/{module}",
@@ -93647,6 +94946,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Record",
       "description": "Update record",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "{{oauth.raw.api_domain}}/crm/v8/{module}/{recordId}",
@@ -93669,6 +94969,159 @@ export const connectors: IntegrationConfig[] = [
             "type": "array",
             "description":
               'Array with one record object of field API names to update, e.g. [{"Lead_Status":"Contacted"}]. Requires the ZohoCRM.modules.UPDATE OAuth scope.',
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "zoho-crm__list_related_records",
+      "name": "List Related Records",
+      "description": "List related records",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "{{oauth.raw.api_domain}}/crm/v8/{module}/{recordId}/{relatedList}",
+        "params": {
+          "module": {
+            "type": "string",
+            "in": "path",
+            "description": "Module API name, such as Leads, Contacts, Deals, or Accounts",
+            "required": true,
+          },
+          "recordId": {
+            "type": "string",
+            "in": "path",
+            "description": "Zoho CRM record ID",
+            "required": true,
+          },
+          "relatedList": {
+            "type": "string",
+            "in": "path",
+            "description": "Related list API name, such as Contacts, Deals, Notes, or Attachments",
+            "required": true,
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated field API names of the related module to return (required), e.g. Last_Name,Email",
+            "required": true,
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Page number to fetch (up to 2,000 records); do not combine with page_token",
+          },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Records per page (max 200)",
+            "default": 50,
+          },
+          "page_token": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "info.next_page_token from the previous page, needed beyond 2,000 records; do not combine with page",
+          },
+        },
+      },
+    }, {
+      "id": "zoho-crm__list_record_notes",
+      "name": "List Record Notes",
+      "description": "List notes on a record",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "{{oauth.raw.api_domain}}/crm/v8/{module}/{recordId}/Notes",
+        "params": {
+          "module": {
+            "type": "string",
+            "in": "path",
+            "description": "Module API name, such as Leads, Contacts, Deals, or Accounts",
+            "required": true,
+          },
+          "recordId": {
+            "type": "string",
+            "in": "path",
+            "description": "Zoho CRM record ID",
+            "required": true,
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated note field API names to return (required)",
+            "required": true,
+            "default": "Note_Title,Note_Content,Created_Time,Owner",
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Page number to fetch (up to 2,000 records); do not combine with page_token",
+          },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Records per page (max 200)",
+            "default": 50,
+          },
+          "page_token": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "info.next_page_token from the previous page, needed beyond 2,000 records; do not combine with page",
+          },
+        },
+      },
+    }, {
+      "id": "zoho-crm__create_notes",
+      "name": "Create Notes",
+      "description": "Add notes to records",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "{{oauth.raw.api_domain}}/crm/v8/Notes",
+        "body": {
+          "data": {
+            "type": "array",
+            "description":
+              'Notes to add, e.g. [{"Parent_Id":{"module":{"api_name":"Leads"},"id":"<record ID>"},"Note_Title":"Call","Note_Content":"Follow up next week"}]. At most 100 notes per request. Requires the ZohoCRM.modules.CREATE OAuth scope.',
+            "inputSchema": {
+              "type": "array",
+              "description":
+                'Notes to add, e.g. [{"Parent_Id":{"module":{"api_name":"Leads"},"id":"<record ID>"},"Note_Title":"Call","Note_Content":"Follow up next week"}]. At most 100 notes per request. Requires the ZohoCRM.modules.CREATE OAuth scope.',
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "Parent_Id": {
+                    "type": "object",
+                    "properties": {
+                      "module": {
+                        "type": "object",
+                        "properties": { "api_name": { "type": "string", "minLength": 1 } },
+                        "required": ["api_name"],
+                        "additionalProperties": false,
+                      },
+                      "id": { "type": "string", "minLength": 1 },
+                    },
+                    "required": ["module", "id"],
+                    "additionalProperties": false,
+                  },
+                  "Note_Title": { "type": "string" },
+                  "Note_Content": { "type": "string", "minLength": 1 },
+                },
+                "required": ["Parent_Id", "Note_Content"],
+                "additionalProperties": false,
+              },
+            },
             "required": true,
           },
         },

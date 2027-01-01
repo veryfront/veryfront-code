@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import {
   getVeryfrontCloudAuthToken,
   isVeryfrontCloudEnabled,
@@ -482,7 +483,7 @@ describe("provider/model-registry", () => {
         assertEquals("outputTokens" in usage ? usage.outputTokens : undefined, 2);
         // Direct provider counters do not claim that platform billing has settled.
         assertEquals("costCredits" in usage, false);
-        assertEquals("veryfrontChargeUsd" in usage, false);
+        assertEquals(Object.keys(legacyCharges).some((key) => key in usage), false);
         assertEquals("costSource" in usage, false);
       });
     }

@@ -13,10 +13,10 @@ import {
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   AgentRuntime,
-  AgUiDetachedStartRequestSchema,
   buildDetachedAgUiStartRequest,
   createAgUiDetachedStartHandler,
   executeAgUiDetachedStart,
+  getAgUiDetachedStartRequestSchema,
   RunResumeSessionManager,
 } from "../index.ts";
 import type { Agent, Message } from "../types.ts";
@@ -152,7 +152,7 @@ describe("agent/ag-ui-detached-start", () => {
   });
 
   it("requires explicit run and thread ids", () => {
-    const parsed = AgUiDetachedStartRequestSchema.parse({
+    const parsed = getAgUiDetachedStartRequestSchema().parse({
       runId: "run_1",
       threadId: crypto.randomUUID(),
       messages: [{
@@ -172,7 +172,7 @@ describe("agent/ag-ui-detached-start", () => {
     };
     assertThrows(
       () =>
-        AgUiDetachedStartRequestSchema.parse({
+        getAgUiDetachedStartRequestSchema().parse({
           threadId: crypto.randomUUID(),
           messages: [validUserMessage],
         }),
@@ -182,7 +182,7 @@ describe("agent/ag-ui-detached-start", () => {
     );
     assertThrows(
       () =>
-        AgUiDetachedStartRequestSchema.parse({
+        getAgUiDetachedStartRequestSchema().parse({
           runId: "run_1",
           threadId: "not-a-uuid",
           messages: [validUserMessage],
@@ -193,7 +193,7 @@ describe("agent/ag-ui-detached-start", () => {
     );
     assertThrows(
       () =>
-        AgUiDetachedStartRequestSchema.parse({
+        getAgUiDetachedStartRequestSchema().parse({
           runId: "run 1/../x",
           threadId: crypto.randomUUID(),
           messages: [validUserMessage],
@@ -204,7 +204,7 @@ describe("agent/ag-ui-detached-start", () => {
     );
     assertThrows(
       () =>
-        AgUiDetachedStartRequestSchema.parse({
+        getAgUiDetachedStartRequestSchema().parse({
           runId: "x".repeat(129),
           threadId: crypto.randomUUID(),
           messages: [validUserMessage],
@@ -824,7 +824,7 @@ describe("agent/ag-ui-detached-start", () => {
         },
       },
       {
-        request: AgUiDetachedStartRequestSchema.parse({
+        request: getAgUiDetachedStartRequestSchema().parse({
           runId: "run_1",
           threadId: crypto.randomUUID(),
           messages: [{
@@ -869,7 +869,7 @@ describe("agent/ag-ui-detached-start", () => {
         startDetachedExecution: async () => {},
       },
       {
-        request: AgUiDetachedStartRequestSchema.parse({
+        request: getAgUiDetachedStartRequestSchema().parse({
           runId: "run_1",
           threadId,
           messages: [{
@@ -908,7 +908,7 @@ describe("agent/ag-ui-detached-start", () => {
           startDetachedExecution: async () => {},
         },
         {
-          request: AgUiDetachedStartRequestSchema.parse({
+          request: getAgUiDetachedStartRequestSchema().parse({
             runId: "run_1",
             threadId: crypto.randomUUID(),
             messages: [{
@@ -1259,7 +1259,7 @@ it("keeps detached input resolution live after the acknowledgement and revokes i
         });
       },
     }, {
-      request: AgUiDetachedStartRequestSchema.parse({
+      request: getAgUiDetachedStartRequestSchema().parse({
         runId: "run_1",
         threadId: crypto.randomUUID(),
         messages: [{ id: "msg-1", role: "user", parts: [{ type: "text", text: "hello" }] }],

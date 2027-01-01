@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -136,7 +137,6 @@ describe("chat/chat-ui-message-helpers", () => {
       }),
       {
         usage: { inputTokens: 10 },
-        costUsd: 0.25,
         childRunAudit: { status: "completed" },
       },
     );
@@ -154,6 +154,13 @@ describe("chat/chat-ui-message-helpers", () => {
     assertEquals(getMessageMetadataSchema().parse(normalized), billing);
   });
 
+  it("reads old chat metadata and still rejects unrelated unknown fields", () => {
+    const saved = { ...legacyCharges, costUsd: 0.1, costCredits: 4, providerCostUsd: 0.02 };
+    const schema = getMessageMetadataSchema();
+    assertEquals(schema.parse(saved), { costCredits: 4, providerCostUsd: 0.02 });
+    assertEquals(schema.safeParse({ ...saved, unexpected: 1 }).success, false);
+  });
+
   it("drops deprecated Veryfront USD charges but keeps credits, source, and provider costs", () => {
     assertEquals(
       normalizeChatMessageMetadata({
@@ -163,10 +170,7 @@ describe("chat/chat-ui-message-helpers", () => {
         providerInputCostUsd: 0.001,
         providerOutputCostUsd: 0.0005,
         providerCostUsd: 0.0015,
-        veryfrontInputChargeUsd: 0.0012,
-        veryfrontOutputChargeUsd: 0.0007,
-        veryfrontChargeUsd: 0.0019,
-        veryfrontBilledUsd: 0.002,
+        ...legacyCharges,
         costCredits: 19,
         costSource: "gateway",
         billingMode: "deferred",
@@ -175,7 +179,6 @@ describe("chat/chat-ui-message-helpers", () => {
       {
         billableInputTokens: 10,
         billableOutputTokens: 7,
-        costUsd: 0.0025,
         providerInputCostUsd: 0.001,
         providerOutputCostUsd: 0.0005,
         providerCostUsd: 0.0015,
@@ -229,7 +232,7 @@ describe("chat/chat-ui-message-helpers", () => {
             },
             costCredits: 0.123,
             costSource: "gateway",
-            veryfrontChargeUsd: 0.0019,
+            ...legacyCharges,
           },
         },
       }),

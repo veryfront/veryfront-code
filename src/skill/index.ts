@@ -3,7 +3,7 @@
  *
  * Public API for the agent skills system.
  * Skills are project-level capabilities defined as SKILL.md files
- * following the agentskills.io specification. `getSkill` and `skillRegistry`
+ * following the agentskills.io specification. `getSkill` and `getAllSkills`
  * read the local registry. To manage the skills of a hosted project, use the
  * skills operations of the Veryfront API.
  *
@@ -59,7 +59,6 @@ export {
   getSkill,
   isSkillVisibleTo,
   registerSkill,
-  skillRegistry,
 } from "./registry.ts";
 
 // Parser

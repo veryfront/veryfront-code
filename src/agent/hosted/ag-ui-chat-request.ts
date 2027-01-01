@@ -11,7 +11,7 @@ import {
   parseAgUiContextString,
 } from "../ag-ui/forwarded-context.ts";
 import type { AgUiRuntimeRequest } from "../runtime/ag-ui-contract.ts";
-import { hostedChatRuntimeOverridesSchema } from "./chat-request.ts";
+import { getHostedChatRuntimeOverridesSchema } from "./chat-request.ts";
 import type {
   HostedChatProjectAccessResult,
   ParsedHostedChatRequest,
@@ -27,17 +27,9 @@ export const getHostedAgUiChatForwardedConfigSchema = defineSchema((v) =>
     environmentContext: v.string().optional(),
     model: v.string().optional(),
     allowDelegation: v.boolean().optional(),
-    runtimeOverrides: hostedChatRuntimeOverridesSchema.optional(),
+    runtimeOverrides: getHostedChatRuntimeOverridesSchema().optional(),
   })
     .strict()
-);
-
-/** Schema for agent service AG-UI chat forwarded config.
- * Schema for hosted AG-UI chat forwarded config.
- * @deprecated Use getHostedAgUiChatForwardedConfigSchema()
- */
-export const hostedAgUiChatForwardedConfigSchema = lazySchema(
-  getHostedAgUiChatForwardedConfigSchema,
 );
 
 /** Configuration used by hosted AG-UI chat forwarded. */
@@ -119,7 +111,7 @@ export function deriveHostedAgUiChatContext(
   const contextMap = createAgUiRuntimeContextMap(agUiInput);
   const contextNamespace = options.forwardedConfigNamespace ?? "veryfront";
   const forwardedConfig = deriveAgUiForwardedConfig(agUiInput, {
-    schema: hostedAgUiChatForwardedConfigSchema,
+    schema: getHostedAgUiChatForwardedConfigSchema(),
     namespace: options.forwardedConfigNamespace,
   });
 
@@ -149,7 +141,7 @@ export function deriveHostedAgUiChatContext(
     runtimeOverrides: forwardedConfig?.runtimeOverrides ??
       parseAgUiContextSchema(
         contextMap.get(`${contextNamespace}.runtimeOverrides`),
-        hostedChatRuntimeOverridesSchema,
+        getHostedChatRuntimeOverridesSchema(),
       ),
   };
 }

@@ -1,5 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
+import { withEnv } from "#veryfront/testing/deno-compat.ts";
+import { toolTestAdmissionError } from "#veryfront/server/handlers/request/tool-test-operations.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
@@ -80,4 +82,43 @@ describe("security/project-execution", () => {
       }
     });
   }
+});
+
+describe("isolated tool tests", () => {
+  it("admits a signed caller only on a configured project runner", async () => {
+    const shared = { prepareHostedConfigContext: () => ({}), config: {} };
+    const operations = ["github__list_issues"];
+    try {
+      await withEnv({
+        WORKER_ISOLATION_ENABLED: "1",
+        WORKER_ISOLATION_AGENTS: "1",
+        WORKER_ISOLATION_PROCESS: "1",
+        WORKER_ISOLATION_PROCESS_LAUNCHER: "/runner",
+      }, async () => {
+        await __resetPoolForTests();
+        assertEquals(
+          toolTestAdmissionError(shared, operations, "caller"),
+          isDeno ? undefined : "Tool integration operations require an isolated project process.",
+        );
+        assertEquals(
+          toolTestAdmissionError(shared, operations, " "),
+          "Tool integration operations require a signed caller or run creator.",
+        );
+        assertEquals(
+          toolTestAdmissionError(
+            { ...shared, allowHostProjectCodeExecution: true },
+            operations,
+            "caller",
+          ),
+          "Tool integration operations require an isolated project process.",
+        );
+        assertEquals(
+          toolTestAdmissionError({ ...shared, config: undefined }, operations, "caller"),
+          "Tool integration operations require an isolated project process.",
+        );
+      });
+    } finally {
+      await __resetPoolForTests();
+    }
+  });
 });

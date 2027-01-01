@@ -17,7 +17,8 @@ import {
   createInvokeAgentTool,
   isFrameworkInvokeAgentTool,
 } from "#veryfront/agent/runtime/agent-delegation.ts";
-import { tool, toolRegistry } from "#veryfront/tool";
+import { tool } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { defineSchema } from "#veryfront/schemas";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
 import { AgentRunSessionManager } from "./session-manager.ts";

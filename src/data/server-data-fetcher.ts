@@ -86,7 +86,12 @@ export interface IsolatedModuleDataFetchOptions extends ServerDataFetchOptions {
   /** Which data function the worker may call, chosen as the host would. */
   select: DataFunctionSelection;
   /** Builds the module source without evaluating it on the host. */
-  prepareModule: () => Promise<PreparedWorkerModule>;
+  prepareModule: () => Promise<PreparedWorkerModule & { readonly noDataFunction?: true }>;
+  /**
+   * Answer for a module that the build found to have no data function, without
+   * asking a worker. The worker would report the same for that empty module.
+   */
+  skipsWithoutDataFunction?: boolean;
   /**
    * Deadline for this fetch, defaulting to `DATA_FETCH_TIMEOUT_MS`. The worker
    * running the fetch is terminated when it passes, so the host deadline and
@@ -267,9 +272,13 @@ export class ServerDataFetcher {
     const result = await this.runGuarded(context, options, true, async () => {
       const label = `data fetch for ${pathname}`;
       throwIfAborted(context.signal);
-      const module = await withTimeoutThrow(options.prepareModule(), timeoutMs, label, {
-        signal: context.signal,
-      });
+      // The worker takes the module only, not what the build found out about it.
+      const { noDataFunction: _, ...module } = await withTimeoutThrow(
+        options.prepareModule(),
+        timeoutMs,
+        label,
+        { signal: context.signal },
+      );
       const remainingMs = Math.floor(deadlineAt - performance.now());
       if (remainingMs <= 0) throw new TimeoutError(label, timeoutMs);
       const isolated = await this.executeWithDeadline(

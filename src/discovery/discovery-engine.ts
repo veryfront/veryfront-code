@@ -168,7 +168,12 @@ function getCandidateId<T, Candidate, Prepared>(
   handler: DiscoveryHandler<T, Candidate, Prepared>,
   useExportNameFallback: boolean,
 ): string {
-  const derivedId = handler.getId(candidate.item, file, dir);
+  const derivedId = handler.getId(
+    candidate.item,
+    file,
+    dir,
+    useExportNameFallback ? candidate.exportName : undefined,
+  );
   if (!useExportNameFallback || handler.hasDeclaredId?.(candidate.item)) return derivedId;
 
   const fileId = filenameToId(file);
@@ -235,7 +240,12 @@ async function discoverItems<T, Candidate, Prepared>(
       useExportName: boolean,
     ): void => {
       const id = getCandidateId(candidate, file, dir, handler, useExportName);
-      if (resultMap.has(id)) {
+      if (
+        isIndexModule(file) && !resultMap.has(id) &&
+        handler.isReexport?.(id, candidate.item, resultMap)
+      ) {
+        if (verbose) logger.warn(`Skipping ${handler.typeName} "${id}" re-exported by ${file}`);
+      } else if (resultMap.has(id)) {
         if (verbose) logger.warn(`Duplicate ${handler.typeName} "${id}" in ${file}; keeping first`);
       } else {
         const registered = handler.register(

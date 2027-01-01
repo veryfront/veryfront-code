@@ -16,9 +16,9 @@ import {
   TOOL_DISCOVERY_META_KEY,
 } from "#veryfront/tool/discovery-metadata.ts";
 import { snapshotJsonSchemaObject } from "#veryfront/schemas/schema-input.ts";
-import { resourceRegistry } from "#veryfront/resource";
+import { resolveMCPResource } from "#veryfront/resource/registry.ts";
 import { resourcePatternToUriTemplate } from "#veryfront/resource/pattern.ts";
-import { promptRegistry } from "#veryfront/prompt";
+import { promptRegistry } from "#veryfront/prompt/registry.ts";
 import type { MCPServerConfig, ToolListEntry } from "./types.ts";
 import { CONFIG_INVALID, createError, toError } from "#veryfront/errors";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -774,12 +774,8 @@ export class MCPServer {
     return withSpan(
       "mcp.readResource",
       async () => {
-        const resource = resourceRegistry.findByPattern(
-          resourceUri,
-          (candidate) => candidate.mcp?.enabled !== false,
-        );
-
-        if (!resource || resource.mcp?.enabled === false) {
+        const match = resolveMCPResource(resourceUri);
+        if (!match || match.resource.mcp?.enabled === false) {
           throw toError(
             createError({
               type: "agent",
@@ -788,8 +784,7 @@ export class MCPServer {
           );
         }
 
-        const resourceParams = resourceRegistry.extractParams(resourceUri, resource.pattern);
-        const data = await resource.load(resourceParams);
+        const data = await match.resource.load(match.params);
 
         return {
           contents: [

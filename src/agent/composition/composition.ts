@@ -383,6 +383,16 @@ export function getAgent(id: string): Agent | undefined {
   return agentRegistry.get(id);
 }
 
+/** Return the visible agents as an ID-keyed snapshot. */
+export function getAllAgents(): Map<string, Agent> {
+  const agents = new Map<string, Agent>();
+  for (const id of getAllAgentIds()) {
+    const agent = getAgent(id);
+    if (agent) agents.set(id, agent);
+  }
+  return agents;
+}
+
 /** Return all agent IDs. */
 export function getAllAgentIds(): string[] {
   const getAllIds = getExistingGlobalAgentBridge(GET_ALL_AGENT_IDS_BRIDGE_KEY, getAllAgentIds) as

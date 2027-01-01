@@ -4617,32 +4617,37 @@ export default { id: "probe", description: "Probe", execute: () => loaded };`,
 }`,
         "pages/api/probe.ts": `${probe}
 import { getAgent } from "veryfront/agent";
-import { toolRegistry } from "veryfront/tool";
+import { getTool } from "veryfront/tool";
 export function GET() {
   return Response.json({
     route: loaded,
     agent: getAgent("probe")?.generate(),
-    tool: toolRegistry.get("probe")?.execute(),
+    tool: getTool("probe")?.execute(),
   });
 }`,
       });
-      await withServer(dir, async (server) => {
-        const base = `http://127.0.0.1:${server.port}/api`;
-        const response = await fetch(`${base}/probe`);
-        const body = await response.text();
-        assertEquals(response.status, 200, body + server.logs.join("").slice(-4000));
-        const result = JSON.parse(body);
-        const lazy = await fetch(`${base}/lazy`);
-        const lazyBody = await lazy.text();
-        assertEquals(lazy.status, 200, lazyBody + server.logs.join("").slice(-1100));
-        assertEquals(JSON.parse(lazyBody), expected["veryfront/api/ai-gateway"]);
-        for (const context of ["route", "agent", "tool"]) {
-          assert(result[context], `Missing ${context}`);
-          for (const name of specifiers) {
-            assertEquals(result[context][name], expected[name], `${context} importing ${name}`);
+      await withServer(
+        dir,
+        async (server) => {
+          const base = `http://127.0.0.1:${server.port}/api`;
+          const response = await fetch(`${base}/probe`);
+          const body = await response.text();
+          assertEquals(response.status, 200, body + server.logs.join("").slice(-4000));
+          const result = JSON.parse(body);
+          const lazy = await fetch(`${base}/lazy`);
+          const lazyBody = await lazy.text();
+          assertEquals(lazy.status, 200, lazyBody + server.logs.join("").slice(-1100));
+          assertEquals(JSON.parse(lazyBody), expected["veryfront/api/ai-gateway"]);
+          for (const context of ["route", "agent", "tool"]) {
+            assert(result[context], `Missing ${context}`);
+            for (const name of specifiers) {
+              assertEquals(result[context][name], expected[name], `${context} importing ${name}`);
+            }
           }
-        }
-      }, "production", { DENO_TESTING: "0" });
+        },
+        "production",
+        { DENO_TESTING: "0" },
+      );
     } finally {
       await cleanupBinaryTestCache();
     }

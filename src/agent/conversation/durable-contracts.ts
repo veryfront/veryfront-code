@@ -22,11 +22,6 @@ export const getConversationRunTargetsSchema = defineSchema((v) =>
   })
 );
 
-/** Schema for conversation run targets.
- * @deprecated Use getConversationRunTargetsSchema()
- */
-export const ConversationRunTargetsSchema = lazySchema(getConversationRunTargetsSchema);
-
 /** Source target kind recorded on project-backed conversation runs. */
 export type ConversationRunSourceTargetKind = "project" | "environment" | "preview_branch";
 
@@ -87,11 +82,6 @@ export function resolveConversationRunTargets(input: {
 export const getConversationRunStatusSchema = defineSchema((v) =>
   v.enum(["pending", "running", "waiting_for_tool", "completed", "failed", "cancelled"])
 );
-
-/** Schema for conversation run status.
- * @deprecated Use getConversationRunStatusSchema()
- */
-export const ConversationRunStatusSchema = lazySchema(getConversationRunStatusSchema);
 
 /** Stream protocol version recorded on canonical run metadata. */
 export type StreamProtocolVersion = 1 | 2;
@@ -183,11 +173,6 @@ export const getConversationRunProjectionSchema = defineSchema((v) =>
       };
     })
 );
-
-/** Schema for conversation run projection.
- * @deprecated Use getConversationRunProjectionSchema()
- */
-export const ConversationRunProjectionSchema = lazySchema(getConversationRunProjectionSchema);
 
 /** Public API contract for a conversation run status is active. */
 export type ActiveConversationRunStatus = Extract<
@@ -371,13 +356,6 @@ export const getCompleteConversationRunResponseSchema = defineSchema((v) =>
   }).passthrough()
 );
 
-/** Schema for complete conversation run response.
- * @deprecated Use getCompleteConversationRunResponseSchema()
- */
-export const CompleteConversationRunResponseSchema = lazySchema(
-  getCompleteConversationRunResponseSchema,
-);
-
 /** Response payload for append conversation run events. */
 export interface AppendConversationRunEventsResponse {
   acknowledgedEventIds?: number[];
@@ -459,13 +437,6 @@ export const getAppendConversationRunEventsResponseSchema = defineSchema((v) =>
       };
     }),
   ])
-);
-
-/** Schema for append conversation run events response.
- * @deprecated Use getAppendConversationRunEventsResponseSchema()
- */
-export const AppendConversationRunEventsResponseSchema = lazySchema(
-  getAppendConversationRunEventsResponseSchema,
 );
 
 /** Zod schema for get conversation run error. */

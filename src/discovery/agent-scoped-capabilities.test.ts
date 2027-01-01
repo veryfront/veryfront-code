@@ -1,4 +1,4 @@
-import { skillRegistryInternal } from "#veryfront/skill/registry.ts";
+import { registerSkill, skillRegistry, skillRegistryInternal } from "#veryfront/skill/registry.ts";
 /**
  * Directory-agent discovery tests: colocated capabilities register with owner
  * metadata (pure registration), and the owner-aware resolver keeps agents
@@ -14,7 +14,6 @@ import {
 } from "./agent-scoped-capabilities.ts";
 import { discoverRuntimeAgentMarkdownDefinitions } from "./handlers/runtime-agent-markdown-handler.ts";
 import type { DiscoveryResult, FileDiscoveryContext } from "./types.ts";
-import { registerSkill, skillRegistry } from "#veryfront/skill/registry.ts";
 import { agentRegistry } from "../agent/composition/index.ts";
 
 function emptyResult(): DiscoveryResult {
@@ -310,7 +309,7 @@ Deno.test("discoverAll preserves directory-agent colocated skills through the sk
 // ── Colocated tool loading through the real transpiler (esbuild) ─────────
 
 import { clearMCPRegistry } from "#veryfront/mcp";
-import { toolRegistry } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { executeTool } from "#veryfront/tool";
 
 Deno.test({

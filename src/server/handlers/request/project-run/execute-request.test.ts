@@ -13,6 +13,34 @@ const body = {
 } as const;
 
 describe("project run execute request", () => {
+  it("reads integration operations only from a signed tool target", () => {
+    const evalTarget = {
+      kind: "tool" as const,
+      id: "shout",
+      delegatedIntegrationTools: ["github__list_issues"],
+    };
+    const dispatch = {
+      ...body,
+      kind: "task",
+      target: "task:eval",
+      evalTarget,
+      config: { delegatedIntegrationTools: ["github__create_issue"] },
+    };
+    assertEquals(parseExecuteRequest(dispatch, body.runId).evalTarget, evalTarget);
+    for (
+      const invalid of [{ ...evalTarget, kind: "agent" }, {
+        ...evalTarget,
+        delegatedIntegrationTools: ["*"],
+      }, { ...evalTarget, delegatedIntegrationTools: null }]
+    ) {
+      assertThrows(
+        () => parseExecuteRequest({ ...dispatch, evalTarget: invalid }, body.runId),
+        VeryfrontError,
+        "Invalid evalTarget",
+      );
+    }
+  });
+
   it("preserves execution input, options and normalized URL", () => {
     const request = parseExecuteRequest({
       ...body,

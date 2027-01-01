@@ -12,6 +12,7 @@ import {
   PROVIDER_EGRESS_DENY_NET,
   shouldRunDenoBatchInParallel,
   UNIT_DENO_TEST_ENV,
+  UNIT_FILES_PER_PROCESS,
 } from "./suites.ts";
 
 export { LOOPBACK_ALLOW_NET } from "./suites.ts";
@@ -61,7 +62,7 @@ const UNIT_PROFILE: DenoSuiteProfile = {
   parallel: true,
   heap: true,
   coverage: false,
-  maxFilesPerProcess: 100,
+  maxFilesPerProcess: UNIT_FILES_PER_PROCESS,
   extraFlags: [],
 };
 

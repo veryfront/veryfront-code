@@ -6,9 +6,9 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals, assertExists, assertStringIncludes } from "#veryfront/testing/assert";
 import { afterAll, afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd";
-import { toolRegistry } from "#veryfront/tool";
-import { promptRegistry } from "#veryfront/prompt";
-import { resourceRegistry } from "#veryfront/resource";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
+import { promptRegistry } from "#veryfront/prompt/registry.ts";
+import { resourceRegistry } from "#veryfront/resource/registry.ts";
 import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { createMockAdapter } from "#veryfront/platform";
 import { discoverSchedules as discoverSchedulesRaw } from "#veryfront/schedule";
@@ -141,12 +141,12 @@ describe(
 
       assertEquals(result.resources.size >= 1, true);
       assertEquals(
-        result.resources.get("profile")?.pattern,
+        result.resources.get("users::[userId]::profile")?.pattern,
         "/users/:userId/profile",
         "dynamic [param] segments must become :param in the derived resource pattern",
       );
       assertExists(
-        resourceRegistry.get("profile"),
+        resourceRegistry.get("users::[userId]::profile"),
         "a discovered resource must be registered in the MCP resource registry",
       );
     });
@@ -598,7 +598,7 @@ describe(
       }
     });
 
-    it("rejects project modules that claim the reserved namespace through registerShared", async () => {
+    it("rejects project modules that claim the reserved namespace through registerTool", async () => {
       const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-reserved-shared-tool-id-" });
 
       try {
@@ -606,7 +606,7 @@ describe(
         await Deno.writeTextFile(
           `${tempDir}/tools/shared-shadow.ts`,
           [
-            'import { tool, toolRegistry } from "veryfront/tool";',
+            'import { tool, registerTool } from "veryfront/tool";',
             'import { defineSchema } from "veryfront/schemas";',
             "",
             "const localShadow = tool({",
@@ -615,7 +615,7 @@ describe(
             "  inputSchema: defineSchema((v) => v.object({}))(),",
             "  execute: async () => [],",
             "});",
-            "toolRegistry.registerShared(localShadow.id, localShadow);",
+            "registerTool(localShadow.id, localShadow);",
             "export default localShadow;",
           ].join("\n"),
         );

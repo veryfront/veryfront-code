@@ -1,3 +1,4 @@
+import { withoutLegacyCharges } from "#veryfront/provider/legacy-usage.ts";
 import type { TrustedSkillLoadResultRef } from "./skill-policy-enforcement.ts";
 import type { SkillDelegationOverrides } from "./skill-delegation-overrides.ts";
 import type { SavedPermanentToolFailure } from "./permanent-tool-failures.ts";
@@ -92,40 +93,34 @@ export const getAgentPauseCheckpointSchema = defineSchema((v) =>
       }).passthrough(),
     ),
     toolCalls: v.array(getToolCallSchema()),
-    usage: v.object({
-      promptTokens: v.number().nonnegative().refine(Number.isFinite),
-      completionTokens: v.number().nonnegative().refine(Number.isFinite),
-      totalTokens: v.number().nonnegative().refine(Number.isFinite),
-      inputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
-      outputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
-      reasoningTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
-      cachedInputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
-      cacheReadInputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
-      cacheCreationInputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
-      cacheCreation1hInputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
-      billableInputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
-      billableOutputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
-      /** Internal provider cost in USD, not a customer charge. Report usage with `costCredits`. */
-      costUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
-      /** Internal provider input cost in USD. Report usage with `costCredits`. */
-      providerInputCostUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
-      /** Internal provider output cost in USD. Report usage with `costCredits`. */
-      providerOutputCostUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
-      /** Internal provider cost in USD. Report usage with `costCredits`. */
-      providerCostUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
-      /** @deprecated No longer populated. Report usage with `costCredits`. */
-      veryfrontInputChargeUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
-      /** @deprecated No longer populated. Report usage with `costCredits`. */
-      veryfrontOutputChargeUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
-      /** @deprecated No longer populated. Report usage with `costCredits`. */
-      veryfrontChargeUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
-      /** @deprecated No longer populated. Report usage with `costCredits`. */
-      veryfrontBilledUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
-      costCredits: v.number().nonnegative().refine(Number.isFinite).optional(),
-      costSource: v.enum(["gateway", "missing", "partial"] as const).optional(),
-      billingMode: v.enum(["direct", "deferred"] as const).optional(),
-      usageCaptureStatus: v.enum(["complete", "partial", "missing"] as const).optional(),
-    }).strict(),
+    usage: v.unknown().transform((value) => withoutLegacyCharges(value)).pipe(
+      v.object({
+        promptTokens: v.number().nonnegative().refine(Number.isFinite),
+        completionTokens: v.number().nonnegative().refine(Number.isFinite),
+        totalTokens: v.number().nonnegative().refine(Number.isFinite),
+        inputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
+        outputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
+        reasoningTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
+        cachedInputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
+        cacheReadInputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
+        cacheCreationInputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
+        cacheCreation1hInputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
+        billableInputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
+        billableOutputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
+        /** Internal provider cost in USD, not a customer charge. Report usage with `costCredits`. */
+        costUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
+        /** Internal provider input cost in USD. Report usage with `costCredits`. */
+        providerInputCostUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
+        /** Internal provider output cost in USD. Report usage with `costCredits`. */
+        providerOutputCostUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
+        /** Internal provider cost in USD. Report usage with `costCredits`. */
+        providerCostUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
+        costCredits: v.number().nonnegative().refine(Number.isFinite).optional(),
+        costSource: v.enum(["gateway", "missing", "partial"] as const).optional(),
+        billingMode: v.enum(["direct", "deferred"] as const).optional(),
+        usageCaptureStatus: v.enum(["complete", "partial", "missing"] as const).optional(),
+      }).strict(),
+    ),
     latestAssistantText: v.string(),
     completed: v.boolean(),
     finishReason: v.string().optional(),

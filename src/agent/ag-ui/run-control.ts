@@ -1,7 +1,7 @@
 import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { readRunStopConfirmation } from "../runtime/run-stop-request.ts";
 import { readBodyBytesWithLimit } from "#veryfront/security/input-validation/limits.ts";
-import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import {
   AG_UI_MAX_REQUEST_BODY_BYTES,
@@ -50,11 +50,6 @@ export const getAgUiResumeSignalSchema = defineSchema((v) =>
     }),
   ])
 );
-
-/** Schema for AG-UI resume signal.
- * @deprecated Use getAgUiResumeSignalSchema()
- */
-export const AgUiResumeSignalSchema = lazySchema(getAgUiResumeSignalSchema);
 
 /** Public API contract for AG-UI resume signal. */
 export type AgUiResumeSignal = InferSchema<ReturnType<typeof getAgUiResumeSignalSchema>>;

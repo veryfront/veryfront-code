@@ -24,6 +24,8 @@ describe("project tool single execution", () => {
       signal?: AbortSignal;
       onDiscovery?: () => void;
       onExecute?: () => void;
+      declared?: string[];
+      admitted?: unknown;
       requiresKey?: boolean;
       keyName?: string;
       absent?: boolean;
@@ -51,6 +53,7 @@ describe("project tool single execution", () => {
     const contractSchema = options.transform ? transformedSchema : inputSchema;
     const selected = tool({
       id: "echo",
+      delegatedIntegrationTools: options.declared,
       ...(options.requiresKey
         ? {
           env: [
@@ -98,6 +101,7 @@ describe("project tool single execution", () => {
       projectId: "proj-1",
       surface: "studio",
       toolId: "echo",
+      delegatedIntegrationTools: options.admitted,
       arguments: { value: options.validRawInput ? 42 : "edited branch" },
       userId: "viewer-1",
       credentials: { authToken: "fixture-viewer-token" },
@@ -131,6 +135,29 @@ describe("project tool single execution", () => {
       parses,
     };
   }
+  it("refuses integration operations without an isolated binding before checking input", async () => {
+    const read = ["github__list_issues"];
+    for (
+      const [admitted, declared] of [[undefined, read], [read, undefined], [read, read], [read, [
+        "github__create_issue",
+      ]]]
+    ) {
+      const result = await invoke({ admitted, declared, transform: true });
+      assertEquals(result.executions, 0);
+      assertEquals(result.parses, 0);
+      assertEquals(result.body.isError, true);
+      if (admitted) assertEquals(result.discoveries, 0);
+    }
+  });
+
+  it("rejects malformed signed integration operations before loading project code", async () => {
+    for (const admitted of ["github__list_issues", ["*"], [42], null]) {
+      const result = await invoke({ admitted });
+      assertEquals(result.status, 400);
+      assertEquals(result.discoveries, 0);
+    }
+  });
+
   it("captures what a directly run tool prints", async () => {
     const lines: { message: string; fields: Record<string, unknown> }[] = [];
     function recording(fields: Record<string, unknown>): Logger {

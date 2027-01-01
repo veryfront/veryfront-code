@@ -5,7 +5,7 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { hostedChatRequestSchema } from "./chat-request.ts";
+import { getHostedChatRequestSchema } from "./chat-request.ts";
 import { resolveNodeVeryfrontCloudAgentServiceOptions } from "./cloud-agent-provider-bootstrap.ts";
 import {
   appendProjectDefinitionBootstrap,
@@ -77,7 +77,7 @@ describe("project definition bootstrap", () => {
   });
 
   it("does not accept a client-supplied bootstrap policy in the chat request", () => {
-    const parsed = hostedChatRequestSchema.parse({
+    const parsed = getHostedChatRequestSchema().parse({
       messages: [],
       context: {
         conversationId: "conversation-1",
