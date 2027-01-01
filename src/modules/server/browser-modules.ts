@@ -390,7 +390,7 @@ async function compileForBrowser(
   source: string,
   path: string,
   keepNames = true,
-  legalComments?: "none",
+  output: { charset?: "utf8"; legalComments?: "none" } = {},
 ): Promise<string> {
   // The same options as the browser pipeline: they decide which unused imports remain.
   const result = await getEsbuild().transform(source, {
@@ -403,7 +403,7 @@ async function compileForBrowser(
     minify: true,
     treeShaking: true,
     keepNames,
-    legalComments,
+    ...output,
     logLevel: "silent",
   });
   return result.code;
@@ -420,10 +420,16 @@ async function readOtherAddresses(source: string, path: string): Promise<Address
   const found = findOtherAddresses(source);
   if (!found.addressPatterns.some(isAnyFile) || /\.(?:mdx?|json)$/.test(path)) return found;
   try {
-    const code = await compileForBrowser(source, path, true, "none");
-    const { addressPatterns } = findOtherAddresses(code, COMPILED_ADDRESS_START);
-    if (addressPatterns.some(isAnyFile)) return found;
-    return { ...found, addressPatterns: found.addressPatterns.filter((next) => !isAnyFile(next)) };
+    const code = await compileForBrowser(source, path, true, {
+      charset: "utf8",
+      legalComments: "none",
+    });
+    const addressPatterns = found.addressPatterns.filter((pattern) => !isAnyFile(pattern));
+    // The compiler can complete the address, or leave it open when code really does.
+    return joinAddresses(
+      { ...found, addressPatterns },
+      findOtherAddresses(code, COMPILED_ADDRESS_START),
+    );
   } catch {
     return found;
   }
