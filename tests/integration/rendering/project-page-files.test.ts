@@ -8,7 +8,10 @@ import type { VeryfrontConfig } from "#veryfront/config";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import { PageResolver } from "#veryfront/rendering/page-resolution/page-resolver.ts";
-import { listProjectPageFiles } from "#veryfront/rendering/page-resolution/project-page-files.ts";
+import {
+  findProjectPageFile,
+  listProjectPageFiles,
+} from "#veryfront/rendering/page-resolution/project-page-files.ts";
 
 async function withProject(
   files: string[],
@@ -77,6 +80,13 @@ describe("rendering/page-resolution/project-page-files", () => {
         for (const { path, slug } of listed) {
           assertEquals((await resolver.resolvePage(slug)).entity.path, path);
         }
+        // Asked for one by one, each file has the same answer.
+        const input = { projectDir, adapter, config };
+        const found = [];
+        for (const file of [...pages, ...others, "elsewhere.tsx"]) {
+          found.push(...await findProjectPageFile(input, join(projectDir, file)));
+        }
+        assertEquals(found, listed);
       });
     });
   }
@@ -94,6 +104,91 @@ describe("rendering/page-resolution/project-page-files", () => {
         listProjectPageFiles({ projectDir, adapter, config: { directories: { pages } } });
       assertEquals((await list("src/site")).map(({ slug }) => slug), [""]);
       assertEquals(await list("elsewhere"), []);
+    });
+  });
+
+  it("leaves out pages below a linked folder, and keeps linked files", async () => {
+    await withProject(["pages/a/index.tsx", "lib/b/index.tsx"], async (projectDir, adapter) => {
+      await symlink(join(projectDir, "lib/b"), join(projectDir, "pages/b"));
+      await symlink(join(projectDir, "lib/b/index.tsx"), join(projectDir, "pages/a/c.tsx"));
+      const input = { projectDir, adapter, config: undefined };
+      const listed = await listProjectPageFiles(input);
+      assertEquals(listed.map(({ slug }) => slug), ["a/c", "a"]);
+      const found = [];
+      for (const file of ["a/c.tsx", "a/index.tsx", "b/index.tsx"]) {
+        found.push(...await findProjectPageFile(input, join(projectDir, "pages", file)));
+      }
+      assertEquals(found, listed);
+    });
+  });
+
+  it("finds a page in a route folder that is a link below the other one", async () => {
+    await withProject(["app/page.tsx", "lib/page.tsx"], async (projectDir, adapter) => {
+      await symlink(join(projectDir, "lib"), join(projectDir, "app/linked"));
+      const config = { directories: { pages: "app/linked" } };
+      const input = { projectDir, adapter, config };
+      const path = join(projectDir, "app/linked/page.tsx");
+      const listed = await listProjectPageFiles(input);
+      assertEquals(
+        await findProjectPageFile(input, path),
+        listed.filter((page) => page.path === path),
+      );
+      assertEquals(listed.length, 2);
+    });
+  });
+
+  it("finds a page once for each route folder that it is in", async () => {
+    await withProject(["app/page.tsx"], async (projectDir, adapter) => {
+      const input = { projectDir, adapter, config: { directories: { pages: "app" } } };
+      const listed = await listProjectPageFiles(input);
+      assertEquals(listed.map(({ slug }) => slug), ["", "page"]);
+      assertEquals(await findProjectPageFile(input, join(projectDir, "app/page.tsx")), listed);
+    });
+  });
+
+  it("finds a page when real paths have backslashes", async () => {
+    await withProject(["pages/a/index.tsx"], async (projectDir, adapter) => {
+      const fs = Object.create(adapter.fs, {
+        realPath: { value: (path: string) => Promise.resolve(path.replaceAll("/", "\\")) },
+      });
+      const input = {
+        projectDir,
+        adapter: { ...adapter, fs } as RuntimeAdapter,
+        config: undefined,
+      };
+      const path = join(projectDir, "pages/a/index.tsx");
+      assertEquals(await findProjectPageFile(input, path), [{ path, slug: "a" }]);
+    });
+  });
+
+  it("lets other work go first before each folder and within a large one", async () => {
+    const files = Array.from({ length: 250 }, (_, index) => `pages/blog/${index}.tsx`);
+    await withProject(files, async (projectDir, adapter) => {
+      const events: string[] = [];
+      const first = Promise.withResolvers<void>();
+      const readDir = adapter.fs.readDir.bind(adapter.fs);
+      const fs = Object.create(adapter.fs, {
+        readDir: {
+          value: (path: string) => {
+            events.push(`read ${relative(projectDir, path)}`);
+            return readDir(path);
+          },
+        },
+      });
+      const listing = listProjectPageFiles({
+        projectDir,
+        adapter: { ...adapter, fs } as RuntimeAdapter,
+        config: { router: "pages" } as VeryfrontConfig,
+        giveWay: () => {
+          events.push("give way");
+          return first.promise;
+        },
+      });
+      await Promise.resolve();
+      assertEquals(events, ["give way"]);
+      first.resolve();
+      assertEquals((await listing).length, files.length);
+      assertEquals(events, ["give way", "read pages", "give way", "read pages/blog", "give way"]);
     });
   });
 

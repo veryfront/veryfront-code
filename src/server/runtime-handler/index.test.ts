@@ -1,4 +1,5 @@
 import { setApplicationErrorReporter } from "#veryfront/observability/application-errors.ts";
+import { ErrorPages } from "../utils/error-html.ts";
 import { createManagedBrokerHandler } from "#veryfront/agent/service/managed-broker-handler.ts";
 import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import {
@@ -672,6 +673,32 @@ describe("server/runtime-handler/index", () => {
       resetRequestProfiles();
       if (previousTiming === undefined) Deno.env.delete("VERYFRONT_ENABLE_SERVER_TIMING");
       else Deno.env.set("VERYFRONT_ENABLE_SERVER_TIMING", previousTiming);
+    }
+  });
+
+  it("does not answer an environment address with its own project", async () => {
+    const handler = createVeryfrontHandler("/standalone", createMockAdapter(), {
+      projectDir: "/standalone",
+      config: {} as any,
+      defaultProjectSlug: "mine",
+      defaultProjectId: "10000000-1000-4000-8000-100000000009",
+      defaultReleaseId: "rel-1",
+    });
+    try {
+      for (
+        const label of [
+          "vfe---mine",
+          "vfe---0y3mdbdz8bvsyssyv792px9mp-0y3mdbdz8bvsyssyv792px9mq",
+        ]
+      ) {
+        const host = `${label}.production.veryfront.com`;
+        const response = await handler(new Request(`http://${host}/`, { headers: { host } }));
+        assertEquals(response.status, 404);
+        assertEquals(response.headers.get("cache-control"), "no-store");
+        assertEquals(await response.text(), ErrorPages.notFound(undefined, { branded: true }));
+      }
+    } finally {
+      await handler.close();
     }
   });
 

@@ -108,6 +108,7 @@ import {
   runOutsideRequests,
 } from "#veryfront/utils/logger/request-context.ts";
 import { getHeapStats } from "#veryfront/utils/memory/index.ts";
+import { runWithoutRequestScopedFileCache } from "#veryfront/platform/request-context-access.ts";
 import { getHostEnv, memoryUsage, unrefTimer } from "#veryfront/platform/compat/process.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/fs.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -405,6 +406,16 @@ function limitErrorDefinition(outcome: WorkerPoolBudgetOutcome | undefined) {
   return PROJECT_WORKER_RESTARTED;
 }
 
+/** There is no started worker for a provisional render yet. One is on its way. */
+export class WorkerStartingError extends Error {
+  override name = "WorkerStartingError";
+
+  /** `started` tells whether the worker could start. */
+  constructor(readonly started: Promise<boolean>) {
+    super("The worker for the provisional render is still starting");
+  }
+}
+
 /**
  * A request refused or stopped by the pool's per-project limits.
  *
@@ -457,6 +468,14 @@ const nativeRealPathSync = typeof Deno !== "undefined" &&
     typeof Deno.realPathSync === "function"
   ? Deno.realPathSync.bind(Deno)
   : undefined;
+
+/** Why a worker that starts ends by itself. Everything else ends it for others. */
+const START_FAILURES: ReadonlySet<string | undefined> = new Set([
+  "terminal",
+  "not_ready",
+  "memory_budget",
+  "cpu_budget",
+]);
 
 /** Separates a worker key from the number of the worker that succeeds it. */
 const SUCCESSOR_KEY_SEPARATOR = "#successor=";
@@ -569,6 +588,8 @@ interface PoolEntry {
   retirementRequested: boolean;
   retirementReason?: string;
   releaseIdleListener: () => void;
+  /** While it starts for later provisional renders: whether it did. */
+  starting: Promise<boolean> | undefined;
   /** The shorter idle time the latest request asked for, if any. */
   idleTimeoutMs: number | undefined;
   /** Runs while the worker is idle and has such an idle time. */
@@ -1092,7 +1113,10 @@ export class WorkerPool {
   private shuttingDown = false;
   private shutdownPromise: Promise<void> | null = null;
   private readonly queue: QueuedAdmission[] = [];
-  private readonly disposableEntries = new Map<string, Set<PoolEntry>>();
+  private readonly disposableEntries = new Map<
+    string,
+    { entries: Set<PoolEntry>; offline: boolean }
+  >();
   private queueSequence = 0;
   private pumping = false;
   private pumpAgain = false;
@@ -1355,6 +1379,8 @@ export class WorkerPool {
     }
 
     const projectKey = callerProjectKey ?? projectKeyOf(projectId, normalizedReadPaths);
+    const disposable = this.disposableEntries.get(callerWorkerKey(projectId));
+    if (kind === "eval" && disposable?.offline) this.ensureRoomForEvalTool(projectKey);
     if (!successorOf) this.ensureCapacityForAdmission(projectKey, kind, provisional);
 
     const runner = getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false) ? "process" : "worker";
@@ -1367,13 +1393,16 @@ export class WorkerPool {
     if (runner === "process" && this.config.runnerSpareCount > 0) {
       this.runnerSpares ??= this.createRunnerSpares(this.config.runnerSpareCount);
     }
+    // With no network permission ProjectWorker starts neither the HTTP nor the socket broker.
+    if (disposable?.offline) permissions.net = false;
     const worker = this.createWorker({
       projectId,
       permissions,
       requestTimeoutMs: this.config.requestTimeoutMs,
       routeStreamLimits: this.routeStreamLimits(),
-      allowInternalEgress: this.config.allowInternalEgress,
+      allowInternalEgress: disposable?.offline ? false : this.config.allowInternalEgress,
       isolatedSsrRendererModuleUrl: rendererModuleUrl ?? undefined,
+      rendersPagesOnly: kind === "render",
       runner,
       ...(runner === "process" && this.runnerSpares ? { runnerSpares: this.runnerSpares } : {}),
       ...(kind === "render" && runner === "process"
@@ -1419,6 +1448,7 @@ export class WorkerPool {
       idleTimer: undefined,
       shutdown: null,
       healthCheckInFlight: false,
+      starting: undefined,
       preparedModuleCapacityReached: false,
       retired,
       resolveRetired,
@@ -1440,7 +1470,7 @@ export class WorkerPool {
       this.handleWorkerIdle(projectId, entry);
     });
     this.pool.set(projectId, entry);
-    this.disposableEntries.get(callerWorkerKey(projectId))?.add(entry);
+    disposable?.entries.add(entry);
 
     logger.debug("Worker created", {
       ...describeWorkerKey(projectId, projectKey),
@@ -1505,6 +1535,9 @@ export class WorkerPool {
         const kind = workKindOf(request);
         const canRetryCapacity = hasPreparedModule(request);
         let capacityRolloverConsumed = false;
+        if (provisional?.options.needsStartedWorker) {
+          this.requireStartedWorker(projectId, admittedReadPaths, renderer, projectKey, kind);
+        }
 
         const isWork = request.type === "run-work";
         while (true) {
@@ -1532,9 +1565,11 @@ export class WorkerPool {
           try {
             // A private worker cannot multiplex slow calls. Let them queue within
             // the call budget, subject to the same queue, CPU and worker limits.
-            const callBudget = isWork && this.disposableEntries.has(projectId)
-              ? request.timeoutMs
-              : undefined;
+            // An eval's deadline covers the entire dataset. Its worker keeps the pool queue limit.
+            const callBudget =
+              isWork && request.kind !== "eval" && this.disposableEntries.has(projectId)
+                ? request.timeoutMs
+                : undefined;
             const admitted = this.acquire(
               projectId,
               admittedReadPaths,
@@ -1598,6 +1633,68 @@ export class WorkerPool {
       },
       { "workerPool.requestType": request.type },
     );
+  }
+
+  /**
+   * The host can render the page of a provisional render while its worker
+   * starts. Throws while there is no started one, and starts one for later.
+   */
+  private requireStartedWorker(
+    callerKey: string,
+    readPaths: string[],
+    renderer: IsolatedSsrRendererAdmission | undefined,
+    projectKey: string,
+    kind: WorkerWorkKind,
+  ): void {
+    const workerKey = this.requestWorkerKey(callerKey, kind);
+    let entry = this.pool.get(workerKey);
+    if (!entry || !this.canReuseFor(entry, readPaths, renderer)) {
+      const threadLimit = this.config.maxWorkerThreadsPerProject;
+      if (this.countProjectBusyThreads(projectKey, kind) >= threadLimit) {
+        throw new WorkerPoolLimitError(
+          "project_thread_limit",
+          `Project busy worker thread limit reached (${threadLimit})`,
+        );
+      }
+      // The visitor who came first may be gone before it answers.
+      entry = runWithoutRequestScopedFileCache(() => {
+        this.getOrCreateWorkerForAdmission(
+          workerKey,
+          readPaths,
+          renderer,
+          projectKey,
+          kind,
+          undefined,
+          true,
+        );
+        const created = this.pool.get(workerKey);
+        if (created) created.starting = this.finishStart(created);
+        return created;
+      });
+    }
+    if (entry?.starting !== undefined) throw new WorkerStartingError(entry.starting);
+  }
+
+  /** Whether the worker answers. One that does not is retired, unless something else ended it. */
+  private async finishStart(entry: PoolEntry): Promise<boolean> {
+    const answers = await this.waitForAnswer(entry);
+    entry.starting = undefined;
+    if (entry.retirementRequested) this.tryFinalizeRetirement(entry.workerKey, entry);
+    else if (!answers) this.requestRetirement(entry.workerKey, entry, "not_ready");
+    this.pumpQueue();
+    return answers || !START_FAILURES.has(entry.retirementReason);
+  }
+
+  /** Whether a new worker answers. A process can start slowly on a busy server. */
+  private async waitForAnswer(entry: PoolEntry): Promise<boolean> {
+    entry.healthCheckInFlight = true;
+    try {
+      return await entry.worker.isHealthy(this.config.requestTimeoutMs);
+    } catch {
+      return false; // expected: the caller retires a worker that cannot answer
+    } finally {
+      entry.healthCheckInFlight = false;
+    }
   }
 
   /**
@@ -1820,11 +1917,11 @@ export class WorkerPool {
     projectId: string,
     readPaths: string[],
     request: Extract<WorkerRequest, { type: "run-work" }>,
-    options: WorkerExecuteOptions = {},
+    options: WorkerExecuteOptions & { offline?: boolean } = {},
   ): Promise<WorkerResponse> {
     const workerId = `work-ephemeral-${crypto.randomUUID()}`;
     const entries = new Set<PoolEntry>();
-    this.disposableEntries.set(workerId, entries);
+    this.disposableEntries.set(workerId, { entries, offline: options.offline === true });
     try {
       return await this.executeOnWorker(workerId, readPaths, request, {
         ...options,
@@ -2329,6 +2426,30 @@ export class WorkerPool {
     }
   }
 
+  /** Each grading worker waits on a separate tool worker. Keep room for one to make progress. */
+  private ensureRoomForEvalTool(projectKey: string): void {
+    let total = 0;
+    let project = 0;
+    for (const entry of this.pool.values()) {
+      if (
+        entry.kind !== "eval" ||
+        !this.disposableEntries.get(callerWorkerKey(entry.workerKey))?.offline
+      ) continue;
+      total++;
+      if (entry.projectKey === projectKey) project++;
+    }
+    // Project work also leaves a worker for serving requests.
+    if (project >= this.config.maxWorkersPerProject - 2) {
+      throw new WorkerPoolLimitError(
+        "project_worker_limit",
+        "A tool eval needs a worker for its tool",
+      );
+    }
+    if (total >= this.config.maxPoolSize - 1) {
+      throw new WorkerPoolLimitError("pool_capacity", "Tool evals need a worker for their tools");
+    }
+  }
+
   /** Work can take minutes, so it leaves one of the project's workers to its requests. */
   private ensureWorkLeavesWorker(projectKey: string): void {
     const limit = Math.max(1, this.config.maxWorkersPerProject - 1);
@@ -2421,7 +2542,8 @@ export class WorkerPool {
     // A copy, as the loop ends workers.
     for (const [workerKey, entry] of Array.from(this.pool)) {
       if (
-        entry.givesWay && !isEnding(entry) && entry.activeRequests > 0 &&
+        entry.givesWay && !isEnding(entry) &&
+        (entry.activeRequests > 0 || entry.starting !== undefined) &&
         entry.projectKey === projectKey && entry.kind === kind
       ) this.breachWorker(workerKey, entry, gaveWay());
     }
@@ -2483,6 +2605,7 @@ export class WorkerPool {
    * Busy worker threads a project holds for one kind of work. A worker that
    * only finishes work its successor no longer takes is left out, or the
    * successor could not start. So is a successor while the old worker serves.
+   * One that starts for later provisional renders is busy with that.
    */
   private countProjectBusyThreads(
     projectKey: string,
@@ -2494,7 +2617,8 @@ export class WorkerPool {
       if (entry.givesWay && (!withGivingWay || isEnding(entry))) continue;
       if (isProjectWorkKind(entry.kind) && entry.retirementRequested) continue;
       if (this.isBesideSlots(entry)) continue;
-      if (entry.projectKey === projectKey && entry.kind === kind && entry.activeRequests > 0) {
+      if (entry.projectKey !== projectKey || entry.kind !== kind) continue;
+      if (entry.activeRequests > 0 || entry.starting !== undefined) {
         count++;
       }
     }
@@ -2793,15 +2917,7 @@ export class WorkerPool {
   private async warmUpSuccessor(successor: PoolEntry): Promise<void> {
     const { warmUp } = successor;
     if (!warmUp) return;
-    successor.healthCheckInFlight = true;
-    try {
-      // A process can start slowly on a busy server, and the old worker serves meanwhile.
-      warmUp.ready = await successor.worker.isHealthy(this.config.requestTimeoutMs);
-    } catch {
-      /* expected: a successor that cannot answer is retired below */
-    } finally {
-      successor.healthCheckInFlight = false;
-    }
+    warmUp.ready = await this.waitForAnswer(successor);
     if (this.pool.get(successor.workerKey) !== successor) return;
     if (!warmUp.ready && successor.warmUp === warmUp) {
       this.requestRetirement(successor.workerKey, successor, "not_ready");
@@ -3162,10 +3278,10 @@ export class WorkerPool {
       const stopped = released ? workerSettled?.then(() => lingers) : lingers;
       const settled = abandoned ? lingers : stopped;
       // A disposable call keeps its admission until the private worker has stopped.
-      if (this.disposableEntries.get(callerWorkerKey(projectId))?.has(entry)) {
+      if (this.disposableEntries.get(callerWorkerKey(projectId))?.entries.has(entry)) {
         if (settled !== undefined) await this.waitForCleanup(settled);
         await this.terminateEntry(entry);
-        this.disposableEntries.get(callerWorkerKey(projectId))?.delete(entry);
+        this.disposableEntries.get(callerWorkerKey(projectId))?.entries.delete(entry);
       }
       this.completeAfter(projectId, entry, bodyEnded ?? settled);
       if (waitForStop) await stopped;
@@ -3501,7 +3617,7 @@ export class WorkerPool {
 
   private tryFinalizeRetirement(projectId: string, entry: PoolEntry): boolean {
     // Hold disposable admission until the runner's asynchronous shutdown has finished.
-    if (this.disposableEntries.get(callerWorkerKey(projectId))?.has(entry)) return false;
+    if (this.disposableEntries.get(callerWorkerKey(projectId))?.entries.has(entry)) return false;
     if (this.pool.get(projectId) !== entry) return true;
     if (!this.isTerminal(entry) && (this.isBusy(entry) || entry.lingerTimer !== undefined)) {
       return false;
@@ -3784,7 +3900,10 @@ function resolveFlags(): void {
   // switch is a gate, not a surface: on its own it isolates nothing, and a
   // surface flag without it is inert in the other direction.
   // Projects listed on their own have a startup log line each (`logProjectRenderStages`).
-  const listsProjects = Boolean(getHostEnv("WORKER_ISOLATION_SSR_PROJECTS")?.trim());
+  const listsProjects = [
+    "WORKER_ISOLATION_SSR_PROJECTS",
+    "WORKER_ISOLATION_SSR_PREVIEW_PROJECTS",
+  ].some((name) => getHostEnv(name)?.trim());
   if (master && effectiveSurfaces === 0 && !listsProjects) {
     logger.warn(
       "WORKER_ISOLATION_ENABLED is set but no isolation surface is in force; the master switch enables nothing on its own",

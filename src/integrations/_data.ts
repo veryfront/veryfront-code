@@ -5439,7 +5439,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "apollo",
     "displayName": "Apollo.io",
     "icon": "apollo.svg",
-    "description": "Search and enrich people, companies, and contacts in Apollo.io",
+    "description":
+      "Search and enrich people and companies, and manage contacts, accounts, deals and tasks in Apollo.io",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -5462,6 +5463,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search People",
       "description": "Search people",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://api.apollo.io/api/v1/mixed_people/search",
@@ -5511,6 +5513,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Organizations",
       "description": "Search organizations (consumes credits)",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.apollo.io/api/v1/mixed_companies/search",
@@ -5537,6 +5540,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Enrich Person",
       "description": "Enrich person (consumes credits)",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.apollo.io/api/v1/people/match",
@@ -5563,6 +5567,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Enrich Organization",
       "description": "Enrich organization (consumes credits)",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "GET",
         "url": "https://api.apollo.io/api/v1/organizations/enrich",
@@ -5581,6 +5586,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Contacts",
       "description": "Search contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://api.apollo.io/api/v1/contacts/search",
@@ -5606,6 +5612,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Contact",
       "description": "Create contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.apollo.io/api/v1/contacts",
@@ -5627,6 +5634,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Contact",
       "description": "Update contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.apollo.io/api/v1/contacts/{contactId}",
@@ -5646,6 +5654,514 @@ export const connectors: IntegrationConfig[] = [
           "organization_name": { "type": "string", "description": "Company name" },
         },
         "response": { "transform": "contact" },
+      },
+    }, {
+      "id": "apollo__get_contact",
+      "name": "Get Contact",
+      "description": "Get contact",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.apollo.io/api/v1/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Apollo contact ID (from Search Contacts)",
+            "required": true,
+            "pattern": "^[A-Za-z0-9]+$",
+          },
+        },
+        "response": { "transform": "contact" },
+      },
+    }, {
+      "id": "apollo__search_accounts",
+      "name": "Search Accounts",
+      "description": "Search accounts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/accounts/search",
+        "body": {
+          "q_organization_name": {
+            "type": "string",
+            "description": "Keywords that match part of an account name",
+          },
+          "account_stage_ids": {
+            "type": "array",
+            "description": "Account stage IDs to include (from List Account Stages)",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Account stage IDs to include (from List Account Stages)",
+            },
+          },
+          "sort_by_field": {
+            "type": "string",
+            "description": "Sort field",
+            "inputSchema": {
+              "type": "string",
+              "enum": ["account_last_activity_date", "account_created_at", "account_updated_at"],
+              "description": "Sort field",
+            },
+          },
+          "sort_ascending": {
+            "type": "boolean",
+            "description": "Sort ascending (only with sort_by_field)",
+          },
+          "page": {
+            "type": "number",
+            "description": "Page number (1-based)",
+            "inputSchema": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Page number (1-based)",
+            },
+          },
+          "per_page": {
+            "type": "number",
+            "description": "Results per page (1 to 100, default 25)",
+            "inputSchema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "description": "Results per page (1 to 100, default 25)",
+            },
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["accounts"],
+            "collectionName": "accounts",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "domain" }, {
+              "name": "account_stage_id",
+            }, { "name": "owner_id" }],
+            "outputFields": [{ "name": "pagination", "kind": "object" }],
+            "omitted": "organization details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "apollo__create_account",
+      "name": "Create Account",
+      "description": "Create account",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/accounts",
+        "body": {
+          "name": {
+            "type": "string",
+            "description":
+              "Account name. Provide a name or domain. Search Accounts first because Apollo creates duplicates.",
+          },
+          "domain": {
+            "type": "string",
+            "description": "Account domain without www., e.g. apollo.io. Provide a domain or name.",
+          },
+          "owner_id": {
+            "type": "string",
+            "description": "Apollo user ID of the account owner (from List Users)",
+          },
+          "account_stage_id": {
+            "type": "string",
+            "description": "Account stage ID (from List Account Stages)",
+          },
+          "phone": { "type": "string", "description": "Primary phone number" },
+          "raw_address": {
+            "type": "string",
+            "description": "Corporate location, e.g. Dublin, Ireland",
+          },
+          "typed_custom_fields": {
+            "type": "object",
+            "description":
+              'Custom field values keyed by Apollo custom field ID, e.g. {"60c39ed82bd02f01154c470a": "2025-08-07"}',
+          },
+        },
+        "response": { "transform": "account" },
+      },
+    }, {
+      "id": "apollo__update_account",
+      "name": "Update Account",
+      "description": "Update account",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.apollo.io/api/v1/accounts/{accountId}",
+        "params": {
+          "accountId": {
+            "type": "string",
+            "in": "path",
+            "description": "Apollo account ID (from Search Accounts)",
+            "required": true,
+            "pattern": "^[A-Za-z0-9]+$",
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Account name" },
+          "domain": {
+            "type": "string",
+            "description": "Account domain without www., e.g. apollo.io",
+          },
+          "owner_id": {
+            "type": "string",
+            "description": "Apollo user ID of the account owner (from List Users)",
+          },
+          "account_stage_id": {
+            "type": "string",
+            "description": "Account stage ID (from List Account Stages)",
+          },
+          "phone": { "type": "string", "description": "Primary phone number" },
+          "raw_address": {
+            "type": "string",
+            "description": "Corporate location, e.g. Dublin, Ireland",
+          },
+          "typed_custom_fields": {
+            "type": "object",
+            "description":
+              'Custom field values keyed by Apollo custom field ID, e.g. {"60c39ed82bd02f01154c470a": "2025-08-07"}',
+          },
+        },
+        "response": { "transform": "account" },
+      },
+    }, {
+      "id": "apollo__list_account_stages",
+      "name": "List Account Stages",
+      "description": "List account stages",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.apollo.io/api/v1/account_stages",
+        "response": { "transform": "account_stages" },
+      },
+    }, {
+      "id": "apollo__list_deals",
+      "name": "List Deals",
+      "description": "List deals",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.apollo.io/api/v1/opportunities/search",
+        "params": {
+          "q_opportunity_name": {
+            "type": "string",
+            "in": "query",
+            "description": "Keywords that must all match the deal or account name",
+          },
+          "account_ids": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Only deals of these account IDs (from Search Accounts)",
+            "queryName": "account_ids[]",
+          },
+          "opportunity_stage_ids": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Only deals in these stage IDs (from List Deal Stages)",
+            "queryName": "opportunity_stage_ids[]",
+          },
+          "opportunity_is_closed": {
+            "type": "boolean",
+            "in": "query",
+            "description": "true for closed deals only, false for open deals only; omit for both",
+          },
+          "sort_by_field": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sort field: opportunity_created_at (default), opportunity_updated_at, opportunity_close_date, amount, is_closed or is_won",
+            "pattern":
+              "^(opportunity_created_at|opportunity_updated_at|opportunity_close_date|amount|is_closed|is_won)$",
+          },
+          "sort_ascending": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Sort ascending instead of descending",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 100, default 25)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["opportunities"],
+            "collectionName": "deals",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "amount" },
+              { "name": "account_id" },
+              { "name": "opportunity_stage_id" },
+              { "name": "closed_date" },
+              { "name": "is_closed" },
+              { "name": "is_won" },
+              { "name": "owner_id" },
+            ],
+            "outputFields": [{ "name": "pagination", "kind": "object" }],
+            "omitted": "account details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "apollo__get_deal",
+      "name": "Get Deal",
+      "description": "Get deal",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.apollo.io/api/v1/opportunities/{opportunityId}",
+        "params": {
+          "opportunityId": {
+            "type": "string",
+            "in": "path",
+            "description": "Apollo deal ID (from List Deals)",
+            "required": true,
+            "pattern": "^[A-Za-z0-9]+$",
+          },
+        },
+        "response": { "transform": "opportunity" },
+      },
+    }, {
+      "id": "apollo__create_deal",
+      "name": "Create Deal",
+      "description": "Create deal",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/opportunities",
+        "body": {
+          "name": { "type": "string", "description": "Deal name", "required": true },
+          "owner_id": {
+            "type": "string",
+            "description": "Apollo user ID of the deal owner (from List Users)",
+          },
+          "account_id": {
+            "type": "string",
+            "description": "Apollo account ID the deal belongs to (from Search Accounts)",
+          },
+          "amount": {
+            "type": "string",
+            "description":
+              "Deal value as digits only, without commas or currency symbols, e.g. 55000; the currency is the team default",
+          },
+          "opportunity_stage_id": {
+            "type": "string",
+            "description": "Deal stage ID (from List Deal Stages)",
+          },
+          "closed_date": { "type": "string", "description": "Estimated close date as YYYY-MM-DD" },
+          "typed_custom_fields": {
+            "type": "object",
+            "description":
+              'Custom field values keyed by Apollo custom field ID, e.g. {"60c39ed82bd02f01154c470a": "2025-08-07"}',
+          },
+        },
+        "response": { "transform": "opportunity" },
+      },
+    }, {
+      "id": "apollo__update_deal",
+      "name": "Update Deal",
+      "description": "Update deal",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.apollo.io/api/v1/opportunities/{opportunityId}",
+        "params": {
+          "opportunityId": {
+            "type": "string",
+            "in": "path",
+            "description": "Apollo deal ID (from List Deals)",
+            "required": true,
+            "pattern": "^[A-Za-z0-9]+$",
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Deal name" },
+          "owner_id": {
+            "type": "string",
+            "description": "Apollo user ID of the deal owner (from List Users)",
+          },
+          "amount": {
+            "type": "string",
+            "description":
+              "Deal value as digits only, without commas or currency symbols, e.g. 55000; the currency is the team default",
+          },
+          "opportunity_stage_id": {
+            "type": "string",
+            "description": "Deal stage ID (from List Deal Stages)",
+          },
+          "closed_date": { "type": "string", "description": "Estimated close date as YYYY-MM-DD" },
+          "typed_custom_fields": {
+            "type": "object",
+            "description":
+              'Custom field values keyed by Apollo custom field ID, e.g. {"60c39ed82bd02f01154c470a": "2025-08-07"}',
+          },
+        },
+        "response": { "transform": "opportunity" },
+      },
+    }, {
+      "id": "apollo__list_deal_stages",
+      "name": "List Deal Stages",
+      "description": "List deal stages",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.apollo.io/api/v1/opportunity_stages",
+        "response": { "transform": "opportunity_stages" },
+      },
+    }, {
+      "id": "apollo__search_tasks",
+      "name": "Search Tasks",
+      "description": "Search tasks (master key)",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/tasks/search",
+        "params": {
+          "sort_by_field": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort field: task_due_at or task_priority",
+            "pattern": "^(task_due_at|task_priority)$",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 100, default 25)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["tasks"],
+            "collectionName": "tasks",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "type" },
+              { "name": "status" },
+              { "name": "priority" },
+              { "name": "due_at" },
+              { "name": "contact_id" },
+              { "name": "user_id" },
+              { "name": "note", "maxLength": 200 },
+            ],
+            "outputFields": [{ "name": "pagination", "kind": "object" }],
+            "omitted": "contact details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "apollo__create_task",
+      "name": "Create Task",
+      "description": "Create task for a teammate",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/tasks",
+        "body": {
+          "user_id": {
+            "type": "string",
+            "description": "Apollo user ID of the task owner (from List Users)",
+            "required": true,
+          },
+          "contact_id": {
+            "type": "string",
+            "description": "Apollo contact ID the task is about (from Search Contacts)",
+            "required": true,
+          },
+          "type": {
+            "type": "string",
+            "description": "Task type",
+            "inputSchema": {
+              "type": "string",
+              "enum": [
+                "call",
+                "outreach_manual_email",
+                "linkedin_step_connect",
+                "linkedin_step_message",
+                "linkedin_step_view_profile",
+                "linkedin_step_interact_post",
+                "action_item",
+              ],
+              "description": "Task type",
+            },
+            "required": true,
+          },
+          "status": {
+            "type": "string",
+            "description":
+              "scheduled for a future task, or completed or skipped for one already done",
+            "inputSchema": {
+              "type": "string",
+              "enum": ["scheduled", "completed", "skipped"],
+              "description":
+                "scheduled for a future task, or completed or skipped for one already done",
+            },
+            "required": true,
+          },
+          "due_at": {
+            "type": "string",
+            "description":
+              "Due date and time in ISO 8601, e.g. 2025-02-15T08:10:30Z (GMT unless an offset is given)",
+            "required": true,
+          },
+          "priority": {
+            "type": "string",
+            "description": "Priority",
+            "inputSchema": {
+              "type": "string",
+              "enum": ["high", "medium", "low"],
+              "description": "Priority",
+            },
+          },
+          "title": {
+            "type": "string",
+            "description": "Task title; Apollo generates one when omitted",
+          },
+          "note": { "type": "string", "description": "Task description for the owner" },
+        },
+        "response": { "transform": "task" },
+      },
+    }, {
+      "id": "apollo__list_users",
+      "name": "List Users",
+      "description": "List users (master key)",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.apollo.io/api/v1/users/search",
+        "params": {
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 100, default 25)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["users"],
+            "collectionName": "users",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "email" }],
+            "outputFields": [{ "name": "pagination", "kind": "object" }],
+            "omitted": "user settings and provider-specific payload fields",
+          },
+        },
       },
     }],
     "prompts": [{
@@ -7409,7 +7925,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "attio",
     "displayName": "Attio",
     "icon": "attio.svg",
-    "description": "Query and manage records, objects, and lists in Attio CRM",
+    "description":
+      "Search, query, upsert and delete records and read objects, attributes and lists in Attio CRM",
     "auth": {
       "type": "oauth2",
       "provider": "attio",
@@ -7444,6 +7961,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Objects",
       "description": "List objects",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.attio.com/v2/objects",
@@ -7454,6 +7972,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Query Records",
       "description": "Query records",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://api.attio.com/v2/objects/{object}/records/query",
@@ -7506,6 +8025,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Record",
       "description": "Get record",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.attio.com/v2/objects/{object}/records/{recordId}",
@@ -7530,6 +8050,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Record",
       "description": "Create record",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.attio.com/v2/objects/{object}/records",
@@ -7555,6 +8076,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Record",
       "description": "Update record",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PATCH",
         "url": "https://api.attio.com/v2/objects/{object}/records/{recordId}",
@@ -7587,9 +8109,274 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Lists",
       "description": "List lists",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.attio.com/v2/lists",
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "attio__search_records",
+      "name": "Search Records",
+      "description": "Fuzzy search records by name",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.attio.com/v2/objects/records/search",
+        "body": {
+          "query": {
+            "type": "string",
+            "description":
+              "Text to match against record names, email addresses, domains and phone numbers, e.g. alan mathis",
+            "inputSchema": {
+              "type": "string",
+              "maxLength": 256,
+              "description":
+                "Text to match against record names, email addresses, domains and phone numbers, e.g. alan mathis",
+            },
+            "required": true,
+          },
+          "objects": {
+            "type": "array",
+            "description": 'Object slugs or IDs to search, e.g. ["people", "companies"]',
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string" },
+              "description": 'Object slugs or IDs to search, e.g. ["people", "companies"]',
+            },
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum results to return (1 to 25, default 25)",
+            "inputSchema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 25,
+              "description": "Maximum results to return (1 to 25, default 25)",
+            },
+          },
+          "request_as": {
+            "type": "object",
+            "description": "Search with the connection's workspace access",
+            "default": { "type": "workspace" },
+            "fixed": true,
+          },
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": ["data"],
+            "collectionName": "records",
+            "itemFields": [{ "name": "id", "kind": "object" }, { "name": "record_text" }, {
+              "name": "object_slug",
+            }],
+            "omitted": "record images and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "attio__assert_record",
+      "name": "Upsert Record",
+      "description": "Upsert record by matching attribute",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.attio.com/v2/objects/{object}/records",
+        "params": {
+          "object": {
+            "type": "string",
+            "in": "path",
+            "description": "Object slug or ID, e.g. people, companies, deals",
+            "required": true,
+          },
+          "matching_attribute": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Unique attribute slug or ID used to find an existing record, e.g. email_addresses for people or domains for companies",
+            "required": true,
+          },
+          "multiselect_values": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "How an update writes multiselect attributes: replace (default) removes current values not in the supplied list; add keeps current values and adds the supplied ones",
+            "pattern": "^(replace|add)$",
+          },
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description":
+              'Record payload that includes the matching attribute, e.g. { "values": { "email_addresses": [{ "email_address": "ada@example.com" }] } }. On a match, each supplied multiselect list replaces that attribute\'s current values unless multiselect_values is add.',
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "attio__delete_record",
+      "name": "Delete Record",
+      "description": "Permanently delete record",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.attio.com/v2/objects/{object}/records/{recordId}",
+        "params": {
+          "object": {
+            "type": "string",
+            "in": "path",
+            "description": "Object slug or ID, e.g. people, companies, deals",
+            "required": true,
+          },
+          "recordId": {
+            "type": "string",
+            "in": "path",
+            "description": "Attio record ID (UUID) to delete",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "attio__get_object",
+      "name": "Get Object",
+      "description": "Get object",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.attio.com/v2/objects/{object}",
+        "params": {
+          "object": {
+            "type": "string",
+            "in": "path",
+            "description": "Object slug or ID, e.g. people, companies, deals",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "attio__list_object_attributes",
+      "name": "List Object Attributes",
+      "description": "List attributes defined on object",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.attio.com/v2/objects/{object}/attributes",
+        "params": {
+          "object": {
+            "type": "string",
+            "in": "path",
+            "description": "Object slug or ID, e.g. people, companies, deals",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum attributes to return (1 to 1000, default 200)",
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of attributes to skip for pagination",
+          },
+          "show_archived": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include archived attributes",
+          },
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": ["data"],
+            "collectionName": "attributes",
+            "itemFields": [
+              { "name": "id", "kind": "object" },
+              { "name": "api_slug" },
+              { "name": "title" },
+              { "name": "type" },
+              { "name": "is_multiselect" },
+              { "name": "is_unique" },
+              { "name": "is_required" },
+              { "name": "is_archived" },
+            ],
+            "omitted": "attribute descriptions, configuration and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "attio__list_record_attribute_values",
+      "name": "List Record Attribute Values",
+      "description": "List current or historic attribute values",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://api.attio.com/v2/objects/{object}/records/{recordId}/attributes/{attribute}/values",
+        "params": {
+          "object": {
+            "type": "string",
+            "in": "path",
+            "description": "Object slug or ID, e.g. people, companies, deals",
+            "required": true,
+          },
+          "recordId": {
+            "type": "string",
+            "in": "path",
+            "description": "Attio record ID (UUID)",
+            "required": true,
+          },
+          "attribute": {
+            "type": "string",
+            "in": "path",
+            "description": "Attribute slug or ID, e.g. stage",
+            "required": true,
+          },
+          "show_historic": {
+            "type": "boolean",
+            "in": "query",
+            "description":
+              "Return every historic value, not only the active ones (not supported for enriched or communication intelligence attributes)",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum values to return (1 to 1000, default 200)",
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of values to skip for pagination",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "attio__get_list",
+      "name": "Get List",
+      "description": "Get list",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.attio.com/v2/lists/{list}",
+        "params": {
+          "list": {
+            "type": "string",
+            "in": "path",
+            "description": "List slug or ID",
+            "required": true,
+          },
+        },
         "response": { "transform": "data" },
       },
     }],
@@ -7597,7 +8384,7 @@ export const connectors: IntegrationConfig[] = [
       "id": "find_company",
       "title": "Find a company",
       "prompt":
-        "Query my Attio companies for a name and show the matching records with their key attributes.",
+        "Search my Attio companies by name and show the matching records with their key attributes.",
       "category": "crm",
       "icon": "search",
     }, {
@@ -16095,6 +16882,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Groups",
       "description": "List groups",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://rest.cleverreach.com/v3/groups",
@@ -16112,6 +16900,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Group Receivers",
       "description": "List group receivers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://rest.cleverreach.com/v3/groups/{groupId}/receivers",
@@ -16158,6 +16947,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Add Receiver",
       "description": "Add receiver",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://rest.cleverreach.com/v3/groups/{groupId}/receivers",
@@ -16206,6 +16996,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Mailings",
       "description": "List mailings",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://rest.cleverreach.com/v3/mailings",
@@ -16250,6 +17041,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Mailing Draft",
       "description": "Create mailing draft",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://rest.cleverreach.com/v3/mailings",
@@ -16297,6 +17089,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Mailing",
       "description": "Get mailing",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://rest.cleverreach.com/v3/mailings/{mailingId}",
@@ -16314,6 +17107,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Deactivate Receiver",
       "description": "Deactivate receiver",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://rest.cleverreach.com/v3/groups/{groupId}/receivers/{receiverId}/deactivate",
@@ -16337,6 +17131,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Group Stats",
       "description": "Get group stats",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://rest.cleverreach.com/v3/groups/{groupId}/stats",
@@ -16346,6 +17141,317 @@ export const connectors: IntegrationConfig[] = [
             "in": "path",
             "description": "Group (list) ID",
             "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "cleverreach__get_receiver",
+      "name": "Get Receiver",
+      "description": "Get group receiver",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://rest.cleverreach.com/v3/groups/{groupId}/receivers/{receiverId}",
+        "params": {
+          "groupId": {
+            "type": "string",
+            "in": "path",
+            "description": "Recipient group ID from List Groups",
+            "required": true,
+          },
+          "receiverId": {
+            "type": "string",
+            "in": "path",
+            "description": "Receiver ID or email address in this group",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "cleverreach__update_receiver",
+      "name": "Update Receiver",
+      "description": "Update receiver metadata",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://rest.cleverreach.com/v3/groups/{groupId}/receivers/{receiverId}",
+        "params": {
+          "groupId": {
+            "type": "string",
+            "in": "path",
+            "description": "Recipient group ID from List Groups",
+            "required": true,
+          },
+          "receiverId": {
+            "type": "string",
+            "in": "path",
+            "description": "Receiver ID or email address in this group",
+            "required": true,
+          },
+        },
+        "body": {
+          "changes": {
+            "type": "object",
+            "description": "Receiver fields to update",
+            "inputSchema": {
+              "type": "object",
+              "description": "Receiver fields to update",
+              "properties": {
+                "source": { "type": "string", "description": "Origin of the receiver" },
+                "attributes": {
+                  "type": "object",
+                  "description": "Group attribute values keyed by attribute name",
+                  "additionalProperties": { "type": "string" },
+                },
+                "global_attributes": {
+                  "type": "object",
+                  "description": "Account-wide attribute values keyed by attribute name",
+                  "additionalProperties": { "type": "string" },
+                },
+                "tags": {
+                  "type": "array",
+                  "description": "Receiver tags",
+                  "items": { "type": "string" },
+                },
+              },
+              "additionalProperties": false,
+              "minProperties": 1,
+            },
+            "required": true,
+          },
+        },
+        "bodyMode": "passthrough",
+      },
+    }, {
+      "id": "cleverreach__upsert_receivers",
+      "name": "Upsert Receivers",
+      "description": "Upsert group receivers by email",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://rest.cleverreach.com/v3/groups/{groupId}/receivers/upsert",
+        "params": {
+          "groupId": {
+            "type": "string",
+            "in": "path",
+            "description": "Recipient group ID from List Groups",
+            "required": true,
+          },
+        },
+        "body": {
+          "receivers": {
+            "type": "array",
+            "description":
+              "Receivers with registration times. Omit activation settings to preserve existing preferences.",
+            "inputSchema": {
+              "type": "array",
+              "description":
+                "Receivers with registration times. Omit activation settings to preserve existing preferences.",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "description": "Receiver registration and metadata",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "description": "Receiver email address",
+                    "pattern": "^[^@\\s]+@[^@\\s]+$",
+                  },
+                  "registered": {
+                    "type": "integer",
+                    "description":
+                      "Unix registration time in seconds. Use the current time for a new receiver.",
+                    "minimum": 1,
+                  },
+                  "source": { "type": "string", "description": "Origin of the receiver" },
+                  "attributes": {
+                    "type": "object",
+                    "description": "Group attribute values keyed by attribute name",
+                    "additionalProperties": { "type": "string" },
+                  },
+                  "global_attributes": {
+                    "type": "object",
+                    "description": "Account-wide attribute values keyed by attribute name",
+                    "additionalProperties": { "type": "string" },
+                  },
+                  "tags": {
+                    "type": "array",
+                    "description": "Receiver tags",
+                    "items": { "type": "string" },
+                  },
+                },
+                "additionalProperties": false,
+                "required": ["email", "registered"],
+              },
+            },
+            "required": true,
+          },
+        },
+        "bodyMode": "passthrough",
+      },
+    }, {
+      "id": "cleverreach__update_mailing",
+      "name": "Update Mailing Draft",
+      "description": "Edit mailing draft",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://rest.cleverreach.com/v3/mailings/{mailingId}",
+        "params": {
+          "mailingId": {
+            "type": "string",
+            "in": "path",
+            "description": "Draft ID from List Mailings or Create Mailing Draft",
+            "required": true,
+          },
+        },
+        "body": {
+          "changes": {
+            "type": "object",
+            "description": "Mailing fields to update",
+            "inputSchema": {
+              "type": "object",
+              "description": "Mailing fields to update",
+              "properties": {
+                "name": { "type": "string", "description": "Internal mailing name" },
+                "subject": { "type": "string", "description": "Email subject" },
+                "sender_name": { "type": "string", "description": "Sender display name" },
+                "sender_email": { "type": "string", "description": "Sender email address" },
+                "content": {
+                  "type": "object",
+                  "description": "Replacement content matching the specified format",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "description": "Content format",
+                      "enum": ["html", "text", "html/text"],
+                    },
+                    "html": { "type": "string", "description": "HTML body" },
+                    "text": { "type": "string", "description": "Plain text body" },
+                  },
+                  "additionalProperties": false,
+                  "required": ["type"],
+                  "oneOf": [{
+                    "properties": { "type": { "const": "html" }, "html": {} },
+                    "required": ["html"],
+                  }, {
+                    "properties": { "type": { "const": "text" }, "text": {} },
+                    "required": ["text"],
+                  }, {
+                    "properties": { "type": { "const": "html/text" }, "html": {}, "text": {} },
+                    "required": ["html", "text"],
+                  }],
+                },
+                "tags": {
+                  "type": "array",
+                  "description": "Mailing tags",
+                  "items": { "type": "string" },
+                },
+              },
+              "additionalProperties": false,
+              "minProperties": 1,
+            },
+            "required": true,
+          },
+        },
+        "bodyMode": "passthrough",
+      },
+    }, {
+      "id": "cleverreach__list_reports",
+      "name": "List Reports",
+      "description": "List mailing reports",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://rest.cleverreach.com/v3/reports",
+        "params": {
+          "pagesize": {
+            "type": "number",
+            "in": "query",
+            "description": "Reports per page (default 50)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (maximum 10000)" },
+          "channel_id": { "type": "string", "in": "query", "description": "Filter by channel ID" },
+          "start": {
+            "type": "number",
+            "in": "query",
+            "description": "Start time in Unix seconds, requires end",
+          },
+          "end": {
+            "type": "number",
+            "in": "query",
+            "description": "End time in Unix seconds, requires start",
+          },
+          "group_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by recipient group ID",
+          },
+          "mode": {
+            "type": "string",
+            "in": "query",
+            "description": "Report detail level, full (default) or basic",
+            "pattern": "^(full|basic)$",
+          },
+        },
+      },
+    }, {
+      "id": "cleverreach__get_report",
+      "name": "Get Report",
+      "description": "Get mailing report",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://rest.cleverreach.com/v3/reports/{reportId}",
+        "params": {
+          "reportId": {
+            "type": "string",
+            "in": "path",
+            "description": "Report ID or mailing ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "cleverreach__get_report_stats",
+      "name": "Get Report Stats",
+      "description": "Get mailing report statistics",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://rest.cleverreach.com/v3/reports/{reportId}/stats/{mode}",
+        "params": {
+          "reportId": {
+            "type": "string",
+            "in": "path",
+            "description": "Report ID or mailing ID",
+            "required": true,
+          },
+          "mode": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Statistics mode, one of full, clients, mediaclients, countries, quality, firsthours, traffic, daily, links, conversion, custom",
+            "required": true,
+            "pattern":
+              "^(full|clients|mediaclients|countries|quality|firsthours|traffic|daily|links|conversion|custom)$",
+          },
+          "start": {
+            "type": "string",
+            "in": "query",
+            "description": "Start time in Unix seconds for daily statistics",
+          },
+          "end": {
+            "type": "string",
+            "in": "query",
+            "description": "End time in Unix seconds for daily statistics",
           },
         },
       },
@@ -19248,7 +20354,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Customer.io",
     "icon": "customer-io.svg",
     "description":
-      "Search Customer.io people, inspect campaigns, segments, and metrics, and send transactional email",
+      "Search Customer.io people, review activity, deliveries and broadcasts, inspect campaigns and segments, and send transactional email",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -19272,6 +20378,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Customers",
       "description": "Search customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://api.customer.io/v1/customers",
@@ -19303,6 +20410,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Campaigns",
       "description": "List campaigns",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.customer.io/v1/campaigns",
@@ -19313,6 +20421,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Campaign Metrics",
       "description": "Get campaign metrics",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.customer.io/v1/campaigns/{campaignId}/metrics",
@@ -19357,6 +20466,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Person Attributes",
       "description": "Get person attributes",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.customer.io/v1/customers/{customerId}/attributes",
@@ -19381,6 +20491,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Transactional Messages",
       "description": "List transactional messages",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.customer.io/v1/transactional",
@@ -19391,6 +20502,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Trigger Broadcast",
       "description": "Trigger broadcast",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.customer.io/v1/campaigns/{broadcastId}/triggers",
@@ -19439,6 +20551,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Segments",
       "description": "List segments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.customer.io/v1/segments",
@@ -19449,6 +20562,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send Transactional Email",
       "description": "Send transactional email",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.customer.io/v1/send/email",
@@ -19479,6 +20593,332 @@ export const connectors: IntegrationConfig[] = [
           "from": { "type": "string", "description": "Optional from address override" },
         },
       },
+    }, {
+      "id": "customer-io__list_customer_messages",
+      "name": "List Customer Messages",
+      "description": "List customer message deliveries",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.customer.io/v1/customers/{customerId}/messages",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Person identifier matching id_type",
+            "required": true,
+          },
+          "id_type": {
+            "type": "string",
+            "in": "query",
+            "description": "Identifier used in customerId (id, email, phone, cio_id)",
+            "pattern": "^(id|email|phone|cio_id)$",
+          },
+          "start": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination token from the previous response's next field",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (up to 1000)",
+          },
+          "start_ts": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Earliest delivery creation time in Unix seconds (six-month maximum window)",
+          },
+          "end_ts": {
+            "type": "number",
+            "in": "query",
+            "description": "Latest delivery creation time in Unix seconds",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["messages"],
+            "collectionName": "messages",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "type" },
+              { "name": "created" },
+              { "name": "campaign_id" },
+              { "name": "broadcast_id" },
+              { "name": "newsletter_id" },
+              { "name": "action_id" },
+            ],
+            "outputFields": [{ "name": "next" }],
+            "omitted": "recipient, subject and delivery details",
+          },
+        },
+      },
+    }, {
+      "id": "customer-io__list_customer_activities",
+      "name": "List Customer Activities",
+      "description": "List recent customer activities",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.customer.io/v1/customers/{customerId}/activities",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Person identifier matching id_type",
+            "required": true,
+          },
+          "id_type": {
+            "type": "string",
+            "in": "query",
+            "description": "Identifier used in customerId (id, email, phone, cio_id)",
+            "pattern": "^(id|email|phone|cio_id)$",
+          },
+          "start": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination token from the previous response's next field",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (up to 100)",
+          },
+          "type": {
+            "type": "string",
+            "in": "query",
+            "description": "Activity type, such as event or attribute_update",
+          },
+          "name": {
+            "type": "string",
+            "in": "query",
+            "description": "Event or attribute name to match for the selected activity type",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["activities"],
+            "collectionName": "activities",
+            "itemFields": [{ "name": "id" }, { "name": "type" }, { "name": "name" }, {
+              "name": "timestamp",
+            }, { "name": "delivery_id" }],
+            "outputFields": [{ "name": "next" }],
+            "omitted": "customer identifiers and activity payloads",
+          },
+        },
+      },
+    }, {
+      "id": "customer-io__list_messages",
+      "name": "List Messages",
+      "description": "List workspace message deliveries",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.customer.io/v1/messages",
+        "params": {
+          "start": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination token from the previous response's next field",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (up to 1000)",
+          },
+          "type": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Message channel (email, webhook, twilio, whatsapp, slack, push, web_push, in_app, live_notification)",
+            "pattern":
+              "^(email|webhook|twilio|whatsapp|slack|push|web_push|in_app|live_notification)$",
+          },
+          "metric": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Delivery metric to filter by (attempted, sent, delivered, opened, clicked, converted, bounced, spammed, unsubscribed, dropped, failed, undeliverable)",
+            "pattern":
+              "^(attempted|sent|delivered|opened|clicked|converted|bounced|spammed|unsubscribed|dropped|failed|undeliverable)$",
+          },
+          "drafts": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Return drafts instead of sent messages",
+          },
+          "campaign_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Filter by campaign ID",
+          },
+          "newsletter_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Filter by newsletter ID",
+          },
+          "action_id": { "type": "number", "in": "query", "description": "Filter by action ID" },
+          "start_ts": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Earliest delivery creation time in Unix seconds (six-month maximum window)",
+          },
+          "end_ts": {
+            "type": "number",
+            "in": "query",
+            "description": "Latest delivery creation time in Unix seconds",
+          },
+          "get_tracked_responses": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include tracked responses for each delivery",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["messages"],
+            "collectionName": "messages",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "type" },
+              { "name": "created" },
+              { "name": "campaign_id" },
+              { "name": "broadcast_id" },
+              { "name": "newsletter_id" },
+              { "name": "action_id" },
+            ],
+            "outputFields": [{ "name": "next" }],
+            "omitted": "recipient, subject and delivery details",
+          },
+        },
+      },
+    }, {
+      "id": "customer-io__get_message",
+      "name": "Get Message",
+      "description": "Get message delivery details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.customer.io/v1/messages/{messageId}",
+        "params": {
+          "messageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Delivery ID from List Messages or List Customer Messages",
+            "required": true,
+          },
+          "get_tracked_responses": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include tracked responses for each delivery",
+          },
+        },
+      },
+    }, {
+      "id": "customer-io__list_broadcasts",
+      "name": "List Broadcasts",
+      "description": "List API-triggered broadcasts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.customer.io/v1/broadcasts",
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["broadcasts"],
+            "collectionName": "broadcasts",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "state" }, {
+              "name": "active",
+            }],
+            "omitted": "broadcast actions and templates",
+          },
+        },
+      },
+    }, {
+      "id": "customer-io__get_broadcast",
+      "name": "Get Broadcast",
+      "description": "Get broadcast details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.customer.io/v1/broadcasts/{broadcastId}",
+        "params": {
+          "broadcastId": {
+            "type": "number",
+            "in": "path",
+            "description": "API-triggered broadcast ID from List Broadcasts",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "customer-io__get_broadcast_metrics",
+      "name": "Get Broadcast Metrics",
+      "description": "Get broadcast metrics",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.customer.io/v1/broadcasts/{broadcastId}/metrics",
+        "params": {
+          "broadcastId": {
+            "type": "number",
+            "in": "path",
+            "description": "API-triggered broadcast ID from List Broadcasts",
+            "required": true,
+          },
+          "period": {
+            "type": "string",
+            "in": "query",
+            "description": "Time unit for each reporting interval (hours, days, weeks, months)",
+            "pattern": "^(hours|days|weeks|months)$",
+          },
+          "steps": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of reporting intervals to return",
+          },
+          "type": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Message channel (email, webhook, twilio, whatsapp, slack, push, web_push, in_app, live_notification)",
+            "pattern":
+              "^(email|webhook|twilio|whatsapp|slack|push|web_push|in_app|live_notification)$",
+          },
+        },
+      },
+    }, {
+      "id": "customer-io__get_broadcast_trigger",
+      "name": "Get Broadcast Trigger",
+      "description": "Check broadcast trigger status",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.customer.io/v1/campaigns/{broadcastId}/triggers/{triggerId}",
+        "params": {
+          "broadcastId": {
+            "type": "number",
+            "in": "path",
+            "description": "API-triggered broadcast ID from List Broadcasts",
+            "required": true,
+          },
+          "triggerId": {
+            "type": "number",
+            "in": "path",
+            "description": "Trigger ID returned when starting the broadcast",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "campaign_report",
@@ -19493,6 +20933,13 @@ export const connectors: IntegrationConfig[] = [
       "prompt": "Search Customer.io for a person by email and show their identifiers.",
       "category": "marketing",
       "icon": "user",
+    }, {
+      "id": "delivery_history",
+      "title": "Check delivery history",
+      "prompt":
+        "Show the most recent Customer.io deliveries for a person I specify and check whether any failed.",
+      "category": "marketing",
+      "icon": "mail",
     }, {
       "id": "send_transactional",
       "title": "Send a transactional email",
@@ -21195,6 +22642,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Contacts",
       "description": "List contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://dialpad.com/api/v2/contacts",
@@ -21235,10 +22683,87 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "dialpad__search_contacts",
+      "name": "Search Contacts",
+      "description": "Search contacts matching all filters",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://dialpad.com/api/v2/contacts/search",
+        "params": {
+          "phone": {
+            "type": "string",
+            "in": "query",
+            "description": "Full E.164 phone number including the leading +",
+          },
+          "email": {
+            "type": "string",
+            "in": "query",
+            "description": "Full email address, case insensitive",
+          },
+          "name": {
+            "type": "string",
+            "in": "query",
+            "description": "Partial name matching the start of each name word",
+          },
+          "group_key": {
+            "type": "string",
+            "in": "query",
+            "description": "Group affinity key such as Office:123 or CallCenter:456",
+          },
+          "external_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Case-sensitive contact ID in another integration. Supply external_service too.",
+          },
+          "external_service": {
+            "type": "string",
+            "in": "query",
+            "description": "Integration provider name, required with external_id",
+          },
+          "external_scope": {
+            "type": "string",
+            "in": "query",
+            "description": "Integration instance such as a Salesforce organization ID",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Contacts per page, an integer from 1 to 100 (default 25)",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Continue with unchanged filters within 15 minutes, even after an empty page. Omit for a new search.",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["items"],
+            "collectionName": "contacts",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "display_name" },
+              { "name": "first_name" },
+              { "name": "last_name" },
+              { "name": "emails", "kind": "string-array" },
+              { "name": "phones", "kind": "string-array" },
+              { "name": "company_name" },
+            ],
+            "outputFields": [{ "name": "cursor" }],
+            "omitted": "contact details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
       "id": "dialpad__get_contact",
       "name": "Get Contact",
       "description": "Get contact",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://dialpad.com/api/v2/contacts/{contactId}",
@@ -21256,6 +22781,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Contact",
       "description": "Create contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://dialpad.com/api/v2/contacts",
@@ -21273,6 +22799,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Contact",
       "description": "Update contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PATCH",
         "url": "https://dialpad.com/api/v2/contacts/{contactId}",
@@ -21298,6 +22825,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Users",
       "description": "List users",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://dialpad.com/api/v2/users",
@@ -21324,6 +22852,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send SMS",
       "description": "Send SMS",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://dialpad.com/api/v2/sms",
@@ -25607,6 +27136,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Transcripts",
       "description": "List transcripts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "type": "graphql",
         "method": "POST",
@@ -25675,6 +27205,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Transcript",
       "description": "Get transcript",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "type": "graphql",
         "method": "POST",
@@ -25696,6 +27227,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Transcripts",
       "description": "Search transcripts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "type": "graphql",
         "method": "POST",
@@ -25723,6 +27255,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Users",
       "description": "List users",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "type": "graphql",
         "method": "POST",
@@ -25735,6 +27268,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get User",
       "description": "Get user",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "type": "graphql",
         "method": "POST",
@@ -25750,6 +27284,90 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "response": { "transform": "user" },
+      },
+    }, {
+      "id": "fireflies__list_askfred_threads",
+      "name": "List AskFred Threads",
+      "description": "List existing AskFred threads",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.fireflies.ai/graphql",
+        "query":
+          "query($transcriptId: String) { askfred_threads(transcript_id: $transcriptId) { id title transcript_id user_id created_at } }",
+        "params": {
+          "transcriptId": {
+            "type": "string",
+            "in": "body",
+            "description": "Optional transcript ID to filter existing AskFred threads",
+          },
+        },
+        "response": { "transform": "askfred_threads" },
+      },
+    }, {
+      "id": "fireflies__get_askfred_thread",
+      "name": "Get AskFred Thread",
+      "description": "Read existing AskFred conversation",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.fireflies.ai/graphql",
+        "query":
+          "query($threadId: String!) { askfred_thread(id: $threadId) { id title transcript_id user_id created_at messages { id thread_id query answer suggested_queries status created_at updated_at } } }",
+        "params": {
+          "threadId": {
+            "type": "string",
+            "in": "body",
+            "description": "Thread ID from List AskFred Threads",
+            "required": true,
+          },
+        },
+        "response": { "transform": "askfred_thread" },
+      },
+    }, {
+      "id": "fireflies__list_contacts",
+      "name": "List Contacts",
+      "description": "List contacts from past meetings",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.fireflies.ai/graphql",
+        "query": "query { contacts { email name picture last_meeting_date } }",
+        "response": { "transform": "contacts" },
+      },
+    }, {
+      "id": "fireflies__list_channels",
+      "name": "List Channels",
+      "description": "List accessible meeting channels",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.fireflies.ai/graphql",
+        "query":
+          "query { channels { id title is_private created_by created_at updated_at members { user_id email name } } }",
+        "response": { "transform": "channels" },
+      },
+    }, {
+      "id": "fireflies__list_active_meetings",
+      "name": "List Active Meetings",
+      "description": "List your active and paused meetings",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.fireflies.ai/graphql",
+        "query":
+          "query { active_meetings { id title organizer_email meeting_link start_time end_time privacy state } }",
+        "response": { "transform": "active_meetings" },
       },
     }],
     "prompts": [{
@@ -32258,7 +33876,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "gong",
     "displayName": "Gong",
     "icon": "gong.svg",
-    "description": "Read call recordings metadata, call content, and users from Gong",
+    "description":
+      "Read Gong calls, transcripts, users, activity and interaction statistics, answered scorecards and brief types",
     "auth": {
       "type": "basic",
       "requiredApis": [{
@@ -32287,6 +33906,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Calls",
       "description": "List calls",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gong.io/v2/calls",
@@ -32332,6 +33952,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Call",
       "description": "Get call",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gong.io/v2/calls/{callId}",
@@ -32350,6 +33971,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Calls Extensive",
       "description": "Get detailed calls",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://api.gong.io/v2/calls/extensive",
@@ -32376,6 +33998,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Call Transcripts",
       "description": "Get call transcripts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://api.gong.io/v2/calls/transcript",
@@ -32398,6 +34021,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Users",
       "description": "List users",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gong.io/v2/users",
@@ -32414,6 +34038,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get User",
       "description": "Get user",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gong.io/v2/users/{userId}",
@@ -32426,6 +34051,292 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "response": { "transform": "user" },
+      },
+    }, {
+      "id": "gong__list_aggregate_activity",
+      "name": "List Aggregate Activity",
+      "description": "List activity totals by user",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.gong.io/v2/stats/activity/aggregate",
+        "body": {
+          "filter": {
+            "type": "object",
+            "description":
+              "Use complete days in the company time zone. Include fromDate and exclude toDate. Optionally select users.",
+            "inputSchema": {
+              "description":
+                "Use complete days in the company time zone. Include fromDate and exclude toDate. Optionally select users.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["fromDate", "toDate"],
+              "properties": {
+                "fromDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Inclusive start date (YYYY-MM-DD, company time zone)",
+                },
+                "toDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Exclusive end date (YYYY-MM-DD, company time zone)",
+                },
+                "userIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Gong user IDs. Omit to include all matching users.",
+                },
+              },
+            },
+            "required": true,
+          },
+          "cursor": {
+            "type": "string",
+            "description":
+              "Copy records.cursor from the previous page to continue with the same filter.",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["usersAggregateActivityStats"],
+            "collectionName": "usersAggregateActivityStats",
+            "itemFields": [{ "name": "userId" }, {
+              "name": "userAggregateActivityStats",
+              "kind": "object",
+            }],
+            "outputFields": [{ "name": "records", "kind": "object" }],
+            "omitted": "email addresses and reporting window",
+          },
+        },
+      },
+    }, {
+      "id": "gong__list_daily_activity",
+      "name": "List Daily Activity",
+      "description": "List daily call IDs by user",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.gong.io/v2/stats/activity/day-by-day",
+        "body": {
+          "filter": {
+            "type": "object",
+            "description":
+              "Use complete days in the company time zone. Include fromDate and exclude toDate. Optionally select users.",
+            "inputSchema": {
+              "description":
+                "Use complete days in the company time zone. Include fromDate and exclude toDate. Optionally select users.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["fromDate", "toDate"],
+              "properties": {
+                "fromDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Inclusive start date (YYYY-MM-DD, company time zone)",
+                },
+                "toDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Exclusive end date (YYYY-MM-DD, company time zone)",
+                },
+                "userIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Gong user IDs. Omit to include all matching users.",
+                },
+              },
+            },
+            "required": true,
+          },
+          "cursor": {
+            "type": "string",
+            "description":
+              "Copy records.cursor from the previous page to continue with the same filter.",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["usersDetailedActivities"],
+            "collectionName": "usersDetailedActivities",
+            "itemFields": [{ "name": "userId" }],
+            "outputFields": [{ "name": "records", "kind": "object" }],
+            "omitted": "email addresses and daily call ID lists",
+          },
+        },
+      },
+    }, {
+      "id": "gong__list_interaction_stats",
+      "name": "List Interaction Stats",
+      "description": "List interaction metrics by user",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.gong.io/v2/stats/interaction",
+        "body": {
+          "filter": {
+            "type": "object",
+            "description":
+              "Use complete days in the company time zone. Include fromDate and exclude toDate. Optionally select users.",
+            "inputSchema": {
+              "description":
+                "Use complete days in the company time zone. Include fromDate and exclude toDate. Optionally select users.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["fromDate", "toDate"],
+              "properties": {
+                "fromDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Inclusive start date (YYYY-MM-DD, company time zone)",
+                },
+                "toDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Exclusive end date (YYYY-MM-DD, company time zone)",
+                },
+                "userIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Gong user IDs. Omit to include all matching users.",
+                },
+              },
+            },
+            "required": true,
+          },
+          "cursor": {
+            "type": "string",
+            "description":
+              "Copy records.cursor from the previous page to continue with the same filter.",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["peopleInteractionStats"],
+            "collectionName": "peopleInteractionStats",
+            "itemFields": [{ "name": "userId" }],
+            "outputFields": [{ "name": "records", "kind": "object" }],
+            "omitted": "email addresses and individual metrics",
+          },
+        },
+      },
+    }, {
+      "id": "gong__list_answered_scorecards",
+      "name": "List Answered Scorecards",
+      "description": "List answered call scorecards",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.gong.io/v2/stats/activity/scorecards",
+        "body": {
+          "filter": {
+            "type": "object",
+            "description":
+              "Filter by call dates, review dates, method, scored users or scorecards. Send {} for all manual reviews.",
+            "inputSchema": {
+              "description":
+                "Filter by call dates, review dates, method, scored users or scorecards. Send {} for all manual reviews.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "callFromDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Inclusive start date for calls (YYYY-MM-DD, company time zone)",
+                },
+                "callToDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Exclusive end date for calls (YYYY-MM-DD, company time zone)",
+                },
+                "reviewFromDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Inclusive start date for reviews (YYYY-MM-DD, company time zone)",
+                },
+                "reviewToDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Exclusive end date for reviews (YYYY-MM-DD, company time zone)",
+                },
+                "reviewMethod": {
+                  "type": "string",
+                  "enum": ["MANUAL", "AUTOMATIC", "BOTH"],
+                  "description": "Select human or AI reviews, or both. Gong defaults to MANUAL.",
+                },
+                "reviewedUserIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Gong IDs of scored users",
+                },
+                "scorecardIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Gong scorecard IDs",
+                },
+              },
+            },
+            "required": true,
+          },
+          "cursor": {
+            "type": "string",
+            "description":
+              "Copy records.cursor from the previous page to continue with the same filter.",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["answeredScorecards"],
+            "collectionName": "answeredScorecards",
+            "itemFields": [
+              { "name": "answeredScorecardId" },
+              { "name": "scorecardId" },
+              { "name": "scorecardName" },
+              { "name": "callId" },
+              { "name": "reviewedUserId" },
+              { "name": "reviewMethod" },
+              { "name": "reviewTime" },
+            ],
+            "outputFields": [{ "name": "records", "kind": "object" }],
+            "omitted": "answers and reviewer details",
+          },
+        },
+      },
+    }, {
+      "id": "gong__list_brief_types",
+      "name": "List Brief Types",
+      "description": "List available brief templates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gong.io/v2/settings/briefs",
+        "params": {
+          "workspaceId": {
+            "type": "string",
+            "in": "query",
+            "description": "Gong workspace ID. Omit to include all workspaces.",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["briefs"],
+            "collectionName": "briefs",
+            "itemFields": [{ "name": "briefId" }, { "name": "briefName" }, {
+              "name": "workspaceId",
+            }, { "name": "status" }],
+            "omitted": "descriptions and creator details",
+          },
+        },
       },
     }],
     "prompts": [{
@@ -32468,6 +34379,7 @@ export const connectors: IntegrationConfig[] = [
         "Authentication is HTTP Basic: base64(accessKey:accessKeySecret) in the Authorization header",
         "Default rate limits are 3 calls/second and 10,000 calls/day; a 429 response includes a Retry-After header",
         "List Calls requires fromDateTime and toDateTime and caps the window at 90 days per request",
+        "For activity and interaction reports, use complete days in the company time zone. Gong prepares the previous day's statistics at 00:30.",
       ],
       "documentation": "https://gong.app.gong.io/settings/api/documentation",
     },
@@ -39505,7 +41417,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Help Scout",
     "icon": "help-scout.svg",
     "description":
-      "Read Help Scout mailboxes, conversations, and customers, and reply to or create support conversations",
+      "Read Help Scout threads, customers and saved replies, triage conversations, manage customer profiles and reply to support requests",
     "auth": {
       "type": "oauth2",
       "provider": "help-scout",
@@ -39538,6 +41450,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Mailboxes",
       "description": "List mailboxes",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.helpscout.net/v2/mailboxes",
@@ -39556,6 +41469,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Conversations",
       "description": "List conversations",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.helpscout.net/v2/conversations",
@@ -39616,6 +41530,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Conversation",
       "description": "Get conversation",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.helpscout.net/v2/conversations/{conversationId}",
@@ -39630,7 +41545,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              "Sub-entities to include; set to threads to return the full message history",
+              "Set to threads to include threads. Use List Threads for the complete history, including chat messages.",
             "default": "threads",
           },
         },
@@ -39640,6 +41555,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.helpscout.net/v2/customers",
@@ -39688,6 +41604,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Users",
       "description": "List users",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.helpscout.net/v2/users",
@@ -39716,6 +41633,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Add Note",
       "description": "Add internal conversation note",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.helpscout.net/v2/conversations/{conversationId}/notes",
@@ -39741,6 +41659,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Tags",
       "description": "Replace conversation tags",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.helpscout.net/v2/conversations/{conversationId}/tags",
@@ -39766,6 +41685,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Reply to Conversation",
       "description": "Reply to conversation",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.helpscout.net/v2/conversations/{conversationId}/reply",
@@ -39808,6 +41728,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Conversation",
       "description": "Create conversation",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.helpscout.net/v2/conversations",
@@ -39852,6 +41773,372 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "help-scout__list_threads",
+      "name": "List Threads",
+      "description": "List conversation threads, newest first",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.helpscout.net/v2/conversations/{conversationId}/threads",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout conversation ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number to fetch",
+            "default": 1,
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__get_customer",
+      "name": "Get Customer",
+      "description": "Get customer profile and contact details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.helpscout.net/v2/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout customer ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__list_saved_replies",
+      "name": "List Saved Replies",
+      "description": "List mailbox saved reply previews",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.helpscout.net/v2/mailboxes/{mailboxId}/saved-replies",
+        "params": {
+          "mailboxId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout mailbox ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+          "includeChatReplies": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include chat-only saved replies. Defaults to false.",
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__get_saved_reply",
+      "name": "Get Saved Reply",
+      "description": "Get full saved reply text",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.helpscout.net/v2/mailboxes/{mailboxId}/saved-replies/{savedReplyId}",
+        "params": {
+          "mailboxId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout mailbox ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+          "savedReplyId": {
+            "type": "string",
+            "in": "path",
+            "description": "Saved reply ID from List Saved Replies",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__update_conversation_status",
+      "name": "Update Conversation Status",
+      "description": "Set conversation status without replying",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.helpscout.net/v2/conversations/{conversationId}",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout conversation ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+        },
+        "body": {
+          "op": {
+            "type": "string",
+            "description": "Patch operation",
+            "default": "replace",
+            "fixed": true,
+          },
+          "path": {
+            "type": "string",
+            "description": "Conversation field",
+            "default": "/status",
+            "fixed": true,
+          },
+          "value": {
+            "type": "string",
+            "description": "New conversation status",
+            "inputSchema": { "type": "string", "enum": ["active", "pending", "closed"] },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__update_conversation_subject",
+      "name": "Update Conversation Subject",
+      "description": "Replace conversation subject without replying",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.helpscout.net/v2/conversations/{conversationId}",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout conversation ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+        },
+        "body": {
+          "op": {
+            "type": "string",
+            "description": "Patch operation",
+            "default": "replace",
+            "fixed": true,
+          },
+          "path": {
+            "type": "string",
+            "description": "Conversation field",
+            "default": "/subject",
+            "fixed": true,
+          },
+          "value": {
+            "type": "string",
+            "description": "New conversation subject",
+            "inputSchema": { "type": "string", "minLength": 1 },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__assign_conversation",
+      "name": "Assign Conversation",
+      "description": "Assign conversation to user or team",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.helpscout.net/v2/conversations/{conversationId}",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout conversation ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+        },
+        "body": {
+          "op": {
+            "type": "string",
+            "description": "Patch operation",
+            "default": "replace",
+            "fixed": true,
+          },
+          "path": {
+            "type": "string",
+            "description": "Conversation field",
+            "default": "/assignTo",
+            "fixed": true,
+          },
+          "value": {
+            "type": "number",
+            "description": "User or team ID",
+            "inputSchema": { "type": "integer", "minimum": 1 },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__unassign_conversation",
+      "name": "Unassign Conversation",
+      "description": "Remove conversation assignment",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.helpscout.net/v2/conversations/{conversationId}",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout conversation ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+        },
+        "body": {
+          "op": {
+            "type": "string",
+            "description": "Patch operation",
+            "default": "remove",
+            "fixed": true,
+          },
+          "path": {
+            "type": "string",
+            "description": "Conversation field",
+            "default": "/assignTo",
+            "fixed": true,
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__create_customer",
+      "name": "Create Customer",
+      "description": "Create customer with email",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.helpscout.net/v2/customers",
+        "body": {
+          "firstName": {
+            "type": "string",
+            "description": "First name",
+            "inputSchema": { "type": "string", "minLength": 1, "maxLength": 40 },
+          },
+          "lastName": {
+            "type": "string",
+            "description": "Last name",
+            "inputSchema": { "type": "string", "minLength": 1, "maxLength": 40 },
+          },
+          "jobTitle": {
+            "type": "string",
+            "description": "Job title",
+            "inputSchema": { "type": "string", "minLength": 1, "maxLength": 60 },
+          },
+          "location": {
+            "type": "string",
+            "description": "Location",
+            "inputSchema": { "type": "string", "minLength": 1, "maxLength": 60 },
+          },
+          "background": {
+            "type": "string",
+            "description": "Customer notes",
+            "inputSchema": { "type": "string", "minLength": 1, "maxLength": 200 },
+          },
+          "organizationId": {
+            "type": "number",
+            "description": "Organization ID",
+            "inputSchema": { "type": "integer", "minimum": 1 },
+          },
+          "emails": {
+            "type": "array",
+            "description":
+              "Supply at least one email. Use List Customers with the email to find the new ID.",
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["type", "value"],
+                "properties": {
+                  "type": { "type": "string", "enum": ["work", "home", "other"] },
+                  "value": { "type": "string", "minLength": 1 },
+                },
+              },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__update_customer",
+      "name": "Update Customer",
+      "description": "Update selected customer profile fields",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.helpscout.net/v2/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout customer ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+        },
+        "body": {
+          "changes": {
+            "type": "array",
+            "description":
+              'Profile changes such as [{"op":"replace","path":"/firstName","value":"Ada"}]. Names allow 40 characters, job title and location 60, notes 200.',
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["op", "path", "value"],
+                "additionalProperties": false,
+                "properties": {
+                  "op": { "type": "string", "enum": ["replace"] },
+                  "path": {
+                    "type": "string",
+                    "enum": ["/firstName", "/lastName", "/jobTitle", "/location", "/background"],
+                  },
+                  "value": { "type": "string", "minLength": 1 },
+                },
+                "anyOf": [{
+                  "properties": {
+                    "path": { "type": "string", "enum": ["/firstName", "/lastName"] },
+                    "value": { "type": "string", "maxLength": 40 },
+                  },
+                }, {
+                  "properties": {
+                    "path": { "type": "string", "enum": ["/jobTitle", "/location"] },
+                    "value": { "type": "string", "maxLength": 60 },
+                  },
+                }, {
+                  "properties": {
+                    "path": { "type": "string", "enum": ["/background"] },
+                    "value": { "type": "string", "maxLength": 200 },
+                  },
+                }],
+              },
+            },
+            "required": true,
+          },
+        },
+        "bodyMode": "passthrough",
+      },
     }],
     "prompts": [{
       "id": "triage_inbox",
@@ -39864,7 +42151,7 @@ export const connectors: IntegrationConfig[] = [
       "id": "draft_replies",
       "title": "Draft replies",
       "prompt":
-        "Read the latest open Help Scout conversations and draft suggested replies for each.",
+        "Read active Help Scout conversations and their threads. Find saved replies for each mailbox and suggest a response using the full saved reply text. Do not send anything.",
       "category": "support",
       "icon": "message",
     }, {
@@ -39902,7 +42189,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "Access tokens expire after 2 days (172,800 seconds); the refresh token returned by the Authorization Code flow is used to obtain new ones automatically.",
         "The Mailbox API has no scope system — the connected user's permissions determine which mailboxes and conversations are visible.",
-        "List endpoints return HAL+JSON with results under _embedded and page-based pagination via the page query parameter.",
+        "List Threads returns page details and threads under _embedded. List Saved Replies returns an array of previews. Use Get Saved Reply for the full text.",
         "Replies sent via the API are delivered to the customer as real emails — use the draft flag while testing.",
       ],
       "documentation": "https://developer.helpscout.com/mailbox-api/",
@@ -46384,7 +48671,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Lexware Office",
     "icon": "lexoffice.svg",
     "description":
-      "Manage invoices, vouchers, contacts, and receipt uploads in Lexware Office (formerly lexoffice) bookkeeping",
+      "Manage contacts, articles, sales documents, vouchers and receipts in Lexware Office (formerly lexoffice)",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -46409,6 +48696,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Vouchers",
       "description": "List vouchers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.lexware.io/v1/voucherlist",
@@ -46474,6 +48762,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Invoice",
       "description": "Get invoice",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.lexware.io/v1/invoices/{invoiceId}",
@@ -46491,6 +48780,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Invoice",
       "description": "Create invoice",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.lexware.io/v1/invoices",
@@ -46553,6 +48843,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Contacts",
       "description": "List contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.lexware.io/v1/contacts",
@@ -46604,6 +48895,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Contact",
       "description": "Create contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.lexware.io/v1/contacts",
@@ -46651,6 +48943,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Upload Voucher File",
       "description": "Upload voucher file",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.lexware.io/v1/files",
@@ -46684,6 +48977,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Download File",
       "description": "Download file",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.lexware.io/v1/files/{fileId}",
@@ -46702,6 +48996,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Invoice Document",
       "description": "Render non-draft invoice PDF",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.lexware.io/v1/invoices/{id}/document",
@@ -46720,6 +49015,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Payments",
       "description": "Get payments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.lexware.io/v1/payments/{voucherId}",
@@ -46731,6 +49027,542 @@ export const connectors: IntegrationConfig[] = [
               "Id (UUID) of the invoice, credit note, or voucher to read payment information for",
             "required": true,
           },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_contact",
+      "name": "Get Contact",
+      "description": "Get contact details and version",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Contact UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_article",
+      "name": "Get Article",
+      "description": "Get article price and version",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/articles/{articleId}",
+        "params": {
+          "articleId": {
+            "type": "string",
+            "in": "path",
+            "description": "Article UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_quotation",
+      "name": "Get Quotation",
+      "description": "Get quotation with line items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/quotations/{quotationId}",
+        "params": {
+          "quotationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Quotation UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_voucher",
+      "name": "Get Voucher",
+      "description": "Get bookkeeping voucher with file IDs",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/vouchers/{voucherId}",
+        "params": {
+          "voucherId": {
+            "type": "string",
+            "in": "path",
+            "description": "Bookkeeping voucher UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_delivery_note",
+      "name": "Get Delivery Note",
+      "description": "Get delivery note",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/delivery-notes/{deliveryNoteId}",
+        "params": {
+          "deliveryNoteId": {
+            "type": "string",
+            "in": "path",
+            "description": "Delivery note UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_order_confirmation",
+      "name": "Get Order Confirmation",
+      "description": "Get order confirmation",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/order-confirmations/{orderConfirmationId}",
+        "params": {
+          "orderConfirmationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Order confirmation UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_credit_note",
+      "name": "Get Credit Note",
+      "description": "Get credit note",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/credit-notes/{creditNoteId}",
+        "params": {
+          "creditNoteId": {
+            "type": "string",
+            "in": "path",
+            "description": "Credit note UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_down_payment_invoice",
+      "name": "Get Down Payment Invoice",
+      "description": "Get down payment invoice",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/down-payment-invoices/{downPaymentInvoiceId}",
+        "params": {
+          "downPaymentInvoiceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Down payment invoice UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_dunning",
+      "name": "Get Dunning",
+      "description": "Get payment reminder",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/dunnings/{dunningId}",
+        "params": {
+          "dunningId": {
+            "type": "string",
+            "in": "path",
+            "description": "Dunning UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_recurring_template",
+      "name": "Get Recurring Template",
+      "description": "Get recurring invoice template",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/recurring-templates/{recurringTemplateId}",
+        "params": {
+          "recurringTemplateId": {
+            "type": "string",
+            "in": "path",
+            "description": "Recurring template UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__list_countries",
+      "name": "List Countries",
+      "description": "List countries and tax classifications",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.lexware.io/v1/countries" },
+    }, {
+      "id": "lexoffice__list_payment_conditions",
+      "name": "List Payment Conditions",
+      "description": "List payment terms and discount conditions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.lexware.io/v1/payment-conditions" },
+    }, {
+      "id": "lexoffice__list_posting_categories",
+      "name": "List Posting Categories",
+      "description": "List bookkeeping categories for voucher items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.lexware.io/v1/posting-categories" },
+    }, {
+      "id": "lexoffice__list_print_layouts",
+      "name": "List Print Layouts",
+      "description": "List document print layouts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.lexware.io/v1/print-layouts" },
+    }, {
+      "id": "lexoffice__get_profile",
+      "name": "Get Profile",
+      "description": "Get the connected organization profile",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.lexware.io/v1/profile" },
+    }, {
+      "id": "lexoffice__list_articles",
+      "name": "List Articles",
+      "description": "Find products and services",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/articles",
+        "params": {
+          "articleNumber": {
+            "type": "string",
+            "in": "query",
+            "description": "Exact article number",
+          },
+          "gtin": {
+            "type": "string",
+            "in": "query",
+            "description": "Global Trade Item Number, including any leading zeros",
+          },
+          "type": {
+            "type": "string",
+            "in": "query",
+            "description": "Article type, PRODUCT or SERVICE",
+          },
+          "page": { "type": "number", "in": "query", "description": "Zero-based page index" },
+          "size": { "type": "number", "in": "query", "description": "Page size from 1 to 250" },
+        },
+      },
+    }, {
+      "id": "lexoffice__list_recurring_templates",
+      "name": "List Recurring Templates",
+      "description": "List recurring invoice templates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/recurring-templates",
+        "params": {
+          "page": { "type": "number", "in": "query", "description": "Zero-based page index" },
+          "size": { "type": "number", "in": "query", "description": "Page size from 1 to 250" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sort by createdDate, updatedDate, lastExecutionDate or nextExecutionDate with an optional direction, for example nextExecutionDate,ASC",
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__update_contact",
+      "name": "Update Contact",
+      "description": "Replace contact using current version",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.lexware.io/v1/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Contact UUID",
+            "required": true,
+          },
+        },
+        "body": {
+          "version": {
+            "type": "number",
+            "description":
+              "Current version from the latest lookup. Supply all fields to keep and fetch again after a conflict.",
+            "required": true,
+          },
+          "roles": {
+            "type": "object",
+            "description": 'Customer or vendor roles, for example { "customer": {} }',
+            "required": true,
+          },
+          "company": {
+            "type": "object",
+            "description":
+              "Company details with name and optional taxNumber, vatRegistrationId, contactPersons. Provide exactly one of company or person.",
+          },
+          "person": {
+            "type": "object",
+            "description":
+              "Person details with firstName and lastName. Provide exactly one of company or person.",
+          },
+          "addresses": {
+            "type": "object",
+            "description": "Billing and shipping address lists with at most one entry each",
+          },
+          "xRechnung": {
+            "type": "object",
+            "description":
+              "Include vendorNumberAtCustomer when you set buyerReference for electronic invoices",
+          },
+          "emailAddresses": {
+            "type": "object",
+            "description": "Email addresses grouped by type with at most one entry per type",
+          },
+          "phoneNumbers": {
+            "type": "object",
+            "description": "Phone numbers grouped by type with at most one entry per type",
+          },
+          "note": { "type": "string", "description": "Optional free-text note" },
+        },
+      },
+    }, {
+      "id": "lexoffice__create_article",
+      "name": "Create Article",
+      "description": "Create article with price",
+      "requiresWrite": true,
+      "kind": "payment_adjacent",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.lexware.io/v1/articles",
+        "body": {
+          "title": { "type": "string", "description": "Article title", "required": true },
+          "type": {
+            "type": "string",
+            "description": "Article type, PRODUCT or SERVICE",
+            "required": true,
+          },
+          "unitName": {
+            "type": "string",
+            "description": "Unit of measure, for example hour or piece",
+            "required": true,
+          },
+          "price": {
+            "type": "object",
+            "description":
+              "Price with taxRate and leadingPrice. Supply netPrice for NET or grossPrice for GROSS.",
+            "required": true,
+          },
+          "articleNumber": { "type": "string", "description": "Article number" },
+          "gtin": { "type": "string", "description": "Global Trade Item Number" },
+          "description": { "type": "string", "description": "Product or service description" },
+          "note": { "type": "string", "description": "Internal note" },
+        },
+      },
+    }, {
+      "id": "lexoffice__update_article",
+      "name": "Update Article",
+      "description": "Replace article and its price",
+      "requiresWrite": true,
+      "kind": "payment_adjacent",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.lexware.io/v1/articles/{articleId}",
+        "params": {
+          "articleId": {
+            "type": "string",
+            "in": "path",
+            "description": "Article UUID",
+            "required": true,
+          },
+        },
+        "body": {
+          "version": {
+            "type": "number",
+            "description":
+              "Current version from the latest lookup. Supply all fields to keep and fetch again after a conflict.",
+            "required": true,
+          },
+          "title": { "type": "string", "description": "Article title", "required": true },
+          "type": {
+            "type": "string",
+            "description": "Article type, PRODUCT or SERVICE",
+            "required": true,
+          },
+          "unitName": {
+            "type": "string",
+            "description": "Unit of measure, for example hour or piece",
+            "required": true,
+          },
+          "price": {
+            "type": "object",
+            "description":
+              "Price with taxRate and leadingPrice. Supply netPrice for NET or grossPrice for GROSS.",
+            "required": true,
+          },
+          "articleNumber": { "type": "string", "description": "Article number" },
+          "gtin": { "type": "string", "description": "Global Trade Item Number" },
+          "description": { "type": "string", "description": "Product or service description" },
+          "note": { "type": "string", "description": "Internal note" },
+        },
+      },
+    }, {
+      "id": "lexoffice__create_quotation",
+      "name": "Create Quotation",
+      "description": "Create a draft quotation",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.lexware.io/v1/quotations",
+        "body": {
+          "voucherDate": {
+            "type": "string",
+            "description": "Document date and time in RFC 3339 format",
+            "required": true,
+          },
+          "expirationDate": {
+            "type": "string",
+            "description": "Quotation expiry in RFC 3339 format",
+            "required": true,
+          },
+          "address": {
+            "type": "object",
+            "description": "Recipient with contactId or a manual address with name and countryCode",
+            "required": true,
+          },
+          "lineItems": {
+            "type": "array",
+            "description":
+              "Items with type and name. Include quantity and unitName for non-text items, id for material or service, and unitPrice with currency, netAmount or grossAmount, and taxRatePercentage for priced items.",
+            "required": true,
+          },
+          "totalPrice": {
+            "type": "object",
+            "description": 'Document currency, for example { "currency": "EUR" }',
+            "required": true,
+          },
+          "taxConditions": {
+            "type": "object",
+            "description": "Tax settings with taxType, for example net or gross",
+            "required": true,
+          },
+          "title": { "type": "string", "description": "Document title" },
+          "introduction": { "type": "string", "description": "Text above the items" },
+          "remark": { "type": "string", "description": "Closing text" },
+        },
+      },
+    }, {
+      "id": "lexoffice__create_order_confirmation",
+      "name": "Create Order Confirmation",
+      "description": "Create a draft order confirmation",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.lexware.io/v1/order-confirmations",
+        "body": {
+          "voucherDate": {
+            "type": "string",
+            "description": "Document date and time in RFC 3339 format",
+            "required": true,
+          },
+          "address": {
+            "type": "object",
+            "description": "Recipient with contactId or a manual address with name and countryCode",
+            "required": true,
+          },
+          "lineItems": {
+            "type": "array",
+            "description":
+              "Items with type and name. Include quantity and unitName for non-text items, id for material or service, and unitPrice with currency, netAmount or grossAmount, and taxRatePercentage for priced items.",
+            "required": true,
+          },
+          "totalPrice": {
+            "type": "object",
+            "description": 'Document currency, for example { "currency": "EUR" }',
+            "required": true,
+          },
+          "taxConditions": {
+            "type": "object",
+            "description": "Tax settings with taxType, for example net or gross",
+            "required": true,
+          },
+          "shippingConditions": {
+            "type": "object",
+            "description": "Shipping details with shippingType and any applicable dates",
+            "required": true,
+          },
+          "title": { "type": "string", "description": "Document title" },
+          "introduction": { "type": "string", "description": "Text above the items" },
+          "remark": { "type": "string", "description": "Closing text" },
+        },
+      },
+    }, {
+      "id": "lexoffice__create_delivery_note",
+      "name": "Create Delivery Note",
+      "description": "Create a draft delivery note",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.lexware.io/v1/delivery-notes",
+        "body": {
+          "voucherDate": {
+            "type": "string",
+            "description": "Document date and time in RFC 3339 format",
+            "required": true,
+          },
+          "address": {
+            "type": "object",
+            "description": "Recipient with contactId or a manual address with name and countryCode",
+            "required": true,
+          },
+          "lineItems": {
+            "type": "array",
+            "description":
+              "Items with type and name. Include quantity and unitName for non-text items, id for material or service, and unitPrice with currency, netAmount or grossAmount, and taxRatePercentage for priced items.",
+            "required": true,
+          },
+          "taxConditions": {
+            "type": "object",
+            "description": "Tax settings with taxType, for example net or gross",
+            "required": true,
+          },
+          "shippingConditions": {
+            "type": "object",
+            "description": "Shipping details with shippingType and any applicable dates",
+            "required": true,
+          },
+          "title": { "type": "string", "description": "Document title" },
+          "introduction": { "type": "string", "description": "Text above the items" },
+          "remark": { "type": "string", "description": "Closing text" },
         },
       },
     }],
@@ -46781,6 +49613,8 @@ export const connectors: IntegrationConfig[] = [
         "POST /v1/files is a multipart/form-data upload: the binary file goes in the 'file' part and the upload type ('voucher') in the 'type' part.",
         "Invoices created via the API are drafts by default; pass finalize=true to create them with status open. Finalized invoices can no longer be edited freely.",
         "voucherType and voucherStatus are mandatory on the voucherlist endpoint; use 'any' to avoid filtering.",
+        "Use List Vouchers with voucherType set to quotation to find quotation IDs. New quotations, order confirmations and delivery notes are drafts.",
+        "Before replacing a contact or article, fetch its latest version and include all fields you want to keep. Article creation and updates set prices.",
       ],
       "documentation": "https://developers.lexware.io/docs/",
     },
@@ -51809,7 +54643,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Moss",
     "icon": "moss.svg",
     "description":
-      "Read Moss spend management data: expenses (card transactions, invoices, reimbursements) with accounting detail, bank transactions, receipt files, and chart of accounts",
+      "Read Moss spend management data: expenses, bank transactions, receipt files, users, teams, departments, suppliers, and accounting reference data",
     "auth": {
       "type": "oauth2",
       "tokenUrl": "https://public-api.getmoss.com/oauth2/token",
@@ -51841,6 +54675,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Expenses",
       "description": "List expenses",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://public-api.getmoss.com/v1/expenses",
@@ -51921,6 +54756,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Bank Transactions",
       "description": "Search bank transactions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://public-api.getmoss.com/v1/bank-transactions/search-query",
@@ -51947,12 +54783,14 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Bank Accounts",
       "description": "List bank accounts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": { "method": "GET", "url": "https://public-api.getmoss.com/v1/bank-accounts" },
     }, {
       "id": "moss__search_receipt_files",
       "name": "Search Receipt Files",
       "description": "Search receipt files",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://public-api.getmoss.com/v1/files/search-query",
@@ -51974,6 +54812,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Expense Accounts",
       "description": "List expense accounts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://public-api.getmoss.com/v1/expense-accounts",
@@ -52002,6 +54841,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Suppliers",
       "description": "List suppliers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://public-api.getmoss.com/v1/suppliers",
@@ -52036,6 +54876,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get File Content",
       "description": "Download receipt file",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://public-api.getmoss.com/v1/files/{fileId}/content",
@@ -52053,6 +54894,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Bank Account Balance",
       "description": "Get bank account balance",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://public-api.getmoss.com/v1/bank-accounts/{bankAccountId}/balance",
@@ -52070,6 +54912,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Tax Rates",
       "description": "List tax rates",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://public-api.getmoss.com/v1/tax-rates",
@@ -52092,6 +54935,376 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Items per page (max 100)",
             "default": 20,
+          },
+        },
+      },
+    }, {
+      "id": "moss__list_users",
+      "name": "List Users",
+      "description": "List users",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/users",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based, API default 1)",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Items per page (1-1000, API default 20)",
+          },
+          "id": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Filter by up to 100 UUIDs, sent as repeated query keys",
+          },
+          "status": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Filter by user statuses, sent as repeated query keys",
+          },
+          "role": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Filter by user roles, sent as repeated query keys",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by name with an optional + or - prefix",
+          },
+        },
+      },
+    }, {
+      "id": "moss__get_user",
+      "name": "Get User",
+      "description": "Get user",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/users/{userId}",
+        "params": {
+          "userId": {
+            "type": "string",
+            "in": "path",
+            "description": "User UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "moss__list_teams",
+      "name": "List Teams",
+      "description": "List teams",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/teams",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based, API default 1)",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Items per page (1-1000, API default 20)",
+          },
+          "id": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Filter by up to 100 UUIDs, sent as repeated query keys",
+          },
+          "department_id": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Filter by up to 100 department UUIDs, sent as repeated query keys",
+          },
+          "status": { "type": "string", "in": "query", "description": "Filter by team status" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by name with an optional + or - prefix",
+          },
+        },
+      },
+    }, {
+      "id": "moss__get_team",
+      "name": "Get Team",
+      "description": "Get team",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/teams/{teamId}",
+        "params": {
+          "teamId": {
+            "type": "string",
+            "in": "path",
+            "description": "Team UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "moss__list_departments",
+      "name": "List Departments",
+      "description": "List departments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/departments",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based, API default 1)",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Items per page (1-1000, API default 20)",
+          },
+          "id": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Filter by up to 100 UUIDs, sent as repeated query keys",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by name with an optional + or - prefix",
+          },
+        },
+      },
+    }, {
+      "id": "moss__get_department",
+      "name": "Get Department",
+      "description": "Get department",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/departments/{departmentId}",
+        "params": {
+          "departmentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Department UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "moss__list_dimensions",
+      "name": "List Dimensions",
+      "description": "List dimensions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://public-api.getmoss.com/v1/dimensions" },
+    }, {
+      "id": "moss__get_dimension",
+      "name": "Get Dimension",
+      "description": "Get dimension",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/dimensions/{dimensionId}",
+        "params": {
+          "dimensionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Dimension UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "moss__list_dimension_items",
+      "name": "List Dimension Items",
+      "description": "List dimension items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/dimensions/{dimensionId}/items",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based, API default 1)",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Items per page (1-1000, API default 20)",
+          },
+          "dimensionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Dimension UUID",
+            "required": true,
+          },
+          "id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by up to 100 UUIDs in one comma-separated string",
+          },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by dimension item status",
+          },
+          "create_date__gte": {
+            "type": "string",
+            "in": "query",
+            "description": "Earliest creation date (YYYY-MM-DD)",
+          },
+          "create_date__lte": {
+            "type": "string",
+            "in": "query",
+            "description": "Latest creation date (YYYY-MM-DD)",
+          },
+          "update_date__gte": {
+            "type": "string",
+            "in": "query",
+            "description": "Earliest update date (YYYY-MM-DD)",
+          },
+          "update_date__lte": {
+            "type": "string",
+            "in": "query",
+            "description": "Latest update date (YYYY-MM-DD)",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by name, +name, or -update_time",
+          },
+        },
+      },
+    }, {
+      "id": "moss__get_dimension_item",
+      "name": "Get Dimension Item",
+      "description": "Get dimension item",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/dimensions/{dimensionId}/items/{dimensionItemId}",
+        "params": {
+          "dimensionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Dimension UUID",
+            "required": true,
+          },
+          "dimensionItemId": {
+            "type": "string",
+            "in": "path",
+            "description": "Dimension item UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "moss__list_payment_terms",
+      "name": "List Payment Terms",
+      "description": "List payment terms",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/payment-terms",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based, API default 1)",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Items per page (1-1000, API default 20)",
+          },
+          "id": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Filter by up to 100 UUIDs, sent as repeated query keys",
+          },
+          "status": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Filter by payment term statuses, sent as repeated query keys",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sort by number, description, or create_time with an optional + or - prefix",
+          },
+        },
+      },
+    }, {
+      "id": "moss__get_payment_term",
+      "name": "Get Payment Term",
+      "description": "Get payment term",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/payment-terms/{paymentTermId}",
+        "params": {
+          "paymentTermId": {
+            "type": "string",
+            "in": "path",
+            "description": "Payment term UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "moss__get_supplier",
+      "name": "Get Supplier",
+      "description": "Get supplier",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/suppliers/{supplierId}",
+        "params": {
+          "supplierId": {
+            "type": "string",
+            "in": "path",
+            "description": "Supplier UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "moss__get_tax_rate",
+      "name": "Get Tax Rate",
+      "description": "Get tax rate",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/tax-rates/{taxRateId}",
+        "params": {
+          "taxRateId": {
+            "type": "string",
+            "in": "path",
+            "description": "Tax rate UUID",
+            "required": true,
           },
         },
       },
@@ -59443,7 +62656,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "paypal",
     "displayName": "PayPal",
     "icon": "paypal.svg",
-    "description": "Read PayPal transactions, balances, invoices, and orders",
+    "description":
+      "Read PayPal transactions, balances, invoices, orders, disputes, subscriptions and webhooks",
     "auth": {
       "type": "oauth2",
       "tokenUrl": "https://api-m.paypal.com/v1/oauth2/token",
@@ -59473,6 +62687,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Transactions",
       "description": "List transactions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api-m.paypal.com/v1/reporting/transactions",
@@ -59525,6 +62740,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Balances",
       "description": "List balances",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api-m.paypal.com/v1/reporting/balances",
@@ -59541,6 +62757,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Invoices",
       "description": "List invoices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api-m.paypal.com/v2/invoicing/invoices",
@@ -59582,6 +62799,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Invoice",
       "description": "Get invoice",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api-m.paypal.com/v2/invoicing/invoices/{invoiceId}",
@@ -59599,6 +62817,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api-m.paypal.com/v2/checkout/orders/{orderId}",
@@ -59607,6 +62826,532 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description": "Order ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "paypal__list_disputes",
+      "name": "List Disputes",
+      "description": "List disputes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/customer/disputes",
+        "params": {
+          "dispute_state": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter by state, comma-separated: REQUIRED_ACTION, REQUIRED_OTHER_PARTY_ACTION, UNDER_PAYPAL_REVIEW, RESOLVED, OPEN_INQUIRIES or APPEALABLE",
+          },
+          "disputed_transaction_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only disputes on this PayPal transaction ID; do not combine with start_time",
+          },
+          "start_time": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only disputes created at or after this ISO 8601 time, within the last 180 days; do not combine with disputed_transaction_id",
+          },
+          "update_time_after": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only disputes updated after this ISO 8601 time, within the last 180 days",
+          },
+          "update_time_before": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only disputes updated before this ISO 8601 time, within the last 180 days",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Disputes per page (1-50, default 10)",
+          },
+          "next_page_token": {
+            "type": "string",
+            "in": "query",
+            "description": "Token from the rel=next link href of the previous page",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["items"],
+            "collectionName": "disputes",
+            "itemFields": [
+              { "name": "dispute_id" },
+              { "name": "reason" },
+              { "name": "status" },
+              { "name": "dispute_state" },
+              { "name": "dispute_amount", "kind": "object" },
+              { "name": "create_time" },
+              { "name": "update_time" },
+            ],
+            "outputFields": [{ "name": "links", "kind": "object" }],
+            "omitted": "disputed transactions, messages and evidence",
+          },
+        },
+      },
+    }, {
+      "id": "paypal__get_dispute",
+      "name": "Get Dispute",
+      "description": "Get dispute with messages and offers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/customer/disputes/{disputeId}",
+        "params": {
+          "disputeId": {
+            "type": "string",
+            "in": "path",
+            "description": "Dispute ID, e.g. PP-D-12345",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "paypal__list_plans",
+      "name": "List Subscription Plans",
+      "description": "List subscription billing plans",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/billing/plans",
+        "params": {
+          "product_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Only plans for this catalog product ID",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Plans per page (1-20, default 10)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "total_required": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include total_items and total_pages in the response",
+          },
+          "prefer": {
+            "type": "string",
+            "in": "header",
+            "description": "Ask PayPal for full plan details",
+            "default": "return=representation",
+            "fixed": true,
+            "headerName": "Prefer",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["plans"],
+            "collectionName": "plans",
+            "itemFields": [{ "name": "id" }, { "name": "product_id" }, { "name": "name" }, {
+              "name": "status",
+            }, { "name": "create_time" }],
+            "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }, {
+              "name": "links",
+              "kind": "object",
+            }],
+            "omitted": "billing cycles and payment preferences",
+          },
+        },
+      },
+    }, {
+      "id": "paypal__get_plan",
+      "name": "Get Subscription Plan",
+      "description": "Get plan with billing cycles",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/billing/plans/{planId}",
+        "params": {
+          "planId": {
+            "type": "string",
+            "in": "path",
+            "description": "Plan ID, e.g. P-5ML4271244454362WXNWU5NQ",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "paypal__get_subscription",
+      "name": "Get Subscription",
+      "description": "Get subscription status and billing",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/billing/subscriptions/{subscriptionId}",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Subscription ID, e.g. I-BW452GLLEP1G",
+            "required": true,
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Extra fields, comma-separated: last_failed_payment, plan",
+          },
+        },
+      },
+    }, {
+      "id": "paypal__list_subscription_transactions",
+      "name": "List Subscription Transactions",
+      "description": "List subscription payments in window",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/billing/subscriptions/{subscriptionId}/transactions",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Subscription ID, e.g. I-BW452GLLEP1G",
+            "required": true,
+          },
+          "start_time": {
+            "type": "string",
+            "in": "query",
+            "description": "Window start, ISO 8601, e.g. 2026-12-01T00:00:00Z",
+            "required": true,
+          },
+          "end_time": {
+            "type": "string",
+            "in": "query",
+            "description": "Window end, ISO 8601, e.g. 2026-12-31T00:00:00Z",
+            "required": true,
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["transactions"],
+            "collectionName": "transactions",
+            "itemFields": [{ "name": "id" }, { "name": "status" }, {
+              "name": "gross_amount",
+              "kind": "object",
+              "path": ["amount_with_breakdown", "gross_amount"],
+            }, {
+              "name": "fee_amount",
+              "kind": "object",
+              "path": ["amount_with_breakdown", "fee_amount"],
+            }, {
+              "name": "net_amount",
+              "kind": "object",
+              "path": ["amount_with_breakdown", "net_amount"],
+            }, { "name": "time" }],
+            "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }],
+            "omitted": "payer name and email",
+          },
+        },
+      },
+    }, {
+      "id": "paypal__list_products",
+      "name": "List Catalog Products",
+      "description": "List subscription catalog products",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/catalogs/products",
+        "params": {
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Products per page (1-20, default 10)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "total_required": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include total_items and total_pages in the response",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["products"],
+            "collectionName": "products",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, {
+              "name": "description",
+              "maxLength": 200,
+            }, { "name": "create_time" }],
+            "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }, {
+              "name": "links",
+              "kind": "object",
+            }],
+            "omitted": "product links",
+          },
+        },
+      },
+    }, {
+      "id": "paypal__get_product",
+      "name": "Get Catalog Product",
+      "description": "Get catalog product",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/catalogs/products/{productId}",
+        "params": {
+          "productId": {
+            "type": "string",
+            "in": "path",
+            "description": "Product ID, e.g. PROD-XXCD1234QWER65782",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "paypal__list_webhooks",
+      "name": "List Webhooks",
+      "description": "List webhook subscriptions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/notifications/webhooks",
+        "params": {
+          "anchor_type": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "APPLICATION (default) for this app's webhooks or ACCOUNT for the account's",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["webhooks"],
+            "collectionName": "webhooks",
+            "itemFields": [{ "name": "id" }, { "name": "url" }, {
+              "name": "event_types",
+              "kind": "named-array",
+            }],
+            "omitted": "links",
+          },
+        },
+      },
+    }, {
+      "id": "paypal__get_webhook",
+      "name": "Get Webhook",
+      "description": "Get webhook subscription",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/notifications/webhooks/{webhookId}",
+        "params": {
+          "webhookId": {
+            "type": "string",
+            "in": "path",
+            "description": "Webhook ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "paypal__list_webhook_events",
+      "name": "List Webhook Events",
+      "description": "List webhook event notifications",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/notifications/webhooks-events",
+        "params": {
+          "start_time": {
+            "type": "string",
+            "in": "query",
+            "description": "Only events created at or after this ISO 8601 time",
+          },
+          "end_time": {
+            "type": "string",
+            "in": "query",
+            "description": "Only events created before this ISO 8601 time",
+          },
+          "event_type": {
+            "type": "string",
+            "in": "query",
+            "description": "Only events of this type, e.g. PAYMENT.CAPTURE.COMPLETED",
+          },
+          "transaction_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Only events for this transaction ID",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Events to return (default 10); raise it or narrow start_time and end_time to see more",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["events"],
+            "collectionName": "events",
+            "itemFields": [{ "name": "id" }, { "name": "event_type" }, { "name": "summary" }, {
+              "name": "resource_type",
+            }, { "name": "create_time" }],
+            "outputFields": [{ "name": "count" }, { "name": "links", "kind": "object" }],
+            "omitted": "event resources",
+          },
+        },
+      },
+    }, {
+      "id": "paypal__get_webhook_event",
+      "name": "Get Webhook Event",
+      "description": "Get webhook event notification",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/notifications/webhooks-events/{eventId}",
+        "params": {
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "Webhook event ID, e.g. WH-XXXX",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "paypal__list_webhook_event_types",
+      "name": "List Webhook Event Types",
+      "description": "List supported webhook event types",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/notifications/webhooks-event-types",
+        "params": {},
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["event_types"],
+            "collectionName": "event types",
+            "itemFields": [{ "name": "name" }, { "name": "description", "maxLength": 200 }, {
+              "name": "status",
+            }],
+            "omitted": "resource versions",
+          },
+        },
+      },
+    }, {
+      "id": "paypal__list_invoice_templates",
+      "name": "List Invoice Templates",
+      "description": "List invoice templates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v2/invoicing/templates",
+        "params": {
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description": "all (default) for full templates or none for names and IDs only",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Templates per page (1-100, default 20)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["templates"],
+            "collectionName": "templates",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "default_template" }, {
+              "name": "standard_template",
+            }],
+            "outputFields": [{ "name": "links", "kind": "object" }],
+            "omitted": "template details and settings",
+          },
+        },
+      },
+    }, {
+      "id": "paypal__get_invoice_template",
+      "name": "Get Invoice Template",
+      "description": "Get invoice template",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v2/invoicing/templates/{templateId}",
+        "params": {
+          "templateId": {
+            "type": "string",
+            "in": "path",
+            "description": "Template ID, e.g. TEMP-XXXX",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "paypal__get_capture",
+      "name": "Get Captured Payment",
+      "description": "Get captured payment",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v2/payments/captures/{captureId}",
+        "params": {
+          "captureId": {
+            "type": "string",
+            "in": "path",
+            "description": "Capture ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "paypal__get_refund",
+      "name": "Get Refund",
+      "description": "Get refund",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v2/payments/refunds/{refundId}",
+        "params": {
+          "refundId": {
+            "type": "string",
+            "in": "path",
+            "description": "Refund ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "paypal__get_authorization",
+      "name": "Get Authorized Payment",
+      "description": "Get authorized payment",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v2/payments/authorizations/{authorizationId}",
+        "params": {
+          "authorizationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Authorization ID",
             "required": true,
           },
         },
@@ -86599,6 +90344,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Rooms",
       "description": "List rooms",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://webexapis.com/v1/rooms",
@@ -86639,10 +90385,29 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "webex__get_room",
+      "name": "Get Room",
+      "description": "Get Webex room details by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://webexapis.com/v1/rooms/{roomId}",
+        "params": {
+          "roomId": {
+            "type": "string",
+            "in": "path",
+            "description": "Room ID from List Rooms or the roomId of a message",
+            "required": true,
+          },
+        },
+      },
+    }, {
       "id": "webex__list_messages",
       "name": "List Messages",
       "description": "List messages",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://webexapis.com/v1/messages",
@@ -86667,10 +90432,29 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "webex__get_message",
+      "name": "Get Message",
+      "description": "Get Webex message details by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://webexapis.com/v1/messages/{messageId}",
+        "params": {
+          "messageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Message ID from List Messages or Send Message",
+            "required": true,
+          },
+        },
+      },
+    }, {
       "id": "webex__create_message",
       "name": "Send Message",
       "description": "Send message",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://webexapis.com/v1/messages",
@@ -86695,12 +90479,14 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get My Details",
       "description": "Get my details",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": { "method": "GET", "url": "https://webexapis.com/v1/people/me" },
     }, {
       "id": "webex__list_people",
       "name": "List People",
       "description": "Find people by email or name",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://webexapis.com/v1/people",
@@ -86720,6 +90506,24 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Maximum people to return",
             "default": 25,
+          },
+        },
+      },
+    }, {
+      "id": "webex__get_person",
+      "name": "Get Person",
+      "description": "Get Webex person details by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://webexapis.com/v1/people/{personId}",
+        "params": {
+          "personId": {
+            "type": "string",
+            "in": "path",
+            "description": "Person ID from List People or the personId of a message",
+            "required": true,
           },
         },
       },

@@ -11,6 +11,7 @@ import type { VeryfrontApiClient } from "#veryfront/platform/adapters/veryfront-
 import { register, unregister } from "#veryfront/extensions/contracts.ts";
 import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
 import { importParserInternals, parseLocalImports } from "./import-parser.ts";
+import { isProjectSourceDiagnostic } from "../shared/source-diagnostics.ts";
 import { rewriteBodyImports } from "../mdx/compiler/import-rewriter.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 
@@ -206,43 +207,98 @@ describe("transforms/esm/import-parser", () => {
     assertEquals(probes, ["/app/app/helper.js"]);
   });
 
+  function hostedIndex(root: string, paths: string[]) {
+    const searches: string[] = [];
+    const files = paths.map((path) => ({ path, size: 10, type: "component" }));
+    const client = {
+      getRequestBranch: () => "main",
+      searchFiles: (pattern: string) => {
+        searches.push(pattern);
+        return Promise.resolve([]);
+      },
+    } as unknown as VeryfrontApiClient;
+    const ops = new StatOperations(
+      client,
+      new FileCache({ enabled: true, ttl: 1000, maxSize: 100 }),
+      new PathNormalizer(root),
+      {
+        isProductionMode: () => false,
+        getReleaseId: () => null,
+        getContentContext: () => ({ sourceType: "branch", projectSlug: "test", branch: "main" }),
+        getFileList: () => Promise.resolve(files),
+        hasCachedFileList: () => Promise.resolve(true),
+      },
+    );
+    const adapter = {
+      fs: {
+        symlinkSemantics: "none",
+        stat: (path: string) => ops.stat(path),
+        resolveFile: (path: string) => ops.resolveFile(path),
+      },
+    } as unknown as RuntimeAdapter;
+    return { adapter, searches };
+  }
+
+  it("distinguishes a hosted index failure from absent files in the same page", async () => {
+    const { adapter } = hostedIndex("/app", ["app/alias/page.tsx"]);
+    const resolveFile = adapter.fs.resolveFile!;
+    adapter.fs.resolveFile = (path, options) =>
+      path === "Unavailable.tsx"
+        ? Promise.reject(new Error("Index unavailable"))
+        : resolveFile(path, options);
+    const { missing } = await parseLocalImports(
+      'import "@/X.tsx"; import "@/Unavailable.tsx"; import "./Missing.tsx";',
+      "app/alias/page.tsx",
+      "/app",
+      adapter,
+    );
+    assertEquals(missing.map((entry) => entry.specifier), [
+      "@/X.tsx",
+      "@/Unavailable.tsx",
+      "./Missing.tsx",
+    ]);
+    assertEquals(missing.map(isProjectSourceDiagnostic), [true, false, true]);
+  });
+
+  it("selects TSX beside plain Markdown for an extensionless hosted import", async () => {
+    const { adapter } = hostedIndex("/app", ["pages/X.md", "pages/X.tsx", "pages/Only.md"]);
+    const result = await parseLocalImports(
+      'import "./X"; import "@/pages/X"; import "./X.md"; import "./Only";',
+      "/app/pages/index.tsx",
+      "/app",
+      adapter,
+    );
+    assertEquals(result.missing, []);
+    assertEquals(result.imports.map((entry) => entry.resolvedPath), [
+      "/app/pages/X.tsx",
+      "/app/pages/X.tsx",
+      "/app/pages/X.md",
+      "/app/pages/Only.md",
+    ]);
+  });
+
+  it("finds a qualified hosted alias under src after a root miss", async () => {
+    const { adapter } = hostedIndex("/app", ["src/X.tsx", "Y.tsx", "src/Y.tsx"]);
+    const result = await parseLocalImports(
+      'import "@/X.tsx"; import "@/Y.tsx";',
+      "/app/pages/index.tsx",
+      "/app",
+      adapter,
+    );
+    assertEquals(result.missing, []);
+    assertEquals(result.imports.map((entry) => entry.absolutePath), ["src/X.tsx", "Y.tsx"]);
+    assertEquals(result.imports[0]?.requestedPath, "/app/src/X.tsx");
+  });
+
   for (const root of ["/app", "/srv/project", "/"]) {
     it(`resolves relative imports from the hosted file index under ${root}`, async () => {
-      const searches: string[] = [];
-      const files = [
+      const { adapter, searches } = hostedIndex(root, [
         "app/a.tsx",
         "app/dir/index.ts",
         "app/helper.ts",
         "app/helper.mdx",
         "app/globals.css",
-      ]
-        .map((path) => ({ path, size: 10, type: "component" }));
-      const client = {
-        getRequestBranch: () => "main",
-        searchFiles: (pattern: string) => {
-          searches.push(pattern);
-          return Promise.resolve([]);
-        },
-      } as unknown as VeryfrontApiClient;
-      const ops = new StatOperations(
-        client,
-        new FileCache({ enabled: true, ttl: 1000, maxSize: 100 }),
-        new PathNormalizer(root),
-        {
-          isProductionMode: () => false,
-          getReleaseId: () => null,
-          getContentContext: () => ({ sourceType: "branch", projectSlug: "test", branch: "main" }),
-          getFileList: () => Promise.resolve(files),
-          hasCachedFileList: () => Promise.resolve(true),
-        },
-      );
-      const adapter = {
-        fs: {
-          symlinkSemantics: "none",
-          stat: (path: string) => ops.stat(path),
-          resolveFile: (path: string) => ops.resolveFile(path),
-        },
-      } as unknown as RuntimeAdapter;
+      ]);
       const app = root === "/" ? "/app" : `${root}/app`;
       const result = await parseLocalImports(
         'import "./a.tsx"; import "./a"; import "./dir"; import "./helper.js"; import "./globals.css";',

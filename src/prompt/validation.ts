@@ -166,6 +166,11 @@ export function normalizePromptConfig(value: unknown): NormalizedPromptConfig {
   const description = readOwnDataProperty(value, "description", "Prompt description");
   const suggestion = readOwnDataProperty(value, "suggestion", "Prompt suggestion");
   const content = readOwnDataProperty(value, "content", "Prompt content");
+  const suggestionSource = readOwnDataProperty(
+    value,
+    "suggestionSource",
+    "Prompt suggestion source",
+  );
   const generate = readOwnDataProperty(value, "generate", "Prompt generator");
   const mcp = readOwnDataProperty(value, "mcp", "Prompt MCP configuration");
 
@@ -174,7 +179,20 @@ export function normalizePromptConfig(value: unknown): NormalizedPromptConfig {
       throw new TypeError("Prompt id must not be empty");
     }
   }
-  if (typeof description.value !== "string") {
+  if (suggestionSource.value !== undefined && suggestionSource.value !== "content") {
+    throw new TypeError('Prompt suggestion source must be "content"');
+  }
+  const usesContent = suggestionSource.value === "content";
+  if (usesContent && (typeof content.value !== "string" || content.value.trim().length === 0)) {
+    throw new TypeError("A content suggestion must define non-empty static content");
+  }
+  const staticId = description.value === null && typeof id.value === "string" &&
+      typeof suggestion.value === "string" && suggestion.value.length > 0 &&
+      typeof content.value === "string" && content.value.length > 0
+    ? id.value
+    : undefined;
+  const label = staticId ?? description.value;
+  if (typeof label !== "string") {
     throw new TypeError("Prompt description must be a string");
   }
   assertOptionalStringProperty(suggestion, "Prompt suggestion");
@@ -190,8 +208,8 @@ export function normalizePromptConfig(value: unknown): NormalizedPromptConfig {
 
   return ObjectFreeze({
     id: id.value as string | undefined,
-    description: description.value,
-    suggestion: suggestion.value as string | undefined,
+    description: label,
+    suggestion: (usesContent ? content.value : suggestion.value) as string | undefined,
     content: content.value as string | undefined,
     generate: generate.value as PromptConfig["generate"],
     mcp: snapshotPromptMCPConfig(mcp.value as PromptMCPConfig | undefined),

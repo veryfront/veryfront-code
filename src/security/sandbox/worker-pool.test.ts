@@ -1,5 +1,9 @@
 import "#veryfront/schemas/_test-setup.ts";
 import {
+  getCurrentRequestContext,
+  runWithRequestContext as runWithProject,
+} from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import {
   assert,
   assertEquals,
   assertExists,
@@ -38,6 +42,7 @@ import {
   type WorkerPoolDependencies,
   type WorkerPoolLimitConfig,
   WorkerPoolLimitError,
+  WorkerStartingError,
 } from "./worker-pool.ts";
 import type {
   ExecuteAppRouteRequest,
@@ -209,6 +214,7 @@ class ControlledWorker {
   readonly allowInternalEgress: boolean | undefined;
   readonly permissions: ProjectWorkerOptions["permissions"];
   readonly isolatedSsrRendererModuleUrl: string | undefined;
+  readonly rendersPagesOnly: boolean | undefined;
   readonly requestTimeoutMs: number;
   readonly runner: ProjectWorkerOptions["runner"];
   readonly runnerSpares: ProjectWorkerOptions["runnerSpares"];
@@ -249,6 +255,7 @@ class ControlledWorker {
     this.allowInternalEgress = options.allowInternalEgress;
     this.permissions = options.permissions;
     this.isolatedSsrRendererModuleUrl = options.isolatedSsrRendererModuleUrl;
+    this.rendersPagesOnly = options.rendersPagesOnly;
     this.requestTimeoutMs = options.requestTimeoutMs;
     this.runner = options.runner;
     this.behavior = behavior;
@@ -610,6 +617,7 @@ testSuite("WorkerPool", () => {
     assertEquals((await pending).type, "result");
     assertEquals(resolverCalls, 0);
     assertEquals(worker.isolatedSsrRendererModuleUrl, undefined);
+    assertEquals(worker.rendersPagesOnly, false);
   });
 
   it("rejects malformed isolated SSR provider accessors without executing them", async () => {
@@ -670,6 +678,7 @@ testSuite("WorkerPool", () => {
         worker.isolatedSsrRendererModuleUrl,
         TEST_ISOLATED_SSR_RENDERER_PROVIDER.moduleUrl,
       );
+      assertEquals(worker.rendersPagesOnly, true);
 
       worker.completeStream("ssr-permissions-request");
       await new Response(stream).arrayBuffer();
@@ -2226,6 +2235,65 @@ testSuite("WorkerPool - disposable calls", () => {
     }
     assert((await results).every((result) => result.status === "fulfilled"));
     assertEquals(pool.getStats().poolSize, 0);
+  });
+
+  for (
+    const [scope, projects, maxPoolSize, maxWorkersPerProject] of [
+      ["one project", ["a", "a", "a"], 6, 4],
+      ["the whole pool", ["a", "b", "c"], 3, 3],
+    ] as const
+  ) {
+    it(`leaves room for a nested tool call when concurrent evals fill ${scope}`, async () => {
+      const controlled = createControlledPool(
+        {
+          maxPoolSize,
+          maxWorkersPerProject,
+          maxQueuedRequestsPerProject: 4,
+        },
+        {},
+        { resolveCpuBudget: () => ({ cpus: 8, source: "default" }) },
+      );
+      pool = controlled.pool;
+      const start = (id: string, projectKey: string, kind: "eval" | "agent") =>
+        controlled.pool.executeDisposable(projectKey, ["/tmp"], {
+          ...makeWorkRequest(id),
+          kind,
+        }, { projectKey, offline: true });
+      const calls = projects.map((project, index) => start(String(index), project, "eval"));
+      const nested = start("nested", "a", "agent");
+      const workers = () => [...controlled.workers.values()].flat();
+      const admitted = workers().map((worker) => item(worker.requests, 0).id);
+      for (const worker of workers()) worker.complete(item(worker.requests, 0).id);
+      await item(calls, 0);
+      await settleTurns();
+      const last = item(workers(), 3);
+      last.complete(item(last.requests, 0).id);
+      await Promise.all([...calls, nested]);
+      assertEquals(admitted, ["0", "1", "nested"]);
+    });
+  }
+
+  it("keeps the pool queue deadline for a private eval with a long run deadline", async () => {
+    using time = new FakeTime();
+    const controlled = createControlledPool({
+      maxWorkerThreadsPerProject: 1,
+      maxQueuedRequestsPerProject: 1,
+      queueTimeoutMs: 500,
+    });
+    pool = controlled.pool;
+    const active = pool.executeDisposable("project", ["/tmp"], {
+      ...makeWorkRequest("active"),
+      kind: "eval",
+    }, { offline: true });
+    const expired = limitRejection(pool.executeDisposable("project", ["/tmp"], {
+      ...makeWorkRequest("eval"),
+      kind: "eval",
+    }, { offline: true }));
+    await time.tickAsync(500);
+    assertEquals(pool.getMetrics().queuedRequests, 0);
+    latestWorker(controlled.workers, item([...controlled.workers.keys()], 0)).complete("active");
+    await active;
+    assertEquals((await expired).reason, "queue_timeout");
   });
 
   it("removes expired and cancelled disposable calls before they can start", async () => {
@@ -4948,6 +5016,142 @@ testSuite("WorkerPool - provisional renders", () => {
     } finally {
       await pool.shutdown();
     }
+  });
+
+  describe("that need a started worker", () => {
+    const needsStarted = () => new ProvisionalRender({ needsStartedWorker: true });
+
+    it("start one for later instead of waiting, and never two", async () => {
+      using time = new FakeTime();
+      const { pool, execute, workers } = start(0, { maxWorkerAgeMs: 60_000 });
+      const provisionalWorkers = () => workers.get("site#provisional") ?? [];
+      const startsOne = async (count: number) => {
+        const errors = await Promise.all(
+          [1, 2].map((id) =>
+            assertRejects(() => execute(`early-${id}`, needsStarted()).result, WorkerStartingError)
+          ),
+        );
+        assertEquals(provisionalWorkers().length, count);
+        const worker = provisionalWorkers().at(-1)!;
+        assertEquals([worker.requests.length, worker.healthCheckCalls], [0, 1]);
+        assertEquals(
+          await Promise.all(errors.map((error) => (error as WorkerStartingError).started)),
+          [true, true],
+        );
+        const { result } = execute(`later-${count}`, needsStarted());
+        await time.tickAsync(0);
+        assertEquals(worker.requests.length, 1);
+        worker.complete(`later-${count}`);
+        await result;
+      };
+      try {
+        await startsOne(1);
+        // The same goes for the one that replaces it.
+        await time.tickAsync(60_000);
+        await startsOne(2);
+        assertEquals(provisionalWorkers()[0]!.terminateCalls, 1);
+      } finally {
+        await pool.shutdown();
+      }
+    });
+
+    it("tell that it crashed while it started", async () => {
+      const { pool, execute, workers } = start(0);
+      const original = ControlledWorker.prototype.isHealthy;
+      try {
+        ControlledWorker.prototype.isHealthy = function (this: ControlledWorker) {
+          this.becomeTerminal("crashed");
+          return Promise.resolve(false);
+        };
+        const error = await assertRejects(
+          () => execute("early", needsStarted()).result,
+          WorkerStartingError,
+        );
+        assertEquals(await (error as WorkerStartingError).started, false);
+        assertEquals(workers.get("site#provisional")!.length, 1);
+      } finally {
+        ControlledWorker.prototype.isHealthy = original;
+        await pool.shutdown();
+      }
+    });
+
+    it("count as a busy thread while one starts, and give it to other requests", async () => {
+      const answer = Promise.withResolvers<boolean>();
+      const { pool, workers } = start(0, { maxWorkerThreadsPerProject: 1 });
+      const original = ControlledWorker.prototype.isHealthy;
+      const execute = (id: string, key: string, provisional?: ProvisionalRender) =>
+        pool.execute(key, ["/tmp"], makeSSRRequest(id, { delivery: "string" }), {
+          provisional,
+          projectKey: "site",
+        });
+      try {
+        ControlledWorker.prototype.isHealthy = () => answer.promise;
+        await assertRejects(() => execute("a", "one", needsStarted()), WorkerStartingError);
+        await assertRejects(() => execute("b", "two", needsStarted()), WorkerPoolLimitError);
+        assertEquals(workers.has("two#provisional"), false);
+
+        const visit = execute("visit", "one");
+        await settleTurns();
+        assertEquals(latestWorker(workers, "one#provisional").terminateCalls, 1);
+        latestWorker(workers, "one").complete("visit");
+        assertEquals((await visit).type, "result");
+      } finally {
+        answer.resolve(false);
+        ControlledWorker.prototype.isHealthy = original;
+        await pool.shutdown();
+      }
+    });
+
+    it("keep no files of the first visit while one starts", async () => {
+      const { pool, execute } = start(0);
+      const original = ControlledWorker.prototype.isHealthy;
+      const originalStart = ControlledWorker.prototype.start;
+      const files: (number | undefined)[] = [];
+      const note = () => files.push(getCurrentRequestContext()?.fileCache?.size);
+      try {
+        ControlledWorker.prototype.start = () => void note();
+        ControlledWorker.prototype.isHealthy = () => {
+          note();
+          return Promise.resolve(true);
+        };
+        await runWithProject({ projectSlug: "site", token: "token" }, async () => {
+          getCurrentRequestContext()?.fileCache?.set("a", "text");
+          await assertRejects(() => execute("early", needsStarted()).result, WorkerStartingError);
+        });
+        assertEquals(files, [0, 0]);
+      } finally {
+        ControlledWorker.prototype.start = originalStart;
+        ControlledWorker.prototype.isHealthy = original;
+        await pool.shutdown();
+      }
+    });
+
+    it("tell when it can't start, but not when it had to end for others", async () => {
+      const answer = Promise.withResolvers<boolean>();
+      const { pool, execute, workers } = start(0, {}, {});
+      const early = async () => {
+        const error = await assertRejects(
+          () => execute("early", needsStarted()).result,
+          WorkerStartingError,
+        );
+        return (error as WorkerStartingError).started;
+      };
+      const original = ControlledWorker.prototype.isHealthy;
+      try {
+        ControlledWorker.prototype.isHealthy = () => answer.promise;
+        const ended = early();
+        await settleTurns();
+        pool.evictWorker("site");
+        answer.resolve(false);
+        assertEquals(await ended, true);
+        assertEquals(await early(), false);
+        await settleTurns();
+        assertEquals(workers.get("site#provisional")!.at(-1)!.terminateCalls, 1);
+      } finally {
+        ControlledWorker.prototype.isHealthy = original;
+        await pool.shutdown();
+      }
+    });
   });
 
   it("waits for the code of a thrown away page to stop when asked to", async () => {

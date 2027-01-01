@@ -43,6 +43,32 @@ function reply(messages: Message[]) {
 const MASK_STREAMS = { output: { filterStreamedPII: true } };
 
 describe("streamed assistant PII", () => {
+  it("releases prose containing source keywords before flush", () => {
+    for (const word of ["if", "return", "total", "sum"]) {
+      const filter = createStreamingPIIFilter();
+      const text = `Here is what happens ${word} you call +4915112345678. More text follows. `;
+      const released = [...text].map(filter.push).join("");
+      assertEquals(released + filter.flush(), filterOutputPII(text));
+      assertEquals(released.includes("More text follows."), true, word);
+    }
+  });
+
+  it("releases line-start prose and preserves declarations after newlines", () => {
+    for (const word of ["if", "while", "switch", "return", "throw", "yield"]) {
+      const filter = createStreamingPIIFilter();
+      const text = `${word} you call +4915112345678. More text follows. `;
+      const released = [...text].map(filter.push).join("");
+      assertEquals(released + filter.flush(), filterOutputPII(text));
+      assertEquals(released.includes("More text follows."), true, word);
+    }
+    const filter = createStreamingPIIFilter();
+    const text = "Intro\nconst n = +15551234567;";
+    assertEquals(
+      filter.push("Intro\nconst ") + filter.push("n = +15551234567;") + filter.flush(),
+      text,
+    );
+  });
+
   it("releases settled text while holding a possible email across punctuation", () => {
     const filter = createStreamingPIIFilter();
     assertEquals(filter.push("Contact "), "Contact ");
@@ -111,7 +137,32 @@ describe("streamed assistant PII", () => {
     assertEquals(chunks.join(""), expected);
   });
 
+  it("releases prose after unmatched inline delimiters before flush", () => {
+    for (const delimiter of ["`", "``"]) {
+      const filter = createStreamingPIIFilter();
+      const line = "An unmatched " + delimiter + " character.\n";
+      const result = filter.push(line) + filter.push("Call +4915112345678. ");
+      assertEquals(result, line + "Call [PHONE]. ");
+      assertEquals(filter.flush(), "");
+    }
+  });
+
+  it("releases prose after a closed inline span on the same line", () => {
+    const filter = createStreamingPIIFilter();
+    const result = filter.push("Use `x` ") + filter.push("and call +4915112345678. ");
+    assertEquals(result, "Use `x` and call [PHONE]. ");
+    assertEquals(filter.flush(), "");
+  });
+
   const maskingCases: Array<[text: string, expected: string]> = [
+    ["Calculate +12345678 * 2", "Calculate +12345678 * 2"],
+    ["Calculate +12345678 / 2", "Calculate +12345678 / 2"],
+    ["Calculate +12345678 - 2", "Calculate +12345678 - 2"],
+    [
+      "const options = { read() { return 1; }, limit: +15551234567 }; Call +4915112345678",
+      "const options = { read() { return 1; }, limit: +15551234567 }; Call [PHONE]",
+    ],
+
     // Numbers, URLs, decimals and code are not phone numbers.
     ...[
       "1766789012",
@@ -125,13 +176,307 @@ describe("streamed assistant PII", () => {
       "id-1766789012",
       "2026-12-31 1766789012",
       "12:30 1766789012",
-      // `+` and 11 to 15 digits without a separator.
-      "+15551234567",
-      "+442079460958",
-      "+123456789012345",
       "+1555-123-4567",
-      "[Call](tel:+15551234567) 1766789012",
     ].map((text): [string, string] => [text, text]),
+    ["+15551234567: call +4915112345678", "[PHONE]: call [PHONE]"],
+    ["+15551234567)", "[PHONE])"],
+    [
+      '```js\nconst s = "`";\nconst n = +15551234567;\n```\nCall +4915112345678',
+      '```js\nconst s = "`";\nconst n = +15551234567;\n```\nCall [PHONE]',
+    ],
+    ["``code +15551234567`` Call +4915112345678", "``code +15551234567`` Call [PHONE]"],
+    [
+      "https://example.org/!+15551234567 Call +4915112345678",
+      "https://example.org/!+15551234567 Call [PHONE]",
+    ],
+    [
+      "An unmatched ` character.\n\nCall +4915112345678",
+      "An unmatched ` character.\n\nCall [PHONE]",
+    ],
+    [
+      "An unmatched `` delimiter.\n\nCall +4915112345678",
+      "An unmatched `` delimiter.\n\nCall [PHONE]",
+    ],
+    ["The result is +1; call +4915112345678. ", "The result is +1; call [PHONE]. "],
+    ["The result is +const n = +15551234567;", "The result is +const n = [PHONE];"],
+    ["+ Call +5551234567", "+ Call [PHONE]"],
+    ["+1; call +4915112345678.", "+1; call [PHONE]."],
+    ["+  const n = +15551234567;", "+  const n = +15551234567;"],
+    [
+      "HTTPS://example.org/!+15551234567 Call +4915112345678",
+      "HTTPS://example.org/!+15551234567 Call [PHONE]",
+    ],
+    ["HtTp://example.org/!+15551234567", "HtTp://example.org/!+15551234567"],
+    [
+      '```js\nconst delimiter = "```";\nconst n = +15551234567;\n```\nCall +4915112345678',
+      '```js\nconst delimiter = "```";\nconst n = +15551234567;\n```\nCall [PHONE]',
+    ],
+    [
+      "  ```js\r\n```more\r\n+15551234567\r\n  ```` \r\nCall +4915112345678",
+      "  ```js\r\n```more\r\n+15551234567\r\n  ```` \r\nCall [PHONE]",
+    ],
+    ["Literal ``` here.\nCall +4915112345678", "Literal ``` here.\nCall [PHONE]"],
+    ["Use ```+15551234567``` then call +4915112345678", "Use ```+15551234567``` then call [PHONE]"],
+    ["+ Phone = +15551234567", "+ Phone = [PHONE]"],
+    [
+      "@@ -1 +1 @@\n-12345678\n+15551234567\n+ Call +4915112345678",
+      "@@ -1 +1 @@\n-12345678\n+15551234567\n+ Call [PHONE]",
+    ],
+    [
+      "@@ -3,1 +3,2 @@ fn\n context\n+ Call +15551234567\nCall +4915112345678",
+      "@@ -3,1 +3,2 @@ fn\n context\n+ Call +15551234567\nCall [PHONE]",
+    ],
+    ["Phone=+5551234567", "Phone=[PHONE]"],
+    ["Phone=+15551234567", "Phone=[PHONE]"],
+    ["+42424242 4242 4242", "+[CREDIT_CARD]"],
+    ["+424242424242 4242", "+[CREDIT_CARD]"],
+    ["+3782822463 10005", "+[CREDIT_CARD]"],
+    ["+42424242 4242 4241", "[PHONE] 4242 4241"],
+    [
+      "[Site](https://example.org)[Call](tel:+15551234567)",
+      "[Site](https://example.org)[Call](tel:[PHONE])",
+    ],
+    ["|https://example.org|+5551234567|", "|https://example.org|[PHONE]|"],
+    ["Call \\`+5551234567\\`", "Call \\`[PHONE]\\`"],
+    ["Call \\\\`+5551234567`", "Call \\\\`+5551234567`"],
+    ["Call \\`+15551234567\\` or `+4915112345678`", "Call \\`[PHONE]\\` or `+4915112345678`"],
+    [
+      "[Site](https://example.org),[Call](tel:+5551234567)",
+      "[Site](https://example.org),[Call](tel:[PHONE])",
+    ],
+    [
+      "[Site](https://example.org/a(b)?q=+15551234567):+4915112345678",
+      "[Site](https://example.org/a(b)?q=+15551234567):[PHONE]",
+    ],
+    ["Unmatched ` then ``+15551234567``", "Unmatched ` then ``+15551234567``"],
+    ["https://example.org,[Call](tel:+5551234567)", "https://example.org,[Call](tel:[PHONE])"],
+    ["[https://example.org](tel:+5551234567)", "[https://example.org](tel:[PHONE])"],
+    ["https://[::1]/search?q=+15551234567", "https://[::1]/search?q=+15551234567"],
+    [
+      "@@ -1 +1,2 @@\n ```js\n+const n = 1;\nCall +5551234567",
+      "@@ -1 +1,2 @@\n ```js\n+const n = 1;\nCall [PHONE]",
+    ],
+    [
+      "https://example.org/search?ids[]=+15551234567",
+      "https://example.org/search?ids[]=+15551234567",
+    ],
+    [
+      "https://example.org/search?filter[ids][]=+15551234567",
+      "https://example.org/search?filter[ids][]=+15551234567",
+    ],
+    [
+      "~~~js\nconst n = +15551234567;\n~~~\nCall +4915112345678",
+      "~~~js\nconst n = +15551234567;\n~~~\nCall [PHONE]",
+    ],
+    [
+      "  ~~~~js\n```\n+15551234567\n~~~\n+15551234567\n  ~~~~~\nCall +4915112345678",
+      "  ~~~~js\n```\n+15551234567\n~~~\n+15551234567\n  ~~~~~\nCall [PHONE]",
+    ],
+    ["https://example.org/a(b(c))?q=+15551234567", "https://example.org/a(b(c))?q=+15551234567"],
+    [
+      "[site](https://example.org/a(b(c))?q=+15551234567),[call](tel:+4915112345678)",
+      "[site](https://example.org/a(b(c))?q=+15551234567),[call](tel:[PHONE])",
+    ],
+    ["+const n = 1;\rCall +5551234567", "+const n = 1;\rCall [PHONE]"],
+    ["~~~js\r+15551234567\r~~~\rCall +5551234567", "~~~js\r+15551234567\r~~~\rCall [PHONE]"],
+    [
+      "@@ -1 +1,2 @@\r\n context\r\n+15551234567\r\nCall +5551234567",
+      "@@ -1 +1,2 @@\r\n context\r\n+15551234567\r\nCall [PHONE]",
+    ],
+    [
+      "- ```js\n  const n = +15551234567;\n  ```\nCall +5551234567",
+      "- ```js\n  const n = +15551234567;\n  ```\nCall [PHONE]",
+    ],
+    [
+      "12. ~~~js\n    +15551234567\n    ~~~\nCall +5551234567",
+      "12. ~~~js\n    +15551234567\n    ~~~\nCall [PHONE]",
+    ],
+    [
+      "https:\\/\\/example.org/search?q=+15551234567 Call +4915112345678",
+      "https:\\/\\/example.org/search?q=+15551234567 Call [PHONE]",
+    ],
+    [
+      "@@ -1 +1 @@\n- ~~~js\n+replacement\nCall +5551234567",
+      "@@ -1 +1 @@\n- ~~~js\n+replacement\nCall [PHONE]",
+    ],
+    ["@@ -1 +1 @@\n-old\n+ ```js\nCall +5551234567", "@@ -1 +1 @@\n-old\n+ ```js\nCall [PHONE]"],
+    [
+      "- ~~~js\n  const n = +15551234567;\n\nCall +5551234567",
+      "- ~~~js\n  const n = +15551234567;\n\nCall [PHONE]",
+    ],
+    ["    ~~~js\n\nCall +5551234567", "    ~~~js\n\nCall [PHONE]"],
+    [
+      "> ~~~js\n> const n = +15551234567;\n> ~~~\nCall +5551234567",
+      "> ~~~js\n> const n = +15551234567;\n> ~~~\nCall [PHONE]",
+    ],
+    [
+      "> > ```js\n> > const n = +15551234567;\nCall +5551234567",
+      "> > ```js\n> > const n = +15551234567;\nCall [PHONE]",
+    ],
+    [
+      "```js\n    ```\n+15551234567\n```\nCall +5551234567",
+      "```js\n    ```\n+15551234567\n```\nCall [PHONE]",
+    ],
+    ["Call +5551234567--ask for support", "Call [PHONE]--ask for support"],
+    ["Call...+15551234567", "Call...[PHONE]"],
+    [
+      "- Example\n  ~~~js\n  const n = +15551234567;\n    ~~~\n\nCall +5551234567",
+      "- Example\n  ~~~js\n  const n = +15551234567;\n    ~~~\n\nCall [PHONE]",
+    ],
+    [
+      "@@ -1,2 +1,2 @@\n-const n = +15551234567;\n+const n = 0;\n let id = +15551234567;\nCall +5551234567",
+      "@@ -1,2 +1,2 @@\n-const n = +15551234567;\n+const n = 0;\n let id = +15551234567;\nCall [PHONE]",
+    ],
+    ["(subtotal)+12345678 and values[0]+12345678", "(subtotal)+12345678 and values[0]+12345678"],
+    [
+      "@@ -1,2 +1,2 @@\n > heading\n-old\n+15551234567\nCall +5551234567",
+      "@@ -1,2 +1,2 @@\n > heading\n-old\n+15551234567\nCall [PHONE]",
+    ],
+    ["const total = 100 +12345678;", "const total = 100 +12345678;"],
+    ["+378282246310005", "[PHONE]"],
+    ["Call +5551234567-ask for support", "Call [PHONE]-ask for support"],
+    ["100 +12345678", "100 +12345678"],
+    ["100 +12345678; call +4915112345678", "100 +12345678; call [PHONE]"],
+    ["ftp://example.org/files/!+15551234567", "ftp://example.org/files/!+15551234567"],
+    ["+return +15551234567;", "+return +15551234567;"],
+    ["Call +5551234567-123", "Call [PHONE]-123"],
+    ["Call +5551234567.123", "Call [PHONE].123"],
+    ["Total: 100 +12345678", "Total: 100 +12345678"],
+    ["100 +12345678 +87654321", "100 +12345678 +87654321"],
+    ["+  return +15551234567;", "+  return +15551234567;"],
+    ["Call +15551234567 +4915112345678", "Call [PHONE] [PHONE]"],
+    [
+      "`+15551234567` Total: 100 +12345678, call +4915112345678",
+      "`+15551234567` Total: 100 +12345678, call [PHONE]",
+    ],
+    ["Sum 100 +12345678; call +4915112345678", "Sum 100 +12345678; call [PHONE]"],
+    ["https://example.org/100 +5551234567", "https://example.org/100 [PHONE]"],
+    ["-100 +12345678", "-100 +12345678"],
+    ["1+2 +12345678", "1+2 +12345678"],
+    ["+    total = +12345678;", "+    total = +12345678;"],
+    ["const n = 1; Call +5551234567", "const n = 1; Call [PHONE]"],
+    ["+ return calls to +5551234567", "+ return calls to [PHONE]"],
+    ["Support 24/7 +5551234567", "Support 24/7 [PHONE]"],
+    ["Support 9:30 +5551234567", "Support 9:30 [PHONE]"],
+    ["const a = 1; const b = +15551234567;", "const a = 1; const b = +15551234567;"],
+    ["1e3 +12345678", "1e3 +12345678"],
+    ["+console.log(+15551234567);", "+console.log(+15551234567);"],
+    ["+if (+15551234567) {", "+if (+15551234567) {"],
+    ["(subtotal) +12345678, values[0] +12345678", "(subtotal) +12345678, values[0] +12345678"],
+    ["+const n = 1; Call +5551234567", "+const n = 1; Call [PHONE]"],
+    ["test-user@example.com +5551234567", "[EMAIL] [PHONE]"],
+    ["Support (mobile) +15551234567", "Support (mobile) [PHONE]"],
+    ["[Contact] +4915112345678", "[Contact] [PHONE]"],
+    ["return +15551234567;", "return +15551234567;"],
+    ["console.log(+15551234567);", "console.log(+15551234567);"],
+    ["100+2.5 +12345678", "100+2.5 +12345678"],
+    ["Call (+5551234567);", "Call ([PHONE]);"],
+    ["console.log(+15551234567)", "console.log(+15551234567)"],
+    ["print(+15551234567)", "print(+15551234567)"],
+    ["+console.log(+15551234567)", "+console.log(+15551234567)"],
+    ["(1 + 2) +12345678", "(1 + 2) +12345678"],
+    ["total = (subtotal - tax) +12345678", "total = (subtotal - tax) +12345678"],
+    ["(Mobile) +5551234567", "(Mobile) [PHONE]"],
+    ["(Support) +4915112345678", "(Support) [PHONE]"],
+    ["10/2 +12345678", "10/2 +12345678"],
+    ["const n: number = +15551234567;", "const n: number = +15551234567;"],
+    ["+const n: number = +15551234567;", "+const n: number = +15551234567;"],
+    ["(mobile) +5551234567, available weekdays", "(mobile) [PHONE], available weekdays"],
+    ["(support) +15551234567; call anytime", "(support) [PHONE]; call anytime"],
+    ["console.log(+15551234567); Call +4915112345678", "console.log(+15551234567); Call [PHONE]"],
+    ["Call(+5551234567)", "Call([PHONE])"],
+    ["Phone(+15551234567)", "Phone([PHONE])"],
+    ["100-20 +12345678", "100-20 +12345678"],
+    ["const n = 1; console.log(+15551234567);", "const n = 1; console.log(+15551234567);"],
+    [
+      "console.log(1) then call support (+5551234567)",
+      "console.log(1) then call support ([PHONE])",
+    ],
+    ["24/7 +5551234567", "24/7 [PHONE]"],
+    ["Total: (1 + 2) +12345678", "Total: (1 + 2) +12345678"],
+    ["return +15551234567; Call +4915112345678", "return +15551234567; Call [PHONE]"],
+    ["(toll-free) +5551234567", "(toll-free) [PHONE]"],
+    ["(home/mobile) +15551234567", "(home/mobile) [PHONE]"],
+    ["2026-12-31 +5551234567", "2026-12-31 [PHONE]"],
+    ["31/12/2026 +15551234567", "31/12/2026 [PHONE]"],
+    ["Total: 10/2 +12345678", "Total: 10/2 +12345678"],
+    ["export const limit = +15551234567;", "export const limit = +15551234567;"],
+    ["+export const limit = +15551234567;", "+export const limit = +15551234567;"],
+    ["+Phone=+15551234567", "+Phone=[PHONE]"],
+    ["return +12345678 * 2;", "return +12345678 * 2;"],
+    ["Total:100 +12345678", "Total:100 +12345678"],
+    ["Total:10/2 +12345678", "Total:10/2 +12345678"],
+    ["12:30 +5551234567", "12:30 [PHONE]"],
+    ["(100) +12345678", "(100) +12345678"],
+    ["return (+12345678);", "return (+12345678);"],
+    ["+return (+12345678);", "+return (+12345678);"],
+    ["> @@ -1 +1 @@\n+15551234567", "> @@ -1 +1 @@\n[PHONE]"],
+    ["10/2 +12345678 +87654321", "10/2 +12345678 +87654321"],
+    ["(1 + 2) +12345678 +87654321", "(1 + 2) +12345678 +87654321"],
+    ["if (+12345678) { return true; }", "if (+12345678) { return true; }"],
+    ["return +1 to confirm or call +5551234567;", "return +1 to confirm or call [PHONE];"],
+    ["Support hours 9-5 +5551234567", "Support hours 9-5 [PHONE]"],
+    ["+12345678 * 2 = 24691356", "+12345678 * 2 = 24691356"],
+    ["+ Phone = +5551234567;", "+ Phone = [PHONE];"],
+    ["Support[1] +15551234567", "Support[1] [PHONE]"],
+    ["+12345678 + 2 = 12345680", "+12345678 + 2 = 12345680"],
+    ["return Number(+12345678);", "return Number(+12345678);"],
+    ["Call agent #42 +5551234567", "Call agent #42 [PHONE]"],
+    ["Contact option 2 +15551234567", "Contact option 2 [PHONE]"],
+    ["+12345678 * 2", "+12345678 * 2"],
+    ["+12345678 + 2", "+12345678 + 2"],
+    ['console.log("a;b", +15551234567);', 'console.log("a;b", +15551234567);'],
+    ["Support (24/7) +5551234567", "Support (24/7) [PHONE]"],
+    ["Support (9-5) +5551234567", "Support (9-5) [PHONE]"],
+    ["if (ready) {} Call +5551234567", "if (ready) {} Call [PHONE]"],
+    ["100 + 2 +12345678", "100 + 2 +12345678"],
+    ['return "+15551234567";', 'return "+15551234567";'],
+    ["Support since 12/2026 +5551234567", "Support since 12/2026 [PHONE]"],
+    ["Contact option (2) +5551234567", "Contact option (2) [PHONE]"],
+    ["10 / 2 +12345678 = 12345683", "10 / 2 +12345678 = 12345683"],
+    [
+      "const options = { nested: {}, limit: +15551234567 };",
+      "const options = { nested: {}, limit: +15551234567 };",
+    ],
+    ["Phone = (mobile) +5551234567", "Phone = (mobile) [PHONE]"],
+    ["2 * 3 * 4 +12345678", "2 * 3 * 4 +12345678"],
+    ["+12345678 * 2 + 3", "+12345678 * 2 + 3"],
+    ["return +12345678", "return +12345678"],
+    ['return "+15551234567"', 'return "+15551234567"'],
+    ["+return +12345678", "+return +12345678"],
+    ["Calculate: 100 +12345678 = 12345778", "Calculate: 100 +12345678 = 12345778"],
+    ["function next() { return +12345678; }", "function next() { return +12345678; }"],
+    ["Call (mobile)+5551234567", "Call (mobile)[PHONE]"],
+    ["[Phone]+5551234567", "[Phone][PHONE]"],
+    ["100 / 2 / 5 +12345678", "100 / 2 / 5 +12345678"],
+    ["2 * 3 - 1 +12345678", "2 * 3 - 1 +12345678"],
+    ["const options = {}, limit = +12345678;", "const options = {}, limit = +12345678;"],
+    ["a+1555-1234567", "a[PHONE]"],
+    [
+      "````js\n```\nconst n = +15551234567;\n````\nCall +4915112345678",
+      "````js\n```\nconst n = +15551234567;\n````\nCall [PHONE]",
+    ],
+    ["``code ` +15551234567`` Call +4915112345678", "``code ` +15551234567`` Call [PHONE]"],
+    ["+15551234567", "[PHONE]"],
+    ["+4915112345678", "[PHONE]"],
+    ["+442079460958", "[PHONE]"],
+    ["+123456789012345", "[PHONE]"],
+    ["+12345678", "[PHONE]"],
+    ["Call +15551234567 or +4915112345678.", "Call [PHONE] or [PHONE]."],
+    ["[Call](tel:+15551234567) 1766789012", "[Call](tel:[PHONE]) 1766789012"],
+    ["x+12345678", "x+12345678"],
+    ["a+15551234567", "a+15551234567"],
+    ["+0123456789", "+0123456789"],
+    ["+1234567", "+1234567"],
+    ["+12345678901234567", "+12345678901234567"],
+    ["+15551234567id", "+15551234567id"],
+    ["https://example.org/search?q=+15551234567", "https://example.org/search?q=+15551234567"],
+    ["https://example.org/+15551234567", "https://example.org/+15551234567"],
+    ["2026-12-31T12:30:00+0100", "2026-12-31T12:30:00+0100"],
+    ["`+15551234567`", "`+15551234567`"],
+    ["```js\nconst n = +15551234567;\n```", "```js\nconst n = +15551234567;\n```"],
+    ["+const n = +15551234567;", "+const n = +15551234567;"],
+    ["const next = x+12345678;", "const next = x+12345678;"],
     // The user@host part of an SSH remote is not an email address.
     ...[
       "git clone git@github.com:org/repo.git",
@@ -163,7 +508,7 @@ describe("streamed assistant PII", () => {
     ["1.555.1234567", "1.[PHONE]"],
     ["+1.5551234567", "[PHONE]"],
     ["a+1 5551234567", "a[PHONE]"],
-    ["a+15551234567", "a[PHONE]"],
+    ["a+15551234567", "a+15551234567"],
     ["+5551234567", "[PHONE]"],
     ["+555.1234567", "[PHONE]"],
     // Only ssh:// makes the slash form a remote, and a path follows the colon directly.
@@ -219,6 +564,7 @@ describe("streamed assistant PII", () => {
   });
 
   const structuredCases: Array<[json: string, expected: string | Error]> = [
+    ['{"phone":"+15551234567","other":"+4915112345678"}', '{"phone":"[PHONE]","other":"[PHONE]"}'],
     ['{"user@example.org":1}', '{"[EMAIL]":1}'],
     [
       '{"a":[{"user@example.org":{"b":"user@example.org"}}]}',

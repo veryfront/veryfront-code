@@ -6,6 +6,10 @@ import { captureHostedKnowledgeRevocation } from "#veryfront/knowledge/verified-
 import { getServerResolvedProjectToolNames } from "#veryfront/agent/runtime/server-resolved-project-tools.ts";
 import { readRunStepCounts } from "#veryfront/agent/runtime/run-step-budget.ts";
 import {
+  runProjectAgentCode,
+  runWithConsoleRun,
+} from "#veryfront/agent/runtime/project-console.ts";
+import {
   assertDetachedExecutionCurrent,
   bindDetachedExecutionCancellation,
   bindDetachedExecutionPause,
@@ -445,6 +449,7 @@ export interface RuntimeAgentStreamExecutionDeps {
     ) => Promise<ReadableStream<Uint8Array>>;
   };
   providerReplayCheckpointEmissionEnabled?: boolean;
+  streamedPIIInheritanceSupported?: boolean;
   providerReplayCheckpoints?: readonly ProviderReplayCheckpoint[];
   persistProviderReplayCheckpoint?: ProviderReplayCheckpointPersister;
 }
@@ -1453,6 +1458,7 @@ function createProviderReplayCheckpointRelay(): {
   complete: (
     messageId: string,
     invokeAgentToolCalls?: ProviderReplayInvokeAgentToolCall[],
+    callerFiltersStreamedPII?: boolean,
   ) => Promise<void>;
   fail: (failure?: ProviderReplayTurnFailure) => Promise<void>;
   endInput: () => void;
@@ -1487,7 +1493,7 @@ function createProviderReplayCheckpointRelay(): {
   };
 
   return {
-    complete: async (messageId, invokeAgentToolCalls) => {
+    complete: async (messageId, invokeAgentToolCalls, callerFiltersStreamedPII) => {
       const validatedInvokeAgentToolCalls = invokeAgentToolCalls === undefined
         ? undefined
         : getProviderReplayInvokeAgentToolCallsSchema().parse(invokeAgentToolCalls);
@@ -1496,6 +1502,7 @@ function createProviderReplayCheckpointRelay(): {
         payload: {
           type: "AGENT_RUN_PROVIDER_REPLAY_TURN_FINISHED",
           messageId,
+          ...(callerFiltersStreamedPII !== undefined ? { callerFiltersStreamedPII } : {}),
           ...(validatedInvokeAgentToolCalls
             ? { invokeAgentToolCalls: validatedInvokeAgentToolCalls }
             : {}),
@@ -1908,7 +1915,10 @@ export async function createRuntimeAgentStreamResponse(
       forwardedProps: input.forwardedProps,
     };
     const authoredSystemPromise = Promise.resolve(
-      resolveAgentSystem(agent.config.system, undefined),
+      runWithConsoleRun(
+        input.runId,
+        () => runProjectAgentCode(() => resolveAgentSystem(agent.config.system, undefined)),
+      ),
     );
     const effectiveAgentSystem = getEffectiveAgentSystem(agent);
     // The base system renders one environment context, and a later block for
@@ -1989,6 +1999,8 @@ export async function createRuntimeAgentStreamResponse(
     const inheritMasking = isRecord(overrides) && Object.hasOwn(overrides, "filterStreamedPII") &&
       overrides.filterStreamedPII === true &&
       readStreamMasking(agent.config.security) === undefined;
+    const callerFiltersStreamedPII = inheritMasking ||
+      readStreamMasking(agent.config.security) === true;
     const runtimeAgent: RuntimeFilteredAgent = {
       ...agent,
       config: {
@@ -2025,7 +2037,14 @@ export async function createRuntimeAgentStreamResponse(
             __vfProviderReplayInvokeAgentToolNames: [...controlPlaneInvokeAgentToolNames],
             __vfProviderReplayCheckpointTurnComplete: (
               invokeAgentToolCalls?: ProviderReplayInvokeAgentToolCall[],
-            ) => providerReplayCheckpointRelay.complete(input.messageId!, invokeAgentToolCalls),
+            ) =>
+              providerReplayCheckpointRelay.complete(
+                input.messageId!,
+                invokeAgentToolCalls,
+                deps.streamedPIIInheritanceSupported === true
+                  ? callerFiltersStreamedPII
+                  : undefined,
+              ),
             __vfProviderReplayCheckpointTurnFailed: providerReplayCheckpointRelay.fail,
           }
           : {}),

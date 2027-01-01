@@ -32,7 +32,6 @@ import type {
   RunWorkRequest,
   SerializedDataContext,
   SerializedDataResult,
-  SerializedError,
   SerializedPagesContext,
   SerializedPagesFileInfo,
   SerializedRequest,
@@ -64,7 +63,6 @@ import {
   MAX_PROJECT_WORK_JSON_BYTES,
   MAX_WORKER_BODY_BYTES,
   MAX_WORKER_HOST_CALL_NAME_CHARS,
-  MAX_WORKER_MODULE_SOURCE_BYTES,
   MAX_WORKER_REQUEST_ID_CHARS,
   MAX_WORKER_RETAINED_MODULE_SOURCE_BYTES,
   MAX_WORKER_RETAINED_MODULES,
@@ -110,10 +108,7 @@ import {
   createPagesRouteMethodNotAllowed,
 } from "#veryfront/routing/api/method-validator.ts";
 import {
-  detachThrowableForBoundary,
   isNativeErrorWithoutHooks,
-  sanitizeDiagnosticText,
-  snapshotErrorForBoundary,
   snapshotThrowableDiagnostic,
 } from "#veryfront/errors/safe-diagnostics.ts";
 import { IMPORT_RESOLUTION_ERROR, INITIALIZATION_ERROR } from "#veryfront/errors/index.ts";
@@ -137,7 +132,6 @@ import {
   publishWorkerRenderReact,
 } from "./worker-page-render.ts";
 import { encodeSandboxBytesAsBase64, encodeSandboxBytesAsHex } from "./worker-byte-encoding.ts";
-import { snapshotApplicationIdentity } from "#veryfront/security/application-auth/identity.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 import {
   enableHostAgentHandoff,
@@ -145,27 +139,14 @@ import {
   takeHostAgentHandoff,
 } from "#veryfront/agent/ag-ui/host-agent-handoff.ts";
 import { enableHostRagStore, HOST_RAG_STORE_SERVICE } from "#veryfront/embedding/host-rag-store.ts";
-import { enableHostModelProvider } from "#veryfront/agent/runtime/host-model-resolver.ts";
-import { enableHostApplicationInferenceAdmission } from "#veryfront/agent/runtime/host-application-inference-admitter.ts";
 import {
-  createWorkerHostApplicationInferenceAdmitter,
-  createWorkerHostModelProvider,
-  HOST_AGENT_MODEL_SERVICE,
-  type HostAgentModelCall,
-  isHostAgentModelControlCall,
-  MAX_HOST_AGENT_MODEL_WORK_CALLS,
-} from "#veryfront/agent/hosted/worker-model-bridge.ts";
-import {
-  applyWorkerSkillCatalog,
-  WORKER_SKILL_CATALOG_MAX_ENTRIES,
-  WORKER_SKILL_CATALOG_MAX_UTF8_BYTES,
-  type WorkerSkillCatalog,
-  type WorkerSkillCatalogEntry,
-} from "#veryfront/skill/worker-catalog.ts";
+  leaveOutAgentCode,
+  requireAgentCode,
+} from "#veryfront/agent/runtime/agent-code-admission.ts";
+import type { WorkerSkillCatalog } from "#veryfront/skill/worker-catalog.ts";
 import {
   abandonWorkerHostCalls,
   callWorkerHost,
-  holdWorkerRequest,
   installWorkerHostCallSender,
   runWithQueuedWorkerHostCalls,
   runWithWorkerHostCalls,
@@ -175,16 +156,18 @@ import {
 import {
   arrayElement,
   byteLengthOf,
+  compareStrings,
   consumeStringBudget,
+  createNullPrototypeRecord,
   type DataRecord,
   defineDataProperty,
   encodeUtf8,
+  freezeObject,
   includesExpectedKey,
   invalidWorkerRequest,
-  MAX_WORKER_HEADER_UTF8_BYTES,
+  matches,
   MAX_WORKER_RECORD_ENTRIES,
   MAX_WORKER_STRING_COLLECTION_UTF8_BYTES,
-  MAX_WORKER_STRING_COLLECTION_VALUES,
   MAX_WORKER_URL_CHARS,
   MAX_WORKER_VALUE_CHARS,
   readDataProperty,
@@ -199,16 +182,43 @@ import {
   type StringSnapshotBudget,
 } from "./worker-request-validation.ts";
 import {
+  snapshotRequiredSourceIntegrationPolicy,
+  snapshotSourceIntegrationPolicy,
+  snapshotWorkerSkillCatalogField,
+} from "./worker-policy-catalog.ts";
+import {
   type DataSnapshotBudget,
   snapshotDataResultForBoundary,
   snapshotStructuredDataRecord,
 } from "./worker-data-snapshot.ts";
+
+import {
+  copyUint8Array,
+  MAX_SAFE_INTEGER,
+  MAX_WORKER_PROJECT_ENV_UTF8_BYTES,
+  prevalidateWorkerRequestApplicationIdentity,
+  snapshotDataContext,
+  snapshotPagesContext,
+  snapshotPreparedWorkerModule,
+  snapshotProjectEnvRecord,
+  snapshotSerializedRequest,
+  snapshotWorkerApplicationIdentity,
+} from "./worker-request-fields.ts";
+
+import {
+  readNativeErrorStack,
+  sanitizeWorkerDataModuleStack,
+  serializeError,
+} from "./worker-error-serialization.ts";
+export { sanitizeWorkerDataModuleStack, serializeError } from "./worker-error-serialization.ts";
 
 installWorkerConsole((message) => sendControlMessage(message));
 
 type InitializeEgressMessage = {
   type: "initialize-egress";
   rendererModuleUrl?: string;
+  /** Start without the code for agents, models and skills, which no page can use. */
+  rendersPagesOnly?: boolean;
   options: InstalledWorkerEgressGuardOptions;
   controlPort: MessagePort;
 };
@@ -247,8 +257,6 @@ const NativeTypeError = TypeError;
 const NativeUint8Array = Uint8Array;
 const NativeURL = URL;
 const NativeURLSearchParams = URLSearchParams;
-const nativeTypeErrorPrototype = NativeTypeError.prototype;
-const nativeErrorStackGetter = getOwnPropertyDescriptor(new NativeError(), "stack")?.get;
 const objectPrototype = Object.prototype;
 const uint8ArrayPrototype = NativeUint8Array.prototype;
 const typedArrayPrototype = getPrototypeOf(uint8ArrayPrototype);
@@ -300,17 +308,11 @@ const jsonParse = JSON.parse;
 const jsonStringify = JSON.stringify;
 const functionHasInstance = Function.prototype[Symbol.hasInstance];
 const arraySort = Array.prototype.sort;
-const stringIndexOf = String.prototype.indexOf;
-const stringSlice = String.prototype.slice;
 const stringStartsWith = String.prototype.startsWith;
 const regexpExec = RegExp.prototype.exec;
-const regexpReplace = RegExp.prototype[Symbol.replace];
-const regexpTest = RegExp.prototype.test;
-const objectCreate = Object.create;
 const defineProperty = Object.defineProperty;
 const objectFreeze = Object.freeze;
 const numberIsSafeInteger = Number.isSafeInteger;
-const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
 const denoReadDir = Deno.readDir.bind(Deno);
 const denoReadFile = Deno.readFile.bind(Deno);
 const denoReadTextFile = Deno.readTextFile.bind(Deno);
@@ -318,28 +320,23 @@ const denoRealPath = Deno.realPath.bind(Deno);
 const denoStat = Deno.stat.bind(Deno);
 const nativeWorkerClose = typeof globalThis.close === "function" ? globalThis.close : undefined;
 const WORKER_EXIT_MESSAGE = objectFreeze({ type: "worker-exit" as const });
-const LOWERCASE_SHA256_PATTERN = /^[0-9a-f]{64}$/;
-const CANONICAL_POLICY_SEGMENT_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
 const CANONICAL_ROUTE_METHOD_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Z]{1,64}$/;
 const CANONICAL_DEPENDENCY_PINNING_CACHE_KEY_PATTERN = /^on:(0|[1-9a-z][0-9a-z]{0,12})$/;
 const MAX_DEPENDENCY_PINNING_HASH = "3w5e11264sgsf";
 const PROJECT_ENV_KEY_PATTERN = /^[^=\0]+$/;
 const PROJECT_ENV_VALUE_PATTERN = /^[^\0]*$/;
-const DATA_JAVASCRIPT_URL_PATTERN =
-  /data:(?:text|application)\/javascript(?:;[a-zA-Z0-9=+._-]+)*,[^ \t\r\n]*/g;
-const DATA_JAVASCRIPT_URL_PRESENCE_PATTERN =
-  /data:(?:text|application)\/javascript(?:;[a-zA-Z0-9=+._-]+)*,/;
-const STACK_LOCATION_PATTERN = /:(\d+):(\d+)\)?$/;
-const SANITIZED_DATA_MODULE_LABEL_PATTERN = /vf-api:(?:[0-9a-f]{64}|unknown)(?::\d+:\d+)?/;
 const MAX_WORKER_PATH_CHARS = 32 * 1024;
-const MAX_WORKER_HEADER_COUNT = 1_024;
-const MAX_WORKER_HEADER_FIELD_CHARS = 64 * 1024;
-const MAX_WORKER_PROJECT_ENV_UTF8_BYTES = 1024 * 1024;
-const MAX_WORKER_POLICY_SEGMENT_CHARS = 256;
-const MAX_WORKER_POLICY_UTF8_BYTES = 1024 * 1024;
 const MAX_WORKER_ROUTE_METHOD_COUNT = 128;
 
 let egressInitialized = false;
+let bootstrapStarted = false;
+/** Undefined in a worker that only renders pages. */
+let agentSupport: typeof import("./worker-agent-support.ts") | undefined;
+
+function applyWorkerSkillCatalog(catalog: WorkerSkillCatalog | undefined): void {
+  if (!agentSupport) return requireAgentCode();
+  agentSupport.applyWorkerSkillCatalog(catalog);
+}
 let exitNotifierInstalled = false;
 let workerControlPort: MessagePort | null = null;
 let postControlPortMessage:
@@ -773,168 +770,11 @@ function getIsolatedSsrRenderer(): Promise<Readonly<IsolatedSsrRenderer>> {
 // Trusted Control-Channel Request Snapshots
 // ---------------------------------------------------------------------------
 
-function matches(pattern: RegExp, value: string): boolean {
-  return apply(regexpTest, pattern, [value]) as boolean;
-}
-
-function createNullPrototypeRecord<T>(): Record<string, T> {
-  return apply(objectCreate, null, [null]) as Record<string, T>;
-}
-
-function freezeObject<T extends object>(value: T): T {
-  return apply(objectFreeze, null, [value]) as T;
-}
-
-function createFrozenPolicyRestriction(
-  allowedToolIds: readonly string[] | null,
-): Readonly<{ allowedToolIds: readonly string[] | null }> {
-  const restriction = createNullPrototypeRecord<unknown>();
-  defineDataProperty(restriction, "allowedToolIds", allowedToolIds);
-  return freezeObject(restriction) as Readonly<{
-    allowedToolIds: readonly string[] | null;
-  }>;
-}
-
-function createFrozenPolicyRoot(
-  mode: "unrestricted",
-): SourceIntegrationPolicyManifest;
-function createFrozenPolicyRoot(
-  mode: "allowlist",
-  integrations: Readonly<
-    Record<
-      string,
-      Readonly<{ allowedToolIds: readonly string[] | null }>
-    >
-  >,
-): SourceIntegrationPolicyManifest;
-function createFrozenPolicyRoot(
-  mode: "unrestricted" | "allowlist",
-  integrations?: Readonly<
-    Record<
-      string,
-      Readonly<{ allowedToolIds: readonly string[] | null }>
-    >
-  >,
-): SourceIntegrationPolicyManifest {
-  const policy = createNullPrototypeRecord<unknown>();
-  defineDataProperty(policy, "schemaVersion", 1);
-  defineDataProperty(policy, "mode", mode);
-  if (mode === "allowlist") {
-    defineDataProperty(policy, "integrations", integrations);
-  }
-  return freezeObject(policy) as SourceIntegrationPolicyManifest;
-}
-
-function copyUint8Array(
-  value: unknown,
-  field: string,
-  maxBytes: number,
-): Uint8Array {
-  if (
-    value === null ||
-    typeof value !== "object" ||
-    isProxy(value) ||
-    getPrototypeOf(value) !== uint8ArrayPrototype ||
-    !typedArrayByteLengthGetter
-  ) {
-    return invalidWorkerRequest(field);
-  }
-
-  let byteLength: number;
-  let copy: Uint8Array;
-  try {
-    byteLength = apply(typedArrayByteLengthGetter, value, []) as number;
-    if (byteLength > maxBytes) return invalidWorkerRequest(field);
-    copy = new NativeUint8Array(byteLength);
-    apply(setBytes, copy, [value]);
-  } catch {
-    return invalidWorkerRequest(field);
-  }
-  if (byteLength !== apply(typedArrayByteLengthGetter, copy, [])) {
-    return invalidWorkerRequest(field);
-  }
-  return copy;
-}
-
-function snapshotPreparedWorkerModule(value: unknown): PreparedWorkerModule {
-  const record = requireRecordShape(
-    value,
-    ["source", "sha256"],
-    [],
-    "module",
-  );
-  const source = requireString(
-    readDataProperty(record, "source"),
-    "module.source",
-    MAX_SAFE_INTEGER,
-  );
-  const sha256 = requireString(
-    readDataProperty(record, "sha256"),
-    "module.sha256",
-    64,
-    false,
-  );
-  if (
-    !matches(LOWERCASE_SHA256_PATTERN, sha256) ||
-    byteLengthOf(encodeUtf8(source)) > MAX_WORKER_MODULE_SOURCE_BYTES
-  ) {
-    return invalidWorkerRequest("module");
-  }
-  return { source, sha256 };
-}
-
-function snapshotWorkerApplicationIdentity(value: unknown): ApplicationIdentity | null {
-  if (value === null) return null;
-  try {
-    return snapshotApplicationIdentity(value);
-  } catch {
-    return invalidWorkerRequest("applicationIdentity");
-  }
-}
-
-function prevalidateWorkerRequestApplicationIdentity(value: unknown): void {
-  const envelope = requirePlainDataRecord(value, "payload", 16).record;
-  const type = requireString(
-    readDataProperty(envelope, "type"),
-    "type",
-    64,
-    false,
-  );
-
-  if (type === "execute-app-route") {
-    const applicationIdentity = readOptionalDataProperty(
-      envelope,
-      "applicationIdentity",
-    );
-    if (!applicationIdentity.present) {
-      return invalidWorkerRequest("applicationIdentity");
-    }
-    snapshotWorkerApplicationIdentity(applicationIdentity.value);
-    return;
-  }
-
-  if (type === "execute-pages-route") {
-    const applicationIdentity = readOptionalDataProperty(
-      envelope,
-      "applicationIdentity",
-    );
-    if (!applicationIdentity.present) {
-      return invalidWorkerRequest("applicationIdentity");
-    }
-    snapshotWorkerApplicationIdentity(applicationIdentity.value);
-  }
-}
-
 function snapshotProjectEnv(
   value: unknown,
 ): Record<string, string> | undefined {
   if (value === undefined) return undefined;
-  const env = snapshotStringRecord(
-    value,
-    "projectEnv",
-    false,
-    MAX_WORKER_PROJECT_ENV_UTF8_BYTES,
-  );
+  const env = snapshotProjectEnvRecord(value);
   const keys = objectKeys(env);
   for (let index = 0; index < keys.length; index++) {
     const key = keys[index]!;
@@ -948,381 +788,6 @@ function snapshotProjectEnv(
     }
   }
   return env;
-}
-
-function snapshotPolicyAllowedToolIds(
-  rawToolIds: unknown,
-  policyBudget: StringSnapshotBudget,
-): string[] | null {
-  let allowedToolIds: string[] | null = null;
-  if (rawToolIds !== null) {
-    allowedToolIds = snapshotStringArray(
-      rawToolIds,
-      "sourceIntegrationPolicy.allowedToolIds",
-      MAX_WORKER_RECORD_ENTRIES,
-      MAX_WORKER_POLICY_SEGMENT_CHARS,
-      policyBudget,
-    );
-    const seenToolIds = new NativeSet<string>();
-    for (let index = 0; index < allowedToolIds.length; index++) {
-      const toolId = allowedToolIds[index]!;
-      if (!matches(CANONICAL_POLICY_SEGMENT_PATTERN, toolId)) {
-        return invalidWorkerRequest("sourceIntegrationPolicy.allowedToolIds");
-      }
-      if (apply(setHas, seenToolIds, [toolId])) {
-        return invalidWorkerRequest(
-          "sourceIntegrationPolicy.allowedToolIds",
-        );
-      }
-      apply(setAdd, seenToolIds, [toolId]);
-    }
-    apply(arraySort, allowedToolIds, [compareStrings]);
-    freezeObject(allowedToolIds);
-  }
-  return allowedToolIds;
-}
-
-function snapshotSourceIntegrationPolicy(
-  value: unknown,
-): SourceIntegrationPolicyManifest {
-  const common = requireRecordShape(
-    value,
-    ["schemaVersion", "mode"],
-    ["integrations"],
-    "sourceIntegrationPolicy",
-  );
-  if (
-    readDataProperty(common, "schemaVersion") !== 1
-  ) {
-    return invalidWorkerRequest("sourceIntegrationPolicy");
-  }
-
-  const mode = readDataProperty(common, "mode");
-  const integrationsField = readOptionalDataProperty(common, "integrations");
-  if (mode === "unrestricted") {
-    if (integrationsField.present) {
-      return invalidWorkerRequest("sourceIntegrationPolicy");
-    }
-    return createFrozenPolicyRoot("unrestricted");
-  }
-  if (mode !== "allowlist" || !integrationsField.present) {
-    return invalidWorkerRequest("sourceIntegrationPolicy");
-  }
-
-  const { record: rawIntegrations, keys: integrationNames } = requirePlainDataRecord(
-    integrationsField.value,
-    "sourceIntegrationPolicy.integrations",
-  );
-  apply(arraySort, integrationNames, [compareStrings]);
-  const integrations: Record<
-    string,
-    Readonly<{ readonly allowedToolIds: readonly string[] | null }>
-  > = createNullPrototypeRecord();
-  const policyBudget: StringSnapshotBudget = {
-    values: 0,
-    utf8Bytes: 0,
-    maxValues: MAX_WORKER_STRING_COLLECTION_VALUES,
-    maxUtf8Bytes: MAX_WORKER_POLICY_UTF8_BYTES,
-  };
-
-  for (let integrationIndex = 0; integrationIndex < integrationNames.length; integrationIndex++) {
-    const integrationName = requireString(
-      integrationNames[integrationIndex],
-      "sourceIntegrationPolicy.integrations",
-      MAX_WORKER_POLICY_SEGMENT_CHARS,
-      false,
-    );
-    consumeStringBudget(
-      policyBudget,
-      integrationName,
-      "sourceIntegrationPolicy",
-    );
-    if (!matches(CANONICAL_POLICY_SEGMENT_PATTERN, integrationName)) {
-      return invalidWorkerRequest("sourceIntegrationPolicy.integrations");
-    }
-    const restriction = requireRecordShape(
-      readDataProperty(rawIntegrations, integrationName),
-      ["allowedToolIds"],
-      [],
-      "sourceIntegrationPolicy.integrations",
-    );
-    const rawToolIds = readDataProperty(restriction, "allowedToolIds");
-    const allowedToolIds = snapshotPolicyAllowedToolIds(rawToolIds, policyBudget);
-    defineDataProperty(
-      integrations,
-      integrationName,
-      createFrozenPolicyRestriction(allowedToolIds),
-    );
-  }
-
-  return createFrozenPolicyRoot(
-    "allowlist",
-    freezeObject(integrations),
-  );
-}
-
-function snapshotRequiredSourceIntegrationPolicy(
-  request: DataRecord,
-): SourceIntegrationPolicyManifest {
-  const field = readOptionalDataProperty(
-    request,
-    "sourceIntegrationPolicy",
-  );
-  if (!field.present) return invalidWorkerRequest("sourceIntegrationPolicy");
-  return snapshotSourceIntegrationPolicy(field.value);
-}
-
-const SKILL_CATALOG_ID_MAX_CHARS = 256;
-const SKILL_CATALOG_SHORT_NAME_MAX_CHARS = 64;
-const SKILL_CATALOG_DESCRIPTION_MAX_CHARS = 1_024;
-const SKILL_CATALOG_ALLOWED_TOOL_MAX_ENTRIES = 100;
-const SKILL_CATALOG_ENTRY_MAX_STRINGS = 6 + SKILL_CATALOG_ALLOWED_TOOL_MAX_ENTRIES;
-
-function snapshotSkillCatalogString(
-  entry: DataRecord,
-  key: string,
-  maxChars: number,
-  budget: StringSnapshotBudget,
-): string {
-  const value = requireString(readDataProperty(entry, key), "skills", maxChars, false);
-  consumeStringBudget(budget, value, "skills");
-  return value;
-}
-
-function snapshotOptionalSkillCatalogString(
-  entry: DataRecord,
-  key: string,
-  maxChars: number,
-  budget: StringSnapshotBudget,
-): string | undefined {
-  if (!readOptionalDataProperty(entry, key).present) return undefined;
-  return snapshotSkillCatalogString(entry, key, maxChars, budget);
-}
-
-function snapshotSkillCatalogEntry(
-  value: unknown,
-  budget: StringSnapshotBudget,
-): WorkerSkillCatalogEntry {
-  const entry = requireRecordShape(
-    value,
-    ["id", "name", "description"],
-    ["displayName", "allowedTools", "ownerAgentId", "shortName"],
-    "skills",
-  );
-  const output: WorkerSkillCatalogEntry = {
-    id: snapshotSkillCatalogString(entry, "id", SKILL_CATALOG_ID_MAX_CHARS, budget),
-    name: snapshotSkillCatalogString(entry, "name", SKILL_CATALOG_ID_MAX_CHARS, budget),
-    description: snapshotSkillCatalogString(
-      entry,
-      "description",
-      SKILL_CATALOG_DESCRIPTION_MAX_CHARS,
-      budget,
-    ),
-  };
-  const displayName = snapshotOptionalSkillCatalogString(
-    entry,
-    "displayName",
-    SKILL_CATALOG_ID_MAX_CHARS,
-    budget,
-  );
-  if (displayName !== undefined) defineDataProperty(output, "displayName", displayName);
-  const allowedTools = readOptionalDataProperty(entry, "allowedTools");
-  if (allowedTools.present) {
-    defineDataProperty(
-      output,
-      "allowedTools",
-      freezeObject(snapshotStringArray(
-        allowedTools.value,
-        "skills",
-        SKILL_CATALOG_ALLOWED_TOOL_MAX_ENTRIES,
-        SKILL_CATALOG_ID_MAX_CHARS,
-        budget,
-      )),
-    );
-  }
-  const ownerAgentId = snapshotOptionalSkillCatalogString(
-    entry,
-    "ownerAgentId",
-    SKILL_CATALOG_ID_MAX_CHARS,
-    budget,
-  );
-  const shortName = snapshotOptionalSkillCatalogString(
-    entry,
-    "shortName",
-    SKILL_CATALOG_SHORT_NAME_MAX_CHARS,
-    budget,
-  );
-  if (shortName !== undefined && ownerAgentId === undefined) {
-    return invalidWorkerRequest("skills");
-  }
-  if (ownerAgentId !== undefined) defineDataProperty(output, "ownerAgentId", ownerAgentId);
-  if (shortName !== undefined) defineDataProperty(output, "shortName", shortName);
-  return freezeObject(output);
-}
-
-/**
- * Detach and bound the project skill catalog a request carries. Entries keep
- * the host's order, which is ascending by id with no id repeated.
- */
-function snapshotWorkerSkillCatalog(request: DataRecord): WorkerSkillCatalog | undefined {
-  const field = readOptionalDataProperty(request, "skills");
-  if (!field.present || field.value === undefined) return undefined;
-  const rawEntries = requireDenseArray(field.value, "skills", WORKER_SKILL_CATALOG_MAX_ENTRIES);
-  const budget: StringSnapshotBudget = {
-    values: 0,
-    utf8Bytes: 0,
-    maxValues: WORKER_SKILL_CATALOG_MAX_ENTRIES * SKILL_CATALOG_ENTRY_MAX_STRINGS,
-    maxUtf8Bytes: WORKER_SKILL_CATALOG_MAX_UTF8_BYTES,
-  };
-  const catalog = new NativeArray<WorkerSkillCatalogEntry>(rawEntries.length);
-  let previousId: string | undefined;
-  for (let index = 0; index < rawEntries.length; index++) {
-    const entry = snapshotSkillCatalogEntry(arrayElement(rawEntries, index, "skills"), budget);
-    if (previousId !== undefined && compareStrings(previousId, entry.id) >= 0) {
-      return invalidWorkerRequest("skills");
-    }
-    previousId = entry.id;
-    defineDataProperty(catalog, NativeString(index), entry);
-  }
-  return freezeObject(catalog);
-}
-
-function snapshotWorkerSkillCatalogField(
-  request: DataRecord,
-): { skills?: WorkerSkillCatalog } {
-  const skills = snapshotWorkerSkillCatalog(request);
-  return skills === undefined ? {} : { skills };
-}
-
-function snapshotHeaders(value: unknown): [string, string][] {
-  const rawHeaders = requireDenseArray(
-    value,
-    "headers",
-    MAX_WORKER_HEADER_COUNT,
-  );
-  const headers = new NativeArray<[string, string]>(rawHeaders.length);
-  const budget: StringSnapshotBudget = {
-    values: 0,
-    utf8Bytes: 0,
-    maxValues: MAX_WORKER_HEADER_COUNT * 2,
-    maxUtf8Bytes: MAX_WORKER_HEADER_UTF8_BYTES,
-  };
-
-  for (let index = 0; index < rawHeaders.length; index++) {
-    const rawPair = requireDenseArray(
-      arrayElement(rawHeaders, index, "headers"),
-      "header",
-      2,
-    );
-    if (rawPair.length !== 2) return invalidWorkerRequest("header");
-    const name = requireString(
-      arrayElement(rawPair, 0, "header"),
-      "header.name",
-      MAX_WORKER_HEADER_FIELD_CHARS,
-    );
-    const headerValue = requireString(
-      arrayElement(rawPair, 1, "header"),
-      "header.value",
-      MAX_WORKER_HEADER_FIELD_CHARS,
-    );
-    consumeStringBudget(budget, name, "headers");
-    consumeStringBudget(budget, headerValue, "headers");
-    const pair: [string, string] = [
-      name,
-      headerValue,
-    ];
-    defineDataProperty(headers, NativeString(index), pair);
-  }
-  return headers;
-}
-
-function snapshotSerializedRequest(value: unknown): SerializedRequest {
-  const record = requireRecordShape(
-    value,
-    ["url", "method", "headers", "body"],
-    [],
-    "request",
-  );
-  const rawBody = readDataProperty(record, "body");
-  return {
-    url: requireString(
-      readDataProperty(record, "url"),
-      "request.url",
-      MAX_WORKER_URL_CHARS,
-      false,
-    ),
-    method: requireString(
-      readDataProperty(record, "method"),
-      "request.method",
-      64,
-      false,
-    ),
-    headers: snapshotHeaders(readDataProperty(record, "headers")),
-    body: rawBody === null ? null : copyUint8Array(rawBody, "request.body", MAX_WORKER_BODY_BYTES),
-  };
-}
-
-function snapshotPagesContext(value: unknown): SerializedPagesContext {
-  const record = requireRecordShape(
-    value,
-    ["url", "method", "headers", "body", "params", "cookies"],
-    [],
-    "context",
-  );
-  const request = snapshotSerializedRequest({
-    url: readDataProperty(record, "url"),
-    method: readDataProperty(record, "method"),
-    headers: readDataProperty(record, "headers"),
-    body: readDataProperty(record, "body"),
-  });
-  return {
-    ...request,
-    params: snapshotStringRecord(
-      readDataProperty(record, "params"),
-      "context.params",
-      true,
-    ),
-    cookies: snapshotStringRecord(
-      readDataProperty(record, "cookies"),
-      "context.cookies",
-      false,
-    ) as Record<string, string>,
-  };
-}
-
-function snapshotDataContext(value: unknown): SerializedDataContext {
-  const record = requireRecordShape(
-    value,
-    ["params", "query", "request", "url"],
-    ["applicationIdentity"],
-    "context",
-  );
-  const applicationIdentity = readOptionalDataProperty(
-    record,
-    "applicationIdentity",
-  );
-  return {
-    params: snapshotStringRecord(
-      readDataProperty(record, "params"),
-      "context.params",
-      true,
-    ),
-    query: requireString(
-      readDataProperty(record, "query"),
-      "context.query",
-      MAX_WORKER_URL_CHARS,
-    ),
-    request: snapshotSerializedRequest(readDataProperty(record, "request")),
-    url: requireString(
-      readDataProperty(record, "url"),
-      "context.url",
-      MAX_WORKER_URL_CHARS,
-      false,
-    ),
-    applicationIdentity: applicationIdentity.present
-      ? snapshotWorkerApplicationIdentity(applicationIdentity.value)
-      : null,
-  };
 }
 
 function snapshotSSRDependencyPinning(
@@ -2040,138 +1505,6 @@ async function serializeResponse(
   return await serializeRouteResponse(response, requestMethod);
 }
 
-function dataModuleStackLabel(
-  match: string,
-  fallbackDigest: string | undefined,
-): string {
-  const digestMarker = "sha256=";
-  const markerIndex = apply(stringIndexOf, match, [digestMarker]) as number;
-  const digestStart = markerIndex < 0 ? -1 : markerIndex + digestMarker.length;
-  const digest = digestStart < 0
-    ? "unknown"
-    : apply(stringSlice, match, [digestStart, digestStart + 64]) as string;
-  let safeDigest: string;
-  if (matches(LOWERCASE_SHA256_PATTERN, digest)) safeDigest = digest;
-  else if (fallbackDigest !== undefined && matches(LOWERCASE_SHA256_PATTERN, fallbackDigest)) {
-    safeDigest = fallbackDigest;
-  } else safeDigest = "unknown";
-
-  const location = apply(regexpExec, STACK_LOCATION_PATTERN, [
-    match,
-  ]) as RegExpExecArray | null;
-  return location ? `vf-api:${safeDigest}:${location[1]}:${location[2]}` : `vf-api:${safeDigest}`;
-}
-
-/**
- * Remove encoded project source from data-module stack frames before any
- * boundary logger or response can observe it.
- */
-export function sanitizeWorkerDataModuleStack(
-  stack: string,
-  fallbackDigest?: string,
-): string {
-  if (!matches(DATA_JAVASCRIPT_URL_PRESENCE_PATTERN, stack)) return stack;
-
-  const replaced = apply(regexpReplace, DATA_JAVASCRIPT_URL_PATTERN, [
-    stack,
-    (match: string) => dataModuleStackLabel(match, fallbackDigest),
-  ]) as string;
-  const firstNewline = apply(stringIndexOf, replaced, ["\n"]) as number;
-  const firstLine = firstNewline < 0
-    ? replaced
-    : apply(stringSlice, replaced, [0, firstNewline]) as string;
-  const label = apply(regexpExec, SANITIZED_DATA_MODULE_LABEL_PATTERN, [
-    replaced,
-  ]) as RegExpExecArray | null;
-  if (
-    !label ||
-    (apply(stringIndexOf, firstLine, [label[0]]) as number) >= 0
-  ) {
-    return firstLine;
-  }
-  return `${firstLine}\n    at ${label[0]}`;
-}
-
-function readNativeErrorStack(error: unknown): string | undefined {
-  if (!isNativeErrorWithoutHooks(error)) return undefined;
-  const descriptor = getOwnPropertyDescriptor(error, "stack");
-  if (
-    descriptor &&
-    "value" in descriptor &&
-    typeof descriptor.value === "string"
-  ) {
-    return descriptor.value;
-  }
-  if (
-    descriptor?.get === nativeErrorStackGetter &&
-    nativeErrorStackGetter
-  ) {
-    const stack = apply(nativeErrorStackGetter, error, []);
-    return typeof stack === "string" ? stack : undefined;
-  }
-  return undefined;
-}
-
-export function serializeError(
-  error: unknown,
-  dataModuleDigest?: string,
-): SerializedError {
-  const sourceWasError = isNativeErrorWithoutHooks(error);
-  const sourceWasNativeTypeError = sourceWasError &&
-    error !== null &&
-    typeof error === "object" &&
-    !isProxy(error) &&
-    getPrototypeOf(error) === nativeTypeErrorPrototype;
-  const detached = detachThrowableForBoundary(error);
-  if (sourceWasError) {
-    try {
-      const stack = readNativeErrorStack(error);
-      if (typeof stack === "string") {
-        defineProperty(detached, "stack", {
-          configurable: true,
-          value: sanitizeWorkerDataModuleStack(stack, dataModuleDigest),
-          writable: true,
-        });
-      }
-    } catch {
-      // The detached boundary snapshot remains safe when a stack is unreadable.
-    }
-  }
-  const snapshot = snapshotErrorForBoundary(detached);
-  const message = snapshot.slug === "unknown-error"
-    ? snapshot.detail ?? snapshot.message
-    : snapshot.message;
-  const sanitizeDataDiagnostic = (value: string): string =>
-    sanitizeWorkerDataModuleStack(value, dataModuleDigest);
-  const sanitizeOptionalDataDiagnostic = (
-    value: string | undefined,
-  ): string | undefined => value === undefined ? undefined : sanitizeDataDiagnostic(value);
-
-  return {
-    message: sanitizeDataDiagnostic(sanitizeDiagnosticText(message)),
-    name: sanitizeDataDiagnostic(
-      sanitizeDiagnosticText(
-        sourceWasNativeTypeError ? "TypeError" : detached.name,
-      ),
-    ),
-    stack: sourceWasError && snapshot.stack !== undefined
-      ? sanitizeWorkerDataModuleStack(snapshot.stack, dataModuleDigest)
-      : undefined,
-    problem: {
-      slug: snapshot.slug,
-      category: snapshot.category,
-      status: snapshot.status,
-      title: sanitizeDataDiagnostic(snapshot.title),
-      suggestion: sanitizeOptionalDataDiagnostic(snapshot.suggestion),
-      detail: sanitizeOptionalDataDiagnostic(snapshot.detail),
-      cause: typeof snapshot.cause === "string"
-        ? sanitizeDataDiagnostic(snapshot.cause)
-        : undefined,
-      instance: sanitizeOptionalDataDiagnostic(snapshot.instance),
-    },
-  };
-}
-
 // ---------------------------------------------------------------------------
 // Module Cache
 // ---------------------------------------------------------------------------
@@ -2301,11 +1634,6 @@ export async function loadModule(modulePath: string): Promise<Record<string, unk
   ) as Record<string, unknown>;
   apply(mapSet, moduleCache, [modulePath, mod]);
   return mod;
-}
-
-function compareStrings(left: string, right: string): number {
-  if (left < right) return -1;
-  return left > right ? 1 : 0;
 }
 
 function sortedOwnKeys(record: Record<string, unknown>): string[] {
@@ -2993,7 +2321,8 @@ async function handleRenderSSR(
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
     async () => {
-      applyWorkerSkillCatalog(req.skills);
+      // A worker that only renders pages has no agents to read them.
+      agentSupport?.applyWorkerSkillCatalog(req.skills);
       return await runWithRequestEnvironment(req.projectEnv, () => renderSSR(req, execution));
     },
   );
@@ -4390,13 +3719,31 @@ function snapshotWorkerEgressBootstrapOptions(
   };
 }
 
-function handleWorkerBootstrapMessage(
-  event: MessageEvent<
-    InitializeEgressMessage
-  >,
-): void {
+/** Load the framework modules this worker may use, before any project module. */
+async function loadWorkerModules(rendersPagesOnly: boolean): Promise<void> {
+  try {
+    if (rendersPagesOnly) {
+      leaveOutAgentCode();
+      // The one module a render would otherwise load by itself.
+      await import("#veryfront/server/project-env/storage.ts");
+    } else {
+      agentSupport = await import("./worker-agent-support.ts");
+    }
+  } catch (error) {
+    // No project code has run yet, so the error is the framework's own.
+    nativeConsoleError("[project-worker] The worker could not load its modules:", error);
+    throw error;
+  }
+}
+
+function handleWorkerBootstrapMessage(event: MessageEvent<InitializeEgressMessage>): void {
+  // A rejection stays unhandled, which ends the worker as a thrown error does.
+  void startFromBootstrap(event);
+}
+
+async function startFromBootstrap(event: MessageEvent<InitializeEgressMessage>): Promise<void> {
   if (
-    egressInitialized ||
+    bootstrapStarted ||
     !isTrustedMessageEventFrom(event, self)
   ) {
     return;
@@ -4406,10 +3753,11 @@ function handleWorkerBootstrapMessage(
   const bootstrap = requireRecordShape(
     message,
     ["type", "options", "controlPort"],
-    ["rendererModuleUrl"],
+    ["rendererModuleUrl", "rendersPagesOnly"],
     "bootstrap",
   );
   if (readDataProperty(bootstrap, "type") !== "initialize-egress") return;
+  bootstrapStarted = true;
 
   const port = readDataProperty(bootstrap, "controlPort");
   if (!(port instanceof NativeMessagePort)) {
@@ -4435,6 +3783,10 @@ function handleWorkerBootstrapMessage(
     );
   };
   installWorkerExitNotifier();
+  const rendersPagesOnly = readOptionalDataProperty(bootstrap, "rendersPagesOnly");
+  // No request arrives before the control port starts.
+  await loadWorkerModules(rendersPagesOnly.present && rendersPagesOnly.value === true);
+
   const options = snapshotWorkerEgressBootstrapOptions(
     readDataProperty(bootstrap, "options"),
   );
@@ -4455,17 +3807,7 @@ function handleWorkerBootstrapMessage(
   // The local RAG store writes files; the host runs it for this worker.
   installWorkerHostCallSender(sendControlMessage);
   enableHostRagStore((call) => callWorkerHost(HOST_RAG_STORE_SERVICE, call));
-  // An agent that runs here has its model routed and called by the host.
-  const callHostAgentModel = (call: HostAgentModelCall) =>
-    callWorkerHost(
-      HOST_AGENT_MODEL_SERVICE,
-      call,
-      isHostAgentModelControlCall(call) ? undefined : MAX_HOST_AGENT_MODEL_WORK_CALLS,
-    );
-  enableHostModelProvider(createWorkerHostModelProvider(callHostAgentModel));
-  enableHostApplicationInferenceAdmission(
-    createWorkerHostApplicationInferenceAdmitter(callHostAgentModel, holdWorkerRequest),
-  );
+  agentSupport?.enableWorkerHostModels();
   egressInitialized = true;
 }
 

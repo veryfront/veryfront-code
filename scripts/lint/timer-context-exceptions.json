@@ -656,7 +656,7 @@
   },
   {
     "file": "src/rendering/utils/stream-utils.ts",
-    "source": "setTimeout(() => {\n      logger.error(\"TIMEOUT_HARD operation timed out (throwing)\", { label, timeoutMs });\n      const error = new TimeoutError(label, timeoutMs);\n      try {\n        options?.onTimeout?.(error);\n      } catch (callbackError) {\n        logger.error(\"TIMEOUT_HARD onTimeout callback failed\", {\n          label,\n          error: callbackError instanceof Error ? callbackError.message : String(callbackError),\n        });\n      } finally {\n        reject(error);\n      }\n    }, timeoutMs)",
+    "source": "setTimeout(() => {\n      logger.error(\"TIMEOUT_HARD operation timed out (throwing)\", { label, timeoutMs });\n      const DeadlineError = options?.timeoutErrorClass ?? TimeoutError;\n      const error = new DeadlineError(label, timeoutMs);\n      try {\n        options?.onTimeout?.(error);\n      } catch (callbackError) {\n        logger.error(\"TIMEOUT_HARD onTimeout callback failed\", {\n          label,\n          error: callbackError instanceof Error ? callbackError.message : String(callbackError),\n        });\n      } finally {\n        reject(error);\n      }\n    }, timeoutMs)",
     "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
   },
   {
@@ -1180,7 +1180,7 @@
     "reason": "Bounded caller-owned deadline or awaited delay; completion ends this operation rather than starting shared maintenance."
   },
   {
-    "file": "src/server/handlers/request/project-run-execute.handler.ts",
+    "file": "src/server/handlers/request/project-run/workflow-resume.ts",
     "source": "TaskSetTimeout(\n    () => ReflectApply(TaskAbort, deadline, []),\n    deps.workflowPauseDecisionTimeoutMs ?? DEFAULT_WORKFLOW_PAUSE_DECISION_TIMEOUT_MS,\n  )",
     "reason": "Bounded caller-owned deadline or awaited delay; completion ends this operation rather than starting shared maintenance."
   },

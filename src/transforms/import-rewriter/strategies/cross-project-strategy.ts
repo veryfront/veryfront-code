@@ -18,6 +18,8 @@ import {
   isCrossProjectImport,
   unsupportedCrossProjectImportError,
 } from "#veryfront/transforms/shared/cross-project-import.ts";
+import { isFrameworkSourcePath } from "#veryfront/platform/compat/framework-source-resolver.ts";
+import { recordProjectImportDiagnostic } from "#veryfront/transforms/shared/source-diagnostics.ts";
 
 export { isCrossProjectImport };
 
@@ -29,8 +31,12 @@ export class CrossProjectStrategy implements ImportRewriteStrategy {
     return isCrossProjectImport(specifier);
   }
 
-  rewrite(info: ImportSpecifierInfo, _ctx: RewriteContext): RewriteResult {
-    throw unsupportedCrossProjectImportError(info.specifier);
+  rewrite(info: ImportSpecifierInfo, ctx: RewriteContext): RewriteResult {
+    const error = unsupportedCrossProjectImportError(info.specifier);
+    if (!isFrameworkSourcePath(ctx.filePath)) {
+      recordProjectImportDiagnostic(error, ctx.filePath, ctx.projectDir);
+    }
+    throw error;
   }
 }
 

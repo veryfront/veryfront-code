@@ -33,7 +33,6 @@ import { createFileSystem, isNotFoundError, realPath } from "#veryfront/platform
 import {
   CACHE_INVARIANT_VIOLATION,
   CONFIG_PARSE_ERROR,
-  CONFIG_VALIDATION_FAILED,
   DEPENDENCY_MISSING,
   INITIALIZATION_ERROR,
   SERVICE_OVERLOADED,
@@ -44,6 +43,7 @@ import { SpanNames } from "#veryfront/observability/tracing/span-names.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process/env.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { registerLRUCache } from "#veryfront/cache/registry.ts";
+import { getDefaultFsConfig, mergeFilesystemConfig } from "./loader-filesystem.ts";
 import { VERYFRONT_CONFIG_FILES } from "./config-files.ts";
 import {
   currentRequestContext,
@@ -124,6 +124,7 @@ import {
   ObjectGetOwnPropertyDescriptor,
   ObjectGetPrototypeOf,
   ObjectIsFrozen,
+  ownKeys,
   PromisePrototypeThen,
   PromiseReject,
   PromiseResolve,
@@ -138,12 +139,9 @@ import {
   ReflectSet,
   RegExpPrototypeExec,
   type RuntimeReflectionRecord,
-  setAdd,
-  setHas,
   SetPrototypeAdd,
   SetPrototypeForEach,
   SetPrototypeHas,
-  stringEndsWith,
   stringIncludes,
   stringIndexOf,
   StringPrototypeEndsWith,
@@ -173,6 +171,28 @@ import {
 } from "./loader-cause-summary.ts";
 
 import { nodeConfigPackageConditions } from "./loader-node-conditions.ts";
+import {
+  assertSafeProjectPackageTarget,
+  createProjectEsmExportConditions,
+  isExternalProjectPackageImportTarget,
+  isRecord,
+  isValidProjectPackageSpecifier,
+  ownDataValue,
+  selectProjectPackageExport,
+  selectProjectPackageImport,
+} from "./loader-package-exports.ts";
+import {
+  declaresBunWorkspaceMembers,
+  isBunWorkspaceMemberDirectory,
+} from "./loader-bun-workspace.ts";
+import {
+  configCodeLiteral,
+  configImportMetaResolveError,
+  deferredConfigResolveErrorExpression,
+  ownStringProperty,
+} from "./loader-resolve-error.ts";
+
+export { __serializeConfigResolveErrorForTests } from "./loader-resolve-error.ts";
 
 const processDescriptor = isNode
   ? ObjectGetOwnPropertyDescriptor(globalThis, "process")
@@ -278,10 +298,6 @@ function getPrototypeOf(value: object): object | null {
 
 function isFrozen(value: object): boolean {
   return ReflectApply(ObjectIsFrozen, Object, [value]) as boolean;
-}
-
-function ownKeys(value: object): PropertyKey[] {
-  return ReflectApply(ReflectOwnKeys, Reflect, [value]) as PropertyKey[];
 }
 
 function mapSize<K, V>(map: Map<K, V>): number {
@@ -533,14 +549,6 @@ function frameOptionalConfigIdentityString(
 
 const logger = serverLogger.component("config");
 
-/** Cache TTL for veryfront-api filesystem in proxy mode */
-const DEFAULT_FS_CACHE_TTL_MS = 60_000;
-/** Maximum retry attempts for veryfront-api filesystem requests */
-const DEFAULT_FS_MAX_RETRIES = 3;
-/** Initial backoff delay between retries */
-const DEFAULT_FS_INITIAL_DELAY_MS = 500;
-/** Maximum backoff delay between retries */
-const DEFAULT_FS_MAX_DELAY_MS = 5_000;
 /** Maximum entries in the per-project config cache */
 const DEFAULT_CONFIG_CACHE_MAX_ENTRIES = 100;
 
@@ -562,73 +570,6 @@ function getDefaultImportMapForConfig(): { imports: ReturnType<typeof getReactIm
   return { imports };
 }
 
-function requireProxyApiBaseUrl(value: string | undefined): string {
-  const normalized = value?.trim();
-  if (!normalized) {
-    throw CONFIG_VALIDATION_FAILED.create({
-      detail: "PROXY_MODE=1 requires VERYFRONT_API_BASE_URL",
-    });
-  }
-
-  try {
-    const url = new URL(normalized);
-    if (
-      (url.protocol !== "http:" && url.protocol !== "https:") ||
-      !url.hostname ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash
-    ) {
-      throw new TypeError("unsupported proxy API URL");
-    }
-    return `${url.origin}${url.pathname.replace(/(?<!\/)\/+$/, "")}`;
-  } catch {
-    throw CONFIG_VALIDATION_FAILED.create({
-      detail:
-        "VERYFRONT_API_BASE_URL must be an HTTP(S) base URL without credentials, query, or fragment in proxy mode",
-    });
-  }
-}
-
-/**
- * Creates default fs config based on environment.
- * In proxy mode (PROXY_MODE=1), uses veryfront-api filesystem.
- * Otherwise uses local filesystem.
- */
-function getDefaultFsConfig(): VeryfrontConfig["fs"] {
-  const proxyModeEnv = getHostEnv("PROXY_MODE");
-  const isProxyMode = proxyModeEnv === "1";
-  const apiBaseUrl = getHostEnv("VERYFRONT_API_BASE_URL");
-
-  logger.debug("getDefaultFsConfig called", {
-    proxyModeEnv,
-    isProxyMode,
-    hasApiBaseUrl: Boolean(apiBaseUrl),
-  });
-
-  if (isProxyMode) {
-    const trustedApiBaseUrl = requireProxyApiBaseUrl(apiBaseUrl);
-    logger.info("Using veryfront-api filesystem (proxy mode)");
-    return {
-      type: "veryfront-api",
-      veryfront: {
-        apiBaseUrl: trustedApiBaseUrl,
-        proxyMode: true,
-        cache: { enabled: true, ttl: DEFAULT_FS_CACHE_TTL_MS },
-        retry: {
-          maxRetries: DEFAULT_FS_MAX_RETRIES,
-          initialDelay: DEFAULT_FS_INITIAL_DELAY_MS,
-          maxDelay: DEFAULT_FS_MAX_DELAY_MS,
-        },
-      },
-    };
-  }
-
-  logger.debug("Using local filesystem (no proxy mode)");
-  return { type: "local" };
-}
-
 /**
  * Create fresh defaults for each merge. Shallow copies share nested objects
  * and can leak one project's changes into another project's config.
@@ -639,7 +580,7 @@ function createFreshDefaults(): Partial<VeryfrontConfig> {
   return {
     title: "Veryfront App",
     description: "Built with Veryfront",
-    fs: getDefaultFsConfig(),
+    fs: getDefaultFsConfig(logger),
     experimental: {
       esmLayouts: true,
     },
@@ -1779,136 +1720,6 @@ function validateConfigShape(userConfig: unknown): VeryfrontConfig {
   return validateVeryfrontConfig(userConfig) as VeryfrontConfig;
 }
 
-const FILESYSTEM_BACKEND_KEYS = ["local", "veryfront", "memory", "github"] as const;
-type FilesystemBackendKey = (typeof FILESYSTEM_BACKEND_KEYS)[number];
-
-function filesystemBackendKey(
-  type: string,
-): FilesystemBackendKey {
-  switch (type) {
-    case "local":
-    case "memory":
-    case "github":
-      return type;
-    case "veryfront-api":
-      return "veryfront";
-    default:
-      throw CONFIG_VALIDATION_FAILED.create({
-        detail: `Unsupported filesystem backend "${type}"`,
-      });
-  }
-}
-
-function assertFilesystemBackendOptionsMatch(
-  selectedKey: FilesystemBackendKey,
-  selectedType: string,
-  userConfig: VeryfrontConfig["fs"],
-): void {
-  for (const key of FILESYSTEM_BACKEND_KEYS) {
-    if (key !== selectedKey && userConfig?.[key] !== undefined) {
-      throw CONFIG_VALIDATION_FAILED.create({
-        detail: `Filesystem options for "${key}" do not match selected backend "${selectedType}"`,
-      });
-    }
-  }
-}
-
-function mergeVeryfrontFilesystemOptions(
-  selectedDefaults: VeryfrontConfig["fs"],
-  userConfig: VeryfrontConfig["fs"],
-): NonNullable<NonNullable<VeryfrontConfig["fs"]>["veryfront"]> {
-  const veryfront = {
-    ...selectedDefaults?.veryfront,
-    ...userConfig?.veryfront,
-  } as NonNullable<NonNullable<VeryfrontConfig["fs"]>["veryfront"]>;
-  if (selectedDefaults?.veryfront?.cache || userConfig?.veryfront?.cache) {
-    veryfront.cache = {
-      ...selectedDefaults?.veryfront?.cache,
-      ...userConfig?.veryfront?.cache,
-    };
-  }
-  if (selectedDefaults?.veryfront?.retry || userConfig?.veryfront?.retry) {
-    veryfront.retry = {
-      ...selectedDefaults?.veryfront?.retry,
-      ...userConfig?.veryfront?.retry,
-    };
-  }
-  return veryfront;
-}
-
-function mergeGithubFilesystemOptions(
-  selectedDefaults: VeryfrontConfig["fs"],
-  userConfig: VeryfrontConfig["fs"],
-): NonNullable<NonNullable<VeryfrontConfig["fs"]>["github"]> {
-  const github = {
-    ...selectedDefaults?.github,
-    ...userConfig?.github,
-  } as NonNullable<NonNullable<VeryfrontConfig["fs"]>["github"]>;
-  if (selectedDefaults?.github?.cache || userConfig?.github?.cache) {
-    github.cache = {
-      ...selectedDefaults?.github?.cache,
-      ...userConfig?.github?.cache,
-    };
-  }
-  if (selectedDefaults?.github?.retry || userConfig?.github?.retry) {
-    github.retry = {
-      ...selectedDefaults?.github?.retry,
-      ...userConfig?.github?.retry,
-    };
-  }
-  return github;
-}
-
-function assertPlatformManagedFilesystemNotOverridden(userConfig: VeryfrontConfig["fs"]): void {
-  if (userConfig && Object.keys(userConfig).length > 0) {
-    throw CONFIG_VALIDATION_FAILED.create({
-      detail:
-        "Filesystem configuration is platform-managed in proxy mode and cannot be overridden by project config",
-    });
-  }
-}
-
-function mergeFilesystemConfig(
-  defaults: VeryfrontConfig["fs"],
-  userConfig: VeryfrontConfig["fs"],
-): NonNullable<VeryfrontConfig["fs"]> {
-  if (defaults?.type === "veryfront-api" && defaults.veryfront?.proxyMode === true) {
-    assertPlatformManagedFilesystemNotOverridden(userConfig);
-    return {
-      ...defaults,
-      veryfront: {
-        ...defaults.veryfront,
-        ...(defaults.veryfront.cache ? { cache: { ...defaults.veryfront.cache } } : {}),
-        ...(defaults.veryfront.retry ? { retry: { ...defaults.veryfront.retry } } : {}),
-      },
-    };
-  }
-
-  const selectedType = userConfig?.type ?? defaults?.type ?? "local";
-  const selectedKey = filesystemBackendKey(selectedType);
-  assertFilesystemBackendOptionsMatch(selectedKey, selectedType, userConfig);
-
-  const selectedDefaults = defaults?.type === selectedType ? defaults : undefined;
-  const merged: NonNullable<VeryfrontConfig["fs"]> = {
-    type: selectedType,
-  };
-
-  if (selectedKey === "local" && (selectedDefaults?.local || userConfig?.local)) {
-    merged.local = { ...selectedDefaults?.local, ...userConfig?.local };
-  } else if (selectedKey === "memory" && (selectedDefaults?.memory || userConfig?.memory)) {
-    merged.memory = { ...selectedDefaults?.memory, ...userConfig?.memory };
-  } else if (
-    selectedKey === "veryfront" &&
-    (selectedDefaults?.veryfront || userConfig?.veryfront)
-  ) {
-    merged.veryfront = mergeVeryfrontFilesystemOptions(selectedDefaults, userConfig);
-  } else if (selectedKey === "github" && (selectedDefaults?.github || userConfig?.github)) {
-    merged.github = mergeGithubFilesystemOptions(selectedDefaults, userConfig);
-  }
-
-  return merged;
-}
-
 /** @internal Exported for tests: merges user config over fresh defaults (deep for nested objects). */
 export function mergeConfigs(userConfig: Partial<VeryfrontConfig>): VeryfrontConfig {
   const defaults = createFreshDefaults();
@@ -2843,20 +2654,14 @@ type UnresolvedDynamicProjectConfigImportResolver = (
 ) => string;
 type ResolvedProjectConfigImportObserver = (specifier: string) => void | Promise<void>;
 
-const PROJECT_ESM_EXPORT_CONDITIONS: ReadonlySet<string> = (() => {
-  const conditions = new IntrinsicSet(["deno", "node", "import"]);
-  if (!isNode || CapturedNodeRequireModule) {
-    ReflectApply(SetPrototypeAdd, conditions, ["module-sync"]);
-  }
-  return conditions;
-})();
+const PROJECT_ESM_EXPORT_CONDITIONS = createProjectEsmExportConditions(
+  !isNode || Boolean(CapturedNodeRequireModule),
+);
 
 type ProjectPackageManifest = Readonly<{
   directory: string;
   value: Record<PropertyKey, unknown>;
 }>;
-
-class InvalidProjectPackageTargetError extends TypeError {}
 
 async function readProjectPackageManifest(
   directory: string,
@@ -2885,294 +2690,6 @@ async function findNearestProjectPackageManifest(
     const parent = dirname(directory);
     if (parent === directory) return undefined;
     directory = parent;
-  }
-}
-
-function ownDataValue(
-  value: Record<PropertyKey, unknown>,
-  key: PropertyKey,
-): { present: boolean; value?: unknown } {
-  const descriptor = getOwnPropertyDescriptor(value, key);
-  if (!descriptor || !("value" in descriptor)) return { present: false };
-  return { present: true, value: descriptor.value };
-}
-
-function isRecord(value: unknown): value is Record<PropertyKey, unknown> {
-  return typeof value === "object" && value !== null && !ArrayIsArray(value);
-}
-
-/** Matches Node's array-index check for conditional export and import keys. */
-function isArrayIndexPropertyKey(key: string): boolean {
-  const numeric = +key;
-  return `${numeric}` === key && numeric >= 0 && numeric < 4_294_967_295;
-}
-
-/** Select a local package target using Deno's active ESM export conditions. */
-function selectConditionalProjectExport( // NOSONAR: package export resolver mirrors Node branching and is test-locked.
-  value: unknown,
-  wildcard: string | undefined,
-  allowExternal = false,
-): string | null | undefined {
-  if (value === null) return null;
-  if (typeof value === "string") {
-    return wildcard === undefined
-      ? value
-      : ReflectApply(StringPrototypeReplaceAll, value, ["*", wildcard]) as string;
-  }
-  if (ArrayIsArray(value)) {
-    for (let index = 0; index < value.length; index++) { // NOSONAR: config-owned arrays may have poisoned iterators.
-      let selected: string | null | undefined;
-      try {
-        selected = selectConditionalProjectExport(value[index], wildcard, allowExternal);
-      } catch (error) {
-        if (error instanceof InvalidProjectPackageTargetError) continue;
-        throw error;
-      }
-      if (typeof selected !== "string") continue;
-      if (stringStartsWith(selected, "./")) {
-        try {
-          assertSafeProjectPackageTarget(selected, "array target");
-          return selected;
-        } catch (error) {
-          if (error instanceof InvalidProjectPackageTargetError) continue;
-          throw error;
-        }
-      }
-      if (allowExternal && isExternalProjectPackageImportTarget(selected)) return selected;
-    }
-    return undefined;
-  }
-  if (!isRecord(value)) {
-    throw new InvalidProjectPackageTargetError("Package export target is invalid");
-  }
-
-  const keys = ownKeys(value);
-  // Node and Bun reject conditional maps whose keys are array indices before
-  // matching any condition, so surface the invalid package configuration
-  // instead of silently skipping the numeric key and selecting another branch.
-  for (let index = 0; index < keys.length; index++) { // NOSONAR: ownKeys traversal must not invoke iterator hooks from package data.
-    const key = keys[index];
-    if (typeof key === "string" && isArrayIndexPropertyKey(key)) {
-      throw new TypeError(
-        "Package export conditions cannot contain numeric property keys",
-      );
-    }
-  }
-  for (let index = 0; index < keys.length; index++) { // NOSONAR: ownKeys traversal must not invoke iterator hooks from package data.
-    const key = keys[index];
-    if (typeof key !== "string") continue;
-    if (
-      key !== "default" &&
-      ReflectApply(SetPrototypeHas, PROJECT_ESM_EXPORT_CONDITIONS, [key]) !== true
-    ) continue;
-    const candidate = ownDataValue(value, key);
-    if (!candidate.present) continue;
-    const selected = selectConditionalProjectExport(candidate.value, wildcard, allowExternal);
-    if (selected !== undefined) return selected;
-  }
-  return undefined;
-}
-
-/** Match a root, exact subpath, or wildcard package export without evaluating it. */
-function selectProjectPackageExport( // NOSONAR: native package-pattern selection is intentionally branch-explicit and covered.
-  exportsValue: unknown,
-  subpath: string,
-): string | null | undefined {
-  if (!isRecord(exportsValue)) {
-    return subpath === "." ? selectConditionalProjectExport(exportsValue, undefined) : undefined;
-  }
-
-  const keys = ownKeys(exportsValue);
-  let hasSubpathMap = false;
-  let hasConditionKey = false;
-  for (let index = 0; index < keys.length; index++) { // NOSONAR: ownKeys traversal must not invoke iterator hooks from package data.
-    const key = keys[index];
-    if (typeof key !== "string") continue;
-    if (stringStartsWith(key, ".")) hasSubpathMap = true;
-    else hasConditionKey = true;
-  }
-  if (!hasSubpathMap) {
-    return subpath === "." ? selectConditionalProjectExport(exportsValue, undefined) : undefined;
-  }
-  if (hasConditionKey) {
-    throw new TypeError("Package exports cannot mix conditions and subpaths");
-  }
-
-  const exact = ownDataValue(exportsValue, subpath);
-  if (exact.present) return selectConditionalProjectExport(exact.value, undefined);
-
-  let bestKey: string | undefined;
-  let bestWildcard: string | undefined;
-  let bestPrefixLength = -1;
-  for (let index = 0; index < keys.length; index++) { // NOSONAR: native wildcard precedence uses reverse-free indexed scanning.
-    const key = keys[index];
-    if (typeof key !== "string") continue;
-    const star = stringIndexOf(key, "*");
-    if (star < 0 || stringIndexOf(key, "*", star + 1) >= 0) continue;
-    const prefix = stringSlice(key, 0, star);
-    const suffix = stringSlice(key, star + 1);
-    if (!stringStartsWith(subpath, prefix) || !stringEndsWith(subpath, suffix)) continue;
-    // Native pattern matching requires a nonempty capture: "./feature*" must
-    // not match "./feature" itself.
-    if (subpath.length <= prefix.length + suffix.length) continue;
-    if (
-      prefix.length > bestPrefixLength ||
-      (prefix.length === bestPrefixLength && key.length > (bestKey?.length ?? -1))
-    ) {
-      bestKey = key;
-      bestPrefixLength = prefix.length;
-      bestWildcard = stringSlice(subpath, prefix.length, subpath.length - suffix.length);
-    }
-  }
-  if (bestKey === undefined || bestWildcard === undefined) return undefined;
-  assertSafeProjectPackageWildcard(bestWildcard, subpath);
-  const pattern = ownDataValue(exportsValue, bestKey);
-  return pattern.present ? selectConditionalProjectExport(pattern.value, bestWildcard) : undefined;
-}
-
-function selectProjectPackageImport( // NOSONAR: native package-import pattern selection is intentionally branch-explicit and covered.
-  importsValue: unknown,
-  specifier: string,
-): string | null | undefined {
-  if (!isRecord(importsValue)) return undefined;
-  const exact = ownDataValue(importsValue, specifier);
-  if (exact.present) return selectConditionalProjectExport(exact.value, undefined, true);
-
-  const keys = ownKeys(importsValue);
-  let bestKey: string | undefined;
-  let bestWildcard: string | undefined;
-  let bestPrefixLength = -1;
-  for (let index = 0; index < keys.length; index++) { // NOSONAR: native wildcard precedence uses reverse-free indexed scanning.
-    const key = keys[index];
-    if (typeof key !== "string" || !stringStartsWith(key, "#")) continue;
-    const star = stringIndexOf(key, "*");
-    if (star < 0 || stringIndexOf(key, "*", star + 1) >= 0) continue;
-    const prefix = stringSlice(key, 0, star);
-    const suffix = stringSlice(key, star + 1);
-    if (!stringStartsWith(specifier, prefix) || !stringEndsWith(specifier, suffix)) continue;
-    // Native pattern matching requires a nonempty capture: "#feature*" must
-    // not match "#feature" itself.
-    if (specifier.length <= prefix.length + suffix.length) continue;
-    if (
-      prefix.length > bestPrefixLength ||
-      (prefix.length === bestPrefixLength && key.length > (bestKey?.length ?? -1))
-    ) {
-      bestKey = key;
-      bestPrefixLength = prefix.length;
-      bestWildcard = stringSlice(specifier, prefix.length, specifier.length - suffix.length);
-    }
-  }
-  if (bestKey === undefined || bestWildcard === undefined) return undefined;
-  assertSafeProjectPackageWildcard(bestWildcard, specifier);
-  const pattern = ownDataValue(importsValue, bestKey);
-  return pattern.present
-    ? selectConditionalProjectExport(pattern.value, bestWildcard, true)
-    : undefined;
-}
-
-function isExternalProjectPackageImportTarget(target: string): boolean {
-  if (stringStartsWith(target, "node:")) return true;
-  if (stringStartsWith(target, "#")) return false;
-  // Native package-imports resolution rejects a dot-relative target such as
-  // "../outside.js" as an invalid target; parseBarePackageSpecifier would
-  // otherwise classify it as package "..", and the fallback resolver would
-  // load a file outside the package as if it were an external dependency.
-  if (stringStartsWith(target, ".")) return false;
-  const parsed = parseBarePackageSpecifier(target);
-  return parsed?.version === null &&
-    isValidProjectPackageSpecifier(parsed);
-}
-
-const ENCODED_PACKAGE_PATH_SEPARATOR = /%2f|%5c/i;
-
-/**
- * Match Node's package-name and subpath validation: a dot-prefixed name, a
- * name containing "%" or "\\", and a subpath with an encoded separator are
- * rejected before any manifest lookup, so staging never loads a
- * `node_modules` entry the original project resolver would have refused.
- */
-function isValidProjectPackageSpecifier(
-  parsed: Readonly<{ packageName: string; subpath: string | null }>,
-): boolean {
-  if (
-    stringStartsWith(parsed.packageName, ".") ||
-    stringIncludes(parsed.packageName, "%") ||
-    stringIncludes(parsed.packageName, "\\") ||
-    stringIncludes(parsed.packageName, "?") ||
-    stringIncludes(parsed.packageName, "#")
-  ) {
-    return false;
-  }
-  return parsed.subpath === null ||
-    ReflectApply(RegExpPrototypeExec, ENCODED_PACKAGE_PATH_SEPARATOR, [parsed.subpath]) === null;
-}
-
-/**
- * Match native pattern-match validation: a wildcard capture whose decoded
- * segments are dot, dot-dot, or `node_modules` makes the specifier
- * invalid, so staging must refuse it instead of resolving a target native
- * package resolution would never load. A capture may span `/` -- each
- * segment is validated on its own.
- */
-function assertSafeProjectPackageWildcard(capture: string, specifier: string): void {
-  const portableCapture = ReflectApply(StringPrototypeReplaceAll, capture, [
-    "\\",
-    "/",
-  ]) as string;
-  const segments = ReflectApply(StringPrototypeSplit, portableCapture, ["/"]) as string[];
-  for (let index = 0; index < segments.length; index++) { // NOSONAR: decoded path validation must avoid project-controlled iterators.
-    const segment = segments[index];
-    if (segment === undefined || segment === "") continue;
-    let decoded: string;
-    try {
-      decoded = ReflectApply(DecodeURIComponent, undefined, [segment]) as string;
-    } catch {
-      throw new TypeError(`Package import "${specifier}" contains an invalid path segment`);
-    }
-    const normalized = ReflectApply(StringPrototypeToLowerCase, decoded, []) as string;
-    if (
-      normalized === "." || normalized === ".." || normalized === "node_modules" ||
-      stringIncludes(decoded, "/") || stringIncludes(decoded, "\\")
-    ) {
-      throw new TypeError(`Package import "${specifier}" contains a forbidden path segment`);
-    }
-  }
-}
-
-function assertSafeProjectPackageTarget(target: string, specifier: string): void {
-  const suffixStart = (() => {
-    const query = stringIndexOf(target, "?");
-    const fragment = stringIndexOf(target, "#");
-    if (query < 0) return fragment;
-    if (fragment < 0) return query;
-    return Math.min(query, fragment);
-  })();
-  const path = suffixStart < 0 ? target : stringSlice(target, 0, suffixStart);
-  const portablePath = ReflectApply(StringPrototypeReplaceAll, stringSlice(path, 2), [
-    "\\",
-    "/",
-  ]) as string;
-  const segments = ReflectApply(StringPrototypeSplit, portablePath, ["/"]) as string[];
-  for (let index = 0; index < segments.length; index++) { // NOSONAR: decoded path validation must avoid project-controlled iterators.
-    const segment = segments[index];
-    if (segment === undefined) continue;
-    let decoded: string;
-    try {
-      decoded = ReflectApply(DecodeURIComponent, undefined, [segment]) as string;
-    } catch {
-      throw new InvalidProjectPackageTargetError(
-        `Package import "${specifier}" contains an invalid path segment`,
-      );
-    }
-    const normalized = ReflectApply(StringPrototypeToLowerCase, decoded, []) as string;
-    if (
-      normalized === "." || normalized === ".." || normalized === "node_modules" ||
-      stringIncludes(decoded, "/") || stringIncludes(decoded, "\\")
-    ) {
-      throw new InvalidProjectPackageTargetError(
-        `Package import "${specifier}" contains a forbidden path segment`,
-      );
-    }
   }
 }
 
@@ -3294,7 +2811,11 @@ async function resolveProjectPackageImport( // NOSONAR: staged package resolutio
     if (!manifest) return undefined;
     const importsProperty = ownDataValue(manifest.value, "imports");
     if (!importsProperty.present) return undefined;
-    const target = selectProjectPackageImport(importsProperty.value, specifier);
+    const target = selectProjectPackageImport(
+      PROJECT_ESM_EXPORT_CONDITIONS,
+      importsProperty.value,
+      specifier,
+    );
     if (typeof target !== "string") {
       throw new TypeError(`Package import "${specifier}" is not exported`);
     }
@@ -3348,7 +2869,11 @@ async function resolveProjectPackageImport( // NOSONAR: staged package resolutio
   const exportsProperty = ownDataValue(manifest.value, "exports");
   if (!exportsProperty.present) return undefined;
   const subpath = parsed.subpath === null ? "." : `.${parsed.subpath}`;
-  const target = selectProjectPackageExport(exportsProperty.value, subpath);
+  const target = selectProjectPackageExport(
+    PROJECT_ESM_EXPORT_CONDITIONS,
+    exportsProperty.value,
+    subpath,
+  );
   return {
     kind: "resolved",
     specifier: resolveProjectPackageTarget(manifest, specifier, target),
@@ -3840,17 +3365,6 @@ async function rewriteComputedStagedConfigImports(
     stringSlice(rewritten, hashbangEnd + 1);
 }
 
-type ConfigCodeLiteral = string | number | boolean | null;
-
-function configCodeLiteral(value: ConfigCodeLiteral): string {
-  let serialized = ReflectApply(JSONStringify, IntrinsicJSON, [value]) as string;
-  serialized = ReflectApply(StringPrototypeReplaceAll, serialized, ["<", "\\u003c"]) as string;
-  serialized = ReflectApply(StringPrototypeReplaceAll, serialized, [">", "\\u003e"]) as string;
-  serialized = ReflectApply(StringPrototypeReplaceAll, serialized, ["/", "\\u002f"]) as string;
-  serialized = ReflectApply(StringPrototypeReplaceAll, serialized, ["\u2028", "\\u2028"]) as string;
-  return ReflectApply(StringPrototypeReplaceAll, serialized, ["\u2029", "\\u2029"]) as string;
-}
-
 async function rewriteProjectConfigModuleLocations(
   source: string,
   modulePath: string,
@@ -3975,129 +3489,6 @@ function prependConfigRuntimeResolver(
   const lineEnd = originalSource.indexOf("\n");
   if (lineEnd < 0) return `${originalSource}\n${prelude}`;
   return rewritten.slice(0, lineEnd + 1) + prelude + rewritten.slice(lineEnd + 1);
-}
-
-interface DeferredConfigResolveError {
-  readonly constructorName: "Error" | "TypeError" | "RangeError" | "SyntaxError";
-  readonly name: string;
-  readonly message: string;
-  readonly code?: string;
-  readonly cause?: DeferredConfigResolveError | string | number | boolean | null;
-}
-
-function ownStringProperty(value: unknown, key: string): string | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const descriptor = ReflectApply(ObjectGetOwnPropertyDescriptor, Object, [value, key]) as
-    | PropertyDescriptor
-    | undefined;
-  return descriptor && "value" in descriptor && typeof descriptor.value === "string"
-    ? descriptor.value
-    : undefined;
-}
-
-function configResolveErrorConstructorName(
-  error: unknown,
-): DeferredConfigResolveError["constructorName"] {
-  if (error instanceof TypeError) return "TypeError";
-  if (error instanceof RangeError) return "RangeError";
-  if (error instanceof SyntaxError) return "SyntaxError";
-  return "Error";
-}
-
-function configResolveErrorName(
-  error: unknown,
-  errorObject: unknown,
-  constructorName: DeferredConfigResolveError["constructorName"],
-): string {
-  if (error instanceof Error && error.name) return error.name;
-  if (errorObject) return ownStringProperty(errorObject, "name") ?? constructorName;
-  return constructorName;
-}
-
-function configResolveErrorMessage(error: unknown, errorObject: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (errorObject) {
-    return ownStringProperty(errorObject, "message") ??
-      "Config import.meta.resolve could not resolve the requested module";
-  }
-  return "Config import.meta.resolve could not resolve the requested module";
-}
-
-function serializeConfigResolveError(
-  error: unknown,
-  seen = new IntrinsicSet<object>(),
-): DeferredConfigResolveError {
-  const errorObject = typeof error === "object" && error !== null ? error : undefined;
-  const constructorName = configResolveErrorConstructorName(error);
-  const name = configResolveErrorName(error, errorObject, constructorName);
-  const message = configResolveErrorMessage(error, errorObject);
-  const code = errorObject ? ownStringProperty(errorObject, "code") : undefined;
-  let cause: DeferredConfigResolveError | string | number | boolean | null | undefined;
-
-  if (errorObject && !setHas(seen, errorObject)) {
-    setAdd(seen, errorObject);
-    const descriptor = ReflectApply(ObjectGetOwnPropertyDescriptor, Object, [
-      errorObject,
-      "cause",
-    ]) as PropertyDescriptor | undefined;
-    if (descriptor && "value" in descriptor) {
-      const value = descriptor.value;
-      if (typeof value === "object" && value !== null) {
-        cause = serializeConfigResolveError(value, seen);
-      } else if (
-        value === null || typeof value === "string" || typeof value === "number" ||
-        typeof value === "boolean"
-      ) {
-        cause = value;
-      }
-    }
-  }
-
-  return {
-    constructorName,
-    name,
-    message,
-    ...(code ? { code } : {}),
-    ...(cause !== undefined ? { cause } : {}),
-  };
-}
-
-/** @internal Test-only seam for deferred config resolver error serialization. */
-export function __serializeConfigResolveErrorForTests(error: unknown) {
-  return serializeConfigResolveError(error);
-}
-
-function deferredErrorCauseExpression(error: DeferredConfigResolveError): string {
-  if (error.cause === undefined) return "";
-  return `, { cause: ${
-    typeof error.cause === "object" && error.cause !== null && "constructorName" in error.cause
-      ? deferredErrorConstructorExpression(error.cause)
-      : configCodeLiteral(error.cause)
-  } }`;
-}
-
-function deferredErrorConstructorExpression(error: DeferredConfigResolveError): string {
-  const cause = deferredErrorCauseExpression(error);
-  const assignments = [
-    error.name !== error.constructorName ? `failure.name = ${configCodeLiteral(error.name)};` : "",
-    error.code ? `failure.code = ${configCodeLiteral(error.code)};` : "",
-  ].filter(Boolean).join(" ");
-  return `(() => { const failure = new ${error.constructorName}(${
-    configCodeLiteral(error.message)
-  }${cause}); ${assignments} return failure; })()`;
-}
-
-function deferredConfigResolveErrorExpression(error: unknown): string {
-  const serialized = serializeConfigResolveError(error);
-  return `(() => { throw ${deferredErrorConstructorExpression(serialized)}; })()`;
-}
-
-function configImportMetaResolveError(message: string): Error & { code?: string } {
-  const error = new Error(message) as Error & { code?: string };
-  if (ReflectApply(StringPrototypeIncludes, message, ["Could not resolve"]) as boolean) {
-    error.code = "ERR_MODULE_NOT_FOUND";
-  }
-  return error;
 }
 
 type ConfigBundlerBuild = (options: BundleOptions) => Promise<BundleResult>;
@@ -6219,289 +5610,6 @@ export function __evictBunProjectConfigModulesForTests(
   }>,
 ): void {
   evictBunProjectConfigModules(entry);
-}
-
-function declaresBunWorkspaceMembers(value: unknown): boolean {
-  if (ArrayIsArray(value)) return true;
-  if (!isRecord(value)) return false;
-  const packages = ownDataValue(value, "packages");
-  return packages.present && ArrayIsArray(packages.value);
-}
-
-function bunWorkspaceMemberPatterns(value: unknown): readonly unknown[] {
-  if (ArrayIsArray(value)) return value;
-  if (isRecord(value)) {
-    const packages = ownDataValue(value, "packages");
-    if (packages.present && ArrayIsArray(packages.value)) return packages.value;
-  }
-  return [];
-}
-
-/**
- * End index (exclusive) of the single-character glob token starting at
- * `index`: a character class runs through its closing bracket, while every
- * other token -- including an unclosed `[`, kept literal -- is one character.
- */
-function bunWorkspaceSegmentTokenEnd(pattern: string, index: number): number {
-  if (pattern[index] !== "[") return index + 1;
-  let cursor = index + 1;
-  if (pattern[cursor] === "!" || pattern[cursor] === "^") cursor += 1;
-  // A `]` immediately after the (possibly negated) opening bracket is a
-  // literal class member, not the terminator.
-  if (pattern[cursor] === "]") cursor += 1;
-  while (cursor < pattern.length && pattern[cursor] !== "]") cursor += 1;
-  return cursor < pattern.length ? cursor + 1 : index + 1;
-}
-
-/** Whether the glob token spanning `[start, end)` matches one character. */
-function bunWorkspaceSegmentTokenMatches(
-  pattern: string,
-  start: number,
-  end: number,
-  char: string,
-): boolean {
-  const first = pattern[start];
-  if (end === start + 1) return first === "?" || first === char;
-  let cursor = start + 1;
-  let negated = false;
-  if (pattern[cursor] === "!" || pattern[cursor] === "^") {
-    negated = true;
-    cursor += 1;
-  }
-  const membersEnd = end - 1;
-  let matched = false;
-  while (cursor < membersEnd) {
-    const from = pattern[cursor];
-    if (pattern[cursor + 1] === "-" && cursor + 2 < membersEnd) {
-      const to = pattern[cursor + 2];
-      if (from !== undefined && to !== undefined && from <= char && char <= to) {
-        matched = true;
-      }
-      cursor += 3;
-    } else {
-      if (from === char) matched = true;
-      cursor += 1;
-    }
-  }
-  return matched !== negated;
-}
-
-/**
- * Glob match for one path segment: `*` spans any run of characters, `?`
- * matches exactly one, and `[...]` matches one character from a class with
- * `[!...]`/`[^...]` negation and `a-z` ranges. Braces are expanded before
- * segment matching, so `{` and `}` are literal here.
- */
-function matchesBunWorkspaceSegment(pattern: string, segment: string): boolean {
-  let patternIndex = 0;
-  let segmentIndex = 0;
-  let starIndex = -1;
-  let starSegmentIndex = 0;
-  while (segmentIndex < segment.length) {
-    const char = segment[segmentIndex];
-    if (patternIndex < pattern.length && pattern[patternIndex] === "*") {
-      starIndex = patternIndex;
-      patternIndex += 1;
-      starSegmentIndex = segmentIndex;
-      continue;
-    }
-    if (patternIndex < pattern.length && char !== undefined) {
-      const tokenEnd = bunWorkspaceSegmentTokenEnd(pattern, patternIndex);
-      if (bunWorkspaceSegmentTokenMatches(pattern, patternIndex, tokenEnd, char)) {
-        patternIndex = tokenEnd;
-        segmentIndex += 1;
-        continue;
-      }
-    }
-    if (starIndex < 0) return false;
-    patternIndex = starIndex + 1;
-    starSegmentIndex += 1;
-    segmentIndex = starSegmentIndex;
-  }
-  while (patternIndex < pattern.length && pattern[patternIndex] === "*") patternIndex += 1;
-  return patternIndex === pattern.length;
-}
-
-/**
- * Cap on concrete patterns produced by brace expansion, guarding against
- * adversarial alternation blowup in a workspace manifest.
- */
-const BUN_WORKSPACE_BRACE_EXPANSION_LIMIT = 64;
-
-/**
- * Expand `{a,b}` alternations into concrete patterns, Bun-glob style. An
- * alternative may span `/`, so expansion happens before segment splitting.
- * Unmatched braces are kept literal, matching the segment matcher above.
- */
-function expandBunWorkspaceBracePatterns(pattern: string, expanded: string[]): boolean { // NOSONAR: brace parser is bounded and test-locked.
-  if (expanded.length >= BUN_WORKSPACE_BRACE_EXPANSION_LIMIT) return false;
-  const open = stringIndexOf(pattern, "{");
-  if (open < 0) {
-    expanded[expanded.length] = pattern;
-    return true;
-  }
-  let depth = 0;
-  let close = -1;
-  for (let index = open; index < pattern.length; index++) {
-    const char = pattern[index];
-    if (char === "{") depth += 1;
-    else if (char === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        close = index;
-        break;
-      }
-    }
-  }
-  if (close < 0) {
-    expanded[expanded.length] = pattern;
-    return true;
-  }
-  const prefix = stringSlice(pattern, 0, open);
-  const suffix = stringSlice(pattern, close + 1);
-  let alternativeStart = open + 1;
-  depth = 0;
-  for (let index = open + 1; index <= close; index++) {
-    const char = pattern[index];
-    if (char === "{") depth += 1;
-    else if (char === "}" && index < close) depth -= 1;
-    else if ((char === "," && depth === 0) || index === close) {
-      const alternative = stringSlice(pattern, alternativeStart, index);
-      if (!expandBunWorkspaceBracePatterns(prefix + alternative + suffix, expanded)) {
-        return false;
-      }
-      alternativeStart = index + 1;
-    }
-  }
-  return true;
-}
-
-function matchesBunWorkspacePathSegments(
-  patternSegments: readonly string[],
-  pathSegments: readonly string[],
-  patternIndex: number,
-  pathIndex: number,
-  pathEnd: number,
-  memo = new IntrinsicMap<number, boolean>(),
-): boolean {
-  const memoKey = patternIndex * (pathEnd + 1) + pathIndex;
-  const memoized = mapGet(memo, memoKey);
-  if (memoized !== undefined) return memoized;
-  if (patternIndex >= patternSegments.length) {
-    const matched = pathIndex === pathEnd;
-    mapSet(memo, memoKey, matched);
-    return matched;
-  }
-  const pattern = patternSegments[patternIndex];
-  if (pattern === undefined) {
-    mapSet(memo, memoKey, false);
-    return false;
-  }
-  if (pattern === "**") {
-    for (let skip = pathIndex; skip <= pathEnd; skip++) {
-      if (
-        matchesBunWorkspacePathSegments(
-          patternSegments,
-          pathSegments,
-          patternIndex + 1,
-          skip,
-          pathEnd,
-          memo,
-        )
-      ) {
-        mapSet(memo, memoKey, true);
-        return true;
-      }
-    }
-    mapSet(memo, memoKey, false);
-    return false;
-  }
-  const segment = pathSegments[pathIndex];
-  if (
-    pathIndex >= pathEnd || segment === undefined ||
-    !matchesBunWorkspaceSegment(pattern, segment)
-  ) {
-    mapSet(memo, memoKey, false);
-    return false;
-  }
-  const matched = matchesBunWorkspacePathSegments(
-    patternSegments,
-    pathSegments,
-    patternIndex + 1,
-    pathIndex + 1,
-    pathEnd,
-    memo,
-  );
-  mapSet(memo, memoKey, matched);
-  return matched;
-}
-
-/**
- * Whether `projectDirectory` sits inside a declared workspace member of
- * `workspaceRoot`. A declaring ancestor is not enough on its own: a project
- * nested under an unrelated repository whose root declares workspaces it does
- * not belong to must not adopt that root's module-tracking scope. Negation
- * patterns are ignored, erring toward the narrower config-directory scope.
- */
-function isBunWorkspaceMemberDirectory( // NOSONAR: Bun workspace glob matcher is bounded and regression-covered.
-  workspaceRoot: string,
-  projectDirectory: string,
-  workspacesValue: unknown,
-): boolean {
-  const relativeProject = ReflectApply(
-    StringPrototypeReplaceAll,
-    relative(
-      workspaceRoot,
-      projectDirectory,
-    ),
-    ["\\", "/"],
-  ) as string;
-  if (
-    relativeProject.length === 0 || relativeProject === ".." ||
-    stringStartsWith(relativeProject, "../") || isAbsolute(relativeProject)
-  ) return false;
-  const pathSegments = ReflectApply(StringPrototypeSplit, relativeProject, ["/"]) as string[];
-  const patterns = bunWorkspaceMemberPatterns(workspacesValue);
-  for (let index = 0; index < patterns.length; index++) { // NOSONAR: workspace patterns may come from project package data.
-    const pattern = patterns[index];
-    if (typeof pattern !== "string" || pattern.length === 0) continue;
-    if (stringStartsWith(pattern, "!")) continue;
-    let normalized = ReflectApply(StringPrototypeReplaceAll, pattern, ["\\", "/"]) as string;
-    if (stringStartsWith(normalized, "./")) normalized = stringSlice(normalized, 2);
-    if (stringEndsWith(normalized, "/")) {
-      normalized = stringSlice(normalized, 0, normalized.length - 1);
-    }
-    if (normalized.length === 0) continue;
-    const bracePatterns: string[] = [];
-    if (!expandBunWorkspaceBracePatterns(normalized, bracePatterns)) {
-      // The pattern is valid but exceeds the defensive expansion budget.
-      // Widening to the declaring workspace root is conservative for cache
-      // invalidation and avoids silently excluding later alternatives.
-      return true;
-    }
-    for (let braceIndex = 0; braceIndex < bracePatterns.length; braceIndex++) { // NOSONAR: expanded patterns stay indexed under poisoned primordials.
-      const bracePattern = bracePatterns[braceIndex];
-      if (bracePattern === undefined || bracePattern.length === 0) continue;
-      const patternSegments = ReflectApply(StringPrototypeSplit, bracePattern, ["/"]) as string[];
-      // The member directory may be the project directory itself or any of its
-      // ancestors below the workspace root: a config nested inside a member
-      // still belongs to that member.
-      for (let pathEnd = 1; pathEnd <= pathSegments.length; pathEnd++) {
-        if (
-          matchesBunWorkspacePathSegments(
-            patternSegments,
-            pathSegments,
-            0,
-            0,
-            pathEnd,
-          )
-        ) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
 }
 
 /** @internal Test-only Bun workspace-membership seam. */

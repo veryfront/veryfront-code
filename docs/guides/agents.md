@@ -840,7 +840,8 @@ setting over depends on how it runs:
   agent when it uses tools from its project. The sub-agent takes it over only
   when it has no streaming masking setting of its own. An explicit
   `filterStreamedPII: false` or `security: false` keeps its own behavior, subject
-  to the exceptions below. Older framework versions
+  to the exceptions below. The project runtime reports the caller's effective
+  setting when the control plane supports inheritance. Older framework versions
   ignore the inherited setting, so set `filterStreamedPII: true` on those
   sub-agents to mask their stream and saved conversation. The caller logs a
   compatibility warning and masks the answer returned to it either way.
@@ -865,22 +866,23 @@ started it, so set the option on the sub-agent there.
 throws an error. Any other unknown `security` value or setting has no effect.
 The agent keeps its default protections and logs a warning that names the setting.
 
-| Data                      | Label           | What the agent masks                                                                                                                                                                                             |
-| ------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Email address             | `[EMAIL]`       | Addresses such as `user@example.com`. An SSH remote such as `git@example.com:org/repo.git` stays as it is.                                                                                                       |
-| Phone number              | `[PHONE]`       | 10-digit numbers with at least one separator, such as `(555) 123-4567`, `555-123-4567` and `555 1234567`, with or without a country code such as `+1`. Also 10 digits with a leading `+`, such as `+5551234567`. |
-| US Social Security number | `[SSN]`         | Numbers written as `123-45-6789`.                                                                                                                                                                                |
-| Card number               | `[CREDIT_CARD]` | 16-digit numbers, and 15-digit numbers that start with 34 or 37, that pass the card checksum.                                                                                                                    |
+| Data                      | Label           | What the agent masks                                                                                                                                                                                                                      |
+| ------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Email address             | `[EMAIL]`       | Addresses such as `user@example.com`. An SSH remote such as `git@example.com:org/repo.git` stays as it is.                                                                                                                                |
+| Phone number              | `[PHONE]`       | 10-digit numbers with at least one separator, such as `(555) 123-4567`, `555-123-4567` and `555 1234567`, with or without a country code such as `+1`. Also `+` followed by 8 to 15 digits, starting with 1 to 9, such as `+15551234567`. |
+| US Social Security number | `[SSN]`         | Numbers written as `123-45-6789`.                                                                                                                                                                                                         |
+| Card number               | `[CREDIT_CARD]` | 16-digit numbers, and 15-digit numbers that start with 34 or 37, that pass the card checksum.                                                                                                                                             |
 
-Three kinds of numbers are not masked as phone numbers:
+Two kinds of numbers are not masked as phone numbers:
 
 - **10 digits without a separator or a leading `+`**, such as `1766789012`. These
   are often timestamps, order numbers or IDs in URLs.
 - **A single dot after the first 3 digits**, such as `555.1234567`. This looks like
   a decimal number.
-- **A leading `+` and 11 to 15 digits without a separator**, such as
-  `+15551234567`. With a separator after the country code, as in `+1 5551234567`,
-  the number is masked.
+
+Complete answers from `generate()` mask compact international phone numbers by default,
+including `+15551234567` and `+4915112345678`. Compact numbers inside identifiers,
+URLs with `://`, inline code, fenced code blocks and added code lines keep their plus signs.
 
 Any other 10-digit number with phone separators is masked wherever it appears, including
 in a URL. International numbers with other groupings, such as
@@ -1242,10 +1244,21 @@ The runtime resolves the reference when it serves the agent's metadata
 | Label         | `mcp.title`, `description`, the prompt id |
 | Sent text     | `suggestion`                              |
 
+A prompt can explicitly set `suggestionSource: "content"` to send its static
+`content` as the message. The button still uses `mcp.title`, `description`, or
+the prompt id as its label. This option requires non-empty static content.
+Without the marker, the message stays `suggestion`, including saved prompts
+with a null description and an id derived from the suggestion.
+Saved prompts with a null description still require a non-empty `suggestion`
+and an explicit id for the label fallback, including when the marker is set.
+Marked content is included in public agent metadata and sent verbatim. It does
+not expand placeholders, including optional or undeclared arguments. Use text
+that is safe to show to users and send without substitutions.
+
 The runtime never renders the prompt's content for a starter, so a prompt
-needs a `suggestion` to show as one. The runtime leaves out a reference when no
-prompt has that id, when the prompt has a required argument, or when the prompt
-has no `suggestion`. It logs a warning that names the agent and the prompt id.
+needs a `suggestion` or an explicit content marker to show as one. The runtime
+leaves out a reference when no prompt has that id, when the prompt has a required
+argument, or when the resolved starter message is empty. It logs a warning that names the agent and the prompt id.
 The agent's other starters still show.
 
 ## Agent configuration

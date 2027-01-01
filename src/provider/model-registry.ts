@@ -13,6 +13,7 @@
  * @module
  */
 
+import "#veryfront/agent/runtime/agent-code-required.ts";
 import { createError, toError } from "#veryfront/errors";
 import {
   getAnthropicEnvConfig,
@@ -355,12 +356,19 @@ function autoInitializeFromEnv(): void {
  * ```
  */
 export function resolveModel(modelString: string): ModelRuntime {
+  return resolveModelWithApplicationFactoryRunner(modelString, (fn) => fn());
+}
+
+/** @internal Resolve a model with a scoped runner for application provider factories. */
+export function resolveModelWithApplicationFactoryRunner(
+  modelString: string,
+  runApplicationFactory: (fn: () => ModelRuntime) => ModelRuntime,
+): ModelRuntime {
   const { providerName, modelId } = parseModelString(modelString);
 
   autoInitializeFromEnv();
-  const factory = manager.getOwn(providerName) ??
-    bootstrapProviders.get(providerName) ??
-    manager.get(providerName);
+  const applicationFactory = manager.getOwn(providerName) ?? bootstrapProviders.get(providerName);
+  const factory = applicationFactory ?? manager.get(providerName);
   if (!factory) {
     const available = getRegisteredModelProviders().join(", ") || "none";
     throw toError(
@@ -373,7 +381,10 @@ export function resolveModel(modelString: string): ModelRuntime {
     );
   }
 
-  return requireModelRuntime(factory(modelId), modelString);
+  const model = applicationFactory
+    ? runApplicationFactory(() => applicationFactory(modelId))
+    : factory(modelId);
+  return requireModelRuntime(model, modelString);
 }
 
 /**

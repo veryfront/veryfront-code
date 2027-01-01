@@ -3749,6 +3749,63 @@ describe("Proxy Handler", () => {
       }
     });
 
+    it("binds a signed request on an environment address to the resolved audience and project", async () => {
+      const projectId = "10000000-1000-4000-8000-100000000001";
+      const environmentId = "10000000-1000-4000-8000-100000000002";
+      const host =
+        "vfe---0y3mdbdz8bvsyssyv792px9mp-0y3mdbdz8bvsyssyv792px9mq.production.veryfront.org";
+      const { server, port } = createMockServer((req: Request) => {
+        if (!new URL(req.url).pathname.endsWith("/" + projectId)) return createNotFoundResponse();
+        return Response.json({
+          id: projectId,
+          slug: "my-project",
+          environments: [{
+            id: environmentId,
+            name: "Test Kitchen",
+            active_release_id: "rel-1",
+            protected: true,
+          }],
+        });
+      });
+      const handler = createHandler(port);
+      const previousKey = Deno.env.get("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY");
+      try {
+        const body = JSON.stringify({
+          run: { project: { projectId, projectSlug: "my-project" } },
+          agentSource: { type: "release" },
+        });
+        for (
+          const [claims, status] of [
+            [{ aud: "my-project", projectId }, undefined],
+            [{ aud: "other", projectId }, 401],
+            [{ aud: "my-project", projectId: environmentId }, 401],
+          ] as const
+        ) {
+          const { jws, publicKeyPem } = await mintControlPlaneJws({ body, ...claims });
+          Deno.env.set("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY", publicKeyPem);
+          const ctx = await handler.processRequest(
+            new Request(`https://${host}/api/control-plane/runs/run_1/stream`, {
+              method: "POST",
+              headers: {
+                host,
+                "x-token": "project-agent-token",
+                "x-veryfront-control-plane-jws": jws,
+              },
+              body,
+            }),
+          );
+          assertEquals(ctx.error?.status, status);
+          assertEquals(ctx.token, status ? undefined : "project-agent-token");
+          if (!status) assertEquals(ctx.environmentId, environmentId);
+        }
+      } finally {
+        if (previousKey === undefined) Deno.env.delete("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY");
+        else Deno.env.set("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY", previousKey);
+        await handler.close();
+        await server.shutdown();
+      }
+    });
+
     it("forwards one canonical signed preview invocation through proxy and runtime parsing", async () => {
       let tokenEndpointHits = 0;
       const { server, port } = createMockServer((req: Request) => {

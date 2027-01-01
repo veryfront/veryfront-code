@@ -6,7 +6,7 @@
 
 import { assertEquals, assertExists, assertRejects, assertThrows } from "@std/assert";
 import { afterEach, describe, it } from "@std/testing/bdd";
-import type { EvalReport } from "veryfront/eval";
+import { datasets, evalAgent, type EvalReport, metrics, runEval } from "veryfront/eval";
 import type { ExtensionContext } from "veryfront/extensions";
 import {
   createEvalReportExporterRegistry,
@@ -1838,5 +1838,44 @@ describe("ext-eval-report-mlflow", () => {
     assertEquals(record.trace, { events: [], toolCalls: [] });
     assertEquals(record.metrics?.[0]?.explanation, undefined);
     assertEquals(record.metrics?.[0]?.evidence, undefined);
+  });
+
+  it("uploads only the reasons that explanation access allows", async () => {
+    const registry = createEvalReportExporterRegistry();
+    const { requests, fetchImpl } = createMlflowFetchRecorder();
+    registry.register(createEvalReportMlflowExporter({
+      trackingUri: "https://mlflow.test",
+      experimentName: "support-agent-classification",
+    }, fetchImpl));
+
+    await runEval(
+      evalAgent({
+        id: "eval:split",
+        target: "agent:assistant",
+        dataset: datasets.inline([{ id: "q1", input: "Split the bill." }]),
+        metrics: [metrics.answer.exactMatch(), metrics.answer.contains({ text: "codename" })],
+      }),
+      {
+        adapters: { agent: async () => ({ text: "Each person pays £16." }) },
+        export: {
+          registry,
+          exporterIds: ["mlflow"],
+          context: { redaction: { includeMetricExplanations: true } },
+        },
+      },
+    );
+
+    const reportUpload = requests.find((request) =>
+      request.method === "PUT" && request.url.endsWith("/veryfront-eval/report.json")
+    );
+    assertExists(reportUpload);
+    const uploadedReport = JSON.parse(String(reportUpload.body)) as EvalReport;
+    const reasons = ["The case has no reference to compare the answer with.", undefined];
+    assertEquals(uploadedReport.records[0]?.metrics?.map((metric) => metric.explanation), reasons);
+    assertEquals(
+      uploadedReport.summary.gateFailures?.map((failure) => failure.explanation),
+      reasons,
+    );
+    assertEquals(requests.some((request) => String(request.body).includes("codename")), false);
   });
 });

@@ -49,17 +49,19 @@ describe("runtime-state mutable data cloning", () => {
       globalThis,
       "structuredClone",
     );
+    let attempts = 0;
     let trapCalls = 0;
     try {
       Object.defineProperty(globalThis, "structuredClone", {
         configurable: true,
         value: () => {
+          attempts++;
           throw new TypeError("Unclassified clone failure");
         },
         writable: true,
       });
       const isolatedRuntime = await import(
-        `./index.ts?unclassified-clone-failure=${crypto.randomUUID()}`
+        `./runtime-state-clone.ts?unclassified-clone-failure=${crypto.randomUUID()}`
       );
       const proxy = new Proxy({}, {
         getPrototypeOf() {
@@ -76,7 +78,9 @@ describe("runtime-state mutable data cloning", () => {
         },
       });
 
+      attempts = 0;
       assertStrictEquals(isolatedRuntime.cloneRuntimeStateMutableData(proxy, false), proxy);
+      assertEquals(attempts, 1);
       assertEquals(trapCalls, 0);
     } finally {
       if (structuredCloneDescriptor) {

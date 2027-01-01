@@ -66,6 +66,12 @@ const NativeTypeError = TypeError;
 const responseStatus = Object.getOwnPropertyDescriptor(Response.prototype, "status")!.get!;
 const responseBody = Object.getOwnPropertyDescriptor(Response.prototype, "body")!.get!;
 const minimum = Math.min;
+const now = Date.now;
+// How long after the early boundary answer arrived the first boundary may still
+// use it. Age counts from arrival, not from sending: a fresh request is just as
+// stale by its own round trip, so a slow reply is no reason to ask twice.
+// Older answers are discarded so the boundary asks again.
+const EARLY_BOUNDARY_PROBE_MAX_AGE_MS = 500;
 const logger = getBaseLogger("Agent pause");
 
 function bodyOf(response: Response): ReadableStream<Uint8Array> | null {
@@ -178,17 +184,18 @@ export function createRunBoundAgentManualPause(input: {
       if (status >= 400 && status < 500) state.stopped = previouslyStopped;
     }
   };
+  const checkLifetime = () => {
+    if (!lifetime().aborted) return;
+    if (state.stopped) throw agentManualPauseBoundary();
+    throwIfAborted(lifetime());
+  };
   const request = async <T>(
     suffix: string,
     body: string | undefined,
     parse: (value: unknown) => T,
     mayCommitPause = false,
+    onRetry?: () => void,
   ): Promise<T> => {
-    const checkLifetime = () => {
-      if (!lifetime().aborted) return;
-      if (state.stopped) throw agentManualPauseBoundary();
-      throwIfAborted(lifetime());
-    };
     for (let attempt = 0;; attempt++) {
       checkLifetime();
       const previouslyStopped = state.stopped;
@@ -206,6 +213,7 @@ export function createRunBoundAgentManualPause(input: {
       const settled = await settle(response, parse);
       if (settled) return settled.value;
       checkLifetime();
+      onRetry?.();
       if (attempt === 2) {
         logger.warn(
           "Agent is held at a safe boundary because its pause acknowledgement is unavailable",
@@ -216,27 +224,66 @@ export function createRunBoundAgentManualPause(input: {
       );
     }
   };
+  /**
+   * One attempt at the boundary probe. Any transport, status or parse failure
+   * yields undefined, so the caller falls back to the retried probe.
+   */
+  const probeBoundaryOnce = async () => {
+    const response = await send("pause-checkpoint?boundary=true", undefined);
+    if (!response) return undefined;
+    const status = apply(responseStatus, response, []) as number;
+    if (status < 200 || status >= 300) {
+      await cancelResponse(response);
+      return undefined;
+    }
+    try {
+      const reply = getLoadSchema().parse(await readReply(response, lifetime()));
+      return { reply, answeredAt: now() };
+    } catch {
+      return undefined;
+    }
+  };
+  // The first boundary usually follows the checkpoint load within milliseconds, so
+  // its probe travels with the load instead of adding a second sequential round
+  // trip. A load that retried, or a boundary reached after a slower step such as a
+  // recovery boundary write, asks again.
+  let earlyBoundaryProbe: ReturnType<typeof probeBoundaryOnce> | undefined;
   const capability = freeze({
     async load() {
-      const reply = await request(
+      earlyBoundaryProbe = undefined;
+      let loadRetried = false;
+      const loading = request(
         "pause-checkpoint",
         undefined,
         (value) => getLoadSchema().parse(value),
+        false,
+        () => {
+          loadRetried = true;
+        },
       );
+      const probe = probeBoundaryOnce().catch(() => undefined);
+      const reply = await loading;
       if (reply.stop) {
         state.stopped = true;
         throw agentManualPauseBoundary();
       }
       state.stopped = false;
       state.requiresCheckpoint = reply.checkpoint !== null;
+      if (!loadRetried) earlyBoundaryProbe = probe;
       return reply.checkpoint == null ? null : parseAgentPauseCheckpoint(reply.checkpoint);
     },
     async requested() {
-      const reply = await request(
-        "pause-checkpoint?boundary=true",
-        undefined,
-        (value) => getLoadSchema().parse(value),
-      );
+      const early = earlyBoundaryProbe;
+      earlyBoundaryProbe = undefined;
+      const answered = early && await early;
+      checkLifetime();
+      const reply = answered && now() - answered.answeredAt <= EARLY_BOUNDARY_PROBE_MAX_AGE_MS
+        ? answered.reply
+        : await request(
+          "pause-checkpoint?boundary=true",
+          undefined,
+          (value) => getLoadSchema().parse(value),
+        );
       if (reply.stop) {
         state.stopped = true;
         throw agentManualPauseBoundary();
@@ -246,6 +293,7 @@ export function createRunBoundAgentManualPause(input: {
       return requested;
     },
     async release() {
+      earlyBoundaryProbe = undefined;
       for (;;) {
         const stop =
           (await request("pause-ack", privateJsonStringify({ checkpoint: null })!, (value) =>
@@ -273,6 +321,7 @@ export function createRunBoundAgentManualPause(input: {
       }
     },
     async refuse(continuationBytes: number) {
+      earlyBoundaryProbe = undefined;
       try {
         const boundary = await request(
           "pause-checkpoint?boundary=true&pause_request=true",
@@ -309,6 +358,7 @@ export function createRunBoundAgentManualPause(input: {
       recordHostedAgentPausePersistence(capability, succeeded);
     },
     async acknowledge(checkpoint: AgentPauseCheckpoint) {
+      earlyBoundaryProbe = undefined;
       const body = privateJsonStringify({
         checkpoint: parseAgentPauseCheckpoint(checkpoint),
         settlement_required: true,

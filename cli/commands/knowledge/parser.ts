@@ -1,3 +1,4 @@
+import type { KnowledgeIngestFileResult } from "./result.ts";
 import { lstat as inspectLink } from "node:fs/promises";
 import {
   isKnowledgeSourceOutputCandidate,
@@ -61,12 +62,18 @@ export interface KnowledgeParserResult {
   warnings: string[];
   storage_kind?: "binary";
   document_kind?: "generated" | "okf_concept" | "okf_index" | "okf_log";
-  okf?: {
-    path: string;
-    envelope_conforms: boolean;
-    diagnostics: OkfDocumentDiagnostic[];
-    metadata: Record<string, unknown>;
-  };
+  okf?: KnowledgeIngestFileResult["okf"];
+}
+
+export class OkfImportError extends Error {
+  constructor(path: string, readonly diagnostics: OkfDocumentDiagnostic[]) {
+    const details = diagnostics.filter((d) => d.severity === "error").map((d) => d.message).join(
+      " ",
+    );
+    super(
+      `knowledge ingest parser failed: OKF document failed diagnostics for ${path}: ${details}`,
+    );
+  }
 }
 
 export interface KnowledgeParserInput {
@@ -83,6 +90,7 @@ export interface KnowledgeParserInput {
   sourceKind?: KnowledgeSource["kind"];
   okfRelativePath?: string;
   okfRole?: "companion";
+  okfContext?: Parameters<typeof inspectOkfDocument>[2];
 }
 
 export type ExtractDocumentText = (
@@ -2553,6 +2561,7 @@ async function preserveOkfCompanion(input: {
   filePath: string;
   outputDir: string;
   relativePath: string;
+  okfContext?: KnowledgeParserInput["okfContext"];
   signal?: AbortSignal;
   sourceReference?: string;
 }): Promise<KnowledgeParserResult> {
@@ -2597,6 +2606,7 @@ async function preserveOkfDocument(input: {
   filePath: string;
   outputDir: string;
   relativePath: string;
+  okfContext?: KnowledgeParserInput["okfContext"];
   sourceReference?: string;
   signal?: AbortSignal;
 }): Promise<KnowledgeParserResult> {
@@ -2604,12 +2614,13 @@ async function preserveOkfDocument(input: {
   input.signal?.throwIfAborted();
   const source = decodeOkfUtf8(relativePath, await Deno.readFile(input.filePath));
   input.signal?.throwIfAborted();
-  // The BOM stays in the preserved bytes; only envelope inspection ignores it.
-  const inspected = inspectOkfDocument(relativePath, source.replace(/^\uFEFF/, ""));
-  if (!inspected.envelopeConforms) {
-    const details = inspected.diagnostics.map((diagnostic) => diagnostic.message).join(" ");
-    throw new Error(`OKF document failed diagnostics for ${relativePath}: ${details}`);
-  }
+  const root = input.okfContext?.bundleRoot;
+  const inspected = inspectOkfDocument(
+    root ? root + "/" + relativePath : relativePath,
+    source,
+    input.okfContext,
+  );
+  if (!inspected.envelopeConforms) throw new OkfImportError(relativePath, inspected.diagnostics);
   const outputPath = join(input.outputDir, ...relativePath.split("/"));
   await Deno.mkdir(dirname(outputPath), { recursive: true });
   input.signal?.throwIfAborted();
@@ -2635,13 +2646,15 @@ async function preserveOkfDocument(input: {
       metadata_keys: Object.keys(inspected.metadata).length,
       okf_kind: inspected.kind,
     },
-    warnings: [],
+    warnings: inspected.diagnostics.map((d) => d.message),
     document_kind: okfDocumentKind(inspected.kind),
     okf: {
       path: relativePath,
       envelope_conforms: inspected.envelopeConforms,
       diagnostics: inspected.diagnostics,
       metadata: inspected.metadata,
+      ...(inspected.trust &&
+        { trust: inspected.trust, lifecycle: inspected.lifecycle, sources: inspected.sources }),
     },
   };
 }
@@ -2981,6 +2994,7 @@ export async function runKnowledgeParsers(input: {
         filePath: file.filePath,
         outputDir: input.outputDir,
         relativePath: file.okfRelativePath!,
+        okfContext: file.okfContext,
         signal: deps.signal,
         sourceReference: file.sourceReference,
       })
@@ -2988,6 +3002,7 @@ export async function runKnowledgeParsers(input: {
         filePath: file.filePath,
         outputDir: input.outputDir,
         relativePath: file.okfRelativePath!,
+        okfContext: file.okfContext,
         signal: deps.signal,
         sourceReference: file.sourceReference,
       });

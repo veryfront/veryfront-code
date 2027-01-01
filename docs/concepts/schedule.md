@@ -52,6 +52,29 @@ When `timezone` is present, it must be `UTC` or a supported IANA timezone such
 as `Europe/Stockholm`. `timeoutSeconds` bounds local and hosted execution.
 `backoffLimit` is a non-negative retry count; set it to `0` to disable retries.
 
+## Select the deployed release
+
+Set `runtimeTargetEnvironmentId` to the UUID of an environment in the project.
+Use a static string so Veryfront can read it during deployment. For example,
+replace the example UUID with the ID of your Production environment.
+
+```ts
+import { schedule } from "veryfront/schedule";
+
+export default schedule({
+  id: "daily-report",
+  schedule: "0 9 * * *",
+  runtimeTargetEnvironmentId: "660e8400-e29b-41d4-a716-446655440001",
+  target: { kind: "task", id: "report" },
+});
+```
+
+Deploy the schedule and its target to that environment before activation.
+Hosted runs use its deployed code, variables and secret keys. A deployment
+or rollback there changes the release that future runs use. Merging code
+alone leaves that release unchanged. Local `veryfront schedule run` still
+uses local files.
+
 ## Address a scheduled agent
 
 An agent target carries its own conversation addressing. The target says who

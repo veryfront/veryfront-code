@@ -3,10 +3,8 @@ import { assert, assertEquals, assertThrows } from "#veryfront/testing/assert.ts
 import { describe, it } from "#veryfront/testing/bdd.ts";
 // The worker script reads Deno.* at import, so this file runs on Deno only.
 import { snapshotWorkerRequest } from "./worker-script.ts";
-import {
-  WORKER_SKILL_CATALOG_MAX_ENTRIES,
-  type WorkerSkillCatalogEntry,
-} from "#veryfront/skill/worker-catalog.ts";
+import { WORKER_SKILL_CATALOG_MAX_ENTRIES } from "#veryfront/skill/limits.ts";
+import type { WorkerSkillCatalogEntry } from "#veryfront/skill/worker-catalog.ts";
 
 const TEST_SOURCE_INTEGRATION_POLICY = { schemaVersion: 1, mode: "unrestricted" } as const;
 
@@ -36,6 +34,16 @@ describe("worker request skill catalog validation", () => {
       "Invalid worker request skills",
     );
   }
+
+  it("keeps the 1 MiB projectEnv limit independent of the catalog", () => {
+    const request = {
+      ...inspectRequest([KNOWN_SKILL]),
+      projectEnv: { A: "é".repeat(256 * 1024), B: "x".repeat(512 * 1024 - 2) },
+    };
+    assertEquals(snapshotWorkerRequest(request).skills?.[0]?.id, "known");
+    request.projectEnv.B += "x";
+    assertThrows(() => snapshotWorkerRequest(request), TypeError, "projectEnv");
+  });
 
   it("detaches a valid catalog from the request that carried it", () => {
     const allowedTools = ["read_file"];

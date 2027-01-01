@@ -42,7 +42,8 @@ export function lendApprovalWaitHold(
     ...(holdApprovalWait ? { holdApprovalWait } : {}),
     ...(sessionStopsAt ? { sessionStopsAt } : {}),
   });
-  return freeze((input, signal) => act(input, signal, options));
+  const action: HostedPersonAction = (input, signal) => act(input, signal, options);
+  return freeze(action);
 }
 
 /** The person-action capability of this admission writer, if the broker opened one. */

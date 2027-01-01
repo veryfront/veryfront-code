@@ -8,7 +8,13 @@
  *
  * A try takes a finished build of the page, first the one of the check. Without
  * one this process renders the page at once, and a build follows for later visits
- * when the server has room for it (see `spare-build.ts`).
+ * when the server has room for it (see `spare-build.ts`). Nor does a try wait for
+ * the worker to start: it starts beside the render in this process.
+ *
+ * A preview has no release. What its pages are checked and built for is the
+ * version of its source, which changes with every edit. A page that fails there
+ * stays in this process for a while, also after edits. A try whose source
+ * changed meanwhile is thrown away.
  *
  * Everything is kept per server process and forgotten when it ends.
  *
@@ -18,13 +24,17 @@
 import { VeryfrontError } from "#veryfront/errors";
 import { ProvisionalRender } from "#veryfront/security/sandbox/provisional-render.ts";
 import { findProjectProcessGap } from "#veryfront/security/project-execution.ts";
-import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  WorkerPoolLimitError,
+  WorkerStartingError,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import {
   ModuleNotBuiltError,
   ProjectBuildLimitError,
 } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { rendererLogger } from "#veryfront/utils";
+import { runWithoutRequestScopedFileCache } from "#veryfront/platform/request-context-access.ts";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { LASTING_BUILD_MS } from "#veryfront/routing/api/module-loader/loader.ts";
@@ -46,6 +56,12 @@ const LATEST_END_MS = 10_000;
 const PAUSE_MS = 30_000;
 /** When a page gets another build after visitors took the time of the last one. */
 const GAVE_WAY_RETRY_MS = 10 * 60_000;
+/** How long a page of a preview stays in this process after it failed, whatever is edited. */
+const PREVIEW_KEPT_MS = 10 * 60_000;
+/** How many pages of a preview are remembered. Its edits can add and remove any number. */
+const MAX_PREVIEW_PAGES = 1_000;
+/** How long telling the version of a preview's source may take. */
+const VERSION_TIMEOUT_MS = 1_000;
 
 export function parseRenderTrialTimeout(value: string | undefined): number {
   const timeoutMs = value?.trim() ? Number(value) : NaN;
@@ -53,26 +69,51 @@ export function parseRenderTrialTimeout(value: string | undefined): number {
   return Math.min(LATEST_END_MS, Math.max(MIN_TIMEOUT_MS, Math.floor(timeoutMs)));
 }
 
+/** The source of a preview as a visitor found it. */
+export interface PreviewVersion {
+  /** The preview's branch, as its content source is named. */
+  readonly source: string;
+  /** Changes with every edit. `undefined` when the source doesn't tell. */
+  readonly version: number | undefined;
+  /** Whether the source still has this version. */
+  isCurrent(): Promise<boolean>;
+}
+
 export interface TrialRelease {
   readonly projectId: string | undefined;
   readonly releaseId: string | undefined;
+  /** Set for a preview, which has no release. */
+  readonly preview?: PreviewVersion;
+}
+
+/** What outlasts the edits of a preview. A release has its own. */
+interface PageRecord {
+  /** Pages that rendered in the worker. */
+  readonly rendered: Set<string>;
+  /** Pages that stay in this process, and until when. */
+  readonly kept: Map<string, number>;
+  /** Pages that an edit kept from being checked. */
+  readonly edited: Set<string>;
+  pausedUntil: number;
 }
 
 interface ReleaseRecord {
   /** Files of the pages that the check found ready, or `undefined` before it is done. */
   ready: ReadonlySet<string> | undefined;
-  /** Pages that rendered in the worker, to log each once. */
-  readonly rendered: Set<string>;
-  /** Pages that stay in this process. */
-  readonly kept: Set<string>;
+  /** Files that were checked, or `undefined` for a release, which is checked as a whole. */
+  checked: Set<string> | undefined;
+  readonly pages: PageRecord;
   /** When a build of a page last began that no visitor waited for. */
   readonly builtAt: Map<string, number>;
   /** Pages whose last try had no build or no process, with the reason that was logged. */
   readonly unbuilt: Map<string, string>;
-  pausedUntil: number;
 }
 
 const releases = new LRUCache<string, ReleaseRecord>({ maxEntries: 200 });
+/** Versions of previews. Edits make many, which must not push out a release. */
+const previewVersions = new LRUCache<string, ReleaseRecord>({ maxEntries: 200 });
+/** Of each preview, whatever its version. */
+const previews = new LRUCache<string, PageRecord>({ maxEntries: 200 });
 /** The last failed try of each project, by slug. */
 const failures = new LRUCache<string, { at: number; phase: TrialPhase }>({ maxEntries: 1_000 });
 
@@ -104,26 +145,44 @@ type TrialSink = (message: string, context: Record<string, unknown>) => void;
 const logSink: TrialSink = (message, context) => logger.info(message, context);
 let sink = logSink;
 
-function releaseKey({ projectId, releaseId }: TrialRelease): string {
-  return JSON.stringify([projectId, releaseId]);
+function releaseKey({ projectId, releaseId, preview }: TrialRelease): string {
+  return JSON.stringify(
+    preview ? [projectId, null, preview.source, preview.version] : [projectId, releaseId],
+  );
 }
 
 /** Why a page has no build before the check of its release is done. */
 const NOT_CHECKED = "not-checked";
+/** The same when an edit came before the last check of the page was done. */
+const EDITED = "edited-before-check";
+
+function newPageRecord(): PageRecord {
+  return { rendered: new Set(), kept: new Map(), edited: new Set(), pausedUntil: 0 };
+}
+
+function previewPages({ projectId }: TrialRelease, { source }: PreviewVersion): PageRecord {
+  const key = JSON.stringify([projectId, source]);
+  const pages = previews.get(key) ?? newPageRecord();
+  previews.set(key, pages);
+  return pages;
+}
 
 function recordOf(release: TrialRelease): ReleaseRecord {
   const key = releaseKey(release);
-  const known = releases.get(key);
+  const { preview } = release;
+  const records = preview ? previewVersions : releases;
+  // Looked up each time, so that a preview with visitors is not the one forgotten.
+  const pages = preview ? previewPages(release, preview) : newPageRecord();
+  const known = records.get(key);
   if (known) return known;
   const record: ReleaseRecord = {
-    ready: undefined,
-    rendered: new Set(),
-    kept: new Set(),
+    ready: preview && new Set(),
+    checked: preview && new Set(),
+    pages,
     builtAt: new Map(),
     unbuilt: new Map(),
-    pausedUntil: 0,
   };
-  releases.set(key, record);
+  records.set(key, record);
   return record;
 }
 
@@ -136,14 +195,56 @@ export function recordReadyPages(release: TrialRelease, paths: Iterable<string>)
   }
 }
 
-/** Log once per page and reason why it isn't tried. */
+/** Record whether the check found a page of a preview ready. */
+export function recordCheckedPreviewPage(
+  release: TrialRelease,
+  path: string,
+  isReady: boolean,
+): void {
+  const record = recordOf(release);
+  record.checked?.add(path);
+  if (isReady) record.ready = new Set(record.ready).add(path);
+  record.pages.edited.delete(path);
+  record.unbuilt.delete(path);
+}
+
+/** Record that an edit came before the check of the page was done. */
+export function recordEditedPreviewPage(release: TrialRelease, path: string): void {
+  const { edited } = recordOf(release).pages;
+  edited.add(path);
+  forgetOldest(edited);
+}
+
+function forgetOldest(pages: Set<string> | Map<string, number>): void {
+  for (const path of pages.keys()) {
+    if (pages.size <= MAX_PREVIEW_PAGES) return;
+    pages.delete(path);
+  }
+}
+
+/** Whether this version of the page was checked. */
+export function isPreviewPageChecked(release: TrialRelease, path: string): boolean {
+  return recordOf(release).checked?.has(path) === true;
+}
+
+/** Why the page was not checked yet, or `undefined` when it was. */
+function findMissingCheck({ path }: RenderTrialInput, record: ReleaseRecord): string | undefined {
+  const isChecked = record.checked ? record.checked.has(path) : record.ready !== undefined;
+  if (isChecked) return undefined;
+  return record.pages.edited.has(path) ? EDITED : NOT_CHECKED;
+}
+
+/**
+ * Log once per page and reason why it isn't tried. Edits change the pages of a
+ * preview, so there each visit counts.
+ */
 function logUntried(
   input: RenderTrialInput,
   record: ReleaseRecord,
-  outcome: "not-tried" | "not-built",
+  outcome: "not-tried" | "not-built" | "not-started",
   reason: string,
 ): undefined {
-  if (record.unbuilt.get(input.path) === reason) return;
+  if (!input.preview && record.unbuilt.get(input.path) === reason) return;
   record.unbuilt.set(input.path, reason);
   logOutcome(input, record, outcome, reason);
 }
@@ -163,6 +264,8 @@ export interface RenderTrialInput extends TrialRelease {
   /** The page's file, and how the log names it. */
   readonly path: string;
   readonly page: string;
+  /** Whether Studio shows the page in its own. */
+  readonly embedded?: boolean;
   /** When rendering was asked for, by `performance.now()`. */
   readonly startedAt: number;
 }
@@ -179,20 +282,32 @@ export interface TrialRenderOptions {
 
 /** Start a try of a page, or `undefined` when this process renders it as before. */
 export function startRenderTrial(input: RenderTrialInput): RenderTrial | undefined {
-  if (input.environment !== "production" || !input.releaseId) return undefined;
-  if (getProjectRenderStage(input.projectId) !== "trial") return undefined;
+  const { preview, path } = input;
+  const environment = preview ? "preview" : "production";
+  if (input.environment !== environment || !preview && !input.releaseId) return undefined;
+  if (getProjectRenderStage(input.projectId, environment) !== "trial") return undefined;
   const record = recordOf(input);
-  if (record.kept.has(input.path) || record.ready && !record.ready.has(input.path)) {
-    return undefined;
+  const untried = preview
+    ? (outcome: "not-tried" | "not-started", reason: string) =>
+      logUntried(input, record, outcome, reason)
+    : () => undefined;
+  if (Date.now() < (record.pages.kept.get(path) ?? 0)) return untried("not-tried", "failed-lately");
+  const notChecked = findMissingCheck(input, record);
+  if (notChecked === undefined && !record.ready?.has(path)) {
+    return untried("not-tried", "not-ready");
   }
   const missing = findProjectProcessGap();
   if (missing !== undefined) {
     return logUntried(input, record, "not-tried", `no-process (${missing})`);
   }
-  if (!record.ready) return logUntried(input, record, "not-built", NOT_CHECKED);
-  if (Date.now() < record.pausedUntil) return undefined;
+  if (preview && preview.version === undefined) return untried("not-tried", "no-source-version");
+  if (notChecked !== undefined) return logUntried(input, record, "not-built", notChecked);
+  if (Date.now() < record.pages.pausedUntil) return untried("not-started", "paused");
   return new RenderTrial(input, record);
 }
+
+/** The preview's source may not be the one that the worker rendered. */
+class SourceChangedError extends Error {}
 
 export class RenderTrial {
   #failure: { outcome: TrialOutcome; reason: string } | undefined;
@@ -225,20 +340,30 @@ export class RenderTrial {
       this.#fail("not-started", "no-time-left", "waiting");
       return undefined;
     }
-    const provisional = new ProvisionalRender();
+    const provisional = new ProvisionalRender({ needsStartedWorker: true });
     const cancel = new AbortController();
     const signal = abortSignal ? AbortSignal.any([abortSignal, cancel.signal]) : cancel.signal;
+    const discard = () => {
+      provisional.discard();
+      cancel.abort(new DOMException("The render was thrown away", "AbortError"));
+    };
     try {
       // The limit also holds when something below does not follow its own.
       const value = await withTimeoutThrow(
-        awaitAbortable(render({ provisional, timeoutMs, abortSignal: signal }), abortSignal),
+        awaitAbortable(
+          this.#ofCurrentSource(render({ provisional, timeoutMs, abortSignal: signal })),
+          abortSignal,
+        ),
         timeoutMs,
         "Render in the project worker",
       );
       if (provisional.accept()) {
-        this.record.unbuilt.delete(this.input.path);
-        if (!this.record.rendered.has(this.input.path)) {
-          this.record.rendered.add(this.input.path);
+        const { path, preview } = this.input;
+        const { rendered } = this.record.pages;
+        this.record.unbuilt.delete(path);
+        if (preview || !rendered.has(path)) {
+          rendered.add(path);
+          if (preview) forgetOldest(rendered);
           this.#log("rendered");
         }
         return { value };
@@ -247,18 +372,52 @@ export class RenderTrial {
     } catch (error) {
       // Nobody renders the page again for a visitor who has left.
       if (abortSignal?.aborted) {
-        provisional.accept();
+        if (await this.#isCurrent() === true) provisional.accept();
+        else discard();
         throw error;
       }
-      if (isAnswer(error, provisional.dispatched) && provisional.accept()) {
+      const change = await this.#findChange(error);
+      if (!change && isAnswer(error, provisional.dispatched) && provisional.accept()) {
         this.record.unbuilt.delete(this.input.path);
         throw error;
       }
-      if (!this.#lacksBuild(error, provisional, build)) this.#classify(error, provisional);
+      if (error instanceof WorkerStartingError) this.#awaitStart(error);
+      else if (change) {
+        // What failed may be an edit half seen, which says nothing about the page.
+        this.#fail("interrupted", change, provisional.begun ? "page-code" : "waiting");
+      } else if (!this.#lacksBuild(error, provisional, build)) this.#classify(error, provisional);
     }
-    provisional.discard();
-    cancel.abort(new DOMException("The render was thrown away", "AbortError"));
+    discard();
     return undefined;
+  }
+
+  /** Why what the worker made may not be of the source that the visitor found. */
+  async #findChange(error: unknown): Promise<string | undefined> {
+    if (error instanceof SourceChangedError) return error.message;
+    const isCurrent = await this.#isCurrent();
+    if (isCurrent) return undefined;
+    return isCurrent === false ? "source-changed" : "source-version-unreadable";
+  }
+
+  /**
+   * Whether the page's source is still the one that the visitor found, or `undefined`
+   * when that can't be told. That of a release always is.
+   */
+  async #isCurrent(): Promise<boolean | undefined> {
+    const { preview } = this.input;
+    if (!preview) return true;
+    try {
+      return await withTimeoutThrow(preview.isCurrent(), VERSION_TIMEOUT_MS, "Source version");
+    } catch {
+      return undefined;
+    }
+  }
+
+  async #ofCurrentSource<T>(result: Promise<T>): Promise<T> {
+    const value = await result;
+    const change = await this.#findChange(undefined);
+    if (change) throw new SourceChangedError(change);
+    return value;
   }
 
   /** Report how the render in this process ended after a failed try. */
@@ -278,7 +437,7 @@ export class RenderTrial {
     const { unbuilt } = this.record;
     const known = unbuilt.get(this.input.path) === reason;
     unbuilt.set(this.input.path, reason);
-    return !known || reason === "build-follows";
+    return this.input.preview !== undefined || !known || reason === "build-follows";
   }
 
   /** Build the page for later visits, or say why not. */
@@ -311,6 +470,19 @@ export class RenderTrial {
     return true;
   }
 
+  /** The worker takes the page's later visits, unless it can't start. */
+  #awaitStart({ started }: WorkerStartingError): void {
+    this.#failure = { outcome: "not-started", reason: "starting" };
+    const pauseOnFailure = async () => {
+      const { pages } = this.record;
+      if (await started || Date.now() < pages.pausedUntil) return;
+      pages.pausedUntil = Date.now() + PAUSE_MS;
+      this.#log("not-started", "start-failed");
+    };
+    // It can take longer than the visit, and must not keep the files that the visit has read.
+    void runWithoutRequestScopedFileCache(pauseOnFailure);
+  }
+
   #classify(error: unknown, provisional: ProvisionalRender): void {
     const { begun } = provisional;
     const phase = begun ? "page-code" : "waiting";
@@ -324,7 +496,7 @@ export class RenderTrial {
       this.#fail("start-refused", failureReason(error), phase);
     } else if (!begun && (provisional.dispatched || isLimit(error))) {
       // A worker that does not start, or not in time, would only be started again.
-      if (!isOverload(error)) this.record.pausedUntil = Date.now() + PAUSE_MS;
+      if (!isOverload(error)) this.record.pages.pausedUntil = Date.now() + PAUSE_MS;
       this.#fail("not-started", failureReason(error), phase);
     } else {
       this.#fail("failed", failureReason(error), phase);
@@ -332,9 +504,15 @@ export class RenderTrial {
   }
 
   #fail(outcome: TrialOutcome, reason: string, phase: TrialPhase): void {
-    if (outcome === "failed" || outcome === "start-refused") this.record.kept.add(this.input.path);
+    const { projectSlug, path, preview } = this.input;
+    if (outcome === "failed" || outcome === "start-refused") {
+      const { kept } = this.record.pages;
+      // The last to end goes last.
+      kept.delete(path);
+      kept.set(path, preview ? Date.now() + PREVIEW_KEPT_MS : Infinity);
+      if (preview) forgetOldest(kept);
+    }
     this.#failure = { outcome, reason };
-    const { projectSlug } = this.input;
     if (projectSlug) failures.set(projectSlug, { at: Date.now(), phase });
   }
 
@@ -344,20 +522,21 @@ export class RenderTrial {
 }
 
 function logOutcome(
-  { projectId, releaseId, page }: RenderTrialInput,
-  { rendered, ready }: ReleaseRecord,
+  { projectId, releaseId, preview, page, embedded }: RenderTrialInput,
+  { pages: { rendered }, ready }: ReleaseRecord,
   outcome: TrialOutcome,
   reason?: string,
 ): void {
   sink("Render trial", {
     projectId,
-    releaseId,
+    ...(preview ? { preview: preview.source } : { releaseId }),
     page,
+    ...(embedded ? { embedded } : {}),
     outcome,
     ...(reason ? { reason } : {}),
-    // How much of the release the worker has really rendered.
+    // How much the worker has really rendered. Only a release is checked as a whole.
     ...(outcome === "rendered"
-      ? { pages: { rendered: rendered.size, ready: ready?.size ?? 0 } }
+      ? { pages: { rendered: rendered.size, ...(preview ? {} : { ready: ready?.size ?? 0 }) } }
       : {}),
   });
 }
@@ -419,5 +598,7 @@ export function __setRenderTrialSinkForTests(next: TrialSink | undefined): void 
 /** Test seam: forget every release. */
 export function __resetRenderTrialsForTests(): void {
   releases.clear();
+  previewVersions.clear();
+  previews.clear();
   failures.clear();
 }

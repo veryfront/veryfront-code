@@ -799,7 +799,10 @@ export default function Page() { return <Counter initial={3} />; }`,
       contentSourceId: "test-content-source",
       config: { experimental: { rsc: true } },
     });
-    assertStringIncludes(html, 'data-client-ref="/_vf_modules/app/Counter.tsx.js#default"');
+    assertStringIncludes(
+      html,
+      'data-client-ref="/_vf_modules/app/Counter.tsx.js?vf_source=exact#default"',
+    );
     assertStringIncludes(html, 'data-rsc-props="{&quot;initial&quot;:3}"');
     assertStringIncludes(html, "<button>3</button>");
     assertEquals(extractHydrationData(html).clientBoundaries, true);

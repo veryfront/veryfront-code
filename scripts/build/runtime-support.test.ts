@@ -283,7 +283,7 @@ describe("npm smoke runtime support contract", () => {
       step.name === "Publish tested RC npm artifact"
     );
     assert(publishStep, "Prerelease publish must publish the tested artifact");
-    assertEquals(publishStep["timeout-minutes"], 72);
+    assertEquals(publishStep["timeout-minutes"], 10);
     const checkStep = prereleaseSteps.find((step) =>
       step.name === "Check earlier RC publications"
     );
@@ -305,11 +305,25 @@ describe("npm smoke runtime support contract", () => {
       prereleaseSteps.indexOf(checkStep) < prereleaseSteps.indexOf(publishStep),
       "RC publishing must refuse to publish while an earlier rc write is still landing",
     );
+    assertEquals(
+      String(checkStep.run).match(/NPM_RC_TAG_SETTLE_ROUNDS=3 timeout/g)
+        ?.length,
+      2,
+    );
+    const validator = record(
+      jobs["npm-registry-validation-rc"],
+      "npm validator",
+    );
+    const confirmStep = steps(validator, "npm validator").find((step) =>
+      step.name === "Confirm RC publication"
+    );
+    assert(confirmStep, "The npm validator must confirm the acknowledged RC");
+    assertEquals(confirmStep["timeout-minutes"], 65);
     assert(
-      String(publishStep.run).includes(
+      String(confirmStep.run).includes(
         "scripts/ci/publish-npm-packages.sh rc-tag-settle own",
       ),
-      "RC publishing must hold the publisher lock until npm shows its rc tags",
+      "RC confirmation must wait for npm to show the tags outside the publisher lock",
     );
     assertEquals(
       record(publishStep.env, "RC publish environment")

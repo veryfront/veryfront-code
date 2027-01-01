@@ -9,6 +9,8 @@ import {
   readNativeErrorNameWithoutHooks,
 } from "#veryfront/platform/compat/error-introspection.ts";
 import { agentLogger } from "#veryfront/utils/logger/index.ts";
+import { bindConsoleCapture } from "#veryfront/routing/api/route-console.ts";
+import { runProjectAgentCode } from "../runtime/project-console.ts";
 
 const INVALID_CONTINUATION_MESSAGE =
   "You must call agent middleware next() at most once while the middleware is active";
@@ -525,6 +527,14 @@ function createMiddlewareContinuation(
   };
 }
 
+function runMiddleware(
+  middleware: AgentMiddleware,
+  context: AgentContext,
+  next: () => Promise<AgentResponse>,
+): Promise<AgentResponse> {
+  return runProjectAgentCode(() => middleware(context, next));
+}
+
 export class MiddlewareChain {
   private middleware: AgentMiddleware[];
 
@@ -544,16 +554,16 @@ export class MiddlewareChain {
 
           if (!currentMiddleware) return finalHandler();
 
+          // What runs behind next() prints outside the middleware's console capture.
+          const runDownstream = bindConsoleCapture(() => dispatch(middlewareIndex + 1));
           let middlewareResult: Promise<AgentResponse> | undefined;
           const tracedResult = withSpan(
             `agent.middleware.chain.dispatch.${middlewareIndex + 1}`,
             async () => {
-              const continuation = createMiddlewareContinuation(
-                () => dispatch(middlewareIndex + 1),
-              );
+              const continuation = createMiddlewareContinuation(runDownstream);
 
               try {
-                middlewareResult = currentMiddleware(context, continuation.next);
+                middlewareResult = runMiddleware(currentMiddleware, context, continuation.next);
                 continuation.finishInvocation();
                 return await adoptMiddlewareResult(
                   middlewareResult,

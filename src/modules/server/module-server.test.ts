@@ -2855,6 +2855,24 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     }
   });
 
+  it("keeps the pin and version on imports between generated client boundaries", async () => {
+    const dir = await Deno.makeTempDir();
+    try {
+      setEnv(DEPENDENCY_PINNING_ENV_FLAG, "1");
+      await Deno.writeTextFile(`${dir}/package.json`, '{"dependencies":{"react":"18.3.1"}}');
+      await Deno.writeTextFile(`${dir}/Consumer.ts`, 'export { value } from "./Provider.ts";');
+      await Deno.writeTextFile(`${dir}/Provider.ts`, "export const value = 42;");
+      const snapshot = await getDependencyPinningSnapshot(dir);
+      const prefix = `/_vf_modules/_pins/${encodeURIComponent(snapshot.cacheKey)}`;
+      const request = new Request(`http://localhost${prefix}/Consumer.ts.js?vf_source=exact&v=abc`);
+      const response = await serve(request, dir);
+      assertEquals(response.status, 200);
+      assertStringIncludes(await response.text(), `${prefix}/Provider.ts.js?vf_source=exact&v=abc`);
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
   it("keeps a browser child request on the parent dependency snapshot", async () => {
     const projectDir = await Deno.makeTempDir({ prefix: "vf-module-child-pins-" });
     const packageJsonPath = `${projectDir}/package.json`;

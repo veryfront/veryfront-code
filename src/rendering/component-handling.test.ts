@@ -481,7 +481,52 @@ describe("rendering/component-handling client hydration compile mode", () => {
   const invalidComponent = "export default function Live() { return <div>; }";
   const validComponent = "export default function Live() { return null; }";
   const importingPage = 'import Live from "../components/Live.tsx"; export default Live;';
+  const missingAlias = 'export { default } from "@/X.tsx";';
+  const crossProject = 'export { default } from "sample-ui@1.2.3/@/Widget.tsx";';
+  const crossProjectMessage =
+    'Cross-project import "sample-ui@1.2.3/@/Widget.tsx" is not supported. ' +
+    "Copy the module into this project or install it as a package.";
   const diagnosticCases = [
+    {
+      kind: "missing-alias",
+      pageSource: missingAlias,
+      relativePath: true,
+      expectedMessage: "@/X.tsx (from app/page.tsx): Alias path not found: @/X.tsx",
+      projectDiagnostic: true,
+    },
+    {
+      kind: "missing-relative",
+      pageSource: 'export { default } from "./Missing.tsx";',
+      expectedMessage: "File not found: tried extensions",
+      projectDiagnostic: true,
+    },
+    {
+      kind: "cross-project",
+      pageSource: crossProject,
+      relativePath: true,
+      expectedMessage: `Component transformation failed for app/page.tsx: ${crossProjectMessage}`,
+      projectDiagnostic: true,
+    },
+    {
+      kind: "nested-cross-project",
+      dependencySource: crossProject,
+      expectedMessage: crossProjectMessage,
+      projectDiagnostic: true,
+    },
+    {
+      kind: "missing-and-platform",
+      pageSource: `import "@/X.tsx"; ${importingPage}`,
+      failedRead: "Live.tsx",
+      expectedMessage: "Alias path not found: @/X.tsx",
+      projectDiagnostic: false,
+    },
+    {
+      kind: "lookup-failure",
+      pageSource: missingAlias,
+      failedStat: true,
+      expectedMessage: "Alias path not found: @/X.tsx",
+      projectDiagnostic: false,
+    },
     {
       kind: "syntax",
       dependencySource: invalidComponent,
@@ -533,6 +578,11 @@ describe("rendering/component-handling client hydration compile mode", () => {
       adapter.fs.files.set(path, source);
       adapter.fs.files.set(dependency, testCase.dependencySource ?? validComponent);
       adapter.fs.files.set(`${projectDir}/components/Broken.tsx`, "export default null;");
+      if (testCase.failedStat) {
+        const stat = adapter.fs.stat.bind(adapter.fs);
+        adapter.fs.stat = (file) =>
+          file.endsWith("/X.tsx") ? Promise.reject(new Error("Storage unavailable")) : stat(file);
+      }
       if (testCase.failedRead) {
         const failedPath = `${projectDir}/components/${testCase.failedRead}`;
         const readFile = adapter.fs.readFile.bind(adapter.fs);
@@ -563,13 +613,15 @@ describe("rendering/component-handling client hydration compile mode", () => {
         assert(error instanceof Error);
         assert(
           error.message.includes(
-            testCase.pageSource === invalidComponent ? "page.tsx" : "Live.tsx",
+            testCase.expectedMessage ??
+              (testCase.pageSource === invalidComponent ? "page.tsx" : "Live.tsx"),
           ),
+          error.message,
         );
         if (testCase.failedRead) assert(error.message.includes(testCase.failedRead));
-        assertEquals(isProjectComponentDiagnostic(error), testCase.projectDiagnostic);
         captureApplicationError(error, { boundary: "ssr.render" });
         assertEquals(captured.length, testCase.projectDiagnostic ? 0 : 1);
+        assertEquals(isProjectComponentDiagnostic(error), testCase.projectDiagnostic);
       } finally {
         setApplicationErrorReporter(undefined);
       }

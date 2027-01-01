@@ -687,6 +687,68 @@ describe("runEvalReport single mode", () => {
     assertEquals(summary.judgeFailures[1].explanation, hostile);
   });
 
+  it("lists each failed check with its label and reason in report.md", async () => {
+    const base = createReport();
+    const report = createReport({
+      records: [{
+        ...base.records[0]!,
+        metrics: [{
+          name: "answer.contains",
+          family: "answer",
+          severity: "gate",
+          score: 0,
+          pass: false,
+          label: 'Answer contains "a|b"',
+          explanation: 'Expected "a|b" in the answer.',
+        }, {
+          name: "answer.regex",
+          family: "answer",
+          severity: "gate",
+          score: 1,
+          pass: true,
+          label: "Answer matches pattern ok",
+        }, {
+          name: "judge.rubric",
+          family: "judge",
+          severity: "gate",
+          score: 0,
+          pass: false,
+          explanation: "Too vague.",
+        }],
+        checks: [{
+          name: "expect.calledTool",
+          family: "check",
+          severity: "soft",
+          score: 0,
+          pass: false,
+          explanation: 'Expected a call to tool "search", but it was not called.',
+        }],
+      }],
+    });
+    const { adapters, writes } = createAdapters({ report });
+
+    await runEvalReport({
+      kind: "single",
+      projectDir: "/repo",
+      frameworkVersion: "1.2.3",
+      evalItem: createDiscoveredEval(),
+      targetKind: "agent",
+      target: "agent:answers",
+      targetAdapter: {},
+    }, adapters);
+
+    const markdown = writes.find((write) => write.path.endsWith("report.md"))?.content ?? "";
+    const section = markdown.slice(
+      markdown.indexOf("## Failed checks"),
+      markdown.indexOf("## Failed judge metrics"),
+    );
+    const id = report.records[0]!.id;
+    assertEquals(section.split("\n").filter((line) => line.startsWith("| `")), [
+      `| \`${id}\` | Answer contains "a\\|b" (\`answer.contains\`) | gate | failed | 0.00 | Expected "a\\|b" in the answer. |`,
+      `| \`${id}\` | \`expect.calledTool\` | soft | failed | 0.00 | Expected a call to tool "search", but it was not called. |`,
+    ]);
+  });
+
   it("omits the failed judge section and summary field when every judge metric passed", async () => {
     const base = createReport();
     const report = createReport({

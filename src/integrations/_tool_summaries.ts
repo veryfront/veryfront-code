@@ -75,6 +75,39 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "total" }, { "name": "offset" }],
     "omitted": "actor stats, version details, and provider-specific payload fields",
   },
+  "apollo__list_deals": {
+    "collectionKeys": ["opportunities"],
+    "collectionName": "deals",
+    "itemFields": [
+      { "name": "id" },
+      { "name": "name" },
+      { "name": "amount" },
+      { "name": "account_id" },
+      { "name": "opportunity_stage_id" },
+      { "name": "closed_date" },
+      { "name": "is_closed" },
+      { "name": "is_won" },
+      { "name": "owner_id" },
+    ],
+    "outputFields": [{ "name": "pagination", "kind": "object" }],
+    "omitted": "account details and provider-specific payload fields",
+  },
+  "apollo__list_users": {
+    "collectionKeys": ["users"],
+    "collectionName": "users",
+    "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "email" }],
+    "outputFields": [{ "name": "pagination", "kind": "object" }],
+    "omitted": "user settings and provider-specific payload fields",
+  },
+  "apollo__search_accounts": {
+    "collectionKeys": ["accounts"],
+    "collectionName": "accounts",
+    "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "domain" }, {
+      "name": "account_stage_id",
+    }, { "name": "owner_id" }],
+    "outputFields": [{ "name": "pagination", "kind": "object" }],
+    "omitted": "organization details and provider-specific payload fields",
+  },
   "apollo__search_people": {
     "collectionKeys": ["people", "contacts"],
     "collectionName": "people",
@@ -83,6 +116,22 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     }, { "name": "organization", "kind": "object" }],
     "outputFields": [{ "name": "pagination", "kind": "object" }],
     "omitted": "employment history and provider-specific payload fields",
+  },
+  "apollo__search_tasks": {
+    "collectionKeys": ["tasks"],
+    "collectionName": "tasks",
+    "itemFields": [
+      { "name": "id" },
+      { "name": "type" },
+      { "name": "status" },
+      { "name": "priority" },
+      { "name": "due_at" },
+      { "name": "contact_id" },
+      { "name": "user_id" },
+      { "name": "note", "maxLength": 200 },
+    ],
+    "outputFields": [{ "name": "pagination", "kind": "object" }],
+    "omitted": "contact details and provider-specific payload fields",
   },
   "asana__list_project_custom_field_settings": {
     "collectionKeys": ["data", "project_custom_field_settings"],
@@ -451,6 +500,21 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "page_details", "kind": "object" }],
     "omitted": "resource URLs, errors, and provider-specific payload fields",
   },
+  "attio__list_object_attributes": {
+    "collectionKeys": ["data"],
+    "collectionName": "attributes",
+    "itemFields": [
+      { "name": "id", "kind": "object" },
+      { "name": "api_slug" },
+      { "name": "title" },
+      { "name": "type" },
+      { "name": "is_multiselect" },
+      { "name": "is_unique" },
+      { "name": "is_required" },
+      { "name": "is_archived" },
+    ],
+    "omitted": "attribute descriptions, configuration and provider-specific payload fields",
+  },
   "attio__query_records": {
     "collectionKeys": ["data", "records"],
     "collectionName": "records",
@@ -458,6 +522,14 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
       "name": "web_url",
     }, { "name": "created_at" }],
     "omitted": "full attribute value histories and provider-specific payload fields",
+  },
+  "attio__search_records": {
+    "collectionKeys": ["data"],
+    "collectionName": "records",
+    "itemFields": [{ "name": "id", "kind": "object" }, { "name": "record_text" }, {
+      "name": "object_slug",
+    }],
+    "omitted": "record images and provider-specific payload fields",
   },
   "axiom__list_datasets": {
     "collectionKeys": ["datasets"],
@@ -992,6 +1064,51 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     }],
     "omitted": "page bodies, comments, and provider-specific payload fields",
   },
+  "customer-io__list_broadcasts": {
+    "collectionKeys": ["broadcasts"],
+    "collectionName": "broadcasts",
+    "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "state" }, { "name": "active" }],
+    "omitted": "broadcast actions and templates",
+  },
+  "customer-io__list_customer_activities": {
+    "collectionKeys": ["activities"],
+    "collectionName": "activities",
+    "itemFields": [{ "name": "id" }, { "name": "type" }, { "name": "name" }, {
+      "name": "timestamp",
+    }, { "name": "delivery_id" }],
+    "outputFields": [{ "name": "next" }],
+    "omitted": "customer identifiers and activity payloads",
+  },
+  "customer-io__list_customer_messages": {
+    "collectionKeys": ["messages"],
+    "collectionName": "messages",
+    "itemFields": [
+      { "name": "id" },
+      { "name": "type" },
+      { "name": "created" },
+      { "name": "campaign_id" },
+      { "name": "broadcast_id" },
+      { "name": "newsletter_id" },
+      { "name": "action_id" },
+    ],
+    "outputFields": [{ "name": "next" }],
+    "omitted": "recipient, subject and delivery details",
+  },
+  "customer-io__list_messages": {
+    "collectionKeys": ["messages"],
+    "collectionName": "messages",
+    "itemFields": [
+      { "name": "id" },
+      { "name": "type" },
+      { "name": "created" },
+      { "name": "campaign_id" },
+      { "name": "broadcast_id" },
+      { "name": "newsletter_id" },
+      { "name": "action_id" },
+    ],
+    "outputFields": [{ "name": "next" }],
+    "omitted": "recipient, subject and delivery details",
+  },
   "databricks__list_clusters": {
     "collectionKeys": ["clusters"],
     "collectionName": "clusters",
@@ -1087,6 +1204,21 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "omitted": "company metadata and provider-specific payload fields",
   },
   "dialpad__list_contacts": {
+    "collectionKeys": ["items"],
+    "collectionName": "contacts",
+    "itemFields": [
+      { "name": "id" },
+      { "name": "display_name" },
+      { "name": "first_name" },
+      { "name": "last_name" },
+      { "name": "emails", "kind": "string-array" },
+      { "name": "phones", "kind": "string-array" },
+      { "name": "company_name" },
+    ],
+    "outputFields": [{ "name": "cursor" }],
+    "omitted": "contact details and provider-specific payload fields",
+  },
+  "dialpad__search_contacts": {
     "collectionKeys": ["items"],
     "collectionName": "contacts",
     "itemFields": [
@@ -1599,6 +1731,39 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "nextPageToken" }, { "name": "resultSizeEstimate" }],
     "omitted": "large email bodies and provider-specific payload fields",
   },
+  "gong__list_aggregate_activity": {
+    "collectionKeys": ["usersAggregateActivityStats"],
+    "collectionName": "usersAggregateActivityStats",
+    "itemFields": [{ "name": "userId" }, {
+      "name": "userAggregateActivityStats",
+      "kind": "object",
+    }],
+    "outputFields": [{ "name": "records", "kind": "object" }],
+    "omitted": "email addresses and reporting window",
+  },
+  "gong__list_answered_scorecards": {
+    "collectionKeys": ["answeredScorecards"],
+    "collectionName": "answeredScorecards",
+    "itemFields": [
+      { "name": "answeredScorecardId" },
+      { "name": "scorecardId" },
+      { "name": "scorecardName" },
+      { "name": "callId" },
+      { "name": "reviewedUserId" },
+      { "name": "reviewMethod" },
+      { "name": "reviewTime" },
+    ],
+    "outputFields": [{ "name": "records", "kind": "object" }],
+    "omitted": "answers and reviewer details",
+  },
+  "gong__list_brief_types": {
+    "collectionKeys": ["briefs"],
+    "collectionName": "briefs",
+    "itemFields": [{ "name": "briefId" }, { "name": "briefName" }, { "name": "workspaceId" }, {
+      "name": "status",
+    }],
+    "omitted": "descriptions and creator details",
+  },
   "gong__list_calls": {
     "collectionKeys": ["calls"],
     "collectionName": "calls",
@@ -1613,6 +1778,20 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     ],
     "outputFields": [{ "name": "records", "kind": "object" }],
     "omitted": "media URLs, parties, and call system metadata",
+  },
+  "gong__list_daily_activity": {
+    "collectionKeys": ["usersDetailedActivities"],
+    "collectionName": "usersDetailedActivities",
+    "itemFields": [{ "name": "userId" }],
+    "outputFields": [{ "name": "records", "kind": "object" }],
+    "omitted": "email addresses and daily call ID lists",
+  },
+  "gong__list_interaction_stats": {
+    "collectionKeys": ["peopleInteractionStats"],
+    "collectionName": "peopleInteractionStats",
+    "itemFields": [{ "name": "userId" }],
+    "outputFields": [{ "name": "records", "kind": "object" }],
+    "omitted": "email addresses and individual metrics",
   },
   "google-analytics__list_account_summaries": {
     "collectionKeys": ["accountSummaries"],
@@ -3796,6 +3975,30 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [],
     "omitted": "content placeholders and provider-specific payload fields",
   },
+  "paypal__list_disputes": {
+    "collectionKeys": ["items"],
+    "collectionName": "disputes",
+    "itemFields": [
+      { "name": "dispute_id" },
+      { "name": "reason" },
+      { "name": "status" },
+      { "name": "dispute_state" },
+      { "name": "dispute_amount", "kind": "object" },
+      { "name": "create_time" },
+      { "name": "update_time" },
+    ],
+    "outputFields": [{ "name": "links", "kind": "object" }],
+    "omitted": "disputed transactions, messages and evidence",
+  },
+  "paypal__list_invoice_templates": {
+    "collectionKeys": ["templates"],
+    "collectionName": "templates",
+    "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "default_template" }, {
+      "name": "standard_template",
+    }],
+    "outputFields": [{ "name": "links", "kind": "object" }],
+    "omitted": "template details and settings",
+  },
   "paypal__list_invoices": {
     "collectionKeys": ["items", "invoices"],
     "collectionName": "invoices",
@@ -3803,12 +4006,81 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }],
     "omitted": "line items and amount breakdowns",
   },
+  "paypal__list_plans": {
+    "collectionKeys": ["plans"],
+    "collectionName": "plans",
+    "itemFields": [{ "name": "id" }, { "name": "product_id" }, { "name": "name" }, {
+      "name": "status",
+    }, { "name": "create_time" }],
+    "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }, {
+      "name": "links",
+      "kind": "object",
+    }],
+    "omitted": "billing cycles and payment preferences",
+  },
+  "paypal__list_products": {
+    "collectionKeys": ["products"],
+    "collectionName": "products",
+    "itemFields": [{ "name": "id" }, { "name": "name" }, {
+      "name": "description",
+      "maxLength": 200,
+    }, { "name": "create_time" }],
+    "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }, {
+      "name": "links",
+      "kind": "object",
+    }],
+    "omitted": "product links",
+  },
+  "paypal__list_subscription_transactions": {
+    "collectionKeys": ["transactions"],
+    "collectionName": "transactions",
+    "itemFields": [
+      { "name": "id" },
+      { "name": "status" },
+      {
+        "name": "gross_amount",
+        "kind": "object",
+        "path": ["amount_with_breakdown", "gross_amount"],
+      },
+      { "name": "fee_amount", "kind": "object", "path": ["amount_with_breakdown", "fee_amount"] },
+      { "name": "net_amount", "kind": "object", "path": ["amount_with_breakdown", "net_amount"] },
+      { "name": "time" },
+    ],
+    "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }],
+    "omitted": "payer name and email",
+  },
   "paypal__list_transactions": {
     "collectionKeys": ["transaction_details", "transactions"],
     "collectionName": "transactions",
     "itemFields": [{ "name": "transaction_info", "kind": "object" }],
     "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }, { "name": "page" }],
     "omitted": "payer, cart, and shipping detail blocks",
+  },
+  "paypal__list_webhook_event_types": {
+    "collectionKeys": ["event_types"],
+    "collectionName": "event types",
+    "itemFields": [{ "name": "name" }, { "name": "description", "maxLength": 200 }, {
+      "name": "status",
+    }],
+    "omitted": "resource versions",
+  },
+  "paypal__list_webhook_events": {
+    "collectionKeys": ["events"],
+    "collectionName": "events",
+    "itemFields": [{ "name": "id" }, { "name": "event_type" }, { "name": "summary" }, {
+      "name": "resource_type",
+    }, { "name": "create_time" }],
+    "outputFields": [{ "name": "count" }, { "name": "links", "kind": "object" }],
+    "omitted": "event resources",
+  },
+  "paypal__list_webhooks": {
+    "collectionKeys": ["webhooks"],
+    "collectionName": "webhooks",
+    "itemFields": [{ "name": "id" }, { "name": "url" }, {
+      "name": "event_types",
+      "kind": "named-array",
+    }],
+    "omitted": "links",
   },
   "perplexity__search_web": {
     "collectionKeys": ["results"],

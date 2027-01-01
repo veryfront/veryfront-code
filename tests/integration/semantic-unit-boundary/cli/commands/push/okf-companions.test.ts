@@ -494,3 +494,22 @@ describe("native push OKF companions", () => {
     });
   });
 });
+
+it("uses the nearest OKF version for native push companion resolution", async () => {
+  await withFiles({
+    "knowledge/index.md": "---\nokf_version: '0.2'\n---",
+    "knowledge/acme/index.md": "---\nokf_version: '0.3'\n---",
+    "knowledge/acme/sub/doc.md":
+      "---\ntype: Metric\ncomputation: wrong.sql\nexecutor: {resource: ../local%20name.sql}\n---",
+    "knowledge/acme/wrong.sql": "select 1",
+    "knowledge/acme/local name.sql": "select 2",
+  }, async (directory) => {
+    const scanned = await scanLocalFiles(directory, await loadIgnoreChecker(directory));
+    assertEquals(scanned.map((file) => file.path).sort(), [
+      "knowledge/acme/index.md",
+      "knowledge/acme/local name.sql",
+      "knowledge/acme/sub/doc.md",
+      "knowledge/index.md",
+    ]);
+  });
+});

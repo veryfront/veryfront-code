@@ -926,6 +926,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     verifySignedInternalControlPlaneBinding: VerifySignedInternalControlPlaneBinding,
     requireActiveRelease: boolean,
     refreshIdentity: RoutingRefreshIdentity | undefined,
+    addressedByEnvironmentId: boolean,
   ): Promise<ResolvedProjectMetadata> {
     return await profileProxyServerTimingPhase(
       timing ?? { enabled: false, startedAt: 0, phases: new Map() },
@@ -987,6 +988,8 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           routingEnv.name !== accessEnv.name
         ) {
           deleteCachedRoutingLookup(normalizeProjectLookupKey(lookupKey));
+          // The access lookup is never cached, so an ID it does not list is gone.
+          if (addressedByEnvironmentId && !accessEnv) return {};
           // The legacy project response cannot replace a known deployment profile.
           if (requireActiveRelease && routingEnv?.active_framework_profile_digest) {
             return { error: { status: 503, message: "Deployment routing unavailable" } };
@@ -1074,8 +1077,17 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     }
 
     const previewIds = previewBranchIds(parsedDomain);
+    const { environmentAddress } = parsedDomain;
+    if (environmentAddress === null) {
+      logger?.info("Environment address is malformed", { host });
+      return createProjectNotFoundProxyContext(
+        base,
+        scope === "preview" ? "Preview project not found" : "Project not found",
+      );
+    }
     // Token and proxy metadata endpoints both accept a project UUID as a reference.
-    let projectSlug = previewIds?.projectId ?? parsedDomain.slug ?? undefined;
+    const addressedProjectId = previewIds?.projectId ?? environmentAddress?.projectId;
+    let projectSlug = addressedProjectId ?? parsedDomain.slug ?? undefined;
     let projectId: string | undefined;
     let releaseId: string | undefined;
     let frameworkProfileDigest: string | undefined;
@@ -1091,14 +1103,14 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     // custom domains are audience- and id-bound after lookup. No authorization
     // bypass or renderer forwarding is granted before that second binding.
     let signedInternalControlPlaneCandidate = false;
-    if (projectSlug !== undefined && !previewIds) {
+    if (projectSlug !== undefined && !addressedProjectId) {
       signedInternalControlPlaneCandidate = await isVerifiedInternalControlPlaneRequest(
         req,
         url,
         { audience: projectSlug },
         logger,
       );
-    } else if (isCustomDomain || previewIds) {
+    } else if (isCustomDomain || addressedProjectId) {
       signedInternalControlPlaneCandidate = await isAuthenticInternalControlPlaneCandidate(
         req,
         url,
@@ -1149,7 +1161,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       };
     }
 
-    const localPath = projectSlug && !previewIds
+    const localPath = projectSlug && !addressedProjectId
       ? await localProjectResolver.find(projectSlug)
       : undefined;
     const isLocalProject = !!localPath;
@@ -1203,6 +1215,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           verifySignedInternalControlPlaneBinding,
           scope === "production",
           credential && { scope, ...tokenIdentity, credential },
+          !!environmentAddress,
         );
       };
 
@@ -1467,7 +1480,9 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
 
         const resolved = await resolveProjectMetadataWithTokenRetry(
           projectSlug,
-          (env) => env.name.toLowerCase() === targetEnv,
+          environmentAddress
+            ? (env) => env.id === environmentAddress.environmentId
+            : (env) => env.name.toLowerCase() === targetEnv,
           options.timing,
           { projectSlug },
           { projectSlug },
@@ -1493,6 +1508,14 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           return createProjectNotFoundProxyContext(base, "Project not found", token);
         }
 
+        if (environmentAddress) {
+          if (resolved.projectId !== environmentAddress.projectId || !resolved.projectSlug) {
+            logger?.info("Environment address names another project", { host });
+            return createProjectNotFoundProxyContext(base, "Project not found", token);
+          }
+          projectSlug = resolved.projectSlug;
+          parsedDomain.slug = projectSlug;
+        }
         projectId = resolved.projectId;
         releaseId = resolved.releaseId;
         frameworkProfileDigest = resolved.frameworkProfileDigest;
@@ -1750,7 +1773,8 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     const host = resolveProxyRequestHost(req, url);
     const parsedDomain = parseProjectDomain(host);
     const scope = getScope(parsedDomain.environment);
-    const projectSlug = previewBranchIds(parsedDomain)?.projectId ?? parsedDomain.slug ?? undefined;
+    const projectSlug = previewBranchIds(parsedDomain)?.projectId ??
+      parsedDomain.environmentAddress?.projectId ?? parsedDomain.slug ?? undefined;
     const signedInternalControlPlaneRequest = projectSlug !== undefined &&
       await isVerifiedInternalControlPlaneRequest(req, url, { audience: projectSlug }, logger);
     const { token, tokenSource } = await resolveProxyRequestToken({

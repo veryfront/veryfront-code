@@ -146,6 +146,15 @@ gate failures, failed examples, flake classification for repeated examples,
 duration aggregates, and usage totals. Use `results.jsonl` when you need the
 full input, output, trace, and per-record metric evidence.
 
+Each gate failure names the check in `label` and says why it failed in
+`explanation`, for example `Expected "15.21" in the answer.` Long expected
+values are shortened. When a threshold negates a check, such as
+`metrics.answer.contains({ text: "TODO" }).gate({ max: 0 })`, the reason says
+what was found: `Found "TODO" in the answer, but it must be absent.`
+`report.md` lists every failed check with its reason.
+To match a check across reports, use `name`, `family`,
+and `severity`. The wording of `label` and `explanation` can change.
+
 ## Tool evals
 
 Use `evalTool` when the target is one tool and the eval should avoid agent
@@ -179,12 +188,30 @@ export default evalTool({
 A project run of `task:eval` resolves `tool:classify_support_case` and
 `classify_support_case` to the same tool in the project's source. It calls the
 tool directly once per example and repetition. It does not start an agent.
-If the tool is missing, the run fails before grading. The hosted runner limits
+If the tool is missing, the run fails before grading. If you change the target
+on a branch while a run is queued, a server that receives the original target
+from the API checks both its kind and ID before grading. Start a new run to
+use the changed target.
+
+The hosted runner limits
 each tool output, tool error, metric explanation, check error, and combined
 case error to 1 MiB when encoded as JSON. Exceeding a limit fails the case,
 even if the example expects an error. If adding a timeout message would
 exceed the limit, the case reports the timeout and keeps the tool error in
 the trace.
+
+When a server isolates agents and tools in project workers, direct tool tests
+and tool evals run without general network access. The tool, its input check,
+and the eval's dataset and grading code cannot fetch external URLs or open
+network sockets. These workers cannot use the project sandbox or knowledge
+APIs. Veryfront lists tools that declare integration operations but refuses
+to run them in isolated tests.
+
+Each isolated tool eval uses a grading worker and calls its tool in a
+separate worker. Allow at least three workers per project, including one
+for serving requests. With the default thread limit on a server with up to
+three CPUs, a project runs one tool eval at a time. Additional evals wait
+up to the pool's queue timeout, then report a retryable capacity error.
 
 Each hosted tool case has 25 seconds for input mapping, execution, and grading.
 If a case exceeds this limit, the runner marks it as failed and signals
@@ -429,6 +456,14 @@ metrics.answer.contains({ text: "Paris" }).gate();
 metrics.answer.regex({ pattern: "Paris|paris" }).gate();
 metrics.answer.jsonMatch({ expected: { city: "Paris" } }).gate();
 ```
+
+Pass `min`, `max`, or both to `.gate()`, `.soft()`, or `.budget()` to decide
+the result by score. The bounds are inclusive and replace the check's own
+verdict, including a judge's verdict. The same rule applies to `ctx.expect`.
+Omit the argument to keep the default verdict. An empty object is invalid.
+
+For example, `metrics.answer.contains({ text: "Paris" }).gate({ max: 0 })`
+passes only when the answer omits "Paris".
 
 `jsonMatch` compares JSON values, so object key order and insignificant whitespace do not affect the result. Agent text outputs and their string references are parsed only when the entire string is valid JSON; Markdown fences and surrounding prose are not accepted. Direct tool outputs are already values and are compared without reparsing.
 
@@ -884,6 +919,22 @@ exporters can group runs without seeing source paths, and
 `includeDatasetHash: true` opts back into the deterministic content hash for
 destinations trusted to correlate dataset content. Use `metadataAllowlist`
 only for metadata keys the destination is allowed to receive.
+
+A built-in check's failure reason can quote expected text, tool names, or source
+names. To export such a reason, set both `includeMetricExplanations` and
+`includeMetricEvidence`. When it comes from `answer.exactMatch` or
+`answer.jsonMatch`, it can quote the case's reference, so it also needs
+`includeReferences`.
+
+Explanations from judges and custom metrics need only
+`includeMetricExplanations`. So do built-in reasons that quote nothing, such as
+`Score 1 is below the minimum of 2.`, and `Metric evaluation failed: ...`, whose
+message is also in the record's `error`. Export a report as `runEval` returns it:
+if you rebuild or reload the report first, reasons from checks that can quote
+content are withheld.
+
+The record's `error` is exported under every setting. Keep private values out of
+the errors that your metrics throw.
 
 Runtime monitoring
 remains separate: use `veryfront/extensions/observability` and the OpenTelemetry

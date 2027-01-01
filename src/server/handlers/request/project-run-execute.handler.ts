@@ -3,17 +3,13 @@ import { assertProjectModulesRunHere } from "#veryfront/discovery/host-evaluatio
 import {
   readRunReply,
   type RunEgressReply,
-  type RunEventAppend,
   type RunHostWrite,
   type RunStopTransport,
 } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
-import { readEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
+import { validateProjectRunObservationReceipt } from "./project-run/observation-receipts.ts";
 import { selectRunEventAppendEndpoint } from "#veryfront/runtime/embedding-model-call-context.ts";
-import {
-  type AgentRunModelCallCaptureReceipt,
-  readModelCallCaptureWireReceipt,
-} from "#veryfront/runtime/model-call-capture-receipt.ts";
+import type { AgentRunModelCallCaptureReceipt } from "#veryfront/runtime/model-call-capture-receipt.ts";
 import { requiresProjectRunSchemaCapture } from "#veryfront/agent/runtime/project-run-schema-capture.ts";
 import { getTrustedProjectEnvIdentity } from "#veryfront/server/project-env/storage.ts";
 import {
@@ -28,17 +24,10 @@ import {
 } from "./project-run/execute-request.ts";
 import { getBaseLogger, serverLogger } from "#veryfront/utils";
 import {
-  PROVIDER_REQUEST_REJECTED_CODE,
-  readProviderRequestRejectionMessage,
-} from "#veryfront/provider/runtime-loader/provider-error-diagnostic.ts";
-import {
   createCancellationStatusReader,
-  observeProjectRunCancellation,
-  readCancellationRequested,
   readRunStopObserverExpiry,
   snapshotRunEgressReply,
 } from "./project-run-cancellation-observer.ts";
-import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { isInterruptedProjectCall } from "#veryfront/workflow/executor/project-callback.ts";
 import { captureWorkflowDefinition } from "#veryfront/workflow/executor/workflow-definition-snapshot.ts";
 import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
@@ -56,34 +45,18 @@ import {
   RUNTIME_NAME_HEADER,
 } from "#veryfront/agent/service/runtime-identity.ts";
 import { copyNativeResponse, readResponseValue, ResponseHeadersGet } from "./native-response.ts";
-import { isRuntimeFileMutationRequest } from "./runtime-file-mutation-authority.ts";
 import { createRuntimeOwnershipChildProbe } from "./project-run-runtime-ownership-child-probe.ts";
 import { createRuntimeOwnershipIndexProbe } from "./project-run-runtime-ownership-index-probe.ts";
 import { runWithVeryfrontCloudContextAsync } from "#veryfront/provider/veryfront-cloud/context.ts";
-import {
-  createVeryfrontApiDownloadOutboundFetch,
-  createVeryfrontApiOriginBoundOutboundFetch,
-} from "#veryfront/security/http/outbound-fetch.ts";
+import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { createTaskChildRunner } from "./task-child.ts";
 import { readProjectExecutionParent } from "./project-run-parent.ts";
-import { bindCodeToolCallEventWriter } from "#veryfront/runtime/code-tool-call-writer.ts";
 import {
   createWorkflowAgentNodeRunner,
   workflowStepEventId,
   workflowStepFinishedEvent,
   type WorkflowStepOutcome,
 } from "./workflow-agent-child.ts";
-import {
-  projectWorkflowRedisConfig,
-  type ProjectWorkflowRedisTargetScope,
-  projectWorkflowRedisUrl,
-  projectWorkflowRetentionPrefix,
-} from "./project-run/workflow-redis.ts";
-import {
-  redisWorkflowRetentionStores,
-  sweepExpiredWorkflowRunsWhenDue,
-  workflowRetentionSweepKey,
-} from "./workflow-run-retention.ts";
 import { RunStopRegistry } from "#veryfront/internal-agents/run-stop-registry.ts";
 import { agentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
 import {
@@ -91,21 +64,11 @@ import {
   systemTaskDeadlineClock,
   type TaskDeadlineClock,
 } from "#veryfront/server/handlers/request/task-deadline-clock.ts";
-import {
-  API_CLIENT_ERROR,
-  getErrorMessage,
-  INPUT_VALIDATION_FAILED,
-  INVALID_ARGUMENT,
-  ORCHESTRATION_ERROR,
-  RESOURCE_NOT_FOUND,
-  TIMEOUT_ERROR,
-  VeryfrontError,
-} from "#veryfront/errors";
+import { ORCHESTRATION_ERROR, VeryfrontError } from "#veryfront/errors";
 import {
   INPUT_VALIDATION_FAILED_CODE,
   OUTPUT_VALIDATION_FAILED_CODE,
   readSchemaValidationErrors,
-  type SchemaValidationError,
 } from "#veryfront/schemas/validation-errors.ts";
 import { CONTROL_PLANE_RUNS_PATH_PREFIX } from "#veryfront/channels/control-plane.ts";
 import { CONTROL_PLANE_RUN_EXECUTE_PATH } from "#veryfront/channels/control-plane-routes.ts";
@@ -125,25 +88,20 @@ import {
   primordialPromiseThen,
 } from "#veryfront/platform/compat/primordials/promise.ts";
 import {
-  primordialArrayFilter,
-  primordialArrayMap,
   primordialArrayPush,
   primordialArraySlice,
   primordialArrayValues,
 } from "#veryfront/platform/compat/primordials/array.ts";
-import { normalizeConversationRunEvents } from "#veryfront/agent/conversation/run-event-normalization.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
-import {
-  CURATED_PROVIDER_FAILURE_CODES,
-  curatedProviderFailure,
-} from "#veryfront/chat/provider-error-registry.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import {
   buildConversationRunEventBatches,
   MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES,
 } from "#veryfront/agent/conversation/run-event-limits.ts";
-import { getRequestTransportLifetime } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
-import { createNativeRequestInit } from "#veryfront/platform/compat/http/native-request-init.ts";
+import {
+  createRunPauseAcknowledger,
+  createRunStopAcknowledger,
+} from "./project-run/run-acknowledgements.ts";
 import {
   consumeControlPlaneExecuteIngress,
   ControlPlaneRequestError,
@@ -169,18 +127,11 @@ import {
   setActiveSpanErrorStatus,
   withSpan,
 } from "#veryfront/observability/tracing/otlp-setup.ts";
-import type { VeryfrontApiClient } from "#veryfront/platform/adapters/veryfront-api-client/client.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { DiscoveryResult } from "#veryfront/discovery";
 import type { CapturedRunSchemas, TaskExecutionLifecycle } from "#veryfront/task/run-definition.ts";
 import { runTask, type RunTaskOptions, type TaskRunResult } from "#veryfront/task/runner.ts";
 import { schemaIdentitySha256 } from "#veryfront/task/io-contract.ts";
-import {
-  checkRunOutputBytes,
-  measureSerializedRunOutputBytes,
-  parseSerializedRunOutput,
-  serializeRunOutput,
-} from "#veryfront/task/run-output-limit.ts";
 import { type DiscoveredEval, findEvalById } from "#veryfront/eval/discovery.ts";
 import { runHostedEval } from "#veryfront/eval/runner.ts";
 import {
@@ -194,120 +145,107 @@ import type {
   RunEvalOptions,
 } from "#veryfront/eval/types.ts";
 import { computeHash, computeHash as computeObservationHash } from "#veryfront/utils/hash-utils.ts";
-import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { type DiscoveredWorkflow, findWorkflowById } from "#veryfront/workflow/discovery";
-import { createWorkflowClient, hasEventWaitSupport, RedisBackend } from "#veryfront/workflow";
-import { ControlPlaneWorkflowBackend } from "#veryfront/workflow/backends/control-plane/index.ts";
-import { createWorkflowProgressStore } from "./project-run/workflow-progress-store.ts";
 import {
-  CONTROL_PLANE_DECISION,
-  CONTROL_PLANE_OWNED_START,
-} from "#veryfront/workflow/dsl/validation.ts";
+  createProgressBackendOpener,
+  createRuntimeWorkflowClient,
+  type RuntimeWorkflowClientOptions,
+  withRuntimeStepRegistries,
+  type WorkflowClientView,
+} from "./project-run/workflow-client.ts";
+import type { ControlPlaneWorkflowBackend } from "#veryfront/workflow/backends/control-plane/index.ts";
+import { CONTROL_PLANE_OWNED_START } from "#veryfront/workflow/dsl/validation.ts";
 import { AGENT_NOT_FOUND_CODE } from "#veryfront/workflow/runtime/workflow-run-control.ts";
 import type { WorkflowClientConfig } from "#veryfront/workflow";
 import { MAX_WORKFLOW_CHILD_RUN_DEPENDENCIES } from "#veryfront/workflow/limits.ts";
-import {
-  type ApprovalAnswerError,
-  approvalDataMismatchErrors,
-  approvalDataMismatchReason,
-  publishedApprovalResponseSchema,
-} from "#veryfront/workflow/runtime/approval-manager.ts";
-import { toolRegistry } from "#veryfront/tool/registry.ts";
 import {
   createProjectRunInferenceEmbeddingModel,
   PROJECT_RUN_INFERENCE_TOKEN_HEADER,
   runWithProjectRunInferenceCredential,
 } from "#veryfront/agent/runtime/project-run-inference-credential.ts";
 import { requireInferenceProviderCredential } from "#veryfront/provider/runtime-loader/provider-request-init.ts";
-import { ProviderError } from "#veryfront/provider/runtime-loader/provider-http.ts";
-import type { ConversationRunChunkMirror } from "#veryfront/agent/conversation/run-chunk-mirror.ts";
+import { DurableRunEventPersistenceError } from "#veryfront/agent/hosted/durable-run-event-sink.ts";
+import type { ProjectRunObservationEvent } from "./project-run/observation-events.ts";
 import {
-  createDurableRunEventSink,
-  DurableRunEventPersistenceError,
-} from "#veryfront/agent/hosted/durable-run-event-sink.ts";
+  createKnowledgeRuntimeProgressBridge,
+  type ProjectRunObservationMirror,
+  type ProjectRunObservationMirrorInput,
+  readRuntimeOwnershipEventAuthorityCanonicalRunId,
+  shouldObserveProjectRunRuntime,
+  withProjectRunRuntimeObservations,
+} from "./project-run/runtime-observations.ts";
 import {
-  getActiveRunEventSinks,
-  runWithMandatoryRunEventSink,
-} from "#veryfront/runtime/run-event-sink-context.ts";
-import {
-  bindRuntimeObservationWriterCapability,
-  createRuntimeObservationWriterCapability,
-  revokeRuntimeObservationWriterCapability,
-} from "#veryfront/runtime/runtime-observation-carrier.ts";
-import { withLocalChildExecution } from "#veryfront/agent/composition/local-child-execution.ts";
-import {
-  type AgUiRuntimeStreamEvent,
-  createAgUiEncoderState,
-  mapRuntimeStreamEventToAgUiEvents,
-} from "#veryfront/agent/ag-ui/encoder.ts";
-import { buildRuntimeEventRecordedEvent } from "#veryfront/agent/ag-ui/native-run-events.ts";
-import {
-  type AgentRunEventSink,
-  type AgentRunRuntimeEventRecordedEvent,
-  createTimedAgentRunEventSink,
-} from "#veryfront/runtime/model-call-context.ts";
-import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
-import { coerceWireEvent } from "#veryfront/agent/ag-ui/sse-parser.ts";
+  createExecutionFailure,
+  createInputValidationFailure,
+  enforceRunOutputLimit,
+} from "./project-run/execute-response.ts";
 import {
   type ProjectRunExecuteRequest,
   type ProjectRunExecuteResponse,
   stripTargetPrefix,
-  type WorkflowResumeSignal,
-  type WorkflowWaitingDependency,
-  type WorkflowWaitingDetails,
 } from "./project-run/contract.ts";
 import {
+  childRunDependencies,
+  describeWorkflowWait,
+  isManualPause,
+  sameKeys,
+  WAIT_ID_PREFIX,
+  waitKeys,
+  type WorkflowRunView,
+} from "./project-run/workflow-wait.ts";
+import {
   cancelAcknowledgementBody,
-  createDirectRunEventAppend,
   getProjectRunObservationAbortReason,
   PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
   readRejectionCode,
-  recordGenericObservationFailureCode,
   requireProjectRunObservationParent,
   withProjectRunObservationDeadline,
 } from "./project-run/observation-request.ts";
-import { createHostSchemaCapture, type HostSchemaCapture } from "./project-run/schema-capture.ts";
 import {
-  findReleaseStyleConfigSource,
-  getStyleArtifactSourceProvider,
-  readStylesheetFromAdapter,
-  resolveStyleArtifactBuildSelector,
-  resolveStyleArtifactSourceFiles,
-  type StyleArtifactBuildSelector,
-  type StyleArtifactSourceFile,
-} from "./project-run/style-artifact-inputs.ts";
+  executeDependencyArtifactBuildRun,
+  executeReleaseAssetBuildRun,
+} from "./project-run/release-artifact-builds.ts";
+import { createHostSchemaCapture, type HostSchemaCapture } from "./project-run/schema-capture.ts";
+import { executeStyleArtifactBuildRun } from "./project-run/style-artifact-build.ts";
 import { executeDiscoveredTaskRun, executeTaskRun } from "./project-run/task-execution.ts";
 import { ensureProjectDiscovery } from "./api/project-discovery.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
 import { BaseHandler } from "../response/base.ts";
 import { PRIORITY_MEDIUM_API } from "#veryfront/utils/constants/index.ts";
 import {
-  classifyRuntimeOwnershipProbeApiResponse,
   createProjectRunRuntimeOwnershipProbeFromHostEnv,
   type RuntimeOwnershipProbe,
-  type RuntimeOwnershipProbeAuthoritySurface,
 } from "./project-run-runtime-ownership-probe.ts";
 import {
   type EvalReportUploadInput,
   executeEvalTaskRun,
   serializeEvalReportFile,
 } from "./project-run/eval-execution.ts";
+import { createKnowledgeEventLogger } from "./project-run/event-logger.ts";
+import { getRuntimeApiToken } from "./project-run/run-credentials.ts";
+import { createRuntimeApiClient } from "./project-run/runtime-api-client.ts";
+import { executeKnowledgeIngestRun } from "./project-run/knowledge-ingest.ts";
+import { readActiveProjectRunStepEventWriter } from "./project-run/step-event-writers.ts";
 import {
-  createKnowledgeEventLogger,
-  KNOWLEDGE_LOG_TRUNCATED_MESSAGE,
-  type KnowledgeRuntimeProgressBridge,
-} from "./project-run/event-logger.ts";
+  isTerminalWorkflowStatus,
+  readPendingWaits,
+  sleepUntilAborted,
+  waitForWorkflowResult,
+} from "./project-run/workflow-polling.ts";
 import {
-  getNumberConfig,
-  getOwnDataProperty,
-  getStringConfig,
-  readOwnRecordProperty,
-} from "./project-run/own-config.ts";
-import { getRuntimeApiToken, resolveRunApiBaseUrl } from "./project-run/run-credentials.ts";
+  awaitRunPauseDecision,
+  describeApprovalResponseSchemas,
+  resumeWaitingWorkflowRun,
+  wasLeftRunning,
+} from "./project-run/workflow-resume.ts";
 
 const cacheSpaces = claimCacheSpaces();
 
-export { createKnowledgeEventLogger };
+export {
+  createKnowledgeEventLogger,
+  createKnowledgeRuntimeProgressBridge,
+  createRuntimeWorkflowClient,
+};
 
 export {
   projectWorkflowRedisConfig,
@@ -338,17 +276,10 @@ const TaskAbortControllerSignalGetter = Object.getOwnPropertyDescriptor(
 )!.get!;
 const TaskAbort = AbortController.prototype.abort;
 const TaskAbortSignalAny = AbortSignal.any;
-const RunStopTimeout = AbortSignal.timeout;
-const RunStopAddListener = EventTarget.prototype.addEventListener;
-const ResponsePrototypeJson = Response.prototype.json;
 
-const DEFAULT_WORKFLOW_STATUS_POLL_INTERVAL_MS = 100;
-const DEFAULT_WORKFLOW_STATUS_TIMEOUT_MS = 15 * 60 * 1_000;
 // The API's request ceiling starts before runtime dispatch. Return a durable
 // continuation with five minutes left for setup, transport and client cleanup.
 const DEFAULT_WORKFLOW_RESUME_TIMEOUT_MS = 10 * 60 * 1_000;
-/** How long a durable run may read `waiting` on no record before a backend without event waits is blamed. */
-const WORKFLOW_UNPERSISTED_WAIT_GRACE_MS = 5_000;
 /**
  * How long the response waits for the workflow client to release its backend.
  * Cleanup must never hold back a run's result.
@@ -358,195 +289,22 @@ const DEFAULT_WORKFLOW_CLIENT_DESTROY_TIMEOUT_MS = 5_000;
 const WORKFLOW_RESUME_RECHECK_MS = 30_000;
 /** At most one pause acknowledgement per run in this window; a boundary inside it skips the call. */
 const WORKFLOW_PAUSE_CHECK_INTERVAL_MS = 1_000;
-const WORKFLOW_PAUSE_ACK_ATTEMPTS = 3;
-const WORKFLOW_PAUSE_ACK_RETRY_MS = 100;
-/** One pause-ack request; the run waits for the answer at its boundary. */
-const WORKFLOW_PAUSE_ACK_TIMEOUT_MS = 2_000;
-/** Backoff between unknown decision rounds while retaining the safe boundary. */
-const WORKFLOW_PAUSE_CHECK_BACKOFF_MS = 30_000;
-/** Overall decision deadline; unknown authority leaves a resumable hold. */
-const DEFAULT_WORKFLOW_PAUSE_DECISION_TIMEOUT_MS = 60_000;
 /**
  * The Idempotency-Key makes it safe to retry a dropped connection without
  * appending twice. Both the attempt count and the append deadline bound retries.
  */
 const PROJECT_RUN_OBSERVATION_APPEND_ATTEMPTS = 3;
 const PROJECT_RUN_OBSERVATION_APPEND_RETRY_BASE_MS = 250;
-const RELEASE_ASSET_FAILURE_REPORT_TIMEOUT_MS = 5_000;
 const PROJECT_RUN_OBSERVATION_APPEND_BATCH_EVENT_COUNT = 100;
 const PROJECT_RUN_OBSERVATION_FLUSH_DELAY_MS = 50;
 const PROJECT_RUN_OBSERVATION_MAX_QUEUED_EVENT_COUNT = 300;
-const PROJECT_RUN_PUBLIC_PROVIDER_FAILURES = createPrivateMap<
-  string,
-  { code: string; message: string }
->();
-for (const code of primordialArrayValues(CURATED_PROVIDER_FAILURE_CODES)) {
-  const failure = curatedProviderFailure(code);
-  PROJECT_RUN_PUBLIC_PROVIDER_FAILURES.set(code, { code: failure.code, message: failure.message });
-}
-
-function resolveProjectRunObservationError(
-  payload: Record<string, unknown>,
-): { code?: string; message: string } {
-  if (typeof payload.code === "string") {
-    const providerFailure = PROJECT_RUN_PUBLIC_PROVIDER_FAILURES.get(payload.code);
-    if (providerFailure) return providerFailure;
-    if (payload.code === PROVIDER_REQUEST_REJECTED_CODE) {
-      // Rebuilt from the status and allowlisted fields only, never forwarded as given.
-      const message = readProviderRequestRejectionMessage(payload.message);
-      if (message) return { code: PROVIDER_REQUEST_REJECTED_CODE, message };
-    }
-    if (payload.code === "EMPTY_ASSISTANT_OUTPUT") {
-      return {
-        code: "EMPTY_ASSISTANT_OUTPUT",
-        message: "Agent run produced no assistant-visible output",
-      };
-    }
-    if (payload.code === "AGENT_OUTPUT_SCHEMA_VALIDATION_FAILED") {
-      return {
-        code: "AGENT_OUTPUT_SCHEMA_VALIDATION_FAILED",
-        message: "Agent output failed outputSchema validation",
-      };
-    }
-  }
-  recordGenericObservationFailureCode(payload.code);
-  return { message: "Provider stream failed" };
-}
-/**
- * How often a manual resume retries, 100ms apart, while the paused execution still holds the
- * run: about 35s, past the 30s workflow lock lease a parking execution that died may leave.
- */
-const WORKFLOW_MANUAL_RESUME_ATTEMPTS = 350;
-/** Prefix of a `wait_id` that lists one short hash per wait record of the pause. */
-const WAIT_ID_PREFIX = "w";
-const WAIT_ID_HASH_LENGTH = 16;
-const WAIT_ID_MAX_LENGTH = 256;
-const UNPERSISTED_EVENT_WAIT_ERROR =
-  "The workflow backend cannot persist event waits, so this run cannot be resumed";
 const WORKFLOW_PERSISTENCE_REQUIRED_ERROR =
   "Workflow paused but runtime workflow persistence is not configured";
-const KNOWLEDGE_PROGRESS_RUNTIME = "veryfront";
-const KNOWLEDGE_PROGRESS_EVENT_KIND = "knowledge_ingest_progress";
 const ReflectApply = Reflect.apply;
-const FunctionPrototypeHasInstance = Function.prototype[Symbol.hasInstance];
-const ArrayIsArray = Array.isArray;
-const NumberIsFinite = Number.isFinite;
 const NumberIsSafeInteger = Number.isSafeInteger;
-const MathTrunc = Math.trunc;
 const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ObjectHasOwn = Object.hasOwn;
-const ObjectFreeze = Object.freeze;
-const ResponseStatusGetter = ObjectGetOwnPropertyDescriptor(Response.prototype, "status")!.get!;
-const ResponseOkGetter = ObjectGetOwnPropertyDescriptor(Response.prototype, "ok")!.get!;
-const ObjectValues = Object.values;
-const ArraySome = Array.prototype.some;
-const ObjectSetPrototypeOf = Object.setPrototypeOf;
-const StringPrototypeTrim = String.prototype.trim;
-const StringPrototypeIndexOf = String.prototype.indexOf;
-const StringPrototypeSlice = String.prototype.slice;
-const StringPrototypeToLowerCase = String.prototype.toLowerCase;
 const NativeRequest = Request;
-
-/** A resume that releases wait records, as opposed to a manual resume of a paused run. */
-type WorkflowWaitResumeSignal = Exclude<WorkflowResumeSignal, { type: "manual" }>;
-
-interface WorkflowRunView {
-  status: string;
-  output?: unknown;
-  /** The nodes a `waiting` run is parked on. */
-  currentNodes?: ReadonlyArray<string>;
-  nodeStates?: Readonly<
-    Record<string, { input?: unknown; status?: string; _waitInstanceId?: string } | undefined>
-  >;
-  error?: { message?: string; code?: string; detail?: unknown } | null;
-  pendingApprovals?: ReadonlyArray<
-    {
-      id: string;
-      nodeId: string;
-      status?: string;
-      expiresAt?: Date | string;
-      message?: string;
-      payload?: unknown;
-      approvers?: readonly string[];
-    }
-  >;
-}
-
-interface WorkflowEventWaitView {
-  id?: string;
-  nodeId: string;
-  eventName: string;
-  waitKind: string;
-  status?: string;
-  expiresAt?: Date | string;
-}
-
-interface WorkflowStartHandle {
-  runId: string;
-  settled?(): Promise<void>;
-}
-
-interface WorkflowClientView {
-  readonly statePersistence?: "durable" | "ephemeral";
-  /** False when the durable backend cannot save event and delay waits. */
-  readonly persistsEventWaits?: boolean;
-  /**
-   * No other dispatch can observe this run, so the one that executes it waits until it settles or
-   * stops between two steps. The control plane ends the request, or the workflow its own timeout.
-   */
-  readonly staysAttached?: boolean;
-  register(workflow: unknown): void;
-  start(
-    workflowId: string,
-    input: unknown,
-    options?: { runId?: string; [CONTROL_PLANE_OWNED_START]?: true },
-  ): Promise<WorkflowStartHandle>;
-  getRun(runId: string): Promise<WorkflowRunView | null>;
-  getBackend?(): { isLocked?(runId: string): Promise<boolean> };
-  /** Continue a durable run that paused at a safe boundary. */
-  resume?(runId: string): Promise<void>;
-  getPendingEventWaits?(runId: string): Promise<WorkflowEventWaitView[]>;
-  resumeChildRuns?(
-    runId: string,
-    expectedBoundary: ReadonlyArray<{ nodeId: string; runIds: string[]; waitInstanceId: string }>,
-  ): Promise<boolean>;
-  approve?(
-    runId: string,
-    approvalId: string,
-    approver: string,
-    comment?: string,
-    data?: unknown,
-  ): Promise<unknown>;
-  reject?(
-    runId: string,
-    approvalId: string,
-    approver: string,
-    comment?: string,
-    data?: unknown,
-  ): Promise<unknown>;
-  /** Resolves with the workflow client's `PublishEventOutcome`. */
-  publishEvent?(runId: string, eventName: string, payload?: unknown): Promise<string>;
-  retryEventDelivery?(runId: string, eventName: string): Promise<boolean>;
-  getApprovalManager?(): {
-    [CONTROL_PLANE_DECISION]?(
-      runId: string,
-      approvalId: string,
-      decision: { approved: boolean; approver: string; comment?: string; data?: unknown },
-      targets: readonly string[],
-    ): Promise<void>;
-    checkExpiredApprovals(runId?: string): Promise<void>;
-    /** The `responseSchema` a decision's `data` must satisfy, or undefined when none is declared. */
-    getResponseSchema?(runId: string, approvalId: string): Promise<Schema<unknown> | undefined>;
-  };
-  getEventWaitManager?(): { checkExpiredEventWaits(runId?: string): Promise<void> };
-  cancel(runId: string): Promise<void>;
-  /**
-   * Positive only for locally owned execution whose underlying operation has stopped.
-   * Settled runs keep this evidence only with `executor.retainExecutionStopEvidence`.
-   */
-  waitForExecutionStopped?(runId: string): Promise<boolean>;
-  destroy(): Promise<void>;
-}
 
 export interface ProjectRunExecuteHandlerDeps {
   /** Host-owned clock; defaults to intrinsics captured before project code runs. */
@@ -637,1187 +395,8 @@ export interface ProjectRunExecuteHandlerDeps {
   now(): number;
 }
 
-function storeProjectRunModelCaptureReceipts(
-  owner: { projectId: string; canonicalRunId: string },
-  endpoint: "events" | "embedding-contexts",
-  captures: unknown,
-  receipts: ReturnType<
-    typeof createPrivateMap<string, ReturnType<typeof freezeProjectModelCallCaptureReceipt>>
-  >,
-): void {
-  if (captures !== undefined) {
-    if (!ArrayIsArray(captures)) {
-      throw new DurableRunEventPersistenceError(
-        "Project run observation model-call receipt is invalid",
-      );
-    }
-    for (const capture of primordialArrayValues(captures)) {
-      const receipt = readModelCallCaptureWireReceipt(capture);
-      if (
-        receipt === undefined || (endpoint === "embedding-contexts") !== ("kind" in receipt) ||
-        (IntrinsicReflectApply(StringToLowerCase, receipt.runId, []) as string) !==
-          (IntrinsicReflectApply(StringToLowerCase, owner.canonicalRunId, []) as string) ||
-        (IntrinsicReflectApply(StringToLowerCase, receipt.projectId, []) as string) !==
-          (IntrinsicReflectApply(StringToLowerCase, owner.projectId, []) as string)
-      ) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation model-call receipt is invalid",
-        );
-      }
-      receipts.set(
-        IntrinsicReflectApply(StringToLowerCase, receipt.modelCallId, []) as string,
-        freezeProjectModelCallCaptureReceipt(receipt),
-      );
-    }
-  }
-}
-
-function encodeProjectRunObservationCandidate(
-  type: ReturnType<typeof mapRuntimeStreamEventToAgUiEvents>[number]["event"],
-  payload: ReturnType<typeof mapRuntimeStreamEventToAgUiEvents>[number]["payload"],
-  encoder: ReturnType<typeof createAgUiEncoderState>,
-) {
-  if (type === "RunError") {
-    return {
-      ...buildRuntimeEventRecordedEvent({
-        runtime: "veryfront",
-        kind: "agent_error",
-        value: {
-          ...resolveProjectRunObservationError(payload),
-          ...(encoder.messageId ? { messageId: encoder.messageId } : {}),
-        },
-      }).durable,
-      ...(ObjectHasOwn(payload, "elapsedMs") ? { elapsedMs: payload.elapsedMs } : {}),
-      ...(ObjectHasOwn(payload, "emittedAt") ? { emittedAt: payload.emittedAt } : {}),
-    };
-  }
-  if (type === "ToolCallResult") return { type: "TOOL_CALL_RESULT", ...payload };
-  return coerceWireEvent(type, payload);
-}
-
-interface WorkflowWaitPollingState {
-  deadline: number;
-  result: WorkflowRunView | undefined;
-  previousKeys: string[] | undefined;
-  parkedOnNothingSince: number | undefined;
-}
-
-function hasUnpersistedWorkflowWait(
-  client: WorkflowClientView,
-  run: WorkflowRunView,
-  keys: string[],
-  polling: WorkflowWaitPollingState,
-  deps: ProjectRunExecuteHandlerDeps,
-): boolean {
-  if (keys.length === 0 && client.persistsEventWaits === false && !isParkedOnApproval(run)) {
-    polling.parkedOnNothingSince ??= deps.now();
-    return deps.now() - polling.parkedOnNothingSince >= WORKFLOW_UNPERSISTED_WAIT_GRACE_MS;
-  }
-  polling.parkedOnNothingSince = undefined;
-  return false;
-}
-
-function hasSettledWorkflowWait(
-  keys: string[],
-  releasedKeys: string[] | undefined,
-  previousKeys: string[] | undefined,
-): boolean {
-  return keys.length > 0 &&
-    !(releasedKeys && sameKeys(keys, releasedKeys)) &&
-    previousKeys !== undefined && sameKeys(keys, previousKeys);
-}
-
-// Capture before project code can replace the process-wide serializer.
-const capturedArtifactJsonStringify = JSON.stringify.bind(JSON);
-
 function getRunId(pathname: string): string | null {
   return CONTROL_PLANE_RUN_EXECUTE_PATH.exec(pathname)?.[1] ?? null;
-}
-
-/** A failure's message, read without the live global Error; never throws. */
-function errorMessage(error: unknown): string {
-  return getErrorMessage(error);
-}
-
-/**
- * A workflow input that failed its inputSchema, as a failed run carrying
- * `INPUT_VALIDATION_FAILED` and the validation errors.
- * Any other error yields `null`.
- */
-function createInputValidationFailure(
-  error: unknown,
-  durationMs: number,
-): ProjectRunExecuteResponse | null {
-  if (!(error instanceof VeryfrontError) || error.slug !== "input-validation-failed") return null;
-  const context = error.context;
-  const errors: SchemaValidationError[] | undefined = readSchemaValidationErrors(
-    typeof context === "object" && context !== null
-      ? (context as { errors?: unknown }).errors
-      : undefined,
-  );
-  if (!errors) return null;
-  return {
-    success: false,
-    error: error.message,
-    error_code: INPUT_VALIDATION_FAILED_CODE,
-    error_detail: { errors },
-    logs: null,
-    duration_ms: durationMs,
-  };
-}
-
-/** Keep artifact identity outside the shared prototype graph during wire serialization. */
-function serializeRunResponseEnvelope(response: ProjectRunExecuteResponse): string {
-  const envelope = { __proto__: null, ...response };
-  if (ArrayIsArray(envelope.artifacts)) {
-    envelope.artifacts = ObjectSetPrototypeOf(
-      primordialArrayMap(
-        envelope.artifacts!,
-        (artifact) =>
-          typeof artifact === "object" && artifact !== null && !ArrayIsArray(artifact)
-            ? { __proto__: null, ...artifact }
-            : artifact,
-      ),
-      null,
-    );
-  }
-  return serializeRunOutput(envelope) ?? "null";
-}
-
-/**
- * Applies the run output limit before a response is sent.
- * A successful result over the limit becomes an OUTPUT_TOO_LARGE failure without the result; a
- * failed response drops an oversized result and keeps its own error. Nothing is truncated.
- */
-function enforceRunOutputLimit(response: ProjectRunExecuteResponse): {
-  response: ProjectRunExecuteResponse;
-  wireJson: string;
-} {
-  if (!("result" in response)) {
-    return { response, wireJson: serializeRunResponseEnvelope(response) };
-  }
-  // Serialize once: the checked serialization is the one sent, so a result whose `toJSON`
-  // or getters change between serializations cannot slip past the limit.
-  const serialized = serializeRunOutput(response.result);
-  const tooLarge = checkRunOutputBytes(measureSerializedRunOutputBytes(serialized));
-  if (!tooLarge) {
-    const safeResponse = {
-      ...response,
-      result: serialized === undefined ? undefined : parseSerializedRunOutput(serialized),
-    };
-    // Emit the exact bytes that were measured. Re-serializing the parsed copy can grow it,
-    // for example `JSON.rawJSON("1e20")` is 4 bytes checked but 21 bytes once parsed.
-    const { result: _checked, ...envelope } = response;
-    return {
-      response: safeResponse,
-      wireJson: withSerializedResult(serializeRunResponseEnvelope(envelope), serialized),
-    };
-  }
-
-  const { result: _oversized, ...withoutResult } = response;
-  const safeResponse = response.success
-    ? {
-      ...withoutResult,
-      success: false,
-      error: tooLarge.message,
-      error_code: tooLarge.code,
-      error_detail: tooLarge.detail,
-    }
-    : withoutResult;
-  return { response: safeResponse, wireJson: serializeRunResponseEnvelope(safeResponse) };
-}
-
-/** Appends an already serialized `result` member to a serialized response envelope. */
-function withSerializedResult(envelopeJson: string, serializedResult: string | undefined): string {
-  if (serializedResult === undefined) return envelopeJson;
-  const member = `"result":${serializedResult}`;
-  return envelopeJson === "{}" ? `{${member}}` : `${envelopeJson.slice(0, -1)},${member}}`;
-}
-
-function createExecutionFailure(error: unknown, durationMs: number): ProjectRunExecuteResponse {
-  return {
-    success: false,
-    error: errorMessage(error),
-    logs: null,
-    duration_ms: durationMs,
-  };
-}
-
-type RuntimeWorkflowClientOptions = {
-  projectId: string;
-  /** Set when the control plane keeps this run's progress. */
-  openProgressBackend?: () => Promise<ControlPlaneWorkflowBackend>;
-} & ProjectWorkflowRedisTargetScope;
-
-/** The backend of a run whose progress the control plane keeps. */
-function createProgressBackendOpener(input: {
-  request: ProjectRunExecuteRequest;
-  apiUrl: string;
-  authToken: string;
-  eventToken: string | undefined;
-  deps: Pick<ProjectRunExecuteHandlerDeps, "sleep">;
-}): () => Promise<ControlPlaneWorkflowBackend> {
-  const { request, authToken, eventToken, deps } = input;
-  return async () => {
-    const { canonicalRunId } = request;
-    if (!eventToken || !canonicalRunId) {
-      throw INPUT_VALIDATION_FAILED.create({
-        detail:
-          "Workflow progress in the control plane requires a run identity and its event token",
-      });
-    }
-    const apiUrl = requireHostPrivateApiHttps(input.apiUrl);
-    return await ControlPlaneWorkflowBackend.open({
-      runId: request.runId,
-      token: authToken,
-      store: createWorkflowProgressStore({
-        apiUrl,
-        runId: canonicalRunId,
-        eventToken,
-        fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
-        sleep: deps.sleep,
-      }),
-    });
-  };
-}
-
-/** Exported for tests that run a workflow through its real store. */
-export async function createRuntimeWorkflowClient(
-  config: WorkflowClientConfig | undefined,
-  options: RuntimeWorkflowClientOptions,
-): Promise<WorkflowClientView> {
-  const clientConfig = withRuntimeStepRegistries(config);
-  // The control plane chose where this run keeps its progress. Never fall back to another store:
-  // a run that is already there would start from nothing.
-  if (options.openProgressBackend) {
-    const backend = await options.openProgressBackend();
-    return Object.assign(createWorkflowClient({ ...clientConfig, backend, debug: config?.debug }), {
-      statePersistence: "durable" as const,
-      persistsEventWaits: hasEventWaitSupport(backend),
-      staysAttached: true,
-    });
-  }
-  const redisUrl = projectWorkflowRedisUrl(options.projectId, options);
-  if (!redisUrl) {
-    return Object.assign(createWorkflowClient(clientConfig), {
-      statePersistence: "ephemeral" as const,
-    });
-  }
-
-  const backend = new RedisBackend({
-    url: redisUrl,
-    ...projectWorkflowRedisConfig(options.projectId, options),
-    debug: config?.debug,
-  });
-  if (backend.initialize) {
-    await backend.initialize();
-  }
-  // Run state has no TTL; at most one sweep an hour per Redis server and scope deletes finished
-  // runs. The sweep runs in the background and never throws.
-  const retentionScope = projectWorkflowRetentionPrefix(options.projectId, options);
-  void sweepExpiredWorkflowRunsWhenDue(
-    workflowRetentionSweepKey(redisUrl, retentionScope),
-    redisWorkflowRetentionStores(redisUrl, retentionScope),
-    Date.now(),
-  );
-
-  return Object.assign(createWorkflowClient({ ...clientConfig, backend, debug: config?.debug }), {
-    statePersistence: "durable" as const,
-    persistsEventWaits: hasEventWaitSupport(backend),
-  });
-}
-
-function withRuntimeStepRegistries(config?: WorkflowClientConfig): WorkflowClientConfig {
-  return {
-    ...config,
-    executor: {
-      ...config?.executor,
-      stepExecutor: {
-        ...config?.executor?.stepExecutor,
-        agentRegistry: config?.executor?.stepExecutor?.agentRegistry ?? agentRegistry,
-        toolRegistry: config?.executor?.stepExecutor?.toolRegistry ?? toolRegistry,
-      },
-    },
-  };
-}
-
-async function runWhileActive<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
-  signal.throwIfAborted();
-  const result = await operation();
-  signal.throwIfAborted();
-  return result;
-}
-
-interface WorkflowWaitControls {
-  releasedKeys: string[] | undefined;
-  pollingStopped: AbortSignal | undefined;
-  cancelRun: (() => Promise<void>) | undefined;
-}
-
-async function inspectWaitingWorkflowRun(
-  client: WorkflowClientView,
-  runId: string,
-  run: WorkflowRunView,
-  deps: ProjectRunExecuteHandlerDeps,
-  polling: WorkflowWaitPollingState,
-  releasedKeys: string[] | undefined,
-): Promise<void> {
-  if (client.statePersistence !== "durable") {
-    polling.result = run;
-    return;
-  }
-  const parked = await readPendingWaits(client, runId, run);
-  if (isManualPause(run, parked)) {
-    polling.result = run;
-    return;
-  }
-  const keys = waitKeys(parked);
-  // A backend without event waits saves no record for a `waitForEvent()`
-  // or `delay()`, so nothing can ever resume the run: fail it instead of
-  // polling until the status timeout. An approval pause still saves its
-  // record on such a backend, so a slow write there is only awaited.
-  if (hasUnpersistedWorkflowWait(client, run, keys, polling, deps)) {
-    await client.cancel(runId);
-    polling.result = {
-      status: "failed",
-      output: run.output,
-      error: { message: UNPERSISTED_EVENT_WAIT_ERROR },
-    };
-    return;
-  }
-  const settled = hasSettledWorkflowWait(keys, releasedKeys, polling.previousKeys);
-  if (settled) {
-    polling.result = run;
-    return;
-  }
-  polling.previousKeys = keys;
-}
-
-async function pollWorkflowRun(
-  client: WorkflowClientView,
-  runId: string,
-  signal: AbortSignal,
-  deps: ProjectRunExecuteHandlerDeps,
-  polling: WorkflowWaitPollingState,
-  controls: WorkflowWaitControls,
-): Promise<void> {
-  const run = await client.getRun(runId);
-  if (!run) throw RESOURCE_NOT_FOUND.create({ detail: `Workflow run not found: ${runId}` });
-
-  // A waiting run is resumable, so an aborted request cancels it too.
-  if (isAbortSignalAborted(signal) && !isTerminalWorkflowStatus(run.status)) {
-    await (controls.cancelRun ? controls.cancelRun() : client.cancel(runId));
-    polling.result = {
-      status: "cancelled",
-      output: run.output,
-      error: { message: "Workflow run cancelled" },
-    };
-    return;
-  }
-
-  if ((controls.pollingStopped !== undefined && isAbortSignalAborted(controls.pollingStopped))) {
-    throw TIMEOUT_ERROR.create({ detail: `Workflow run timed out: ${runId}` });
-  }
-
-  if (isTerminalWorkflowStatus(run.status)) {
-    polling.result = run;
-    return;
-  }
-
-  if (run.status === "waiting") {
-    await inspectWaitingWorkflowRun(client, runId, run, deps, polling, controls.releasedKeys);
-    if (polling.result !== undefined) return;
-  } else {
-    polling.previousKeys = undefined;
-    polling.parkedOnNothingSince = undefined;
-  }
-
-  if (deps.now() >= polling.deadline) {
-    throw TIMEOUT_ERROR.create({ detail: `Workflow run timed out: ${runId}` });
-  }
-
-  await deps.sleep(DEFAULT_WORKFLOW_STATUS_POLL_INTERVAL_MS);
-}
-
-/**
- * Polls a workflow run until it settles. When the control plane aborts the
- * request (the run was cancelled), the workflow run is cancelled instead of
- * being polled to completion.
- *
- * The runtime marks a run `waiting` before it saves the approvals and event
- * waits it pauses on, so a durable `waiting` counts as a pause only once it
- * names at least one pending wait and the same waits on two consecutive polls.
- * A pause reported earlier would name no wait, or only some of several
- * parallel waits. `releasedKeys` are the waits a resume just released: the
- * run may still read `waiting` on them while the resumed execution catches up.
- */
-async function waitForWorkflowResult(
-  client: WorkflowClientView,
-  runId: string,
-  signal: AbortSignal,
-  deps: ProjectRunExecuteHandlerDeps,
-  releasedKeys?: string[],
-  pollingStopped?: AbortSignal,
-  cancelRun?: () => Promise<void>,
-): Promise<WorkflowRunView> {
-  const deadline = client.staysAttached
-    ? Number.POSITIVE_INFINITY
-    : deps.now() + DEFAULT_WORKFLOW_STATUS_TIMEOUT_MS;
-  const polling: WorkflowWaitPollingState = {
-    deadline,
-    result: undefined,
-    previousKeys: undefined,
-    parkedOnNothingSince: undefined,
-  };
-
-  const controls: WorkflowWaitControls = { releasedKeys, pollingStopped, cancelRun };
-  while (true) {
-    await pollWorkflowRun(client, runId, signal, deps, polling, controls);
-    if (polling.result !== undefined) return polling.result;
-  }
-}
-
-/** True when a `waiting` run is parked on an approval node, whose record every durable backend saves. */
-function isParkedOnApproval(run: WorkflowRunView): boolean {
-  return (run.currentNodes ?? []).some((nodeId) => {
-    const input = run.nodeStates?.[nodeId]?.input;
-    return typeof input === "object" && input !== null &&
-      (input as { type?: unknown }).type === "approval";
-  });
-}
-
-interface PendingWorkflowWaits {
-  approvals: NonNullable<WorkflowRunView["pendingApprovals"]>;
-  eventWaits: WorkflowEventWaitView[];
-  childRunWaits: Array<{ nodeId: string; runIds: string[]; waitInstanceId: string }>;
-}
-
-function isPendingWait(entry: { status?: string }): boolean {
-  return entry.status === undefined || entry.status === "pending";
-}
-
-/** The approvals and event waits (including `delay()`) a run is still parked on. */
-async function readPendingWaits(
-  client: WorkflowClientView,
-  runId: string,
-  run: WorkflowRunView,
-): Promise<PendingWorkflowWaits> {
-  const childRunWaits = (run.currentNodes ?? []).flatMap((nodeId) => {
-    const state = run.nodeStates?.[nodeId];
-    const input = state?.input as { type?: unknown; runIds?: unknown } | undefined;
-    if (
-      input?.type !== "child_run" ||
-      !Array.isArray(input.runIds) || input.runIds.length === 0 ||
-      input.runIds.some((runId) => typeof runId !== "string" || runId.length === 0) ||
-      typeof state?._waitInstanceId !== "string" || state._waitInstanceId.length === 0
-    ) return [];
-    return [{
-      nodeId,
-      runIds: input.runIds as string[],
-      waitInstanceId: state._waitInstanceId,
-    }];
-  });
-  return {
-    approvals: (run.pendingApprovals ?? []).filter(isPendingWait),
-    eventWaits: (await client.getPendingEventWaits?.(runId) ?? []).filter(isPendingWait),
-    childRunWaits,
-  };
-}
-
-function deadlineMs(value: Date | string | undefined): number | undefined {
-  if (value === undefined) return undefined;
-  const ms = new Date(value).getTime();
-  return NumberIsFinite(ms) ? ms : undefined;
-}
-
-/**
- * What a durably paused run is parked on: the approval nodes still pending,
- * the events it awaits (a `delay()` exposes no internal event name), the
- * earliest deadline among them, which the control plane uses to dispatch the
- * run again when nothing else will (#2110), and the id of this boundary.
- */
-async function describeWorkflowWait(
-  parked: PendingWorkflowWaits,
-  responseSchemas?: Record<string, JsonSchema | null>,
-): Promise<WorkflowWaitingDetails> {
-  const { approvals, eventWaits } = parked;
-  const deadlines = [...approvals, ...eventWaits]
-    .map((entry) => deadlineMs(entry.expiresAt))
-    .filter((deadline): deadline is number => deadline !== undefined);
-  const events = eventWaits
-    .filter((wait) => wait.waitKind === "event")
-    .map((wait) => wait.eventName);
-
-  return {
-    ...(approvals.length
-      ? {
-        pending_approvals: approvals.map((approval) => approval.nodeId),
-        approval_approvers: approvals.map(({ nodeId, approvers }) => ({
-          node_id: nodeId,
-          approvers: approvers ?? [],
-        })),
-      }
-      : {}),
-    ...(events.length ? { event: events[0], events } : {}),
-    ...(deadlines.length ? { resume_at: new Date(Math.min(...deadlines)).toISOString() } : {}),
-    ...(responseSchemas ? { approval_response_schemas: responseSchemas } : {}),
-    ...describeApprovalRequests(approvals),
-    wait_id: await waitBoundaryId(parked),
-  };
-}
-
-/** The control plane withholds a larger payload too; this bound keeps the pause report small. */
-const MAX_APPROVAL_PAYLOAD_BYTES = 65_536;
-
-/** Each pending approval's message and payload, keyed by node id, for its Approval card (#5671). */
-function describeApprovalRequests(
-  approvals: PendingWorkflowWaits["approvals"],
-): Pick<WorkflowWaitingDetails, "approval_requests"> {
-  const entries = approvals.flatMap((approval) => {
-    const message = typeof approval.message === "string" && approval.message.trim()
-      ? approval.message
-      : undefined;
-    let payload = approval.payload;
-    try {
-      const encoded = payload === undefined ? undefined : JSON.stringify(payload);
-      if (
-        encoded === undefined ||
-        new TextEncoder().encode(encoded).byteLength > MAX_APPROVAL_PAYLOAD_BYTES
-      ) payload = undefined;
-    } catch {
-      payload = undefined;
-    }
-    if (message === undefined && payload === undefined) return [];
-    return [
-      [approval.nodeId, {
-        ...(message !== undefined ? { message } : {}),
-        ...(payload !== undefined ? { payload } : {}),
-      }] as const,
-    ];
-  });
-  // Own properties even for a node id such as `__proto__`.
-  return entries.length ? { approval_requests: Object.fromEntries(entries) } : {};
-}
-
-/**
- * The `responseSchema` of each pending approval, keyed by node id, or undefined
- * when there is no approval or no way to read the schemas. A schema that cannot
- * be reported is withheld as `null` rather than left out: no entry tells the
- * control plane the node declares none, and it would refuse the node's answer.
- */
-async function describeApprovalResponseSchemas(
-  client: WorkflowClientView,
-  runId: string,
-  approvals: PendingWorkflowWaits["approvals"],
-): Promise<Record<string, JsonSchema | null> | undefined> {
-  const manager = client.getApprovalManager?.();
-  if (!approvals.length || !manager?.getResponseSchema) return undefined;
-  const schemas: Record<string, JsonSchema | null> = {};
-  // An own entry for every node id, `__proto__` included: assignment would call Node's inherited setter.
-  const report = (nodeId: string, schema: JsonSchema | null) =>
-    Object.defineProperty(schemas, nodeId, {
-      value: schema,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
-  for (const approval of approvals) {
-    try {
-      const schema = await manager.getResponseSchema(runId, approval.id);
-      if (!schema) continue;
-      report(approval.nodeId, null);
-      const jsonSchema = publishedApprovalResponseSchema(
-        schema,
-        (bytes) =>
-          serverLogger.warn("[project-run-execute] Approval responseSchema too large to report", {
-            runId,
-            nodeId: approval.nodeId,
-            bytes,
-          }),
-      );
-      if (!jsonSchema) continue;
-      report(approval.nodeId, jsonSchema);
-    } catch (error) {
-      report(approval.nodeId, null);
-      serverLogger.warn("[project-run-execute] Could not report an approval responseSchema", {
-        runId,
-        nodeId: approval.nodeId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-  return schemas;
-}
-
-function childRunDependencies(parked: PendingWorkflowWaits): WorkflowWaitingDependency[] {
-  return parked.childRunWaits.flatMap(({ nodeId, runIds }) =>
-    runIds.map((runId) => ({
-      kind: "run" as const,
-      run_id: runId,
-      correlation: { kind: "workflow_node" as const, id: nodeId },
-    }))
-  );
-}
-
-/**
- * The approval and wait records a run is parked on. A later pause, even on
- * the same node (a loop), creates new records, so the keys change with it.
- */
-function waitKeys({ approvals, eventWaits, childRunWaits }: PendingWorkflowWaits): string[] {
-  return [
-    ...approvals.map((approval) => `approval:${approval.id}`),
-    ...eventWaits.map(eventWaitKey),
-    ...childRunWaits.flatMap(({ runIds, waitInstanceId }) =>
-      runIds.map((runId) => `child:${waitInstanceId}:${runId}`)
-    ),
-  ].sort((left, right) => left.localeCompare(right));
-}
-
-function eventWaitKey(wait: WorkflowEventWaitView): string {
-  const identity = wait.id ?? `${wait.nodeId}:${wait.eventName}`;
-  return `wait:${identity}`;
-}
-
-function sameKeys(left: string[], right: string[]): boolean {
-  return left.length === right.length && left.every((key, index) => key === right[index]);
-}
-
-function isParkedOnNothing(
-  { approvals, eventWaits, childRunWaits }: PendingWorkflowWaits,
-): boolean {
-  return approvals.length === 0 && eventWaits.length === 0 && childRunWaits.length === 0;
-}
-
-/**
- * A run paused at a safe boundary on request. A wait pause always names the
- * nodes it is parked on; a manual pause names none and holds no wait record.
- */
-function isManualPause(run: WorkflowRunView, parked: PendingWorkflowWaits): boolean {
-  return run.status === "waiting" && run.currentNodes !== undefined &&
-    run.currentNodes.length === 0 && isParkedOnNothing(parked);
-}
-
-async function waitKeyHash(key: string): Promise<string> {
-  return (await computeHash(key)).slice(0, WAIT_ID_HASH_LENGTH);
-}
-
-/**
- * Identifies a pause by its wait records: one short hash per record, so a
- * decision for one of several parallel waits still matches after another of
- * them was released. A pause on too many records to list falls back to one
- * hash of the whole set.
- */
-async function waitBoundaryId(parked: PendingWorkflowWaits): Promise<string> {
-  const keys = waitKeys(parked);
-  const hashes = await Promise.all(keys.map(waitKeyHash));
-  const id = [WAIT_ID_PREFIX, ...hashes].join(".");
-  return id.length <= WAIT_ID_MAX_LENGTH ? id : computeHash(keys.join("\n"));
-}
-
-/** The wait-record hashes a listed `wait_id` names, or undefined for a whole-set hash. */
-function listedWaitHashes(waitId: string): Set<string> | undefined {
-  const [prefix, ...hashes] = waitId.split(".");
-  return prefix === WAIT_ID_PREFIX ? new Set(hashes) : undefined;
-}
-
-/**
- * Matches the runtime's expiry sweeps, which release a wait only once the
- * clock is past its deadline, not at the deadline itself.
- */
-function hasDueWait({ approvals, eventWaits }: PendingWorkflowWaits, nowMs: number): boolean {
-  return [...approvals, ...eventWaits].some((wait) => {
-    const deadline = deadlineMs(wait.expiresAt);
-    return deadline !== undefined && deadline < nowMs;
-  });
-}
-
-/**
- * Deliver the event the run waits on. Resolves with whether a wait was
- * released, or a failure when delivery failed even after one retry of the same
- * buffered envelope. A `buffered` or `run-terminal` outcome released nothing,
- * so the caller reports where the run is now.
- */
-async function deliverResumeEvent(
-  client: WorkflowClientView,
-  runId: string,
-  resume: Extract<WorkflowResumeSignal, { type: "event" }>,
-): Promise<{ released: boolean } | { failure: string }> {
-  if (!client.publishEvent) return { failure: "Workflow client cannot deliver events" };
-  const outcome = await client.publishEvent(runId, resume.name, resume.payload);
-  if (outcome === "delivered") return { released: true };
-  if (outcome !== "delivery-failed") return { released: false };
-  if (await client.retryEventDelivery?.(runId, resume.name)) return { released: true };
-  return { failure: `Delivering event "${resume.name}" to the workflow run failed` };
-}
-
-/**
- * Apply one decision or deadline to the waits the run is parked on. Resolves
- * with whether anything was released, or a failure.
- *
- * A deadline release runs the workflow client's expiry pass for this run
- * only, so it releases this run's due waits and no other run's.
- */
-async function applyResumeSignal(
-  client: WorkflowClientView,
-  runId: string,
-  resume: WorkflowWaitResumeSignal,
-  parked: PendingWorkflowWaits,
-  nowMs: number,
-): Promise<{ released: boolean } | { failure: string }> {
-  if (resume.type === "child_run") {
-    if (!client.resumeChildRuns) {
-      return { failure: "Workflow client cannot release child-run waits" };
-    }
-    return { released: await client.resumeChildRuns(runId, parked.childRunWaits) };
-  }
-  if (resume.type === "event") return deliverResumeEvent(client, runId, resume);
-  if (resume.type === "deadline") {
-    if (!client.getApprovalManager || !client.getEventWaitManager) {
-      return { failure: "Workflow client cannot release due waits" };
-    }
-    const released = hasDueWait(parked, nowMs);
-    await client.getApprovalManager().checkExpiredApprovals(runId);
-    await client.getEventWaitManager().checkExpiredEventWaits(runId);
-    return { released };
-  }
-  const approval = parked.approvals.find((candidate) => candidate.nodeId === resume.node_id);
-  if (!approval) return { released: false };
-  const decide = resume.approved ? client.approve : client.reject;
-  if (!decide) return { failure: "Workflow client cannot decide approvals" };
-  try {
-    if (resume.resolved_approvers) {
-      const manager = client.getApprovalManager?.();
-      if (!manager?.[CONTROL_PLANE_DECISION]) {
-        return { failure: "Workflow client cannot decide named approvals" };
-      }
-      const { approved, approver, comment, data } = resume;
-      await manager[CONTROL_PLANE_DECISION](runId, approval.id, {
-        approved,
-        approver,
-        comment,
-        data,
-      }, resume.resolved_approvers);
-    } else {
-      await decide.call(client, runId, approval.id, resume.approver, resume.comment, resume.data);
-    }
-  } catch (error) {
-    if (isInterruptedProjectCall(error)) {
-      const run = await client.getRun(runId);
-      const pending = run ? (await readPendingWaits(client, runId, run)).approvals : [];
-      if (!pending.some(({ id }) => id === approval.id)) throw error;
-      // Nothing checked the answer, so it was not applied: the approver can send it again.
-      await recordRefusedApprovalAnswer(runId, resume.node_id, "not_checked", []);
-      return { released: false };
-    }
-    const reason = approvalDataMismatchReason(error);
-    if (reason === undefined) throw error;
-    // A bad answer does not end the run (veryfront-issue-inbox#5586): nothing was applied, so the
-    // approval stays open and the run reports the same wait for the approver to answer again.
-    await recordRefusedApprovalAnswer(
-      runId,
-      resume.node_id,
-      reason,
-      approvalDataMismatchErrors(error),
-    );
-    return { released: false };
-  }
-  return { released: true };
-}
-
-/**
- * Put a refused approval answer on the run. `reason` holds validation issue codes only, and
- * `errors` names each refused field by its declared path with a fixed message
- * (veryfront-issue-inbox#5601), so neither the event nor the log repeats the answer. Evidence, not
- * control: a lost write is logged.
- */
-async function recordRefusedApprovalAnswer(
-  runId: string,
-  nodeId: string,
-  reason: string,
-  errors: ApprovalAnswerError[],
-): Promise<void> {
-  serverLogger.warn("[project-run-execute] Approval answer refused; the approval stays open", {
-    runId,
-    nodeId,
-    reason,
-  });
-  const mandatory = getActiveRunEventSinks().mandatory;
-  const write = mandatory ? projectRunStepEventWriters.get(mandatory) : undefined;
-  if (!write) return;
-  try {
-    await write({
-      type: "RUNTIME_EVENT_RECORDED",
-      runtime: "veryfront",
-      kind: "workflow_approval_answer_refused",
-      value: { node_id: nodeId, reason, ...(errors.length > 0 ? { errors } : {}) },
-    });
-  } catch (error) {
-    serverLogger.warn("[project-run-execute] Refused approval answer was not recorded", {
-      runId,
-      error: telemetryErrorType(error),
-    });
-  }
-}
-
-/**
- * Whether a decision was issued for a different boundary than the one the run
- * is parked on now: an earlier dispatch applied it and the run moved on before
- * its response reached the control plane. Such a retry reports where the run
- * is and applies nothing, so it cannot decide a later boundary (#2102).
- *
- * An approval or event decision is checked against the waits it targets, so
- * the second of two parallel waits still accepts its decision after the first
- * was released. A deadline releases every due wait, so it applies only while
- * every pending wait belongs to the pause it was scheduled for.
- */
-async function isStaleDecision(
-  resume: WorkflowWaitResumeSignal,
-  parked: PendingWorkflowWaits,
-): Promise<boolean> {
-  if (resume.wait_id === undefined) return false;
-  if (isParkedOnNothing(parked)) return false;
-  const named = listedWaitHashes(resume.wait_id);
-  if (!named) return resume.wait_id !== await waitBoundaryId(parked);
-
-  const pending = waitKeys(parked);
-  const targeted = targetedWaitKeys(resume, parked);
-  const hashes = await Promise.all(pending.map(waitKeyHash));
-  const isNamed = (key: string) => named.has(hashes[pending.indexOf(key)]!);
-  if (resume.type === "child_run") {
-    return targeted.length === 0 || !targeted.every(isNamed);
-  }
-  if (resume.type === "deadline" || targeted.length === 0) return !pending.every(isNamed);
-  return !targeted.some(isNamed);
-}
-
-/** The pending wait records an approval or event decision would release. */
-function targetedWaitKeys(
-  resume: WorkflowWaitResumeSignal,
-  parked: PendingWorkflowWaits,
-): string[] {
-  if (resume.type === "child_run") {
-    return waitKeys({ approvals: [], eventWaits: [], childRunWaits: parked.childRunWaits });
-  }
-  if (resume.type === "approval") {
-    return parked.approvals
-      .filter((approval) => approval.nodeId === resume.node_id)
-      .map((approval) => `approval:${approval.id}`);
-  }
-  if (resume.type === "event") {
-    return parked.eventWaits
-      .filter((wait) => wait.waitKind === "event" && wait.eventName === resume.name)
-      .map(eventWaitKey);
-  }
-  return [];
-}
-
-/**
- * Continue a durable run the control plane re-dispatched under the same run
- * id: apply the approval or event decision (#2102), or release the waits whose
- * deadline passed (#2110), then poll to the next boundary. The decision is
- * applied through the workflow client, exactly as the runtime's own approval
- * route would, so the resumed execution is the same.
- */
-async function resumeWaitingWorkflowRun(
-  client: WorkflowClientView,
-  runId: string,
-  resume: WorkflowResumeSignal,
-  signal: AbortSignal,
-  deps: ProjectRunExecuteHandlerDeps,
-  pollingStopped: AbortSignal,
-  cancelRun: () => Promise<void>,
-  acknowledgePause?: (decisionStopped?: AbortSignal) => Promise<boolean | undefined>,
-): Promise<{ run: WorkflowRunView } | { failure: string }> {
-  if (client.statePersistence !== "durable") {
-    return { failure: "Cannot resume a workflow run without durable workflow persistence" };
-  }
-  if (resume.type === "manual") {
-    return await resumeManuallyPausedRun(
-      client,
-      runId,
-      signal,
-      deps,
-      pollingStopped,
-      cancelRun,
-      acknowledgePause,
-    );
-  }
-  const current = await client.getRun(runId);
-  if (!current) return { failure: `Workflow run not found: ${runId}` };
-
-  // A re-dispatch that repeats a decision already applied (the previous
-  // attempt died after applying it) just reports where the run is now. An
-  // older attempt the control plane told to stop may park it meanwhile; that
-  // pause continues like a manual resume, which asks the control plane first.
-  if (current.status !== "waiting") {
-    return await resumeManuallyPausedRun(
-      client,
-      runId,
-      signal,
-      deps,
-      pollingStopped,
-      cancelRun,
-      acknowledgePause,
-    );
-  }
-
-  const parked = await readPendingWaits(client, runId, current);
-  // A pause the control plane did not keep (it told a stale attempt to stop) parks the run
-  // with no wait. It continues like a manual resume, which asks the control plane first.
-  if (isManualPause(current, parked)) {
-    return await resumeManuallyPausedRun(
-      client,
-      runId,
-      signal,
-      deps,
-      pollingStopped,
-      cancelRun,
-      acknowledgePause,
-    );
-  }
-  if (await isStaleDecision(resume, parked)) {
-    return await resumeManuallyPausedRun(
-      client,
-      runId,
-      signal,
-      deps,
-      pollingStopped,
-      cancelRun,
-      acknowledgePause,
-    );
-  }
-  // A timed-out request still applies its decision: the timeout reports the
-  // run waiting and the recheck dispatch names no decision to apply again.
-  if (isAbortSignalAborted(signal)) {
-    await cancelRun();
-    return { run: { status: "cancelled", error: { message: "Workflow run cancelled" } } };
-  }
-  const applied = isParkedOnNothing(parked)
-    ? { released: true }
-    : await applyResumeSignal(client, runId, resume, parked, deps.now());
-  if ("failure" in applied) return applied;
-
-  // The decision can resume the run in the background, so the run may still
-  // read `waiting` on the boundary it was just released from while the
-  // released node completes. Poll past it; a later pause is a new boundary.
-  const releasedKeys = applied.released ? waitKeys(parked) : undefined;
-  return {
-    run: await waitForWorkflowResult(
-      client,
-      runId,
-      signal,
-      deps,
-      releasedKeys,
-      pollingStopped,
-      cancelRun,
-    ),
-  };
-}
-
-/**
- * Continue a run paused at a safe boundary under the same run id. The
- * persisted node states carry every completed node, so only the rest runs.
- * The paused execution may still be releasing the run when this dispatch
- * arrives: wait for it to settle, and retry while it still holds the run.
- *
- * The run is still at a boundary, so the attempt asks the control plane
- * before every resume. A duplicate of an earlier resume dispatch, or an
- * attempt whose run was paused again meanwhile, is told to stop and reports
- * the pause instead of releasing it.
- */
-async function awaitRunPauseDecision(
-  acknowledge: (decisionStopped?: AbortSignal) => Promise<boolean | undefined>,
-  signal: AbortSignal,
-  deps: Pick<ProjectRunExecuteHandlerDeps, "sleep" | "workflowPauseDecisionTimeoutMs">,
-  runId: string,
-  pollingStopped?: AbortSignal,
-): Promise<boolean> {
-  const deadline = new TaskAbortController();
-  const timer = TaskSetTimeout(
-    () => ReflectApply(TaskAbort, deadline, []),
-    deps.workflowPauseDecisionTimeoutMs ?? DEFAULT_WORKFLOW_PAUSE_DECISION_TIMEOUT_MS,
-  );
-  const stopped = ReflectApply(TaskAbortSignalAny, AbortSignal, [[
-    signal,
-    ReflectApply(TaskAbortControllerSignalGetter, deadline, []) as AbortSignal,
-    ...(pollingStopped ? [pollingStopped] : []),
-  ]]) as AbortSignal;
-  try {
-    let round = 1;
-    while (!isAbortSignalAborted(stopped)) {
-      const decision = await pauseAcknowledgementUntilStopped(acknowledge, stopped);
-      // A late continue cannot release a boundary already reported as held.
-      if (isAbortSignalAborted(stopped)) break;
-      if (decision !== undefined) return decision;
-      serverLogger.warn("[project-run-execute] Pause decision unknown; holding the boundary", {
-        runId,
-        round,
-      });
-      await sleepUntilAborted(
-        (ms) => deps.sleep(ms),
-        WORKFLOW_PAUSE_CHECK_BACKOFF_MS,
-        [stopped],
-      );
-      round++;
-    }
-    return true;
-  } finally {
-    TaskClearTimeout(timer);
-  }
-}
-
-/** A deadline must also end an in-flight acknowledgement that never answers. */
-async function pauseAcknowledgementUntilStopped(
-  acknowledge: (decisionStopped?: AbortSignal) => Promise<boolean | undefined>,
-  stopped: AbortSignal,
-): Promise<boolean | undefined> {
-  if (isAbortSignalAborted(stopped)) return true;
-  let finish: (decision: boolean | undefined) => void = () => {};
-  let fail: (error: unknown) => void = () => {};
-  const answer = new IntrinsicPromise<boolean | undefined>((resolve, reject) => {
-    finish = resolve;
-    fail = reject;
-  });
-  const onAbort = () => finish(true);
-  addAbortSignalListenerOnce(stopped, onAbort);
-  try {
-    void primordialPromiseThen(acknowledge(stopped), finish, fail);
-    return await answer;
-  } finally {
-    removeAbortSignalListener(stopped, onAbort);
-  }
-}
-
-/**
- * Sleep that ends early once any of the signals aborts. Project code may have
- * replaced the global Promise by the time a pause boundary waits, so the race
- * is built from host-captured Promise operations.
- */
-async function sleepUntilAborted(
-  sleep: (ms: number) => Promise<void>,
-  ms: number,
-  signals: readonly AbortSignal[],
-): Promise<void> {
-  for (const signal of signals) {
-    if (isAbortSignalAborted(signal)) return;
-  }
-  let wake: (() => void) | undefined;
-  let fail: ((error: unknown) => void) | undefined;
-  const woken = new IntrinsicPromise<void>((resolve, reject) => {
-    wake = () => resolve();
-    fail = reject;
-  });
-  const onAbort = () => wake?.();
-  for (const signal of signals) {
-    addAbortSignalListenerOnce(signal, onAbort);
-  }
-  try {
-    // Listeners are in place first: the sleep itself may observe the abort.
-    void primordialPromiseThen(sleep(ms), () => wake?.(), (error) => fail?.(error));
-    await woken;
-  } finally {
-    for (const signal of signals) removeAbortSignalListener(signal, onAbort);
-  }
-}
-
-function isRecoverableManualPauseBoundary(
-  run: WorkflowRunView,
-  parked: PendingWorkflowWaits,
-): boolean {
-  return run.status === "running" && run.currentNodes?.length === 0 &&
-    isParkedOnNothing(parked) &&
-    IntrinsicReflectApply(ArraySome, ObjectValues(run.nodeStates ?? {}), [
-        (state: NonNullable<WorkflowRunView["nodeStates"]>[string]) =>
-          state?.status === "completed" || state?.status === "skipped",
-      ]) === true;
-}
-
-/**
- * Whether a run whose progress the control plane keeps was left in the middle of a step. No other
- * execution can still be working on it: this one owns the run now. Only a manual pause may leave it
- * `running`, between two steps.
- */
-async function wasLeftRunning(
-  client: WorkflowClientView,
-  runId: string,
-  resume: WorkflowResumeSignal,
-): Promise<boolean> {
-  const run = await client.getRun(runId);
-  if (run?.status !== "running" && run?.status !== "pending") return false;
-  return resume.type !== "manual" ||
-    !isRecoverableManualPauseBoundary(run, await readPendingWaits(client, runId, run));
-}
-
-async function resumeManuallyPausedRun(
-  client: WorkflowClientView,
-  runId: string,
-  signal: AbortSignal,
-  deps: ProjectRunExecuteHandlerDeps,
-  pollingStopped: AbortSignal,
-  cancelRun: () => Promise<void>,
-  acknowledgePause?: (decisionStopped?: AbortSignal) => Promise<boolean | undefined>,
-): Promise<{ run: WorkflowRunView } | { failure: string }> {
-  const settle = () =>
-    waitForWorkflowResult(client, runId, signal, deps, undefined, pollingStopped, cancelRun);
-  let current = await client.getRun(runId);
-  if (!current) return { failure: "Workflow run was not found" };
-  let attempt = 1;
-  for (;;) {
-    if (isAbortSignalAborted(signal) || isAbortSignalAborted(pollingStopped)) {
-      return { run: await settle() };
-    }
-    const parked = await readPendingWaits(client, runId, current);
-    if (
-      isRecoverableManualPauseBoundary(current, parked) &&
-      await client.getBackend?.().isLocked?.(runId)
-    ) {
-      // A live execution can have the same durable boundary as a post-ack crash.
-      // Keep observing it until it advances, parks, or its lease expires.
-      await sleepUntilAborted(
-        (ms) => deps.sleep(ms),
-        DEFAULT_WORKFLOW_STATUS_POLL_INTERVAL_MS,
-        [signal, pollingStopped],
-      );
-      current = await client.getRun(runId);
-      if (!current) return { failure: "Workflow run was not found" };
-      continue;
-    }
-    if (!isManualPause(current, parked) && !isRecoverableManualPauseBoundary(current, parked)) {
-      current = await settle();
-      if (!isManualPause(current, await readPendingWaits(client, runId, current))) {
-        return { run: current };
-      }
-      continue;
-    }
-    if (!acknowledgePause) return { failure: "Manual resume requires a run stop capability" };
-    const stop = await awaitRunPauseDecision(
-      acknowledgePause,
-      signal,
-      deps,
-      runId,
-      pollingStopped,
-    );
-    if (isAbortSignalAborted(signal)) {
-      await cancelRun();
-      return { run: { status: "cancelled", error: { message: "Workflow run cancelled" } } };
-    }
-    if (stop) return { run: { ...current, status: "waiting", currentNodes: [] } };
-    if (!client.resume) return { failure: "Workflow client cannot resume paused runs" };
-    try {
-      await client.resume(runId);
-      break;
-    } catch (error) {
-      if (attempt++ >= WORKFLOW_MANUAL_RESUME_ATTEMPTS) throw error;
-      await deps.sleep(DEFAULT_WORKFLOW_STATUS_POLL_INTERVAL_MS);
-      current = await client.getRun(runId);
-      if (!current) return { failure: "Workflow run was not found" };
-    }
-  }
-  return { run: await settle() };
-}
-
-function isTerminalWorkflowStatus(status: string): boolean {
-  return status === "completed" || status === "failed" || status === "cancelled";
 }
 
 /** Load the run's workflow, or describe it in the project worker. */
@@ -2145,9 +724,15 @@ async function runDiscoveredWorkflow(
         request.resume,
         ReflectApply(TaskAbortControllerSignalGetter, resumeRequest, []) as AbortSignal,
         deps,
-        ReflectApply(TaskAbortControllerSignalGetter, pollingStopped, []) as AbortSignal,
-        cancelRun,
-        acknowledgePause,
+        {
+          pollingStopped: ReflectApply(
+            TaskAbortControllerSignalGetter,
+            pollingStopped,
+            [],
+          ) as AbortSignal,
+          cancelRun,
+          acknowledgePause,
+        },
       ).then(async (result) => {
         await cancellation;
         return cancellationResult ? { run: cancellationResult } : result;
@@ -2504,38 +1089,6 @@ async function destroyWorkflowClient(
   }
 }
 
-interface RuntimeApiClient {
-  putBytes<T>(
-    path: string,
-    bytes: Uint8Array,
-    headers: Record<string, string>,
-    options?: { signal?: AbortSignal },
-  ): Promise<T>;
-  postRaw<T>(
-    path: string,
-    body: string,
-    options?: { signal?: AbortSignal; idempotencyKey?: string },
-  ): Promise<T>;
-  getStream(path: string, options?: { signal?: AbortSignal }): Promise<ReadableStream<Uint8Array>>;
-  get<T>(
-    path: string,
-    params?: Record<string, string>,
-    options?: { signal?: AbortSignal },
-  ): Promise<T>;
-  post<T>(path: string, body?: unknown, options?: { signal?: AbortSignal }): Promise<T>;
-  put<T>(
-    path: string,
-    body?: unknown,
-    options?: {
-      signal?: AbortSignal;
-      params?: Record<string, string>;
-      retryPolicy?: "default" | "none";
-    },
-  ): Promise<T>;
-  patch<T>(path: string, body?: unknown): Promise<T>;
-  delete<T>(path: string): Promise<T>;
-}
-
 const IntrinsicReflectApply = Reflect.apply;
 // Resolved along the prototype chain, not read as own properties: a host
 // that installs `class extends Request {}` as the global (what
@@ -2558,6 +1111,7 @@ const HeadersEntries = Headers.prototype.entries;
 const HeadersIteratorNext = Object.getPrototypeOf(new Headers().entries()).next as (
   this: IterableIterator<[string, string]>,
 ) => IteratorResult<[string, string]>;
+const StringSlice = String.prototype.slice;
 const StringToLowerCase = String.prototype.toLowerCase;
 const NativeHeaders = Headers;
 
@@ -2617,8 +1171,6 @@ function readProjectRunInferenceToken(req: Request): string | undefined {
   return requireInferenceProviderCredential(value, "Inference token header");
 }
 
-type ProjectRunObservationEvent = Record<string, unknown> & { type: string };
-
 function projectRunObservationBatchRequiresCursor(
   events: readonly Record<string, unknown>[],
 ): boolean {
@@ -2654,13 +1206,6 @@ function isProjectRunObservationAuthorityRejection(status: number): boolean {
   return status === 401 || status === 403 || status === 404 || status === 409;
 }
 
-const projectRunAdvisoryEventSinks = createPrivateWeakStore<AgentRunEventSink, AgentRunEventSink>();
-/** The advisory lane of a run's writer for events that are not agent run events. */
-const projectRunStepEventWriters = createPrivateWeakStore<
-  AgentRunEventSink,
-  (event: Record<string, unknown>) => Promise<void>
->();
-
 /**
  * Step lifecycle hooks that put a workflow's code steps on its run as STEP_STARTED
  * and STEP_FINISHED. Agent nodes are left to their own runner, which must commit the
@@ -2670,8 +1215,7 @@ const projectRunStepEventWriters = createPrivateWeakStore<
 function createWorkflowCodeStepEventHooks(
   runId: string,
 ): Pick<StepExecutorConfig, "onStepStart" | "onStepComplete" | "onStepError"> {
-  const mandatory = getActiveRunEventSinks().mandatory;
-  const write = mandatory ? projectRunStepEventWriters.get(mandatory) : undefined;
+  const write = readActiveProjectRunStepEventWriter();
   if (!write) return {};
   const record = async (
     nodeId: string,
@@ -2730,32 +1274,9 @@ function snapshotProjectRunObservationEvent(
   return { ...snapshot, type: snapshot.type };
 }
 
-function freezeProjectModelCallCaptureReceipt(
-  receipt: AgentRunModelCallCaptureReceipt,
-): AgentRunModelCallCaptureReceipt {
-  return IntrinsicReflectApply(ObjectFreeze, Object, [{
-    eventId: receipt.eventId,
-    projectId: receipt.projectId,
-    runId: receipt.runId,
-    modelCallId: receipt.modelCallId,
-    ...("kind" in receipt ? { kind: receipt.kind, requestSha256: receipt.requestSha256 } : {}),
-  }]) as AgentRunModelCallCaptureReceipt;
-}
-
-function createProjectRunObservationMirror(input: {
-  stepName: "task" | "tool";
-  projectId: string;
-  runId: string;
-  canonicalRunId: string;
-  attemptId: string;
-  send: RunEventAppend;
-  abortSignal: AbortSignal;
-  timeoutMs?: number;
-}): ConversationRunChunkMirror & {
-  appendExecutionEntry(): Promise<void>;
-  appendTaskStep(started: boolean, success?: boolean): Promise<void>;
-  appendAdvisoryEvent(event: Record<string, unknown>): Promise<void>;
-} {
+function createProjectRunObservationMirror(
+  input: ProjectRunObservationMirrorInput,
+): ProjectRunObservationMirror {
   let latestEventId = 0;
   let disabled = false;
   let advisoryLaneClosed = false;
@@ -2892,41 +1413,13 @@ function createProjectRunObservationMirror(input: {
           return body;
         },
       });
-      if (!body || typeof body !== "object" || ArrayIsArray(body)) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation append receipt is invalid",
-        );
-      }
-      const receipt = body as Record<string, unknown>;
-      if (receipt.run_id !== input.canonicalRunId) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation append identified a different run",
-        );
-      }
-      storeProjectRunModelCaptureReceipts(
+      const receipt = validateProjectRunObservationReceipt(
         input,
         endpoint,
-        receipt.model_call_captures,
+        events,
+        body,
         modelCallCaptureReceipts,
       );
-      if (endpoint === "embedding-contexts") {
-        for (const event of primordialArrayValues(events)) {
-          const descriptor = readEmbeddingCallDescriptor(event.embedding);
-          const key = typeof event.modelCallId === "string"
-            ? IntrinsicReflectApply(StringToLowerCase, event.modelCallId, []) as string
-            : undefined;
-          const capture = key === undefined ? undefined : modelCallCaptureReceipts.get(key);
-          if (
-            !descriptor || !capture || !("kind" in capture) || capture.kind !== "embedding" ||
-            !("requestSha256" in capture) ||
-            capture.requestSha256 !== descriptor.requestSha256
-          ) {
-            throw new DurableRunEventPersistenceError(
-              "Durable model capture receipt is missing or invalid",
-            );
-          }
-        }
-      }
       if (isAbortSignalAborted(input.abortSignal)) {
         throw getProjectRunObservationAbortReason(input.abortSignal);
       }
@@ -3209,212 +1702,6 @@ function createProjectRunObservationMirror(input: {
   };
 }
 
-function isPermittedProjectRunObservationEventType(type: string): boolean {
-  switch (type) {
-    case "RUN_STARTED":
-    case "RUN_FINISHED":
-    case "RUN_ERROR":
-      return false;
-    default:
-      return true;
-  }
-}
-
-function readRuntimeOwnershipEventAuthorityCanonicalRunId(
-  request: ProjectRunExecuteRequest,
-  eventToken: string | undefined,
-): string | undefined {
-  if (eventToken === undefined) return undefined;
-  try {
-    return readProjectExecutionParent(
-      eventToken,
-      request.runId,
-      request.projectId,
-    ).canonicalRunId;
-  } catch {
-    return undefined;
-  }
-}
-
-function shouldObserveProjectRunRuntime(request: ProjectRunExecuteRequest): boolean {
-  if (request.kind === "workflow") return true;
-  switch (request.target) {
-    case "task:eval":
-    case "task:release-asset-build":
-    case "task:dependency-artifact-build":
-    case "task:style-artifact-build":
-      return false;
-    default:
-      return true;
-  }
-}
-
-async function withProjectRunRuntimeObservations<T>(
-  input: {
-    request: ProjectRunExecuteRequest;
-    abortSignal: AbortSignal;
-    eventToken: string | undefined;
-    hostAppend: RunEventAppend | undefined;
-    entry?: "runtime_ownership_index_probe";
-    operation: (lifecycle?: TaskExecutionLifecycle) => Promise<T>;
-  },
-): Promise<T> {
-  const parent = requireProjectRunObservationParent(input.request, input.eventToken);
-
-  const mirror = createProjectRunObservationMirror({
-    stepName: input.request.kind === "tool" ? "tool" : "task",
-    projectId: input.request.projectId,
-    runId: input.request.runId,
-    canonicalRunId: parent.canonicalRunId,
-    attemptId: parent.attemptId,
-    send: input.hostAppend ?? createDirectRunEventAppend(parent.canonicalRunId, parent.eventToken),
-    abortSignal: input.abortSignal,
-  });
-
-  const runtimeObservationWriterCapability = createRuntimeObservationWriterCapability({
-    scope: {
-      runId: input.request.runId,
-      canonicalRunId: parent.canonicalRunId,
-      projectId: input.request.projectId,
-    },
-    assertActive: () => {
-      if (mirror.getSnapshot().disabled) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation sink is no longer active",
-        );
-      }
-    },
-  });
-  const sink = createDurableRunEventSink({
-    mirror,
-    abortSignal: input.abortSignal,
-  });
-  bindRuntimeObservationWriterCapability(sink, runtimeObservationWriterCapability);
-  // Progress-style events share the run's writer but must not take the mandatory
-  // lane down with them when one write is lost. The advisory lane is ordered on the
-  // mirror's queue only, not on the mandatory sink's persistence tail, so it suits
-  // work that emits no mandatory-sink events of its own while it reports progress.
-  projectRunAdvisoryEventSinks.set(
-    sink,
-    createTimedAgentRunEventSink((event) => mirror.appendAdvisoryEvent({ ...event })),
-  );
-  projectRunStepEventWriters.set(sink, (event) => mirror.appendAdvisoryEvent(event));
-  // Integration calls made by workflow or task code go on the advisory lane too,
-  // bounded like an agent's tool events so an oversized result cannot be refused.
-  bindCodeToolCallEventWriter(sink, async (events) => {
-    for (const event of primordialArrayValues(normalizeConversationRunEvents(events as never))) {
-      await mirror.appendAdvisoryEvent(event);
-    }
-  });
-  const createObserver = () => {
-    const encoder = createAgUiEncoderState();
-    return async (event: AgUiRuntimeStreamEvent) => {
-      try {
-        // Parent entry is recorded once by this host boundary; nested agent contexts
-        // must not create a second parent execution-start occurrence.
-        if (event.type === "data-veryfront.runtime_context") return;
-        const events: ProjectRunObservationEvent[] = [];
-        for (
-          const { event: type, payload } of primordialArrayValues(
-            mapRuntimeStreamEventToAgUiEvents(encoder, event),
-          )
-        ) {
-          // The enclosing Task/Workflow owns terminal lifecycle. Retain a nested
-          // agent's streamed failure as a native, nonterminal runtime observation.
-          const candidate = encodeProjectRunObservationCandidate(type, payload, encoder);
-          if (typeof candidate.type !== "string") {
-            throw new Error(
-              "Invalid encoded project run observation event",
-            );
-          }
-          primordialArrayPush(events, { ...candidate, type: candidate.type });
-        }
-        const normalized = normalizeConversationRunEvents(
-          primordialArrayFilter(
-            events,
-            (candidate) => isPermittedProjectRunObservationEventType(candidate.type),
-          ),
-        );
-        await mirror.appendEvents(normalized);
-      } catch (error) {
-        // Encoding and batching failures also lose mandatory evidence, even when
-        // project code catches the error before any append reaches the API.
-        mirror.dispose();
-        throw error;
-      }
-    };
-  };
-
-  try {
-    // This host boundary observes entry into the runtime, before project code runs.
-    // The API binds the accepted source occurrence to the current signed attempt.
-    if (input.entry === "runtime_ownership_index_probe") {
-      // Establish the signed attempt's cursor without claiming project execution.
-      await mirror.appendEvents([{
-        type: "RUNTIME_EVENT_RECORDED",
-        runtime: "veryfront",
-        kind: "runtime_ownership_index_probe_started",
-        value: { runId: input.request.runId },
-      }]);
-      await mirror.flush({ abortSignal: input.abortSignal, throwOnTimeoutRetry: true });
-    } else {
-      await mirror.appendExecutionEntry();
-    }
-    const executeChild: Parameters<typeof withLocalChildExecution>[0] = (invocation) =>
-      withLocalChildExecution(
-        executeChild,
-        () => invocation.execute({ onEvent: createObserver() }),
-        undefined,
-        undefined,
-        createObserver,
-      );
-    const result = await runWithMandatoryRunEventSink(
-      sink,
-      () =>
-        withLocalChildExecution(
-          executeChild,
-          () =>
-            input.operation({
-              started: async () => {
-                await mirror.flush({ abortSignal: input.abortSignal, throwOnTimeoutRetry: true });
-                await mirror.appendTaskStep(true);
-              },
-              finished: async (success) => {
-                await mirror.flush({ abortSignal: input.abortSignal, throwOnTimeoutRetry: true });
-                await mirror.appendTaskStep(false, success);
-              },
-            }),
-          undefined,
-          undefined,
-          createObserver,
-        ),
-    );
-    const snapshot = await mirror.flush({
-      abortSignal: input.abortSignal,
-      throwOnTimeoutRetry: true,
-    });
-    const failedExecution = isRecord(result) && result.success === false;
-    if (snapshot.disabled && !failedExecution) {
-      throw new DurableRunEventPersistenceError("Project run observation sink is disabled");
-    }
-    return result;
-  } catch (error) {
-    const snapshot = mirror.getSnapshot();
-    if (!snapshot.disabled || snapshot.pendingEventCount > 0 || snapshot.inFlight) {
-      await mirror.flush({
-        abortSignal: input.abortSignal,
-        throwOnTimeoutRetry: true,
-      });
-    }
-    throw error;
-  } finally {
-    revokeRuntimeObservationWriterCapability(runtimeObservationWriterCapability);
-    mirror.dispose();
-  }
-}
-
-const RunStopObserverNow = Date.now;
-
 function createDirectRunStopTransport(req: Request, runId: string): RunStopTransport | undefined {
   const rawToken = readIngressCredential(req, INGRESS_RUN_STOP_TOKEN_HEADER);
   if (rawToken === null) return undefined;
@@ -3447,468 +1734,13 @@ function createDirectRunStopTransport(req: Request, runId: string): RunStopTrans
   }
 }
 
-/** Independent evidence of a settled execution, never evidence from abort alone. */
-function createRunStopAcknowledger(
-  req: Request,
-  runId: string,
-  stop: RunStopTransport | undefined,
-  executionSignal?: AbortSignal,
-  afterAcknowledged?: () => Promise<void>,
-  onCancellationRequested?: () => void,
-): {
-  acknowledge: (recheckCancellation?: boolean) => Promise<void>;
-  startObserver: () => boolean;
-  disposeObserver: () => void;
-} | undefined {
-  if (!stop) return undefined;
-  const { expiresAt, readStatus, acknowledgeCancellation } = stop;
-  let observerStarted = false;
-  let observerDisposed = false;
-  let stopObservation = () => {};
-  const disposeObserver = () => {
-    observerDisposed = true;
-    stopObservation();
-  };
-  const startObserver = () => {
-    if (observerStarted || observerDisposed) return false;
-    observerStarted = true;
-    if (onCancellationRequested && expiresAt !== undefined && expiresAt > RunStopObserverNow()) {
-      stopObservation = observeProjectRunCancellation({
-        readStatus,
-        expiresAt,
-        onStopRequested: () => {
-          // Canonical cancellation survives completed HTTP transport. It is still not
-          // settlement evidence: acknowledge() must follow the actual callback stop.
-          cancellationObserved = true;
-          onCancellationRequested();
-        },
-      });
-      return true;
-    }
-    return false;
-  };
-  const lifetime = getRequestTransportLifetime(req);
-  const signal = executionSignal ?? lifetime?.signal ??
-    readRequestSignal(req);
-  let stopped = false;
-  let cancellationObserved = isAbortSignalAborted(signal);
-  let acknowledgement: Promise<void> | undefined;
-  let settlementObservation: Promise<void> | undefined;
-  const observeSettledCancellation = async () => {
-    if (cancellationObserved || expiresAt === undefined || expiresAt <= RunStopObserverNow()) {
-      return;
-    }
-    try {
-      const signal = ReflectApply(RunStopTimeout, AbortSignal, [1_000]) as AbortSignal;
-      const response = await readStatus(signal);
-      if (response.status !== 200 || !response.body) {
-        await cancelAcknowledgementBody(response);
-        return;
-      }
-      if (
-        await readCancellationRequested(response.body, signal) &&
-        expiresAt > RunStopObserverNow() && !isAbortSignalAborted(signal)
-      ) cancellationObserved = true;
-    } catch {
-      // An unavailable or refused observation cannot establish cancellation.
-    }
-  };
-  const reconcile = (): Promise<void> => {
-    if (!stopped || !cancellationObserved) return primordialPromiseResolve(undefined);
-    acknowledgement ??= sendAcknowledgement();
-    return acknowledgement;
-  };
-  const observeCancellation = () => {
-    if (!isAbortSignalAborted(signal)) return;
-    cancellationObserved = true;
-    removeAbortSignalListener(signal, observeCancellation);
-    void reconcile();
-  };
-  ReflectApply(RunStopAddListener, signal, ["abort", observeCancellation]);
-  if (isAbortSignalAborted(signal)) observeCancellation();
-  const finishResponse = () => {
-    // Completion retires observation, not pending positive settlement evidence.
-    if (isAbortSignalAborted(signal)) observeCancellation();
-    removeAbortSignalListener(signal, observeCancellation);
-  };
-  if (lifetime?.completed) {
-    void primordialPromiseThen(lifetime.completed, finishResponse, finishResponse);
-  }
-  async function sendAcknowledgement(): Promise<void> {
-    try {
-      // Execution's signal is already aborted; this request owns its deadline.
-      const response = await acknowledgeCancellation(
-        ReflectApply(RunStopTimeout, AbortSignal, [10_000]),
-      );
-      await cancelAcknowledgementBody(response);
-      if (response.status < 200 || response.status >= 300) {
-        throw new TaskError("Run stop acknowledgement rejected");
-      }
-      try {
-        await afterAcknowledged?.();
-      } catch {
-        serverLogger.warn(
-          "[project-run-execute] Runtime ownership probe failed after stop acknowledgement",
-          {
-            runId,
-          },
-        );
-      }
-    } catch {
-      // Best effort. Missing acknowledgement remains unconfirmed in the API.
-      serverLogger.warn("[project-run-execute] Could not acknowledge stopped execution", { runId });
-    }
-  }
-  return {
-    startObserver,
-    disposeObserver,
-    acknowledge: async (recheckCancellation = false) => {
-      stopped = true;
-      // A child can report cancellation before the parent's transport is aborted.
-      // Failed attempts spend up to one extra second checking for a committed stop.
-      if (recheckCancellation) {
-        settlementObservation ??= observeSettledCancellation();
-        await settlementObservation;
-      }
-      return reconcile();
-    },
-  };
-}
-
-const StringSlice = String.prototype.slice;
-
-async function rejectRunPauseAcknowledgement(
-  response: RunEgressReply,
-  status: number,
-  runId: string,
-): Promise<boolean | undefined> {
-  if (status === 401 || status === 403 || status === 404) {
-    serverLogger.warn(
-      "[project-run-execute] Pause acknowledgement was rejected; holding the boundary",
-      {
-        runId,
-        status,
-      },
-    );
-    await cancelAcknowledgementBody(response);
-    return true;
-  }
-  await cancelAcknowledgementBody(response);
-  return undefined;
-}
-
-function isRunPauseAcknowledgementBody(
-  status: number,
-  body: unknown,
-): body is Record<string, unknown> & { stop: boolean } {
-  return status === 200 && isRecord(body) && ObjectHasOwn(body, "stop") &&
-    typeof body.stop === "boolean";
-}
-
-async function readRunPauseAcknowledgement(
-  response: RunEgressReply,
-  runId: string,
-  afterPauseAcknowledged: (() => Promise<void>) | undefined,
-): Promise<boolean | undefined | "retry"> {
-  const { status } = response;
-  if (status < 500) {
-    if (response.status < 200 || response.status >= 300) {
-      return await rejectRunPauseAcknowledgement(response, status, runId);
-    }
-    const body: unknown = await readRunReply(response);
-    if (isRunPauseAcknowledgementBody(status, body)) {
-      // Only the actual successful server acknowledgement may trigger the probe.
-      // Conservative stop decisions after rejection or cancellation are not pause evidence.
-      if (body.stop) {
-        try {
-          await afterPauseAcknowledged?.();
-        } catch {
-          // Diagnostic probe failures must not change the server acknowledgement decision.
-        }
-      }
-      return body.stop;
-    }
-  }
-  await cancelAcknowledgementBody(response);
-  return "retry";
-}
-
-/**
- * Ask the control plane whether this attempt should stop at a safe boundary.
- * A `{ "stop": true }` reply means the API confirmed a requested pause for this
- * attempt, or the attempt no longer holds the run. The call is idempotent, so a
- * transport error or 5xx is retried a few times and then answers `undefined`.
- * Permanent 401/403/404 rejections hold immediately. Other unknown and malformed
- * replies never authorize continuation.
- */
-function createRunPauseAcknowledger(
-  req: Request,
-  runId: string,
-  stop: RunStopTransport | undefined,
-  sleep: (ms: number) => Promise<void>,
-  afterPauseAcknowledged?: () => Promise<void>,
-): ((decisionStopped?: AbortSignal) => Promise<boolean | undefined>) | undefined {
-  if (!stop) return undefined;
-  const { acknowledgePause } = stop;
-  // Captured before project code runs, so a replaced `Request.prototype.signal` getter cannot
-  // throw from or forge the acknowledgement.
-  const signal = readRequestSignal(req);
-  return async (decisionStopped) => {
-    const requestStopped = decisionStopped
-      ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[signal, decisionStopped]]) as AbortSignal
-      : signal;
-    for (let attempt = 1;; attempt++) {
-      if (isAbortSignalAborted(requestStopped)) return true;
-      try {
-        // A cancelled request stops waiting for the answer at once.
-        const response = await acknowledgePause(ReflectApply(TaskAbortSignalAny, AbortSignal, [[
-          requestStopped,
-          ReflectApply(RunStopTimeout, AbortSignal, [WORKFLOW_PAUSE_ACK_TIMEOUT_MS]),
-        ]]));
-        const decision = await readRunPauseAcknowledgement(response, runId, afterPauseAcknowledged);
-        if (decision !== "retry") return decision;
-      } catch {
-        // A transport failure or unreadable reply is retried like a 5xx.
-      }
-      // A cancelled request stops at this boundary; the cancellation then ends the run.
-      if (isAbortSignalAborted(requestStopped)) return true;
-      if (attempt >= WORKFLOW_PAUSE_ACK_ATTEMPTS) {
-        serverLogger.warn("[project-run-execute] Could not read the pause acknowledgement", {
-          runId,
-        });
-        return undefined;
-      }
-      await sleepUntilAborted(sleep, WORKFLOW_PAUSE_ACK_RETRY_MS, [requestStopped]);
-    }
-  };
-}
-
-function requireCanonicalWriterHttps(apiUrl: string): string {
-  const scheme = ReflectApply(StringPrototypeSlice, apiUrl, [0, 8]) as string;
-  if (ReflectApply(StringPrototypeToLowerCase, scheme, []) !== "https://") {
-    throw new TypeError("The knowledge writer credential requires an HTTPS API endpoint");
-  }
-  return apiUrl;
-}
-
-const KNOWLEDGE_ASSET_ROUTE = "/knowledge/assets/";
-
-/**
- * A binary write targets one knowledge asset, and its path reaches the API as
- * written. A path that URL parsing would rewrite is not sent.
- */
-function isKnowledgeAssetWritePath(apiUrl: string, path: string): boolean {
-  if (!isRuntimeFileMutationRequest("PUT", path)) return false;
-  const projectEnd = ReflectApply(StringPrototypeIndexOf, path, [
-    "/",
-    "/projects/".length,
-  ]) as number;
-  const route = ReflectApply(StringPrototypeSlice, path, [
-    projectEnd,
-    projectEnd + KNOWLEDGE_ASSET_ROUTE.length,
-  ]) as string;
-  if (projectEnd < 0 || route !== KNOWLEDGE_ASSET_ROUTE) return false;
-  const queryStart = ReflectApply(StringPrototypeIndexOf, path, ["?"]) as number;
-  const pathname = queryStart < 0
-    ? path
-    : ReflectApply(StringPrototypeSlice, path, [0, queryStart]) as string;
-  let sentPathname: string;
-  try {
-    sentPathname = new URL(`${apiUrl}${path}`).pathname;
-  } catch {
-    return false;
-  }
-  return ReflectApply(StringPrototypeSlice, sentPathname, [-pathname.length]) === pathname;
-}
-
-function createRuntimeApiClient(
-  req: Request,
-  ctx: HandlerContext,
-  defaultSignal?: AbortSignal,
-  canonicalWriterAuthority = false,
-  retainedWriterToken?: string,
-  retainedBearerToken?: string,
-  retainedChildWriterAuthority = false,
-  authoritySurface: RuntimeOwnershipProbeAuthoritySurface = "current-generation",
-): RuntimeApiClient {
-  // Every client uses the host-owned API origin; project env files cannot
-  // select it. A client that may carry the current-attempt writer credential
-  // also requires HTTPS: a boot-configured HTTP API origin does not extend to
-  // that credential.
-  const apiUrl = canonicalWriterAuthority
-    ? requireCanonicalWriterHttps(resolveRunApiBaseUrl())
-    : resolveRunApiBaseUrl();
-  const token = retainedBearerToken ?? getRuntimeApiToken(req, ctx);
-  // The execution request no longer carries the event token; it is retained
-  // by the handler and passed in explicitly.
-  const writerToken = canonicalWriterAuthority ? retainedWriterToken ?? null : null;
-  if (!token) {
-    throw INVALID_ARGUMENT.create({ detail: "Missing project runtime API token" });
-  }
-  // Not the global fetch, which project code loaded for the run can replace.
-  const send = createVeryfrontApiOriginBoundOutboundFetch(apiUrl);
-  const download = createVeryfrontApiDownloadOutboundFetch(apiUrl);
-
-  async function requestJson<T>(
-    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
-    path: string,
-    body?: unknown,
-    params?: Record<string, string>,
-    signal: AbortSignal | undefined = defaultSignal,
-    retainedWireBody?: string,
-    retainedIdempotencyKey?: string,
-    raw?: { bytes: Uint8Array; headers: Record<string, string> },
-  ): Promise<T> {
-    const url = new URL(`${apiUrl}${path}`);
-    for (const [key, value] of Object.entries(params ?? {})) {
-      url.searchParams.set(key, value);
-    }
-
-    const canonicalMutation = isRuntimeFileMutationRequest(method, path);
-    const response = await send(
-      url.toString(),
-      createNativeRequestInit(undefined, {
-        method,
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/json",
-          ...(raw?.headers ?? {}),
-          "Content-Type": raw ? "application/octet-stream" : "application/json",
-          ...(retainedIdempotencyKey ? { "Idempotency-Key": retainedIdempotencyKey } : {}),
-          ...(writerToken &&
-              (canonicalMutation ||
-                (retainedChildWriterAuthority && method === "POST" && path === "/runs"))
-            ? { "X-Veryfront-Run-Event-Token": writerToken }
-            : {}),
-        },
-        body: raw ? new Uint8Array(raw.bytes) : retainedWireBody ??
-          (body === undefined ? undefined : capturedArtifactJsonStringify(body)),
-        ...(raw ? { redirect: "error" } : {}),
-        signal,
-      }),
-    );
-
-    if (!ReflectApply(ResponseOkGetter, response, [])) {
-      const status = ReflectApply(ResponseStatusGetter, response, []) as number;
-      const error = API_CLIENT_ERROR.create({
-        detail: `Veryfront API request failed: ${status} ${response.statusText}`,
-        status,
-      });
-      throw await classifyRuntimeOwnershipProbeApiResponse(response, error, authoritySurface);
-    }
-
-    if (ReflectApply(ResponseStatusGetter, response, []) === 204) return undefined as T;
-
-    // Project code shares this process and can replace Response.prototype.json; probe
-    // readbacks and other API results are parsed with the reader captured at load.
-    return await ReflectApply(ResponsePrototypeJson, response, []) as T;
-  }
-
-  return {
-    putBytes<T>(
-      path: string,
-      bytes: Uint8Array,
-      headers: Record<string, string>,
-      options?: { signal?: AbortSignal },
-    ): Promise<T> {
-      if (!isKnowledgeAssetWritePath(apiUrl, path)) {
-        throw INVALID_ARGUMENT.create({
-          detail: "Binary writes require a scoped knowledge asset endpoint",
-        });
-      }
-      return requestJson<T>(
-        "PUT",
-        path,
-        undefined,
-        undefined,
-        options?.signal ?? defaultSignal,
-        undefined,
-        undefined,
-        { bytes, headers },
-      );
-    },
-    postRaw<T>(
-      path: string,
-      body: string,
-      options?: { signal?: AbortSignal; idempotencyKey?: string },
-    ): Promise<T> {
-      return requestJson<T>(
-        "POST",
-        path,
-        undefined,
-        undefined,
-        options?.signal,
-        body,
-        options?.idempotencyKey,
-      );
-    },
-    async getStream(
-      path: string,
-      options?: { signal?: AbortSignal },
-    ): Promise<ReadableStream<Uint8Array>> {
-      const response = await download(
-        `${apiUrl}${path}`,
-        createNativeRequestInit(undefined, {
-          method: "GET",
-          redirect: "error",
-          signal: options?.signal ?? defaultSignal,
-          headers: { Authorization: `Bearer ${token}`, Accept: "application/octet-stream" },
-        }),
-      );
-      const contentType = response.headers.get("content-type");
-      let mimeType: string | undefined;
-      if (contentType !== null) {
-        const separator = ReflectApply(StringPrototypeIndexOf, contentType, [";"]) as number;
-        const bareType = separator < 0
-          ? contentType
-          : ReflectApply(StringPrototypeSlice, contentType, [0, separator]) as string;
-        const trimmedType = ReflectApply(StringPrototypeTrim, bareType, []) as string;
-        mimeType = ReflectApply(StringPrototypeToLowerCase, trimmedType, []) as string;
-      }
-      if (!response.ok || !response.body || mimeType !== "application/octet-stream") {
-        await response.body?.cancel();
-        throw API_CLIENT_ERROR.create({
-          detail: `Veryfront API upload download failed: ${response.status}`,
-        });
-      }
-      return response.body;
-    },
-    get<T>(
-      path: string,
-      params?: Record<string, string>,
-      options?: { signal?: AbortSignal },
-    ): Promise<T> {
-      return requestJson<T>("GET", path, undefined, params, options?.signal);
-    },
-    post<T>(path: string, body?: unknown, options?: { signal?: AbortSignal }): Promise<T> {
-      return requestJson<T>("POST", path, body, undefined, options?.signal);
-    },
-    put<T>(
-      path: string,
-      body?: unknown,
-      options?: { signal?: AbortSignal; params?: Record<string, string> },
-    ): Promise<T> {
-      return requestJson<T>("PUT", path, body, options?.params, options?.signal);
-    },
-    patch<T>(path: string, body?: unknown): Promise<T> {
-      return requestJson<T>("PATCH", path, body);
-    },
-    delete<T>(path: string): Promise<T> {
-      return requestJson<T>("DELETE", path);
-    },
-  };
-}
-
 export async function uploadEvalReportToProjectFiles(
   input: EvalReportUploadInput,
 ): Promise<string | null> {
-  const client = createRuntimeApiClient(
-    input.req,
-    input.ctx,
-    input.signal,
-    input.eventToken !== undefined,
-    input.eventToken,
-  );
+  const client = createRuntimeApiClient(input.req, input.ctx, input.signal, {
+    canonicalWriterAuthority: input.eventToken !== undefined,
+    retainedWriterToken: input.eventToken,
+  });
   const encodedProject = encodeURIComponent(input.projectReference);
   const encodedPath = encodeURIComponent(input.reportPath);
   const { runtimeTargetKind, runtimeTargetBranchId, runtimeTargetEnvironmentId } = input.request;
@@ -3935,223 +1767,6 @@ export async function uploadEvalReportToProjectFiles(
   return response.path ?? input.reportPath;
 }
 
-function getStringArrayConfig(
-  config: Record<string, unknown>,
-  keys: readonly string[],
-): string[] {
-  for (let keyIndex = 0; keyIndex < keys.length; keyIndex++) {
-    const key = keys[keyIndex];
-    if (key === undefined) continue;
-    const value = getOwnDataProperty(config, key);
-    if (ArrayIsArray(value)) {
-      const strings: string[] = [];
-      for (let valueIndex = 0; valueIndex < value.length; valueIndex++) {
-        const item = value[valueIndex];
-        if (typeof item === "string" && item.length > 0) strings[strings.length] = item;
-      }
-      return strings;
-    }
-  }
-
-  return [];
-}
-
-async function resolveUploadIdsToPaths(
-  client: RuntimeApiClient,
-  projectReference: string,
-  uploadIds: string[],
-): Promise<string[]> {
-  const paths: string[] = [];
-  for (const uploadId of uploadIds) {
-    const upload = await client.get<{ path?: string }>(
-      `/projects/${encodeURIComponent(projectReference)}/uploads/${encodeURIComponent(uploadId)}`,
-    );
-    if (!upload.path) {
-      throw RESOURCE_NOT_FOUND.create({ detail: `Upload not found: ${uploadId}` });
-    }
-    paths.push(upload.path);
-  }
-  return paths;
-}
-
-type KnowledgeRuntimeProgressValue = {
-  version: 1;
-  phase: string;
-  source_ordinal: number;
-  source_count: number;
-  source_type: string;
-  progress: {
-    unit: string;
-    current: number;
-    total?: number;
-  };
-};
-
-const KNOWLEDGE_RUNTIME_PROGRESS_PHASES = new Set([
-  "file_processing",
-  "parser_started_pre_call",
-  "pdf_page_completed",
-  "ppt_slide_completed",
-  "document_file_completed",
-  "file_completed",
-  "file_failed",
-]);
-const KNOWLEDGE_RUNTIME_PROGRESS_SOURCE_TYPES = new Set([
-  "pdf",
-  "pptx",
-  "docx",
-  "markdown",
-  "json",
-  "text",
-  "html",
-  "csv",
-  "unknown",
-]);
-const KNOWLEDGE_RUNTIME_PROGRESS_UNITS = new Set(["file", "page", "slide"]);
-const KNOWLEDGE_RUNTIME_PARSER_PROGRESS_PHASES = new Set([
-  "pdf_page_completed",
-  "ppt_slide_completed",
-  "document_file_completed",
-]);
-
-function readKnowledgeProgressString(
-  metadata: Record<string, unknown>,
-  key: string,
-  allowed: Set<string>,
-): string | undefined {
-  const value = getOwnDataProperty(metadata, key);
-  if (typeof value !== "string") return undefined;
-  return allowed.has(value) ? value : undefined;
-}
-
-function readKnowledgeProgressInteger(
-  metadata: Record<string, unknown>,
-  key: string,
-): number | undefined {
-  const value = getOwnDataProperty(metadata, key);
-  if (typeof value !== "number" || !NumberIsFinite(value) || MathTrunc(value) !== value) {
-    return undefined;
-  }
-  return value > 0 ? value : undefined;
-}
-
-function readKnowledgeRuntimeProgressValue(
-  metadata: Record<string, unknown> | undefined,
-): KnowledgeRuntimeProgressValue | undefined {
-  if (metadata === undefined) return undefined;
-  const phase = readKnowledgeProgressString(
-    metadata,
-    "phase",
-    KNOWLEDGE_RUNTIME_PROGRESS_PHASES,
-  );
-  const sourceOrdinal = readKnowledgeProgressInteger(metadata, "source_ordinal") ??
-    readKnowledgeProgressInteger(metadata, "progress_current");
-  const sourceCount = readKnowledgeProgressInteger(metadata, "source_count") ??
-    readKnowledgeProgressInteger(metadata, "progress_total");
-  const sourceType = readKnowledgeProgressString(
-    metadata,
-    "source_type",
-    KNOWLEDGE_RUNTIME_PROGRESS_SOURCE_TYPES,
-  ) ?? "unknown";
-  if (phase === undefined || sourceOrdinal === undefined || sourceCount === undefined) {
-    return undefined;
-  }
-
-  const progressUnit = readKnowledgeProgressString(
-    metadata,
-    "progress_unit",
-    KNOWLEDGE_RUNTIME_PROGRESS_UNITS,
-  ) ?? "file";
-  const progressCurrent = readKnowledgeProgressInteger(metadata, "progress_current") ??
-    sourceOrdinal;
-  const progressTotal = readKnowledgeProgressInteger(metadata, "progress_total");
-  return {
-    version: 1,
-    phase,
-    source_ordinal: sourceOrdinal,
-    source_count: sourceCount,
-    source_type: sourceType,
-    progress: {
-      unit: progressUnit,
-      current: progressCurrent,
-      ...(progressTotal === undefined ? {} : { total: progressTotal }),
-    },
-  };
-}
-
-export function createKnowledgeRuntimeProgressBridge(): KnowledgeRuntimeProgressBridge | undefined {
-  const mandatory = getActiveRunEventSinks().mandatory;
-  if (!mandatory) return undefined;
-  // Progress is advisory: the host's advisory lane reports only failures that end
-  // the run's writer authority. A sink without that lane keeps every failure fatal.
-  const sink = projectRunAdvisoryEventSinks.get(mandatory) ?? mandatory;
-  const pending: Promise<void>[] = [];
-  const emittedParserProgress = new Set<string>();
-  let firstFailure: unknown;
-
-  const queue = (event: AgentRunRuntimeEventRecordedEvent) => {
-    if (firstFailure !== undefined) throw firstFailure;
-    try {
-      const result = sink(event);
-      if (result && typeof result === "object" && "then" in result) {
-        const pendingResult = Promise.resolve(result).then(() => undefined);
-        pendingResult.catch((error) => {
-          firstFailure ??= error;
-        });
-        pending.push(pendingResult);
-      }
-    } catch (error) {
-      firstFailure ??= error;
-      throw error;
-    }
-  };
-
-  return {
-    record: (_level, _message, metadata) => {
-      const value = readKnowledgeRuntimeProgressValue(metadata);
-      if (value === undefined) return;
-
-      if (KNOWLEDGE_RUNTIME_PARSER_PROGRESS_PHASES.has(value.phase)) {
-        const key = `${value.source_ordinal}:${value.phase}`;
-        const parserProgressSeen = emittedParserProgress.has(key);
-        const parserProgressComplete = value.progress.total !== undefined &&
-          value.progress.current >= value.progress.total;
-        if (parserProgressSeen && !parserProgressComplete) return;
-        emittedParserProgress.add(key);
-      }
-
-      queue({
-        type: "RUNTIME_EVENT_RECORDED",
-        runtime: KNOWLEDGE_PROGRESS_RUNTIME,
-        kind: KNOWLEDGE_PROGRESS_EVENT_KIND,
-        value,
-      });
-    },
-    async flush() {
-      await Promise.allSettled(pending);
-      if (firstFailure !== undefined) throw firstFailure;
-    },
-  };
-}
-
-function resolveKnowledgeOutputDestination(
-  request: ProjectRunExecuteRequest,
-): { branchId: string } | undefined {
-  if (request.runtimeTargetKind === "preview_branch") {
-    if (!request.runtimeTargetBranchId) {
-      throw INVALID_ARGUMENT.create({
-        detail: "Knowledge ingest preview targets require runtimeTargetBranchId",
-      });
-    }
-    return { branchId: request.runtimeTargetBranchId };
-  }
-  if (request.runtimeTargetKind === undefined || request.runtimeTargetKind === "main_branch") {
-    return undefined;
-  }
-  throw INVALID_ARGUMENT.create({
-    detail: "Knowledge ingest requires an explicit writable main_branch or preview_branch target",
-  });
-}
 function resolveRuntimeOwnershipCanonicalBranchId(
   request: ProjectRunExecuteRequest,
 ): string | undefined | null {
@@ -4160,834 +1775,6 @@ function resolveRuntimeOwnershipCanonicalBranchId(
     return undefined;
   }
   return null;
-}
-
-const MAX_PROVIDER_FAILURE_CAUSE_DEPTH = 8;
-
-/**
- * True only when the nearest provider error in the cause chain is one the
- * provider classified as transient (rate limit, overload, timeout). Policy
- * refusals, 4xx rejections and every non-provider failure stay terminal.
- * Project code shares this realm, so the checks use the captured constructors
- * and %Function.prototype%[Symbol.hasInstance], never the live global Error or
- * a replaced hasInstance, and read only own data properties. Anything that
- * throws while inspecting the error leaves it terminal.
- */
-function isRetryableProviderFailure(error: unknown): boolean {
-  try {
-    let current = error;
-    for (let depth = 0; depth < MAX_PROVIDER_FAILURE_CAUSE_DEPTH; depth++) {
-      if (!ReflectApply(FunctionPrototypeHasInstance, TaskError, [current])) return false;
-      if (ReflectApply(FunctionPrototypeHasInstance, ProviderError, [current])) {
-        return readOwnRecordProperty(current, "retryable") === true;
-      }
-      current = readOwnRecordProperty(current, "cause");
-    }
-  } catch {
-    return false;
-  }
-  return false;
-}
-
-function knowledgeIngestFailureMessage(failedCount: number, ingestedCount: number): string | null {
-  if (failedCount > 0) {
-    return `${failedCount} knowledge source${failedCount === 1 ? "" : "s"} failed`;
-  }
-  if (ingestedCount === 0) return "No knowledge sources were ingested";
-  return null;
-}
-
-function validateCanonicalKnowledgeChecksum(
-  checksum: string | null,
-  selectedChecksum: unknown,
-  computedChecksum: string,
-): boolean {
-  const legacyChecksum = checksum === null &&
-    (selectedChecksum === null || selectedChecksum === undefined);
-  if (
-    !legacyChecksum &&
-    (selectedChecksum !== checksum || computedChecksum !== checksum)
-  ) {
-    throw new TaskError("File read does not match the admitted canonical version.");
-  }
-  return legacyChecksum;
-}
-
-function readCanonicalKnowledgeSelection(
-  selected: unknown,
-  fileId: string,
-  versionId: string,
-  path: string,
-) {
-  if (!isRecord(selected)) {
-    throw new TaskError("File read does not match the admitted canonical version.");
-  }
-  const content = getOwnDataProperty(selected, "content");
-  if (
-    getOwnDataProperty(selected, "id") !== fileId ||
-    getOwnDataProperty(selected, "version_id") !== versionId ||
-    getOwnDataProperty(selected, "path") !== path ||
-    typeof content !== "string"
-  ) {
-    throw new TaskError("File read does not match the admitted canonical version.");
-  }
-  const selectedChecksum = getOwnDataProperty(selected, "checksum");
-  return { content, selectedChecksum };
-}
-
-function parseCanonicalKnowledgeIndexInput(config: Record<string, unknown>) {
-  const path = getOwnDataProperty(config, "file_path");
-  const fileId = getOwnDataProperty(config, "file_id");
-  const versionId = getOwnDataProperty(config, "expected_version_id");
-  const checksum = getOwnDataProperty(config, "checksum");
-  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  if (
-    typeof path !== "string" || path.length === 0 ||
-    typeof fileId !== "string" || !uuid.test(fileId) ||
-    typeof versionId !== "string" || !uuid.test(versionId) ||
-    (checksum !== null &&
-      (typeof checksum !== "string" || !/^[0-9a-f]{64}$/i.test(checksum)))
-  ) {
-    throw INVALID_ARGUMENT.create({
-      detail:
-        "Existing canonical indexing requires file_path, file_id, expected_version_id, and SHA-256 checksum (or explicit null for a legacy version).",
-    });
-  }
-  return { path, fileId, versionId, checksum };
-}
-
-async function executeKnowledgeIngestRun(input: {
-  request: ProjectRunExecuteRequest;
-  ctx: HandlerContext;
-  req: Request;
-  signal: AbortSignal;
-  onExecutionOwned?: () => void;
-  eventToken?: string;
-}): Promise<ProjectRunExecuteResponse> {
-  const startedAt = Date.now();
-  const config = input.request.config ?? {};
-  const client = createRuntimeApiClient(
-    input.req,
-    input.ctx,
-    input.signal,
-    true,
-    input.eventToken,
-  );
-  const projectReference = input.ctx.projectSlug ?? input.request.projectId;
-  const outputDir = await Deno.makeTempDir({ prefix: "veryfront-knowledge-run-" });
-  const logLines: string[] = [];
-
-  try {
-    input.signal.throwIfAborted();
-    const {
-      buildKnowledgeIngestRunResult,
-    } = await import("#cli/commands/knowledge/result");
-    const {
-      collectKnowledgeSources,
-      ingestResolvedSources,
-      resolveKnowledgeDownloadOutputDir,
-      runKnowledgeParser,
-    } = await import("#cli/commands/knowledge/command");
-    const { downloadUploadToFile } = await import("#cli/commands/uploads/command");
-    const { deleteRemoteFile, putRemoteFileFromLocal, readRemoteFileIfExists } = await import(
-      "#cli/commands/files/command"
-    );
-    const { putBinaryKnowledgeAsset } = await import(
-      "../../../../cli/commands/knowledge/binary-assets.ts"
-    );
-    const { findRemoteKnowledgeIngestSource, listRemoteKnowledgeSuffixPaths } = await import(
-      "../../../../cli/commands/knowledge/command-helpers.ts"
-    );
-    const { indexKnowledgeDocument } = await import(
-      "../../../../cli/commands/knowledge/indexing.ts"
-    );
-
-    const { createEmbeddingFacade } = await import("#veryfront/embedding/embedding.ts");
-    const { getDefaultVeryfrontCloudEmbeddingModel } = await import(
-      "#veryfront/platform/cloud/resolver.ts"
-    );
-
-    const outputDestination = resolveKnowledgeOutputDestination(input.request);
-    const indexCanonical: typeof indexKnowledgeDocument = (indexInput) =>
-      runWithVeryfrontCloudContextAsync({
-        projectSlug: projectReference,
-        serviceLayer: "cloud",
-      }, () => {
-        const modelId = getDefaultVeryfrontCloudEmbeddingModel();
-        const model = createProjectRunInferenceEmbeddingModel(modelId);
-        if (!model) {
-          throw new TaskError("Knowledge indexing requires a managed run inference credential.");
-        }
-        return indexKnowledgeDocument({
-          ...indexInput,
-          embedder: createEmbeddingFacade({}, modelId, model),
-        });
-      });
-
-    // Lifecycle work indexes an admitted immutable version without publishing again.
-    // The branch comes only from the signed runtime target, never the task config.
-    if (getOwnDataProperty(config, "mode") === "index_existing_canonical") {
-      const { path, fileId, versionId, checksum } = parseCanonicalKnowledgeIndexInput(config);
-      const selected = await client.get<unknown>(
-        `/projects/${encodeURIComponent(projectReference)}/files/${encodeURIComponent(path)}`,
-        outputDestination ? { branch_id: outputDestination.branchId } : undefined,
-        { signal: input.signal },
-      );
-      input.signal.throwIfAborted();
-      const { content, selectedChecksum } = readCanonicalKnowledgeSelection(
-        selected,
-        fileId,
-        versionId,
-        path,
-      );
-      const computedChecksum = await computeHash(content);
-      const legacyChecksum = validateCanonicalKnowledgeChecksum(
-        checksum,
-        selectedChecksum,
-        computedChecksum,
-      );
-      const localPath = `${outputDir}/canonical.md`;
-      input.signal.throwIfAborted();
-      input.onExecutionOwned?.();
-      await Deno.writeTextFile(localPath, content);
-      input.signal.throwIfAborted();
-      const receipt = await indexCanonical({
-        client,
-        projectSlug: projectReference,
-        branch: outputDestination?.branchId ?? "main",
-        published: { path, file_id: fileId, version_id: versionId, checksum: computedChecksum },
-        ...(legacyChecksum ? { checksumAcknowledgement: "legacy-null" as const } : {}),
-        localPath,
-        signal: input.signal,
-      });
-      input.signal.throwIfAborted();
-      return {
-        success: true,
-        result: { kind: "canonical_knowledge_index", mode: "index_existing_canonical", ...receipt },
-        logs: null,
-        duration_ms: Date.now() - startedAt,
-      };
-    }
-
-    const uploadIds = getStringArrayConfig(config, ["upload_ids", "uploadIds"]);
-    const paths = getStringArrayConfig(config, ["paths", "upload_paths", "uploadPaths"]);
-    const uploadPaths = [
-      ...paths,
-      ...await resolveUploadIdsToPaths(client, projectReference, uploadIds),
-    ];
-    input.signal.throwIfAborted();
-    const pathPrefix = getStringConfig(config, [
-      "path_prefix",
-      "upload_prefix",
-      "pathPrefix",
-      "uploadPrefix",
-    ]);
-    const knowledgePath = getStringConfig(config, ["knowledge_path", "knowledgePath"]) ??
-      "knowledge";
-    const description = getStringConfig(config, ["description"]);
-    const recursive = config.recursive === undefined ? true : Boolean(config.recursive);
-    const okfBundle = getOwnDataProperty(config, "okf_bundle") === true ||
-      getOwnDataProperty(config, "okfBundle") === true;
-
-    if (uploadPaths.length > 0 && pathPrefix) {
-      throw INVALID_ARGUMENT.create({ detail: "Use upload paths or upload prefix, not both." });
-    }
-
-    const options = {
-      projectSlug: projectReference,
-      projectDir: input.ctx.projectDir,
-      sources: uploadPaths,
-      path: pathPrefix,
-      all: pathPrefix !== undefined,
-      recursive,
-      outputDir,
-      knowledgePath,
-      description,
-      slug: getStringConfig(config, ["slug"]),
-      json: true,
-      quiet: true,
-      okfBundle,
-    };
-    const downloadOutputDir = resolveKnowledgeDownloadOutputDir(outputDir);
-    const sourceMode = pathPrefix ? "path_prefix" : "explicit_sources";
-    const collection = await collectKnowledgeSources(options, {
-      client,
-      projectSlug: projectReference,
-      downloadUploads: async (uploadTargets) => {
-        const downloads = uploadTargets.map((uploadPath) =>
-          downloadUploadToFile(
-            client,
-            projectReference,
-            uploadPath,
-            downloadOutputDir,
-            input.signal,
-          )
-        );
-        try {
-          return await Promise.all(downloads);
-        } catch (error) {
-          // A rejected download does not prove its siblings have stopped.
-          // Settle every started operation before cleanup and stop acknowledgement.
-          await Promise.allSettled(downloads);
-          throw error;
-        }
-      },
-      signal: input.signal,
-    });
-    input.signal.throwIfAborted();
-    const requestedCount = collection.sources.length + collection.skipped.length;
-    if (requestedCount === 0) {
-      throw INVALID_ARGUMENT.create({ detail: "No supported knowledge sources were found." });
-    }
-
-    input.signal.throwIfAborted();
-    input.onExecutionOwned?.();
-    const progressBridge = createKnowledgeRuntimeProgressBridge();
-    // Each document indexes at most once, so this counts the documents that
-    // failed on a transient provider error while embedding. A source split into
-    // part documents reports one failure per part that failed.
-    let retryableIndexFailures = 0;
-    const indexSource: typeof indexKnowledgeDocument = async (indexInput) => {
-      try {
-        return await indexCanonical(indexInput);
-      } catch (error) {
-        if (isRetryableProviderFailure(error)) retryableIndexFailures++;
-        throw error;
-      }
-    };
-    const results = await (async () => {
-      try {
-        return await ingestResolvedSources(collection.sources, options, {
-          client,
-          projectSlug: projectReference,
-          outputDir,
-          runParser: runKnowledgeParser,
-          eventLogger: createKnowledgeEventLogger(
-            logLines,
-            KNOWLEDGE_LOG_TRUNCATED_MESSAGE,
-            progressBridge,
-          ),
-          destinationBranch: outputDestination?.branchId ?? "main",
-          findRemoteKnowledgeSource: (source) =>
-            findRemoteKnowledgeIngestSource({
-              ...source,
-              client,
-              projectSlug: projectReference,
-              branchId: outputDestination?.branchId,
-              signal: input.signal,
-            }),
-          listRemoteKnowledgeSuffixPaths: (stem) =>
-            listRemoteKnowledgeSuffixPaths({
-              client,
-              projectSlug: projectReference,
-              branchId: outputDestination?.branchId,
-              stem,
-              signal: input.signal,
-            }),
-          readRemoteKnowledgeFile: (remotePath) =>
-            readRemoteFileIfExists(
-              client,
-              projectReference,
-              remotePath,
-              outputDestination,
-              input.signal,
-            ),
-          // Retiring a part a shrunk source no longer needs writes through the
-          // same runtime client and output destination the run published it to,
-          // at the version the run confirmed the part's identity at.
-          deleteRemoteKnowledgeFile: (remotePath, expected) =>
-            deleteRemoteFile(client, projectReference, remotePath, outputDestination, expected),
-          indexKnowledgeDocument: indexSource,
-          uploadKnowledgeFile: (remotePath, localPath, metadata, storageKind, expected) =>
-            storageKind === "binary"
-              ? putBinaryKnowledgeAsset({
-                client,
-                project: projectReference,
-                path: remotePath,
-                localPath,
-                branch: outputDestination?.branchId ?? "main",
-                expected: { kind: "absent" },
-                signal: input.signal,
-              })
-              : putRemoteFileFromLocal(
-                client,
-                projectReference,
-                remotePath,
-                localPath,
-                input.signal,
-                outputDestination,
-                metadata,
-                expected,
-              ),
-          signal: input.signal,
-        });
-      } finally {
-        await progressBridge?.flush();
-      }
-    })();
-    input.signal.throwIfAborted();
-    const result = buildKnowledgeIngestRunResult({
-      requestedCount,
-      sourceMode,
-      knowledgePath,
-      ingested: results.ingested,
-      skipped: collection.skipped,
-      failed: results.failed,
-      okfBundle: options.okfBundle,
-    });
-    const failedCount = result.summary.failed_count;
-    const ingestedCount = result.summary.ingested_count;
-    // Retry only when every failed source failed on a transient provider error.
-    // A retry finds each published document by its source and republishes it
-    // against its current version, so attempts converge on one document.
-    const retryable = failedCount > 0 && retryableIndexFailures === failedCount;
-
-    return {
-      success: failedCount === 0 && ingestedCount > 0,
-      result,
-      error: knowledgeIngestFailureMessage(failedCount, ingestedCount),
-      logs: logLines.length > 0 ? logLines.join("\n") : null,
-      duration_ms: Date.now() - startedAt,
-      ...(retryable ? { retryable: true as const } : {}),
-    };
-  } catch (error) {
-    input.signal.throwIfAborted();
-    return {
-      success: false,
-      error: errorMessage(error),
-      logs: logLines.length > 0 ? logLines.join("\n") : null,
-      duration_ms: Date.now() - startedAt,
-      ...(isRetryableProviderFailure(error) ? { retryable: true as const } : {}),
-    };
-  } finally {
-    await Deno.remove(outputDir, { recursive: true }).catch(() => undefined);
-  }
-}
-
-async function executeReleaseAssetBuildRun(input: {
-  request: ProjectRunExecuteRequest;
-  ctx: HandlerContext;
-  req: Request;
-  signal: AbortSignal;
-  onExecutionOwned?: () => void;
-}): Promise<ProjectRunExecuteResponse> {
-  const startedAt = Date.now();
-  const config = input.request.config ?? {};
-  const projectReference = input.ctx.projectSlug ?? input.request.projectId;
-  const releaseId = getStringConfig(config, ["release_id", "releaseId"]);
-  const releaseVersion = getNumberConfig(config, ["release_version", "releaseVersion"]);
-  const tempDir = await Deno.makeTempDir({ prefix: "veryfront-release-assets-" });
-
-  try {
-    input.signal.throwIfAborted();
-    if (!releaseId || releaseVersion === undefined) {
-      throw INVALID_ARGUMENT.create({
-        detail: "Missing release_id or release_version for release asset build",
-      });
-    }
-
-    const { VeryfrontApiClient } = await import(
-      "#veryfront/platform/adapters/veryfront-api-client/client.ts"
-    );
-    const { runHostedReleaseAssetBuild } = await import(
-      "#veryfront/release-assets/hosted-dependency-vendoring.ts"
-    );
-    const { transformToESM } = await import("#veryfront/transforms/esm-transform.ts");
-    const { createCompileProjectCss } = await import(
-      "#veryfront/release-assets/css-compile.ts"
-    );
-
-    const apiBaseUrl = resolveRunApiBaseUrl();
-    const token = getRuntimeApiToken(input.req, input.ctx);
-    if (!token) throw INVALID_ARGUMENT.create({ detail: "Missing project runtime API token" });
-
-    const apiClient = new VeryfrontApiClient({
-      apiBaseUrl,
-      apiToken: token,
-      projectSlug: projectReference,
-      projectId: input.ctx.projectId,
-    });
-    apiClient.setProjectSlug(projectReference);
-
-    const releaseVersionRef = releaseId;
-    const releaseConfig = input.ctx.config;
-    if (!releaseConfig) {
-      throw INVALID_ARGUMENT.create({ detail: "Missing validated project config" });
-    }
-
-    // Production CSS compiler: compiles the project's Tailwind CSS in-runtime
-    // via the pure `generateTailwindCSS` primitive (no distributed-cache /
-    // candidate-contract machinery). Missing providers and compile errors
-    // propagate to the executor, which records an explicit CSS gap.
-    const compileProjectCss = createCompileProjectCss({
-      projectScope: projectReference,
-    });
-
-    input.signal.throwIfAborted();
-    input.onExecutionOwned?.();
-    // Dependency mode comes from the hosted vendoring gate (default off:
-    // source mode, no vendor). See release-assets/hosted-dependency-vendoring.ts.
-    const result = await runHostedReleaseAssetBuild({
-      projectReference,
-      projectId: input.ctx.projectId ?? input.request.projectId,
-      releaseId,
-      releaseVersion,
-      releaseVersionRef,
-      adapter: input.ctx.adapter,
-      transform: (source, sourceFile, projectDir, adapter, options) =>
-        runWhileActive(input.signal, () =>
-          transformToESM(source, sourceFile, projectDir, adapter, {
-            projectId: options.projectId,
-            dev: options.dev,
-            ssr: options.ssr,
-            studioEmbed: false,
-            moduleServerUrl: options.moduleServerUrl,
-            reactVersion: options.reactVersion,
-            serverExternalPackages: releaseConfig.build?.serverExternalPackages,
-            dependencyPinningCacheKey: options.dependencyPinningSnapshot?.cacheKey,
-            dependencyPinningDependencies: options.dependencyPinningSnapshot?.dependencies,
-            dependencyPinningConfiguredVersions: options.dependencyPinningSnapshot
-              ?.configuredVersions,
-            dependencyPinningSource: options.dependencyPinningSource,
-          })),
-      loadConfig: () => {
-        input.signal.throwIfAborted();
-        return Promise.resolve(releaseConfig);
-      },
-      client: {
-        beginReleaseAssetManifestBuild: (version) =>
-          runWhileActive(
-            input.signal,
-            () => apiClient.startReleaseAssetManifestBuild(version, undefined, input.signal),
-          ),
-        listAllReleaseFiles: async (version) => {
-          const files = await runWhileActive(
-            input.signal,
-            () => apiClient.listAllReleaseFiles(version, {}, input.signal),
-          );
-          return files.map((file) => {
-            if (typeof file.content !== "string") {
-              throw API_CLIENT_ERROR.create({
-                detail: "Release file list omitted file content",
-                status: 502,
-              });
-            }
-            return { path: file.path, content: file.content };
-          });
-        },
-        lookupReleaseAssets: async (version, contentHashes) => {
-          const { stored_content_hashes } = await runWhileActive(
-            input.signal,
-            () => apiClient.lookupReleaseAssets(version, contentHashes, undefined, input.signal),
-          );
-          return stored_content_hashes;
-        },
-        uploadReleaseAsset: (version, hash, contentType, bytes) =>
-          runWhileActive(
-            input.signal,
-            () =>
-              apiClient.writeReleaseAsset(
-                version,
-                hash,
-                contentType,
-                bytes,
-                undefined,
-                input.signal,
-              ),
-          ),
-        putReleaseAssetManifest: (version, manifest) =>
-          runWhileActive(
-            input.signal,
-            () => apiClient.writeReleaseAssetManifest(version, manifest, undefined, input.signal),
-          ),
-        reportReleaseAssetManifestState: (version, state, error, manifestVersion) =>
-          apiClient.updateReleaseAssetManifestState(
-            version,
-            state,
-            error,
-            undefined,
-            ReflectApply(RunStopTimeout, AbortSignal, [RELEASE_ASSET_FAILURE_REPORT_TIMEOUT_MS]),
-            manifestVersion,
-          ),
-        compileProjectCss: (...args) =>
-          runWhileActive(input.signal, () => compileProjectCss(...args)),
-      },
-    }, tempDir);
-    input.signal.throwIfAborted();
-
-    return {
-      success: result.success,
-      result,
-      error: result.error ?? null,
-      logs: null,
-      duration_ms: Date.now() - startedAt,
-    };
-  } catch (error) {
-    input.signal.throwIfAborted();
-    return {
-      success: false,
-      error: errorMessage(error),
-      logs: null,
-      duration_ms: Date.now() - startedAt,
-    };
-  } finally {
-    await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
-  }
-}
-
-async function executeDependencyArtifactBuildRun(input: {
-  request: ProjectRunExecuteRequest;
-  ctx: HandlerContext;
-  req: Request;
-  signal: AbortSignal;
-  onExecutionOwned?: () => void;
-}): Promise<ProjectRunExecuteResponse> {
-  const startedAt = Date.now();
-  try {
-    input.signal.throwIfAborted();
-    const {
-      parseDependencyArtifactBuildTaskInput,
-      runDependencyArtifactBuild,
-    } = await import("#veryfront/release-assets/dependency-artifact-builder.ts");
-    const taskInput = parseDependencyArtifactBuildTaskInput(input.request.config);
-    const token = getRuntimeApiToken(input.req, input.ctx);
-    if (!token) {
-      throw INVALID_ARGUMENT.create({ detail: "Missing project runtime API token" });
-    }
-
-    const { VeryfrontApiClient } = await import(
-      "#veryfront/platform/adapters/veryfront-api-client/client.ts"
-    );
-    const apiClient = new VeryfrontApiClient({
-      apiBaseUrl: resolveRunApiBaseUrl(),
-      apiToken: token,
-      projectSlug: input.ctx.projectSlug,
-      projectId: input.ctx.projectId,
-    });
-    input.signal.throwIfAborted();
-    input.onExecutionOwned?.();
-    const result = await runDependencyArtifactBuild(taskInput, {
-      writeAsset: ({ artifactId, attemptCount, contentHash, contentType, bytes }) =>
-        runWhileActive(input.signal, () =>
-          apiClient.writeDependencyArtifactAsset(
-            artifactId,
-            attemptCount,
-            contentHash,
-            contentType,
-            bytes,
-            input.signal,
-          )),
-      createResult: ({ artifactId, attemptCount, result }) =>
-        runWhileActive(input.signal, () =>
-          apiClient.createDependencyArtifactBuildResult(
-            artifactId,
-            attemptCount,
-            result,
-            input.signal,
-          )),
-    }, { signal: input.signal });
-    input.signal.throwIfAborted();
-
-    return {
-      success: result.success,
-      result,
-      ...(result.success ? {} : { error: result.failureCode }),
-      logs: null,
-      duration_ms: Date.now() - startedAt,
-    };
-  } catch (error) {
-    input.signal.throwIfAborted();
-    return {
-      success: false,
-      error: errorMessage(error),
-      logs: null,
-      duration_ms: Date.now() - startedAt,
-    };
-  }
-}
-
-async function executeStyleArtifactBuildRun(input: {
-  request: ProjectRunExecuteRequest;
-  ctx: HandlerContext;
-  req: Request;
-  signal: AbortSignal;
-  onExecutionOwned?: () => void;
-}): Promise<ProjectRunExecuteResponse> {
-  const startedAt = Date.now();
-  const config = input.request.config ?? {};
-  const projectReference = input.ctx.projectSlug ?? input.request.projectId;
-  let apiClient: VeryfrontApiClient | null = null;
-  let selector: StyleArtifactBuildSelector | null = null;
-  let styleProfileHash: string | null = null;
-
-  try {
-    input.signal.throwIfAborted();
-    const { VeryfrontApiClient } = await import(
-      "#veryfront/platform/adapters/veryfront-api-client/client.ts"
-    );
-    const {
-      buildPreparedCSSArtifactFromFiles,
-      collectLocalProjectSourceFiles,
-      findStylesheetFromFiles,
-      readLocalProjectStylesheet,
-    } = await import("#veryfront/html/styles-builder/css-pregeneration.ts");
-    const { resolveStyleContentVersion } = await import(
-      "#veryfront/html/styles-builder/content-version.ts"
-    );
-    const { createStyleScopeProfile } = await import(
-      "#veryfront/html/styles-builder/style-scope-profile.ts"
-    );
-
-    const token = getRuntimeApiToken(input.req, input.ctx);
-    if (!token) throw INVALID_ARGUMENT.create({ detail: "Missing project runtime API token" });
-
-    apiClient = new VeryfrontApiClient({
-      apiBaseUrl: resolveRunApiBaseUrl(),
-      apiToken: token,
-      projectSlug: projectReference,
-      projectId: input.ctx.projectId,
-    });
-    apiClient.setProjectSlug(projectReference);
-
-    selector = resolveStyleArtifactBuildSelector(config, input.ctx);
-    const requestedStyleProfileHash = getStringConfig(config, [
-      "style_profile_hash",
-      "styleProfileHash",
-    ]);
-    styleProfileHash = requestedStyleProfileHash ?? null;
-    let styleConfig = input.ctx.config;
-    let releaseFiles: StyleArtifactSourceFile[] | undefined;
-    if (selector.releaseId) {
-      const listedFiles = await apiClient.listAllReleaseFiles(selector.releaseId, {}, input.signal);
-      releaseFiles = primordialArrayMap(listedFiles, (file) => {
-        if (typeof file.content !== "string") {
-          throw API_CLIENT_ERROR.create({
-            detail: "Release file list omitted file content",
-            status: 502,
-          });
-        }
-        return { path: file.path, content: file.content };
-      });
-      const { VERYFRONT_CONFIG_FILES } = await import("#veryfront/config/config-files.ts");
-      const { evaluateHostedConfigSource } = await import("#veryfront/config/loader.ts");
-      const source = findReleaseStyleConfigSource(releaseFiles, VERYFRONT_CONFIG_FILES);
-      styleConfig = await evaluateHostedConfigSource({
-        cacheKey: `release-style:${projectReference}:${selector.releaseId}`,
-        source,
-        environmentName: "release",
-        environment: {},
-        signal: input.signal,
-      });
-    }
-    const styleProfile = createStyleScopeProfile(styleConfig);
-    styleProfileHash = requestedStyleProfileHash ?? styleProfile.hash;
-
-    if (requestedStyleProfileHash && requestedStyleProfileHash !== styleProfile.hash) {
-      throw INVALID_ARGUMENT.create({
-        detail:
-          `Style profile hash mismatch: expected ${requestedStyleProfileHash}, got ${styleProfile.hash}`,
-      });
-    }
-
-    const { files, contentContext } = releaseFiles
-      ? {
-        files: releaseFiles,
-        contentContext: {
-          sourceType: "release" as const,
-          projectSlug: projectReference,
-          releaseId: selector.releaseId,
-        },
-      }
-      : await resolveStyleArtifactSourceFiles(
-        input.ctx,
-        styleProfile,
-        collectLocalProjectSourceFiles,
-      );
-    input.signal.throwIfAborted();
-    if (files.length === 0) {
-      throw INVALID_ARGUMENT.create({
-        detail: "No project source files were available to build the style artifact",
-      });
-    }
-
-    const stylesheetPath = styleConfig?.tailwind?.stylesheet;
-    const stylesheet = findStylesheetFromFiles(files, stylesheetPath) ??
-      (releaseFiles
-        ? undefined
-        : getStyleArtifactSourceProvider(input.ctx)
-        ? await readStylesheetFromAdapter(input.ctx, stylesheetPath)
-        : await readLocalProjectStylesheet(input.ctx.projectDir, stylesheetPath));
-    input.signal.throwIfAborted();
-    input.onExecutionOwned?.();
-    const result = await buildPreparedCSSArtifactFromFiles({
-      projectSlug: projectReference,
-      projectVersion: resolveStyleContentVersion(contentContext, {
-        branch: selector.branch,
-        environmentName: selector.environmentName,
-        releaseId: selector.releaseId,
-      }),
-      projectDir: input.ctx.projectDir,
-      files,
-      styleProfile,
-      stylesheet,
-      stylesheetPath,
-      minify: true,
-      environment: "preview",
-      buildMode: "production",
-    });
-    input.signal.throwIfAborted();
-
-    await apiClient.styleArtifacts.update(
-      {
-        ...selector,
-        styleProfileHash,
-        status: "ready",
-        artifactHash: result.hash,
-        assetPath: `/_vf/css/${result.hash}.css`,
-        contentType: "text/css; charset=utf-8",
-        buildRunId: input.request.runId,
-      },
-      undefined,
-      input.signal,
-    );
-    input.signal.throwIfAborted();
-
-    return {
-      success: true,
-      result: {
-        state: "ready",
-        artifactHash: result.hash,
-        assetPath: `/_vf/css/${result.hash}.css`,
-        candidateCount: result.candidateCount,
-        fromCache: result.fromCache,
-      },
-      logs: null,
-      duration_ms: Date.now() - startedAt,
-    };
-  } catch (error) {
-    if (input.signal.aborted) throw input.signal.reason;
-    if (apiClient && selector && styleProfileHash) {
-      await apiClient.styleArtifacts.update(
-        {
-          ...selector,
-          styleProfileHash,
-          status: "failed",
-          buildRunId: input.request.runId,
-          failureReason: errorMessage(error),
-        },
-        undefined,
-        input.signal,
-      ).catch(() => undefined);
-      input.signal.throwIfAborted();
-    }
-
-    return {
-      success: false,
-      error: errorMessage(error),
-      logs: null,
-      duration_ms: Date.now() - startedAt,
-    };
-  }
 }
 
 const defaultDeps: ProjectRunExecuteHandlerDeps = {
@@ -4999,7 +1786,8 @@ const defaultDeps: ProjectRunExecuteHandlerDeps = {
   createEvalAgentAdapter: createAgentServiceEvalAdapter,
   uploadEvalReport: uploadEvalReportToProjectFiles,
   ensureProjectDiscovery,
-  executeKnowledgeIngest: executeKnowledgeIngestRun,
+  executeKnowledgeIngest: (input) =>
+    executeKnowledgeIngestRun(input, createKnowledgeRuntimeProgressBridge),
   executeReleaseAssetBuild: executeReleaseAssetBuildRun,
   executeDependencyArtifactBuild: executeDependencyArtifactBuildRun,
   executeStyleArtifactBuild: executeStyleArtifactBuildRun,
@@ -5368,44 +2156,31 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                   .attemptId,
               canonicalBranchId: runtimeOwnershipCanonicalBranchId,
               createCanonicalClient: (signal) =>
-                createRuntimeApiClient(
-                  req,
-                  ctx,
-                  signal,
-                  true,
-                  eventToken,
-                  undefined,
-                  false,
-                  "canonical-source",
-                ),
+                createRuntimeApiClient(req, ctx, signal, {
+                  canonicalWriterAuthority: true,
+                  retainedWriterToken: eventToken,
+                  authoritySurface: "canonical-source",
+                }),
               ...(request.kind !== "task" || request.canonicalRunId === undefined ? {} : {
                 childProbe: createRuntimeOwnershipChildProbe({
                   projectId: request.projectId,
                   canonicalRunId: request.canonicalRunId,
                   targetTaskId: "ce-runtime-proof-task",
                   createWriter: (signal) =>
-                    createRuntimeApiClient(
-                      req,
-                      ctx,
-                      signal,
-                      true,
-                      eventToken,
-                      undefined,
-                      true,
-                      "child-admission",
-                    ),
-                  createReader: (signal) => createRuntimeApiClient(req, ctx, signal, true),
+                    createRuntimeApiClient(req, ctx, signal, {
+                      canonicalWriterAuthority: true,
+                      retainedWriterToken: eventToken,
+                      retainedChildWriterAuthority: true,
+                      authoritySurface: "child-admission",
+                    }),
+                  createReader: (signal) =>
+                    createRuntimeApiClient(req, ctx, signal, { canonicalWriterAuthority: true }),
                   createEvents: (signal) =>
-                    createRuntimeApiClient(
-                      req,
-                      ctx,
-                      signal,
-                      true,
-                      undefined,
-                      eventToken,
-                      false,
-                      "run-events",
-                    ),
+                    createRuntimeApiClient(req, ctx, signal, {
+                      canonicalWriterAuthority: true,
+                      retainedBearerToken: eventToken,
+                      authoritySurface: "run-events",
+                    }),
                 }),
               }),
               ...(inferenceToken === undefined ? {} : {
@@ -5413,20 +2188,17 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                   projectId: request.projectId,
                   branchId: runtimeOwnershipCanonicalBranchId,
                   createWriter: (signal) =>
-                    createRuntimeApiClient(
-                      req,
-                      ctx,
-                      signal,
-                      true,
-                      eventToken,
-                      undefined,
-                      false,
-                      "canonical-index",
-                    ),
-                  createReader: (signal) => createRuntimeApiClient(req, ctx, signal, true),
+                    createRuntimeApiClient(req, ctx, signal, {
+                      canonicalWriterAuthority: true,
+                      retainedWriterToken: eventToken,
+                      authoritySurface: "canonical-index",
+                    }),
+                  createReader: (signal) =>
+                    createRuntimeApiClient(req, ctx, signal, { canonicalWriterAuthority: true }),
                   embed: async (text, signal) => {
                     const probeSignal = TaskAbortSignalAny([signal, executionSignal]);
                     return await withProjectRunRuntimeObservations({
+                      createMirror: createProjectRunObservationMirror,
                       request,
                       abortSignal: probeSignal,
                       eventToken,
@@ -5459,31 +2231,21 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                   },
                 }),
               }),
-              createReadbackClient: (signal) => createRuntimeApiClient(req, ctx, signal, true),
+              createReadbackClient: (signal) =>
+                createRuntimeApiClient(req, ctx, signal, { canonicalWriterAuthority: true }),
               createEventAppendClient: (signal) =>
                 eventToken === undefined
-                  ? createRuntimeApiClient(req, ctx, signal, true)
-                  : createRuntimeApiClient(
-                    req,
-                    ctx,
-                    signal,
-                    true,
-                    undefined,
-                    eventToken,
-                    false,
-                    "run-events",
-                  ),
+                  ? createRuntimeApiClient(req, ctx, signal, { canonicalWriterAuthority: true })
+                  : createRuntimeApiClient(req, ctx, signal, {
+                    canonicalWriterAuthority: true,
+                    retainedBearerToken: eventToken,
+                    authoritySurface: "run-events",
+                  }),
               createHeartbeatClient: (signal) =>
-                createRuntimeApiClient(
-                  req,
-                  ctx,
-                  signal,
-                  true,
-                  undefined,
-                  undefined,
-                  false,
-                  "run-heartbeat",
-                ),
+                createRuntimeApiClient(req, ctx, signal, {
+                  canonicalWriterAuthority: true,
+                  authoritySurface: "run-heartbeat",
+                }),
             });
         };
         const runtimeOwnershipProbeSession = createOwnershipProbeSession();
@@ -5573,6 +2335,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                   observeRuntime
                     ? (operation, signal) => {
                       return withProjectRunRuntimeObservations({
+                        createMirror: createProjectRunObservationMirror,
                         request,
                         abortSignal: signal,
                         eventToken,

@@ -46,13 +46,15 @@ export interface EvalReportExportRedaction {
   includeCitations?: boolean;
   /**
    * Include metric/check explanations. Defaults to false. Applies to record results and to the
-   * summary gate failures that copy them.
+   * summary gate failures that copy them. A built-in check's reason that can quote expected values
+   * or names also requires `includeMetricEvidence`, and `includeReferences` when it can quote the
+   * reference.
    */
   includeMetricExplanations?: boolean;
   /**
    * Include metric/check evidence payloads. Defaults to false. Applies to record results and to the
    * summary gate failures that copy them. Metric labels restate the same configured parameters, so
-   * they follow this setting on both record and summary metrics.
+   * they follow this setting on record metrics, summary metrics, and summary gate failures.
    */
   includeMetricEvidence?: boolean;
   /** Include dataset source paths. Defaults to false. */
@@ -750,6 +752,9 @@ export interface EvalGateFailureSummary {
   name: string;
   family: EvalMetricFamily;
   severity: "gate" | "budget";
+  /** The check in plain words, from the failed result. */
+  label?: string;
+  /** Why the check failed, from the failed result. */
   explanation?: string;
   evidence?: Record<string, unknown>;
 }
@@ -961,13 +966,21 @@ export type EvalModelComparisonMetricName =
   | "billableOutputTokens"
   /** @deprecated USD charge metrics are unmeasured. Use costCredits with credit thresholds. */
   | "costUsd"
+  /** Internal provider cost for input tokens in USD, not a customer charge. */
   | "providerInputCostUsd"
+  /** Internal provider cost for output tokens in USD, not a customer charge. */
   | "providerOutputCostUsd"
+  /** Internal total provider cost in USD, not a customer charge. */
   | "providerCostUsd"
+  /** @deprecated USD charges are unmeasured, so this metric is never met. Use costCredits. */
   | "veryfrontInputChargeUsd"
+  /** @deprecated USD charges are unmeasured, so this metric is never met. Use costCredits. */
   | "veryfrontOutputChargeUsd"
+  /** @deprecated USD charges are unmeasured, so this metric is never met. Use costCredits. */
   | "veryfrontChargeUsd"
+  /** @deprecated USD charges are unmeasured, so this metric is never met. Use costCredits. */
   | "veryfrontBilledUsd"
+  /** Veryfront credits charged for the run. */
   | "costCredits"
   | "p95Ms";
 

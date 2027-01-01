@@ -9,12 +9,18 @@
  * the pages of releases render only there, as with `WORKER_ISOLATION_SSR` for every project
  * (`ssr-isolation-gate.ts`).
  *
+ * `WORKER_ISOLATION_SSR_PREVIEW_PROJECTS` lists projects in the same way for
+ * their previews. Neither setting affects the other. Of a preview only the
+ * pages that are visited are checked, again after each edit
+ * (`preview-page-checks.ts`).
+ *
  * @module rendering/project-render-stage
  */
 
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 
 export const PROJECT_RENDER_STAGES_ENV = "WORKER_ISOLATION_SSR_PROJECTS";
+export const PREVIEW_RENDER_STAGES_ENV = "WORKER_ISOLATION_SSR_PREVIEW_PROJECTS";
 
 const STAGES = ["check", "trial", "enforced"] as const;
 export type ProjectRenderStage = (typeof STAGES)[number];
@@ -39,10 +45,13 @@ export function parseProjectRenderStages(
   return stages;
 }
 
-/** The project's stage, or `undefined` when it is not chosen. */
+/** The stage of the project's releases, or of its previews; `undefined` when they are not chosen. */
 export function getProjectRenderStage(
   projectId: string | undefined,
+  environment: "preview" | "production" = "production",
 ): ProjectRenderStage | undefined {
-  const value = getHostEnv(PROJECT_RENDER_STAGES_ENV);
+  const value = getHostEnv(
+    environment === "preview" ? PREVIEW_RENDER_STAGES_ENV : PROJECT_RENDER_STAGES_ENV,
+  );
   return value && projectId ? parseProjectRenderStages(value).get(projectId) : undefined;
 }

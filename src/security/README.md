@@ -611,8 +611,9 @@ under the execution override.
 `<project id>:check` entries. It defaults to empty. On a visit to a listed
 project's production release, the server checks its pages in the background
 and logs readiness without changing how visitors receive pages. The check and the
-builds for later visits (`rendering/spare-build.ts`) never run at the same time.
-It starts a page only with processor time and memory to spare, and waits before each file
+builds for later visits (`rendering/spare-build.ts`) take turns and never run at
+the same time. The pages of up to three releases take turns too, and the release
+of a project visited last replaces one that still waits. The check starts a page only with processor time and memory to spare, and waits before each file
 while a visitor waits for a render or a build. The log line "Isolated render check
 is late" names a release that is not done after 15 minutes. An incomplete
 check can run again on a later visit, up to three attempts per release per process.
@@ -626,7 +627,9 @@ the render fails, sends anything else or takes longer than
 server renders the page itself with the data already loaded, and keeps doing so
 for the rest of the release in that process. A page whose render did not get to
 its code, for example because no worker was free, is tried again on a later
-visit. Nobody waits for the build of a page. The builds of the check are kept for
+visit. Nobody waits for the worker to start: until it answers, also when it is
+replaced, the server renders the page (`not-started` in the log, with the reason
+`starting`). Nobody waits for the build of a page. The builds of the check are kept for
 an hour; without a finished one the server renders the page (`not-built` in the
 log, with the reason `not-checked` before the release is checked) and builds it for later visits (`rendering/spare-build.ts`): one page at a
 time per process, each page at most once an hour, only with processor time and
@@ -641,13 +644,34 @@ trial separates nothing.
 
 With `<project id>:enforced` every page of the project's releases renders only in
 a process of the project's own. Nothing is rendered in the server instead, nor in
-a worker inside its process. Previews still render in the server, so the project
-is not separated from it; the startup log line "Project render stage" says so.
+a worker inside its process. This setting leaves previews to the server.
+
+`WORKER_ISOLATION_SSR_PREVIEW_PROJECTS` takes the same entries for the previews
+of a project and also defaults to empty. Neither setting affects the other.
+`<project id>:enforced` has the same effect on previews as on releases: what
+can't run in the process yet, such as snippets, is refused, and an edited page is
+tried again on the next visit. Under `check` and `trial` only a visited page is
+checked, once the preview has not been edited for 5 seconds
+(`rendering/preview-page-checks.ts`). The result belongs to that version of the
+branch's source, so a visit after an edit asks for another check. Under `trial` a page
+that failed in the worker, or whose worker a check refused to start, stays in
+the server for 10 minutes on that branch, also after edits. If the source changes
+while the worker renders, the result is thrown away and the server renders
+(`interrupted`, with the reason `source-changed`, or
+`source-version-unreadable` when the server could not tell). Studio's embedded view is
+tried too; its log lines say `embedded`. For previews "Render trial" logs every
+render, not only the first of each page, and names the `preview` instead of a
+release. A page not tried because edits keep coming before its check is done has
+the reason `edited-before-check`. Pages answered from the page cache are not
+logged. The startup log line "Project render
+stage" shows where releases and previews render. A project is `separated` from
+the server only if both are `enforced`, its process can start and the server may
+not run project code itself (`serverRunsProjectCode`).
 
 `trial` and `enforced` need `WORKER_ISOLATION_ENABLED=1`,
 `WORKER_ISOLATION_PROCESS=1` and a `WORKER_ISOLATION_PROCESS_LAUNCHER` that can be run.
 Without one of them, a trial tries no page (`not-tried`) and the server renders as
-before, while an enforced project's pages are refused with a 503. The startup log
+before, while enforced releases or previews are refused with a 503. The startup log
 line then is an error and names the setting to fix. Other projects and the start
 of the server are not affected.
 

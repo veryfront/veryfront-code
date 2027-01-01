@@ -64,6 +64,56 @@ describe("prompt factory", () => {
       );
     });
 
+    it("keeps an explicit message when a null description accompanies an unrelated id", () => {
+      const p = prompt({
+        id: "support",
+        description: null,
+        suggestion: "Triage my ticket",
+        content: "Classify by severity.",
+      } as unknown as PromptConfig);
+      assertEquals(p.description, "support");
+      assertEquals(p.suggestion, "Triage my ticket");
+    });
+
+    it("keeps the suggestion of an unmarked name-derived prompt", () => {
+      const p = prompt({
+        id: "triage-ticket",
+        description: null,
+        suggestion: "Triage ticket",
+        content: "Classify by severity.",
+      } as unknown as PromptConfig);
+      assertEquals(p.description, "triage-ticket");
+      assertEquals(p.suggestion, "Triage ticket");
+    });
+
+    it("sends static content only with the explicit marker", () => {
+      const p = prompt({
+        id: "triage-ticket",
+        description: "Triage ticket",
+        suggestion: "Triage ticket",
+        suggestionSource: "content",
+        content: "Classify by severity.",
+      });
+      assertEquals(p.description, "Triage ticket");
+      assertEquals(p.suggestion, "Classify by severity.");
+    });
+
+    it("rejects an invalid marker or a marker without static content", () => {
+      for (
+        const fields of [
+          { suggestionSource: "guess", content: "Instructions" },
+          { suggestionSource: "content", generate: () => "Instructions" },
+          { suggestionSource: "content", content: " " },
+        ]
+      ) {
+        assertThrows(() =>
+          prompt({
+            description: "Triage ticket",
+            ...fields,
+          } as unknown as PromptConfig), TypeError);
+      }
+    });
+
     it("should preserve suggestion field", () => {
       const p = prompt({
         id: "suggest",

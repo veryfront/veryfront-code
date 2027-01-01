@@ -15,6 +15,12 @@ import type {
   EvalReport,
   EvalReportExportRedaction,
 } from "#veryfront/eval/types.ts";
+import {
+  copyReasonExport,
+  isReasonExportAllowed,
+  reasonQuotesEvidence,
+  reasonQuotesReference,
+} from "#veryfront/eval/metric-reasons.ts";
 import { assertRegistrationMethod, captureRegistrationId } from "../runtime-validation.ts";
 import { describeThrownValue } from "../safe-value.ts";
 
@@ -152,13 +158,30 @@ function redactRecord(
   return redacted;
 }
 
+/**
+ * A built-in check's failure reason can quote expected text, references, or source names. That is
+ * the same class of detail as `evidence`, so allowing explanations alone does not export it. A
+ * reason that quotes the case's reference also needs `includeReferences`. A reason that is known to
+ * show nothing more than the rest of the export needs neither.
+ */
+function keepsExplanation(
+  result: EvalMetricResult | EvalGateFailureSummary,
+  failed: boolean,
+  redaction: EvalReportExportRedaction,
+): boolean {
+  if (!redaction.includeMetricExplanations) return false;
+  if (!failed || isReasonExportAllowed(result)) return true;
+  if (reasonQuotesReference(result) && !redaction.includeReferences) return false;
+  return redaction.includeMetricEvidence === true || !reasonQuotesEvidence(result);
+}
+
 function redactMetricResults(
   results: EvalMetricResult[],
   redaction: EvalReportExportRedaction,
 ): EvalMetricResult[] {
   return results.map((result) => {
     const redacted: EvalMetricResult = { ...result };
-    if (!redaction.includeMetricExplanations) {
+    if (!keepsExplanation(result, result.pass === false, redaction)) {
       delete redacted.explanation;
     }
     if (!redaction.includeMetricEvidence) {
@@ -178,11 +201,12 @@ function redactGateFailures(
 ): EvalGateFailureSummary[] {
   return gateFailures.map((failure) => {
     const redacted: EvalGateFailureSummary = { ...failure };
-    if (!redaction.includeMetricExplanations) {
+    if (!keepsExplanation(failure, true, redaction)) {
       delete redacted.explanation;
     }
     if (!redaction.includeMetricEvidence) {
       delete redacted.evidence;
+      delete redacted.label;
     }
     return redacted;
   });
@@ -250,12 +274,33 @@ function redactEvalReportExportContext(
   return exportContext;
 }
 
+function copyReasonExports(
+  sources: Array<EvalMetricResult | EvalGateFailureSummary> = [],
+  copies: Array<EvalMetricResult | EvalGateFailureSummary> = [],
+): void {
+  sources.forEach((source, index) => {
+    const copy = copies[index];
+    if (copy) copyReasonExport(source, copy);
+  });
+}
+
+/** Clone a report. `structuredClone` makes new results, so carry over what their reasons allow. */
+function cloneReport(report: EvalReport): EvalReport {
+  const cloned = structuredClone(report) as EvalReport;
+  copyReasonExports(report.summary.gateFailures, cloned.summary.gateFailures);
+  report.records.forEach((record, index) => {
+    copyReasonExports(record.metrics, cloned.records[index]?.metrics);
+    copyReasonExports(record.checks, cloned.records[index]?.checks);
+  });
+  return cloned;
+}
+
 /** Create an eval report copy with external-export redaction applied. */
 export function redactEvalReportForExport(
   report: EvalReport,
   redaction: EvalReportExportRedaction = {},
 ): EvalReport {
-  const cloned = structuredClone(report) as EvalReport;
+  const cloned = cloneReport(report);
   return {
     ...cloned,
     ...(cloned.dataset ? { dataset: redactDatasetMetadata(cloned.dataset, redaction) } : {}),

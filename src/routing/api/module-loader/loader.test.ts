@@ -1423,7 +1423,12 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       const prepare = (
         layoutPaths: string[],
         frontmatter: Record<string, unknown>,
-        more: { studioEmbed?: boolean; background?: boolean; config?: VeryfrontConfig } = {},
+        more: {
+          studioEmbed?: boolean;
+          background?: boolean;
+          config?: VeryfrontConfig;
+          nodePositions?: boolean;
+        } = {},
       ) =>
         prepareRenderModule({
           projectDir,
@@ -1432,6 +1437,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
           config: more.config,
           layoutPaths,
           background: more.background,
+          nodePositions: more.nodePositions,
           content: new Map([[modulePath, { frontmatter, studioEmbed: more.studioEmbed }]]),
         });
       const isBuilt = async (...args: Parameters<typeof prepare>) => {
@@ -1447,6 +1453,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(await isBuilt([layout], { title: "one", day: new Date(0) }), false);
       // Each of these can compile or compose to something else.
       const changed: Parameters<typeof prepare>[] = [
+        [[layout], { title: "one", day }, { nodePositions: true }],
         [[layout], { title: "two", day }],
         [[layout], { title: "one", day, hidden: undefined }],
         [[layout], { title: "one", day: new Date(1) }],

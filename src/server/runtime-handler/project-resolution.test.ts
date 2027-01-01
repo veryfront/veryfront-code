@@ -717,6 +717,80 @@ describe("server/runtime-handler/project-resolution", () => {
       );
     });
 
+    it("refuses an environment address that no trusted proxy has checked", async () => {
+      let lookups = 0;
+      __injectDepsForTests({
+        lookupProjectByDomain: () => {
+          lookups++;
+          return Promise.resolve({
+            project_id: "10000000-1000-4000-8000-100000000001",
+            project_slug: "my-project",
+            project_name: "My Project",
+            environment: { id: "10000000-1000-4000-8000-100000000002", name: "Test Kitchen" },
+            release_id: "rel-7",
+          });
+        },
+        getEnvironmentType: () => undefined,
+      });
+      try {
+        for (
+          const host of [
+            "vfe---0y3mdbdz8bvsyssyv792px9mp-0y3mdbdz8bvsyssyv792px9mq.production.veryfront.com",
+            "vfe---app.production.veryfront.com",
+            "vfe---app.veryfront.com",
+          ]
+        ) {
+          for (const defaultProjectSlug of ["my-project", undefined]) {
+            const req = new Request(`http://${host}/`, {
+              headers: {
+                "x-project-id": "10000000-1000-4000-8000-100000000001",
+                "x-environment-id": "10000000-1000-4000-8000-100000000002",
+              },
+            });
+            const url = new URL(req.url);
+            const result = await resolveProject(req, url, extractRequestHeaders(req, url), {
+              config: {
+                fs: { veryfront: { apiToken: "test-token" } },
+              } as unknown as VeryfrontConfig,
+              reqCtx: { slug: "", mode: undefined, branch: null, token: undefined },
+              defaultProjectSlug,
+              defaultProjectId: undefined,
+              wsSlugOverride: undefined,
+            });
+            assertEquals(result.isUnknownEnvironmentAddress, true, host);
+            assertEquals(result.releaseId, undefined, host);
+          }
+        }
+        assertEquals(lookups, 0);
+      } finally {
+        __injectDepsForTests(null);
+      }
+    });
+
+    it("uses the project slug the proxy resolved for an environment address", async () => {
+      const req = new Request(
+        "http://vfe---0y3mdbdz8bvsyssyv792px9mp-0y3mdbdz8bvsyssyv792px9mq.production.veryfront.com/",
+        {
+          headers: {
+            "x-project-slug": "my-project",
+            "x-project-id": "10000000-1000-4000-8000-100000000001",
+            "x-environment-id": "10000000-1000-4000-8000-100000000002",
+          },
+        },
+      );
+      const url = new URL(req.url);
+      const result = await resolveProject(req, url, extractRequestHeaders(req, url, true), {
+        config: undefined,
+        reqCtx: { slug: "my-project", mode: "production", branch: null, token: undefined },
+        defaultProjectSlug: undefined,
+        defaultProjectId: undefined,
+        wsSlugOverride: undefined,
+        proxyTrusted: true,
+      });
+      assertEquals(result.isUnknownEnvironmentAddress, false);
+      assertEquals(result.parsedDomain.slug, "my-project");
+    });
+
     it("skips the release lookup for a draft veryfront domain", async () => {
       let lookupCount = 0;
       __injectDepsForTests({

@@ -72,6 +72,7 @@ import {
   type ResolveAgentSystemFromResolvedBaseOptions,
   setEffectiveAgentSystem,
 } from "./runtime/effective-agent-system.ts";
+import { runProjectAgentCode } from "./runtime/project-console.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { getMessageSchema } from "./schemas/agent.schema.ts";
 import {
@@ -575,7 +576,9 @@ function createAugmentedSystem(input: {
   return createProviderAwareAgentSystemResolver(
     async (providerOptionKey) =>
       augmentSystem(
-        typeof originalSystem === "function" ? await originalSystem() : originalSystem,
+        typeof originalSystem === "function"
+          ? await runProjectAgentCode<AgentSystem | Promise<AgentSystem>>(originalSystem)
+          : originalSystem,
         providerOptionKey,
       ),
     (resolvedBase, providerOptionKey, options) =>

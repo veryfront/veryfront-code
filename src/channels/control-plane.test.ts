@@ -12,6 +12,7 @@ import { getApiBaseUrlEnv } from "#veryfront/config/env.ts";
 import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
 import { registerSkill } from "#veryfront/skill/registry.ts";
 import { prompt } from "#veryfront/prompt/factory.ts";
+import type { PromptConfig } from "#veryfront/prompt/types.ts";
 import { promptRegistry, promptRegistryInternal } from "#veryfront/prompt/registry.ts";
 import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import type { HandlerContext } from "#veryfront/types";
@@ -756,6 +757,53 @@ describe("prompt-reference suggestions", () => {
     });
     return { records, stop };
   }
+
+  it("preserves unmarked starters and resolves explicitly marked content", async () => {
+    promptRegistryInternal.clearAll();
+    try {
+      const content = "Divide 42 euros between three friends.";
+      const name = "Split the bill";
+      promptRegistry.register(
+        "split-the-bill",
+        prompt(
+          {
+            id: "split-the-bill",
+            description: null,
+            suggestion: name,
+            content,
+          } as unknown as PromptConfig,
+        ),
+      );
+      promptRegistry.register(
+        "edited",
+        prompt({
+          id: "edited",
+          description: name,
+          suggestion: name,
+          suggestionSource: "content",
+          content,
+        }),
+      );
+      const metadata = await getRuntimeAgentPublicMetadata(
+        "support",
+        createAgent({
+          suggestions: [
+            { type: "prompt", id: "split-the-bill" },
+            { type: "prompt", id: "edited" },
+          ],
+        }),
+      );
+
+      assertEquals(metadata.suggestions, {
+        suggestions: [
+          { type: "prompt", id: "split-the-bill", title: "split-the-bill", prompt: name },
+          { type: "prompt", id: "edited", title: name, prompt: content },
+        ],
+      });
+    } finally {
+      promptRegistryInternal.clearAll();
+    }
+  });
 
   it("resolves a prompt reference to the prompt's title and suggestion", async () => {
     promptRegistryInternal.clearAll();

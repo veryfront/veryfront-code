@@ -1,3 +1,4 @@
+import { parseModuleAddress } from "#veryfront/modules/loader-shared/exact-source.ts";
 import {
   getReactCDNUrl,
   getReactDOMClientCDNUrl,
@@ -193,7 +194,9 @@ function normalizeReleaseAssetModulePath(path: string): string {
 const RELEASE_ASSET_SOURCE_EXTENSION = /\.(tsx|ts|jsx|mdx|js|mjs)$/;
 
 function releaseAssetModuleCandidates(path: string): string[] {
-  const normalized = normalizeReleaseAssetModulePath(path);
+  const address = parseModuleAddress(path);
+  const normalized = normalizeReleaseAssetModulePath(address.path);
+  if (address.exact) return RELEASE_ASSET_SOURCE_EXTENSION.test(normalized) ? [normalized] : [];
   const candidates = [path, normalized];
   if (!RELEASE_ASSET_SOURCE_EXTENSION.test(normalized)) {
     candidates.push(

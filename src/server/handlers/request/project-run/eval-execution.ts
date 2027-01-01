@@ -11,6 +11,7 @@ import {
 import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { resolveConversationRunTargets } from "#veryfront/agent/conversation/durable-contracts.ts";
 import { getHostedChatRuntimeOverridesSchema } from "#veryfront/agent/hosted/chat-request.ts";
+import { toolTestContext } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
 import { getAgUiRuntimeContextItemSchema } from "#veryfront/agent/runtime/ag-ui-contract.ts";
 import { runWithEvalEnvironmentContext } from "#veryfront/agent/runtime/eval-environment-context-scope.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
@@ -62,7 +63,7 @@ import {
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
 import { DIRECT_TOOL_TIMEOUT_MS } from "#veryfront/server/runtime-handler/timeout-manager.ts";
-import { parseProjectDomain } from "#veryfront/server/utils/domain-parser.ts";
+import { type ParsedDomain, parseProjectDomain } from "#veryfront/server/utils/domain-parser.ts";
 import { checkDeclaredSchema } from "#veryfront/task/io-contract.ts";
 import type { CapturedRunSchemas } from "#veryfront/task/run-definition.ts";
 import {
@@ -265,16 +266,39 @@ interface ManagedProjectAgUiEndpointContext {
   environment: "preview" | "production";
 }
 
+/** The project and environment a run is signed for. */
+interface RunOwner {
+  projectSlug?: string;
+  projectId: string;
+  environmentId?: string;
+}
+
+/**
+ * Whether a Veryfront host serves the run's own project. A slug host must name
+ * the run's project. An environment address names IDs that anyone can write,
+ * so both must equal the run's own project and environment.
+ */
+function isRunOwnVeryfrontHost(parsed: ParsedDomain, owner: RunOwner): boolean {
+  if (!parsed.isVeryfrontDomain) return false;
+  if (parsed.environmentAddress !== undefined) {
+    const address = parsed.environmentAddress;
+    return address !== null && owner.environmentId !== undefined &&
+      address.projectId === owner.projectId.toLowerCase() &&
+      address.environmentId === owner.environmentId.toLowerCase();
+  }
+  return !!owner.projectSlug && parsed.slug === owner.projectSlug;
+}
+
 function getManagedProjectAgUiEndpointContext(
-  endpoint?: string,
-  projectSlug?: string,
+  endpoint: string | undefined,
+  owner: RunOwner,
 ): ManagedProjectAgUiEndpointContext | null {
-  if (!endpoint || !projectSlug) return null;
+  if (!endpoint) return null;
   try {
     const endpointUrl = new URL(endpoint);
     if (endpointUrl.pathname !== "/api/ag-ui") return null;
     const parsed = parseProjectDomain(endpointUrl.host);
-    if (!parsed.isVeryfrontDomain || parsed.slug !== projectSlug) return null;
+    if (!isRunOwnVeryfrontHost(parsed, owner)) return null;
     return {
       forwardedHost: endpointUrl.host,
       forwardedProto: endpointUrl.protocol.replace(/:$/, ""),
@@ -302,14 +326,14 @@ function getLocalAgUiEndpoint(req: Request): string {
 
 function resolveEvalAgUiEndpoint(
   req: Request,
-  endpoint?: string,
-  projectSlug?: string,
+  endpoint: string | undefined,
+  owner: RunOwner,
 ): string {
   if (!endpoint) {
     return getLocalAgUiEndpoint(req);
   }
   const shouldUseLocalEndpoint = isRequestSiblingAgUiEndpoint(endpoint, req) ||
-    !!getManagedProjectAgUiEndpointContext(endpoint, projectSlug) ||
+    !!getManagedProjectAgUiEndpointContext(endpoint, owner) ||
     isLocalAgUiEndpoint(endpoint);
   if (!shouldUseLocalEndpoint) {
     return endpoint;
@@ -760,15 +784,20 @@ function createEvalAdapterConfig(input: {
   if (!authToken) {
     throw INVALID_ARGUMENT.create({ detail: "Missing project runtime API token" });
   }
+  const owner: RunOwner = {
+    projectSlug: input.ctx.projectSlug,
+    projectId: input.request.projectId,
+    // Only a signed environment target: the durable run then executes that
+    // same environment, which a fallback to the serving context would not.
+    environmentId: input.request.runtimeTargetKind === "environment"
+      ? input.request.runtimeTargetEnvironmentId ?? undefined
+      : undefined,
+  };
   const managedEndpointContext = getManagedProjectAgUiEndpointContext(
     input.request.runtimeAgUiEndpoint,
-    input.ctx.projectSlug,
+    owner,
   );
-  const endpoint = resolveEvalAgUiEndpoint(
-    input.req,
-    input.request.runtimeAgUiEndpoint,
-    input.ctx.projectSlug,
-  );
+  const endpoint = resolveEvalAgUiEndpoint(input.req, input.request.runtimeAgUiEndpoint, owner);
   const agentId = getEvalTargetAgentId(input.definition);
   // An eval that names no allowed tools sends no allowlist, so its agent run
   // keeps the tools a direct run gets. An explicit empty list still allows
@@ -1001,6 +1030,7 @@ function createEvalRunAdapters(
   const missing = missingToolEnvironmentVariable(tool, ctx.environmentName);
   if (missing) return { response: failedEvalResponse(run, missing) };
   const execute = createToolAdapter(tool, {
+    ...toolTestContext,
     projectId: request.projectId,
     userId: request.runCreatedByUserId,
     projectSlug: ctx.projectSlug,
@@ -1188,9 +1218,25 @@ async function runEvalRequest(
   const discovery = await deps.ensureProjectDiscovery(ctx);
   const found = await findRunEval(run, workerEvals);
   if ("response" in found) return found.response;
-  const refusal = await checkEvalRunInput(run, found.value);
+  const admitted = request.evalTarget;
+  let item = found.value;
+  if (admitted) {
+    // Use the same target for the check and the adapter across asynchronous input validation.
+    const definition = { ...item.definition };
+    item = { ...item, definition };
+    const id = definition.targetKind === "tool"
+      ? resolveToolTargetId(definition.target)
+      : getEvalTargetAgentId(definition);
+    if (admitted.kind !== definition.targetKind || admitted.id !== id) {
+      return failedEvalResponse(
+        run,
+        "Eval target changed. Start a new run for the current target.",
+      );
+    }
+  }
+  const refusal = await checkEvalRunInput(run, item);
   if (refusal) return refusal;
-  const graded = await gradeEvalRun(run, found.value, discovery, workerEvals);
+  const graded = await gradeEvalRun(run, item, discovery, workerEvals);
   if ("response" in graded) return graded.response;
   options.signal?.throwIfAborted();
   const stored = await storeEvalRunReport(run, graded.value);

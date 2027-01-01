@@ -29,12 +29,89 @@ export interface ProjectPageFilesInput {
   adapter: RuntimeAdapter;
   config: Pick<VeryfrontConfig, "directories" | "router"> | undefined;
   signal?: AbortSignal;
+  /** Called between folders and every so many entries, so that other work can go first. */
+  giveWay?: () => Promise<void>;
 }
 
 const PAGE_EXTENSION = /\.(?:mdx|md|tsx|jsx|ts|js)$/i;
 const DECLARATION_FILE = /\.d\.tsx?$/i;
 /** More folders and files than this and the listing fails instead of ending early. */
 const MAX_ENTRIES = 20_000;
+/** How many entries of a folder are read in one go. */
+const ENTRIES_PER_TURN = 200;
+
+interface RouteFolder {
+  readonly root: string;
+  isRouteFolder(name: string): boolean;
+  /** The slug of a file below the folder, or `undefined` when it is no page. */
+  slugOf(file: string): string | undefined;
+}
+
+function routeFolders({ projectDir, config }: ProjectPageFilesInput): RouteFolder[] {
+  const app: RouteFolder = {
+    root: join(projectDir, config?.directories?.app ?? "app"),
+    isRouteFolder: isAppFolder,
+    slugOf(file) {
+      const segments = file.split("/");
+      const name = segments.pop()!;
+      if (name.replace(PAGE_EXTENSION, "") !== "page") return undefined;
+      return segments.filter((segment) => !isRouteGroup(segment)).join("/");
+    },
+  };
+  const pages: RouteFolder = {
+    root: join(projectDir, config?.directories?.pages ?? "pages"),
+    isRouteFolder: isPagesFolder,
+    slugOf(file) {
+      const stem = file.replace(PAGE_EXTENSION, "");
+      const name = stem.split("/").pop()!;
+      if (file.startsWith("api/") || name.toLowerCase() === "layout") return undefined;
+      return stem.replace(/(?:^|\/)index$/, "");
+    },
+  };
+  return [
+    ...(config?.router === "pages" ? [] : [app]),
+    ...(config?.router === "app" ? [] : [pages]),
+  ];
+}
+
+function fileBelow(root: string, path: string): string {
+  return relative(root, path).replaceAll("\\", "/");
+}
+
+/** Whether one of the folders below `root` is a link, which the listing doesn't follow. */
+async function hasLinkedFolder(
+  { fs }: RuntimeAdapter,
+  root: string,
+  folders: string[],
+): Promise<boolean> {
+  if (!fs.realPath || folders.length === 0) return false;
+  const folder = await fs.realPath(join(root, ...folders));
+  const expected = join(await fs.realPath(root), ...folders);
+  return folder.replaceAll("\\", "/") !== expected.replaceAll("\\", "/");
+}
+
+/**
+ * What {@link listProjectPageFiles} lists for the file at `path`, which has to
+ * exist, without reading any folder. Empty when the listing leaves the file out.
+ */
+export async function findProjectPageFile(
+  input: ProjectPageFilesInput,
+  path: string,
+): Promise<ProjectPageFile[]> {
+  const pages: ProjectPageFile[] = [];
+  for (const { root, isRouteFolder, slugOf } of routeFolders(input)) {
+    const file = fileBelow(root, path);
+    const folders = file.split("/");
+    const name = folders.pop()!;
+    if (folders[0] === ".." || name === ".." || !folders.every(isRouteFolder)) continue;
+    const slug = isPageFile(name) ? slugOf(file) : undefined;
+    if (slug === undefined) continue;
+    const { adapter, projectDir } = input;
+    await assertInProject(adapter, projectDir, root);
+    if (!await hasLinkedFolder(adapter, root, folders)) pages.push({ path, slug });
+  }
+  return pages;
+}
 
 /**
  * The page files of both routers, in a stable order. A folder that cannot be
@@ -48,28 +125,12 @@ const MAX_ENTRIES = 20_000;
 export async function listProjectPageFiles(
   input: ProjectPageFilesInput,
 ): Promise<ProjectPageFile[]> {
-  const { projectDir, config } = input;
-  const appRoot = join(projectDir, config?.directories?.app ?? "app");
-  const pagesRoot = join(projectDir, config?.directories?.pages ?? "pages");
   const pages: ProjectPageFile[] = [];
   const budget = { left: MAX_ENTRIES };
-
-  if (config?.router !== "pages") {
-    for (const path of await listFiles(input, appRoot, isAppFolder, budget)) {
-      const segments = relative(appRoot, path).split(/[\\/]/);
-      const name = segments.pop()!;
-      if (name.replace(PAGE_EXTENSION, "") !== "page") continue;
-      const slug = segments.filter((segment) => !isRouteGroup(segment)).join("/");
-      pages.push({ path, slug });
-    }
-  }
-  if (config?.router !== "app") {
-    for (const path of await listFiles(input, pagesRoot, isPagesFolder, budget)) {
-      const file = relative(pagesRoot, path).replaceAll("\\", "/");
-      const stem = file.replace(PAGE_EXTENSION, "");
-      const name = stem.split("/").pop()!;
-      if (file.startsWith("api/") || name.toLowerCase() === "layout") continue;
-      pages.push({ path, slug: stem.replace(/(?:^|\/)index$/, "") });
+  for (const { root, isRouteFolder, slugOf } of routeFolders(input)) {
+    for (const path of await listFiles(input, root, isRouteFolder, budget)) {
+      const slug = slugOf(fileBelow(root, path));
+      if (slug !== undefined) pages.push({ path, slug });
     }
   }
   return pages.sort((a, b) => compareStrings(a.path, b.path));
@@ -85,7 +146,7 @@ function isPagesFolder(name: string): boolean {
 }
 
 async function listFiles(
-  { adapter, projectDir, signal }: ProjectPageFilesInput,
+  { adapter, projectDir, signal, giveWay }: ProjectPageFilesInput,
   root: string,
   isRouteFolder: (name: string) => boolean,
   budget: { left: number },
@@ -98,10 +159,14 @@ async function listFiles(
     if (!isDirectory && isPageFile(name)) files.push(path);
   };
   for (const folder of folders) {
+    await giveWay?.();
     signal?.throwIfAborted();
     try {
       if (folder === root) await assertInProject(adapter, projectDir, root);
-      for await (const entry of adapter.fs.readDir(folder)) add(join(folder, entry.name), entry);
+      for await (const entry of adapter.fs.readDir(folder)) {
+        add(join(folder, entry.name), entry);
+        if (budget.left % ENTRIES_PER_TURN === 0) await giveWay?.();
+      }
     } catch (error) {
       // Only the route folder itself may be missing.
       if (folder === root && isCanonicalNotFoundError(error)) return [];

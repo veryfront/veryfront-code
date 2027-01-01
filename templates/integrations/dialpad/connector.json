@@ -39,6 +39,7 @@
       "id": "dialpad__list_contacts",
       "name": "List Contacts",
       "description": "List contacts",
+      "kind": "read",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
@@ -81,9 +82,85 @@
       }
     },
     {
+      "id": "dialpad__search_contacts",
+      "name": "Search Contacts",
+      "description": "Search contacts matching all filters",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://dialpad.com/api/v2/contacts/search",
+        "params": {
+          "phone": {
+            "type": "string",
+            "in": "query",
+            "description": "Full E.164 phone number including the leading +"
+          },
+          "email": {
+            "type": "string",
+            "in": "query",
+            "description": "Full email address, case insensitive"
+          },
+          "name": {
+            "type": "string",
+            "in": "query",
+            "description": "Partial name matching the start of each name word"
+          },
+          "group_key": {
+            "type": "string",
+            "in": "query",
+            "description": "Group affinity key such as Office:123 or CallCenter:456"
+          },
+          "external_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Case-sensitive contact ID in another integration. Supply external_service too."
+          },
+          "external_service": {
+            "type": "string",
+            "in": "query",
+            "description": "Integration provider name, required with external_id"
+          },
+          "external_scope": {
+            "type": "string",
+            "in": "query",
+            "description": "Integration instance such as a Salesforce organization ID"
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Contacts per page, an integer from 1 to 100 (default 25)"
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Continue with unchanged filters within 15 minutes, even after an empty page. Omit for a new search."
+          }
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["items"],
+            "collectionName": "contacts",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "display_name" },
+              { "name": "first_name" },
+              { "name": "last_name" },
+              { "name": "emails", "kind": "string-array" },
+              { "name": "phones", "kind": "string-array" },
+              { "name": "company_name" }
+            ],
+            "omitted": "contact details and provider-specific payload fields",
+            "outputFields": [{ "name": "cursor" }]
+          }
+        }
+      }
+    },
+    {
       "id": "dialpad__get_contact",
       "name": "Get Contact",
       "description": "Get contact",
+      "kind": "read",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
@@ -102,6 +179,7 @@
       "id": "dialpad__create_contact",
       "name": "Create Contact",
       "description": "Create contact",
+      "kind": "write",
       "requiresWrite": true,
       "endpoint": {
         "method": "POST",
@@ -140,6 +218,7 @@
       "id": "dialpad__update_contact",
       "name": "Update Contact",
       "description": "Update contact",
+      "kind": "write",
       "requiresWrite": true,
       "endpoint": {
         "method": "PATCH",
@@ -184,6 +263,7 @@
       "id": "dialpad__list_users",
       "name": "List Users",
       "description": "List users",
+      "kind": "read",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
@@ -211,6 +291,7 @@
       "id": "dialpad__send_sms",
       "name": "Send SMS",
       "description": "Send SMS",
+      "kind": "destructive",
       "requiresWrite": true,
       "endpoint": {
         "method": "POST",

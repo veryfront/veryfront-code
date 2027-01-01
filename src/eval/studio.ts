@@ -151,6 +151,7 @@ export const getEvalRunGateFailureSummarySchema = defineSchema((v) =>
     name: v.string(),
     family: v.enum(["answer", "agent", "ops", "judge", "knowledge", "check"] as const),
     severity: v.enum(["gate", "budget"] as const),
+    label: v.string().optional(),
     explanation: v.string().optional(),
     evidence: v.record(v.string(), v.unknown()).optional(),
   })

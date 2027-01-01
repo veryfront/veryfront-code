@@ -498,15 +498,14 @@ export class StylesCSSHandler extends BaseHandler {
     );
   }
 
-  private resolveStyleArtifactSelector(
+  private resolveRemoteStyleArtifactSelector(
     contentContext: ResolvedContentContext | null,
     ctx: HandlerContext,
   ): StyleArtifactSelectorContext | null {
-    if (contentContext?.sourceType === "branch" && contentContext.branch) {
-      return {
-        branch: contentContext.branch,
-      };
-    }
+    // Remote artifacts have no content version, so mutable branches cannot
+    // safely reuse or register them, even with a release or environment fallback.
+    const branch = ctx.requestContext?.branch || ctx.parsedDomain?.branch;
+    if (contentContext?.sourceType === "branch" || branch) return null;
 
     if (contentContext?.sourceType === "environment" && contentContext.environmentName) {
       return {
@@ -517,12 +516,6 @@ export class StylesCSSHandler extends BaseHandler {
     if (contentContext?.sourceType === "release" && contentContext.releaseId) {
       return {
         releaseId: contentContext.releaseId,
-      };
-    }
-
-    if (ctx.parsedDomain?.branch) {
-      return {
-        branch: ctx.parsedDomain.branch,
       };
     }
 
@@ -627,19 +620,6 @@ export class StylesCSSHandler extends BaseHandler {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-  }
-
-  private resolveRemoteStyleArtifactSelector(
-    contentContext: ResolvedContentContext | null,
-    ctx: HandlerContext,
-  ): StyleArtifactSelectorContext | null {
-    // Branch content changes in-place, but the remote style-artifact selector
-    // has no content-version dimension. Treat any branch context as a terminal
-    // remote-artifact opt-out so a stale branch artifact cannot be reused after
-    // a push or registered for later consumers.
-    if (contentContext?.sourceType === "branch" || ctx.parsedDomain?.branch) return null;
-
-    return this.resolveStyleArtifactSelector(contentContext, ctx);
   }
 
   private shouldEnsureRemoteStyleArtifactBuild(selector: StyleArtifactSelectorContext): boolean {

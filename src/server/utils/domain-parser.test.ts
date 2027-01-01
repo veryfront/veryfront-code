@@ -486,6 +486,73 @@ describe("domain-parser", () => {
     });
   });
 
+  describe("environment addresses", () => {
+    const label = "vfe---0y3mdbdz8bvsyssyv792px9mp-0y3mdbdz8bvsyssyv792px9mq";
+    const environmentAddress = {
+      projectId: "10000000-1000-4000-8000-100000000001",
+      environmentId: "10000000-1000-4000-8000-100000000002",
+    };
+
+    it("reads both IDs on a production host and names no slug", () => {
+      for (
+        const host of [
+          `${label}.production.veryfront.com`,
+          `${label.toUpperCase()}.production.veryfront.org:443`,
+          `${label}.production.localhost:3000`,
+        ]
+      ) {
+        assertEquals(parseProjectDomain(host), {
+          slug: null,
+          branch: null,
+          environment: "production",
+          isVeryfrontDomain: true,
+          isDraft: false,
+          allowIframeEmbed: true,
+          environmentAddress,
+        }, host);
+        assertEquals(getEffectiveProjectSlug(host, "configured").fromHost, false);
+      }
+    });
+
+    it("reserves the label on every other platform host", () => {
+      for (
+        const host of [
+          "vfe---app.production.veryfront.com",
+          `${label}0.production.veryfront.com`,
+          `${label}.staging.veryfront.com`,
+          `${label}.preview.veryfront.com`,
+          `${label}.localhost`,
+          `${label}.veryfront.com`,
+          `${label}.development.VERYFRONT.com`,
+          "vfe---a_b.production.veryfront.com",
+          `${label}.production.veryfront.com:`,
+          `${label}.production.veryfront.com.`,
+        ]
+      ) {
+        const parsed = parseProjectDomain(host);
+        assertEquals(parsed.slug, null, host);
+        assertEquals(parsed.branch, null, host);
+        assertEquals(parsed.environmentAddress, null, host);
+      }
+    });
+
+    it("does not change any other host", () => {
+      for (
+        const host of [
+          "app.production.veryfront.com",
+          "vfe.production.veryfront.com",
+          "vfe--feature.preview.veryfront.com",
+          `${label.replace("vfe", "vfp")}.preview.veryfront.com`,
+          `${label}.production.example.com`,
+          "production.veryfront.com",
+          "localhost",
+        ]
+      ) {
+        assertEquals("environmentAddress" in parseProjectDomain(host), false, host);
+      }
+    });
+  });
+
   describe("HOSTED_ENVIRONMENT_NAMES", () => {
     it("names exactly the labels parseProjectDomain routes to a hosted project", () => {
       for (const name of HOSTED_ENVIRONMENT_NAMES) {

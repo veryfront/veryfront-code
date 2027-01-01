@@ -6,6 +6,82 @@ versions are listed at
 
 ## Unreleased
 
+### Fixed: Prompt starters require an explicit choice to send content
+
+A prompt with a null description keeps sending its `suggestion`, including
+when its id matches that text. Set `suggestionSource: "content"` to send
+non-empty static content instead. Unmarked prompts and published snapshots
+keep their starter messages. The button label comes from `mcp.title`,
+`description`, or the prompt id.
+
+### Fixed: Pages can use packages that look up `import.meta.env`
+
+Pages and API routes that run in a project worker failed to build when a
+package read `import.meta.env`, as `jotai` and `zustand/middleware` do. They
+now build. `import.meta.env` is `undefined` there, as it is in the browser, so
+it never holds server variables. `typeof import.meta` and a test for
+`import.meta` work too. This also applies to your own modules in those builds.
+Use `getEnv()` to read a server variable.
+
+A package that uses `import.meta` in a way that cannot be bundled still fails
+to build. The error now names the package and what it does.
+
+### Fixed: Show what an agent's tools print in project logs
+
+What your tools print with `console` during an agent run now appears in the
+project's logs, with the run and the tool's name. This includes project tools
+that run in a dedicated executor. Output of the agent's own
+callbacks, such as `system`, `middleware` and `onToolResult`, appears with the
+run. The redaction, size and rate limits of captured console output apply.
+Remove any output from your tools that you do not want in the project's logs.
+
+### Changed: A threshold on an eval check decides pass or fail
+
+`.gate()`, `.soft()` and `.budget()` with a `min` or `max` now decide the result
+by the check's score alone. Before, a check that set its own `pass` (`contains`,
+`regex`, `exactMatch`, `jsonMatch`, `agent.*`, the judge metrics, and
+`ctx.expect` checks, which ignored thresholds) also had to pass on its own, so
+`metrics.answer.contains({ text: "x" }).gate({ max: 0 })` could never pass.
+That call now passes when "x" is absent. A check with no threshold behaves as
+before. If you gave one of these checks a threshold that its own verdict used
+to override, review it: a judge that returns `pass: false` with a score of 0.9
+now passes `.gate({ min: 0.8 })`.
+
+### Changed: Isolated tool tests and evals run without network access
+
+If your server isolates agents and tools in project workers, use local fixtures
+for direct tool tests and tool evals. Move remote test data into an inline
+dataset or a project file. The test workers cannot contact external services
+or use the project sandbox or knowledge APIs. Ordinary agent calls keep their
+existing network settings.
+
+### Breaking: Inspect OKF 0.3 diagnostics
+
+Knowledge inspection now includes OKF 0.3 lifecycle warnings and log-heading
+errors. Handle unknown diagnostic codes in exhaustive switches, and use
+`severity === "error"` or `envelopeConforms` to decide whether to reject a
+document. Warnings alone do not reject imports with `--okf-bundle`.
+
+When constructing typed diagnostic fixtures, include `severity` and `rule`.
+When constructing inspection fixtures, include `companionPaths` (use `[]` for
+documents without local assets). Existing calls to `inspectOkfDocument` remain
+valid; bundle version, available paths and the comparison time are optional.
+
+Affected exports
+
+- `./knowledge#inspectOkfDocument changed`
+- `./knowledge#OkfDocumentDiagnostic changed`
+- `./knowledge#OkfDocumentInspection changed`
+
+### Added: Select a release environment in a schedule file
+
+Set `runtimeTargetEnvironmentId` to a project environment UUID to select the
+release that runs your schedule. Existing schedule files need no changes.
+
+Affected exports
+
+- `./schedule#ScheduleDefinition changed`
+
 ### Added: Branch a workflow on an agent's answer
 
 Give an agent `answers`, and a workflow step that runs it gets one of them as
@@ -82,6 +158,35 @@ providers whose overrides had no effect now apply them. Pages without a
 provider keep the same markup. Explicit page `components` still take precedence.
 Releases built before this version apply the provider in the browser too, without
 a new deployment.
+
+### Changed: Eval reports say why a check failed
+
+Labels of built-in metrics name the check instead of an outcome, such as
+`Answer contains "15.21"` in place of `Answer contained "15.21"`. If you match
+on label text, match on the metric `name` instead. Names stay the same.
+
+A failed built-in metric or `ctx.expect` check has a one-line `explanation`,
+such as `Expected "15.21" in the answer.` Entries in `summary.gateFailures`
+include the `label`, and `report.md` lists failed checks. In JUnit reports, the
+explanation replaces the evidence JSON as the failure text. The evidence stays
+in `results.jsonl`.
+
+A check that fails because its threshold negates it says what it found. For
+example, `metrics.answer.contains({ text: "TODO" }).gate({ max: 0 })` gives
+`Found "TODO" in the answer, but it must be absent.`
+
+To export explanations, set `includeMetricExplanations`. That is enough for
+judge and custom metric explanations, and for built-in explanations that quote
+nothing, such as `Score 1 is below the minimum of 2.` or
+`Metric evaluation failed: ...`. Built-in explanations that quote expected
+text, tool names, or source names also need `includeMetricEvidence`. Those from
+`answer.exactMatch` and `answer.jsonMatch` also need `includeReferences`.
+
+The new `label` on gate failures is optional, so application code needs no change.
+
+Affected exports
+
+- `./eval#EvalGateFailureSummary changed`
 
 ### Changed: Set eval budgets in credits
 
@@ -189,6 +294,20 @@ Affected exports
 
 - `.#APIRoute changed`
 - `./workflow#WorkflowHandlerOptions changed`
+
+### Changed: Host labels that start with `vfe---` name an environment by ID
+
+`vfe---{project}-{environment}.production.<root>` serves the release of one
+project environment. Both IDs are 25 lowercase base36 digits. A project slug
+that starts with `vfe---` no longer resolves from a host: rename that project,
+or open it on a custom domain. Other hosts resolve as before.
+
+`parseProjectDomain` returns `slug: null` and `environmentAddress` for these
+hosts. Check the IDs against the API before you serve the environment.
+
+Affected exports
+
+- `./server#parseProjectDomain changed`
 
 ## 0.1.1298 - 2026-12-30
 

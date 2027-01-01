@@ -1,3 +1,4 @@
+import "#veryfront/agent/runtime/agent-code-required.ts";
 import {
   getAnthropicEnvConfig,
   getGoogleGenAIEnvConfig,

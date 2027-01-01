@@ -290,6 +290,7 @@ export async function prepareIsolatedPageModules(
       dependencies: input.options.dependencyPinningDependencies,
       content: contentInputs(input),
       clientBoundaries: input.options.clientBoundaries,
+      nodePositions: input.options.environment === "preview",
       background: input.checkedSources !== undefined,
       finishedOnly: input.provisional !== undefined,
       lasting: input.lasting,

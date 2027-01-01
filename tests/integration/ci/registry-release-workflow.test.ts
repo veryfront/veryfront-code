@@ -1181,44 +1181,83 @@ printf '%064d  %s\n' 0 "$1"
     // The intent is recorded before the first npm write and cleared only
     // after npm shows this run's rc tags (issue-inbox#4564).
     assertEquals(
-      npmSteps.slice(-5).map((step) => step.name),
+      npmSteps.slice(-4).map((step) => step.name),
       [
         "Check earlier RC publications",
         "Record deferred RC publication",
         "Record RC publication intent",
         "Publish tested RC npm artifact",
-        "Record settled RC publication",
       ],
     );
-    const deferred = asRecord(npmSteps.at(-4)?.with, "deferral upload");
+    const deferred = asRecord(npmSteps.at(-3)?.with, "deferral upload");
     assertEquals(
       deferred.name,
       "rc-publication-deferred-${{ steps.rc-check.outputs.deferred-intent }}",
     );
     assertEquals(deferred.path, "${{ runner.temp }}/rc-publication.deferred");
-    assertEquals(npmSteps.at(-4)?.if, "${{ steps.rc-check.outputs.deferred-intent != '' }}");
+    assertEquals(npmSteps.at(-3)?.if, "${{ steps.rc-check.outputs.deferred-intent != '' }}");
     assertEquals(
-      asRecord(npmSteps.at(-3)?.with, "intent upload").name,
+      asRecord(npmSteps.at(-2)?.with, "intent upload").name,
       "rc-publication-intent",
     );
     // A re-run keeps its earlier attempt's intent: replacing it would delete
     // it before the new upload is durable.
     assertEquals(
-      asRecord(npmSteps.at(-3)?.with, "intent upload").overwrite,
+      asRecord(npmSteps.at(-2)?.with, "intent upload").overwrite,
       undefined,
     );
     assertStringIncludes(
-      String(npmSteps.at(-3)?.if),
+      String(npmSteps.at(-2)?.if),
       "steps.rc-check.outputs.record-intent != 'false'",
     );
-    assertEquals(
-      asRecord(npmSteps.at(-1)?.with, "settled upload").name,
-      "rc-publication-settled",
-    );
-    assertStringIncludes(String(npmSteps.at(-1)?.if), "success()");
-    // Only a publication npm shows clears the intent; a held one keeps later
-    // RCs off npm.
-    assertStringIncludes(String(npmSteps.at(-1)?.if), "steps.publish.outputs.settled == 'true'");
+    assertEquals(JSON.stringify(npm).includes("rc-tag-settle own"), false);
+    const validator = asRecord(jobs["npm-registry-validation-rc"], "npm validator");
+    assertEquals(validator.concurrency, undefined);
+    const intentDownload = namedStep(validator, "Download RC publication intent");
+    const inputs = asRecord(intentDownload.with, "intent download");
+    assertEquals(inputs.name, "rc-publication-intent");
+    assertEquals(inputs["run-id"], "${{ github.run_id }}");
+    const confirm = namedStep(validator, "Confirm RC publication");
+    const settled = namedStep(validator, "Record settled RC publication");
+    const upload = asRecord(settled.with, "settled upload");
+    assertEquals(upload.name, "rc-publication-settled");
+    assertEquals(upload.path, inputs.path);
+    assertStringIncludes(String(confirm.run), "rc-tag-settle own");
+    assertStringIncludes(String(settled.if), "success()");
+    assertStringIncludes(String(settled.if), "steps.confirm.outputs.settled == 'true'");
+    const state = String(asRecord(npm.outputs, "npm outputs").npm_state);
+    for (
+      const [result, outcome, deferred, by, admitted] of [
+        ["success", "success", "", "", true],
+        ["failure", "success", "", "", false],
+        ["success", "skipped", "true", "", false],
+        ["success", "skipped", "", "newer", false],
+        ["success", "skipped", "", "", false],
+        ["cancelled", "cancelled", "", "", false],
+      ] as const
+    ) {
+      const context = {
+        "needs.npm-rc-publication.result": result,
+        "needs.npm-rc-publication.outputs.npm_state": String(evaluateWorkflowExpression(state, {
+          "steps.publish.outcome": outcome,
+          "steps.rc-check.outputs.deferred": deferred,
+          "steps.superseded.outputs.by": by,
+        })),
+        "github.event_name": "push",
+        "inputs.maintenance_release_number": "",
+      };
+      assertEquals(evaluateWorkflowCondition(String(intentDownload.if), context), admitted);
+      assertEquals(evaluateWorkflowCondition(String(confirm.if), context), admitted);
+      const maintenance = {
+        ...context,
+        "github.event_name": "workflow_dispatch",
+        "inputs.maintenance_release_number": "1",
+        "steps.confirm.outputs.settled": "true",
+      };
+      assertEquals(evaluateWorkflowCondition(String(intentDownload.if), maintenance), false);
+      assertEquals(evaluateWorkflowCondition(String(confirm.if), maintenance), admitted);
+      assertEquals(evaluateWorkflowCondition(String(settled.if), maintenance), false);
+    }
     assertEquals(npmSteps.some((step) => step.id === "release-app-token"), false);
 
     const github = asRecord(jobs["github-prerelease"], "GitHub prerelease job");
@@ -1332,10 +1371,7 @@ printf '%064d  %s\n' 0 "$1"
     assertEquals(namedStep(npm, PUBLISH_STEP).id, "publish");
     // Every later step that can run without an earlier one's output is skipped.
     for (const step of npmSteps.slice(npmSteps.indexOf(record) + 1)) {
-      if (
-        step.name === "Record deferred RC publication" ||
-        step.name === "Record settled RC publication"
-      ) continue;
+      if (step.name === "Record deferred RC publication") continue;
       assertStringIncludes(
         String(step.if),
         "steps.superseded.outputs.by == ''",
@@ -2965,7 +3001,8 @@ describe("bounded RC publication and deferred metadata verification", () => {
     const { maxAttempts, retryDelayMs } = readPropagationBudget({});
     const pollMs = (maxAttempts - 1) * retryDelayMs + REQUEST_TIMEOUT_MS;
     assert(
-      setupMs + pollMs + SMOKE_ALLOWANCE_MS <=
+      Number(namedStep(registry, "Confirm RC publication")["timeout-minutes"]) * 60_000 +
+          setupMs + pollMs + SMOKE_ALLOWANCE_MS <=
         Number(registry["timeout-minutes"]) * 60_000,
     );
     assertEquals(
@@ -3265,7 +3302,7 @@ it("diagnoses failed RC publishing without building or executing installed packa
   for (const name of ["Build registry validation image", "Validate exact registry release"]) {
     assertEquals(
       namedStep(registry, name).if,
-      "${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}",
+      "${{ steps.confirm.outputs.settled == 'true' }}",
     );
   }
   for (

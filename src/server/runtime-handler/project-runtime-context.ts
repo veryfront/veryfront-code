@@ -8,7 +8,6 @@ import {
   isControlPlaneRuntimeCapabilitiesRequest,
   isSignedControlPlaneDispatch,
 } from "#veryfront/channels/control-plane.ts";
-import { isProjectRunExecutionRoute } from "#veryfront/channels/control-plane-routes.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import {
   INGRESS_API_TOKEN_HEADER,
@@ -39,7 +38,7 @@ import {
   getEffectiveRequestHost,
   getEffectiveRequestOrigin,
 } from "../utils/request-host.ts";
-import { resolveAdapter } from "./adapter-factory.ts";
+import { resolveAdapter, usesSingleUseCredential } from "./adapter-factory.ts";
 import { resolveEnvironment } from "./environment-resolution.ts";
 import { buildHandlerContext } from "./handler-context-builder.ts";
 import { parseProxyEnvironment } from "./proxy-environment.ts";
@@ -259,11 +258,11 @@ export async function prepareProjectRequest(
   }
 
   const hostHeader = getEffectiveRequestHost(req, url, forwardedHeadersTrusted);
-  const previewIds = requestContext.mode === "preview"
-    ? previewBranchIds(
-      parseProjectDomain(getClassificationRequestHost(req, url, forwardedHeadersTrusted)),
-    )
-    : undefined;
+  const parsedHost = parseProjectDomain(
+    getClassificationRequestHost(req, url, forwardedHeadersTrusted),
+  );
+  const previewIds = requestContext.mode === "preview" ? previewBranchIds(parsedHost) : undefined;
+  const { environmentAddress } = parsedHost;
   if (previewIds && proxyTrusted && headers.projectId === previewIds.projectId) {
     const binding = decodeIdentityHeaderValue(req.headers.get("x-branch-preview"));
     const prefix = previewIds.branchId + ":";
@@ -304,6 +303,10 @@ export async function prepareProjectRequest(
       proxyTrusted,
       identityHeadersTrusted,
       !!previewIds && (headers.projectId !== previewIds.projectId || !requestContext.branch),
+      environmentAddress !== undefined &&
+        (environmentAddress === null ||
+          headers.projectId !== environmentAddress.projectId ||
+          headers.environmentId !== environmentAddress.environmentId),
     ),
   });
 }
@@ -493,7 +496,7 @@ export async function resolveProjectRuntimeContext(
       adapterRes.configOutcome !== "deferred"
     ? await deriveProjectCspOrigins({
       signal: input.req.signal,
-      singleUseCredential: isProjectRunExecutionRoute(input.req.method, input.url.pathname),
+      singleUseCredential: usesSingleUseCredential(input.req.method, input.url.pathname),
       adapter: adapterRes.adapter,
       projectSlug: projectRes.projectSlug,
       projectId: projectRes.projectId,
@@ -663,6 +666,7 @@ function createProxyGuard(
   proxyTrusted: boolean | undefined,
   identityHeadersTrusted: boolean,
   invalidPreview: boolean,
+  invalidEnvironmentAddress: boolean,
 ): ProxyGuardResult | undefined {
   if (!isProxyMode) return undefined;
 
@@ -715,6 +719,11 @@ function createProxyGuard(
     body = {
       error: "Invalid preview identity",
       detail: "Preview host and branch binding must match",
+    };
+  } else if (invalidEnvironmentAddress) {
+    body = {
+      error: "Invalid environment identity",
+      detail: "Environment address and environment identity must match",
     };
   } else if (hasIncompleteBranchIdentity || hasConflictingBranchIdentity) {
     body = {

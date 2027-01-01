@@ -132,6 +132,7 @@ import {
   contentInputsKey,
   type TakeTurn,
   withCompiledContent,
+  withNodePositions,
 } from "./compiled-content-source.ts";
 import { tryGetRegistryScopeId } from "#veryfront/cache/cache-key-builder.ts";
 import { registerLRUCache } from "#veryfront/cache/registry.ts";
@@ -283,6 +284,8 @@ export function prepareRenderModule(
     /** How the page's Markdown and MDX modules compile. */
     content?: ReadonlyMap<string, ContentCompileInput>;
     clientBoundaries?: boolean;
+    /** Give elements their place in the source, as in every preview. */
+    nodePositions?: boolean;
     /** Receives the code of the project's own modules and all content in the graph. */
     sources?: Map<string, string>;
   },
@@ -302,6 +305,7 @@ export function prepareRenderModule(
     renderSources: options.sources,
     renderDependencies: options.dependencies,
     renderClientBoundaries: options.clientBoundaries,
+    renderNodePositions: options.nodePositions,
   })
     .then((module) => Object.freeze({ module, stylesheets: Object.freeze(stylesheets) }));
 }
@@ -372,6 +376,7 @@ interface RenderBuildOptions {
   renderSources?: Map<string, string>;
   renderDependencies?: Readonly<Record<string, string>>;
   renderClientBoundaries?: boolean;
+  renderNodePositions?: boolean;
 }
 
 /** An analyzer that waits for `giveWay` before each file. */
@@ -2684,6 +2689,7 @@ function buildTranspiledModuleSourceUncached(options: {
   /** The package map to build with instead of the project's `package.json`. */
   renderDependencies?: Readonly<Record<string, string>>;
   renderClientBoundaries?: boolean;
+  renderNodePositions?: boolean;
   /**
    * The build runs only in a process of the project's own, so its own files may
    * read a variable key such as `texts[key]`. A host build refuses the option.
@@ -2722,8 +2728,11 @@ function buildTranspiledModuleSourceUncached(options: {
   );
   const renderClientBoundaries = workerRender && options.renderClientBoundaries === true &&
     isRSCEnabled(config);
+  const positionedSource = workerRender && options.renderNodePositions
+    ? withNodePositions(projectSource, projectDir, takeTurn)
+    : projectSource;
   const contentSource = workerRender
-    ? withCompiledContent(projectSource, projectDir, options.renderContent, takeTurn)
+    ? withCompiledContent(positionedSource, projectDir, options.renderContent, takeTurn)
     : projectSource;
   const read = async (path: string) => {
     const file = await contentSource.read(path);
@@ -3529,6 +3538,7 @@ function reusedBuildScope(options: TranspiledModuleOptions, isPage: boolean): st
     options.workerRender && options.renderClientBoundaries && isRSCEnabled(options.config)
       ? "rsc-boundaries"
       : "plain-render",
+    options.renderNodePositions === true ? "node-positions" : "no-positions",
     suppliedDependenciesKey(options.renderDependencies),
     options.acceptVariableKeys === true ? "variable-keys" : "checked-keys",
     frameKeyParts((options.renderLayoutPaths ?? []).map((path) => pathHelper.resolve(path))),

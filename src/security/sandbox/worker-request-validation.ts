@@ -2,6 +2,9 @@ import { isProxy } from "#veryfront/platform/compat/primordials/proxy.ts";
 import type { WorkerSkillCatalogEntry } from "#veryfront/skill/worker-catalog.ts";
 
 const apply = Reflect.apply;
+const regexpTest = RegExp.prototype.test;
+const objectCreate = Object.create;
+const objectFreeze = Object.freeze;
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const getPrototypeOf = Object.getPrototypeOf;
 const objectKeys = Object.keys;
@@ -31,6 +34,23 @@ export const MAX_WORKER_STRING_COLLECTION_VALUES = 16_384;
 export const MAX_WORKER_STRING_COLLECTION_UTF8_BYTES = 4 * 1024 * 1024;
 
 export type DataRecord = Record<string, unknown>;
+
+export function matches(pattern: RegExp, value: string): boolean {
+  return apply(regexpTest, pattern, [value]) as boolean;
+}
+
+export function createNullPrototypeRecord<T>(): Record<string, T> {
+  return apply(objectCreate, null, [null]) as Record<string, T>;
+}
+
+export function freezeObject<T extends object>(value: T): T {
+  return apply(objectFreeze, null, [value]) as T;
+}
+
+export function compareStrings(left: string, right: string): number {
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
+}
 
 export function invalidWorkerRequest(field: string): never {
   const isSourceIntegrationPolicy = field === "sourceIntegrationPolicy" ||

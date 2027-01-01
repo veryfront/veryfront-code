@@ -72,6 +72,18 @@ function answerControlPlane(request: Request): Response {
   const lookup = /^\/projects\/-\/proxy-(routing|access)\/([^/]+)$/.exec(url.pathname);
   if (!lookup) return new Response("Not found", { status: 404 });
   const domain = decodeURIComponent(lookup[2]!);
+  if (domain.endsWith("-preview")) {
+    return Response.json({
+      id: PROJECT_ID,
+      slug: domain,
+      environments: [{
+        id: "env-preview",
+        name: "preview",
+        ...(lookup[1] === "access" ? { protected: domain === "members-preview" } : {}),
+      }],
+      ...(lookup[1] === "access" ? { users: [{ id: "member" }] } : {}),
+    });
+  }
   return Response.json({
     id: PROJECT_ID,
     slug: "project",
@@ -432,6 +444,18 @@ describe("proxy dedicated routing", () => {
       const unassigned = await request("unassigned.example.test");
       assertEquals([unassigned.status, await unassigned.text()], [200, "shared"]);
       assertEquals(sharedRequests, ["/"]);
+    });
+  });
+
+  it("sends a visitor without access to a preview nowhere near the server", async () => {
+    await withProxy("false", async ({ sharedRequests, dedicatedRequests, request }) => {
+      const refused = await request("members-preview.preview.veryfront.com", {
+        redirect: "manual",
+      });
+      await refused.body?.cancel();
+      assertEquals([refused.status, sharedRequests, dedicatedRequests], [302, [], []]);
+      const open = await request("open-preview.preview.veryfront.com");
+      assertEquals([await open.text(), sharedRequests], ["shared", ["/"]]);
     });
   });
 

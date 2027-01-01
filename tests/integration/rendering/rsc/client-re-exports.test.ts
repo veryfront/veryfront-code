@@ -30,7 +30,7 @@ export ${forwarded} from "./counter.js";`;
         clientBoundaryScope: "cycle",
         registerHeadPayload: () => "",
       }));
-      assertStringIncludes(html, 'data-client-ref="/_vf_modules/barrel.js.js#Counter"');
+      assertStringIncludes(html, 'data-client-ref="/_vf_modules/barrel.js.js?vf_source=exact#Counter"');
       assertStringIncludes(html, "Count</veryfront-client-boundary>");
     } finally {
       await remove(dir, { recursive: true });

@@ -16,7 +16,7 @@
  */
 
 import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
-import { SKILL_SELECTOR_MAX_DEFINITIONS } from "./limits.ts";
+import { WORKER_SKILL_CATALOG_MAX_ENTRIES, WORKER_SKILL_CATALOG_MAX_UTF8_BYTES } from "./limits.ts";
 import { skillRegistryInternal } from "./registry.ts";
 import type { Skill } from "./types.ts";
 
@@ -33,11 +33,6 @@ export interface WorkerSkillCatalogEntry {
 
 /** Skills visible in one project, ordered by id. */
 export type WorkerSkillCatalog = readonly WorkerSkillCatalogEntry[];
-
-/** Most skills one catalog may carry. */
-export const WORKER_SKILL_CATALOG_MAX_ENTRIES = SKILL_SELECTOR_MAX_DEFINITIONS;
-/** Combined UTF-8 size of every string in one catalog. */
-export const WORKER_SKILL_CATALOG_MAX_UTF8_BYTES = 4 * 1024 * 1024;
 
 const stringify = JSON.stringify;
 const textEncoder = new TextEncoder();

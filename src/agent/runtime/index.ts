@@ -5,6 +5,10 @@ import {
 } from "#veryfront/schemas/json-schema.ts";
 import { withPristineIntrinsics } from "#veryfront/schemas/pristine-intrinsics.ts";
 import { proxyInputGuidance, proxyUnknownToolGuidance } from "./tool-proxy-guidance.ts";
+import {
+  cloneMessageForCommit,
+  cloneStructuredValuePreservingOpaque,
+} from "./message-commit-snapshot.ts";
 import { eitherSignal, readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { getModelOverrideError } from "./execution-config.ts";
 import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
@@ -80,7 +84,6 @@ import {
   filterPrivateArray,
   flatMapPrivateArray,
   forEachPrivateArray,
-  joinPrivateArray,
   mapPrivateArray,
   pushPrivateArray,
   slicePrivateArray,
@@ -91,7 +94,6 @@ import {
   PrivateTextEncoder,
   privateTextSlice,
   privateTextStartsWith,
-  privateTextTrim,
 } from "#veryfront/security/private-text.ts";
 /**
  * Agent Runtime - Core execution engine
@@ -183,6 +185,11 @@ import {
   markProviderReplayDelivered,
   readAttachedProviderMetadata,
 } from "./provider-metadata.ts";
+import {
+  providerTranscriptIsOrderedSubset,
+  providerTranscriptsEqual,
+  providerValuesEqual,
+} from "./provider-transcript-compare.ts";
 import { isRuntimeProviderSchemaHiddenTool } from "./local-tool.ts";
 import { convertToolsToRuntimeTools } from "./model-tool-converter.ts";
 import {
@@ -226,6 +233,7 @@ import {
   securityMiddleware,
 } from "../middleware/security/validator.ts";
 import { MiddlewareChain } from "../middleware/chain.ts";
+import { runProjectAgentCode, runWithConsoleRun } from "./project-console.ts";
 import {
   getTurnInputValidator,
   getTurnMessageProjectionValidator,
@@ -280,7 +288,6 @@ import {
   hasAmbiguousTrustedSkillLoadResultIds,
   hasTrustedPlatformPolicyToolDefinition,
   hasTrustedPlatformPolicyToolResultPart,
-  inheritTrustedPlatformPolicyToolResultPart,
   isFormInputToolName,
   isLoadSkillToolName,
   markTrustedPlatformPolicyToolResultPart,
@@ -404,6 +411,7 @@ import {
 } from "./run-runtime-context.ts";
 
 // Re-export from submodules
+export { cloneRuntimeStateMutableData } from "./runtime-state-clone.ts";
 export { closeSSEStream, generateMessageId, sendSSE } from "./sse-utils.ts";
 export {
   RunAlreadyExistsError,
@@ -491,9 +499,9 @@ import { resolveModelProviderOptionKey, resolveRuntimeModel } from "./model-reso
 import type { RuntimeGenerateTextResult, RuntimeGenerateToolResult } from "./runtime-tool-types.ts";
 import {
   createOutputSchemaObservationFields,
-  isOrdinaryRecordPrototype,
   withOutputSchemaObservationObject,
 } from "./output-schema-observation.ts";
+import { cloneRuntimeStateMutableData } from "./runtime-state-clone.ts";
 import { stringifyToolError, throwIfAborted } from "./error-utils.ts";
 import {
   summarizeErrorCausesForLog,
@@ -527,28 +535,18 @@ import {
   createToolExposureState,
   createToolSearchDefinition,
   isProxyDirectToolDefinition,
-  listToolExposure,
-  loadToolExposureNames,
-  parseToolSearchNames,
-  readListedToolExposureContract,
-  readStepToolExposure,
-  reserveStepToolNames,
-  searchToolExposure,
-  searchToolExposureMetadata,
   TOOL_CALL_TOOL_NAME,
   TOOL_SEARCH_TOOL_NAME,
   type ToolExposureCheckpoint,
-  type ToolExposureContract,
   type ToolExposurePlan,
   type ToolExposureState,
-  type ToolInventoryPage,
-  type ToolMetadataSearchResult,
-  type ToolNamesLoadResult,
-  type ToolSearchMatch,
-  type ToolSearchResult,
 } from "./tool-exposure.ts";
 import { startupModelTools } from "./startup-model-tools.ts";
-import { withToolSignatures } from "./tool-signature.ts";
+import {
+  executeFrameworkToolSearch,
+  type FrameworkToolSearchResult,
+  readToolSearchArg,
+} from "./framework-tool-search.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { createToolResultContext, type ToolResultContext } from "./tool-result-context.ts";
 import {
@@ -584,24 +582,16 @@ import {
 const ArrayIsArray = Array.isArray;
 const IntrinsicWeakMap = WeakMap;
 const IntrinsicReflectApply = Reflect.apply;
-const IntrinsicStructuredClone = globalThis.structuredClone;
 const PromiseThen = Promise.prototype.then;
-const ObjectCreate = Object.create;
 const ObjectDefineProperty = Object.defineProperty;
-const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ObjectGetOwnPropertyDescriptors = Object.getOwnPropertyDescriptors;
 const ObjectGetPrototypeOf = Object.getPrototypeOf;
 const ObjectSetPrototypeOf = Object.setPrototypeOf;
 const ObjectHasOwn = Object.hasOwn;
-const ObjectIs = Object.is;
 const ObjectKeys = Object.keys;
 const ObjectValues = Object.values;
-const ObjectPrototype = Object.prototype;
-const ReflectOwnKeys = Reflect.ownKeys;
 const WeakMapGet = IntrinsicWeakMap.prototype.get;
 const WeakMapSet = IntrinsicWeakMap.prototype.set;
-const IntrinsicURL = URL;
-const URLHrefGetter = ObjectGetOwnPropertyDescriptor(URL.prototype, "href")?.get;
 const logger = serverLogger.component("agent");
 /** Replacement sets that carried the configured skill loader, so startup can still use it. */
 const replacementsRetainingSkillLoader = createPrivateWeakStore<object, true>();
@@ -610,674 +600,6 @@ const EVAL_RETAINED_SKILL_LOADER_TOOL_IDS = [
   "veryfront__load_skill",
   "veryfront__load_skill_reference",
 ] as const;
-
-function readSnapshotDescriptorValue(descriptor: PropertyDescriptor, receiver: unknown): unknown {
-  if ("value" in descriptor) return descriptor.value;
-  if (descriptor.get) return IntrinsicReflectApply(descriptor.get, receiver, []);
-  return undefined;
-}
-
-function cloneStructuredValuePreservingOpaque<T>(value: T, allowOpaqueObjects = false): T {
-  class UnsafeInputCopyError extends TypeError {}
-  const seen = new IntrinsicWeakMap<object, unknown>();
-  const clone = (candidate: unknown): unknown => {
-    if (candidate === null || typeof candidate !== "object") {
-      try {
-        return IntrinsicStructuredClone(candidate);
-      } catch {
-        return candidate;
-      }
-    }
-    if (URLHrefGetter) {
-      try {
-        return new IntrinsicURL(IntrinsicReflectApply(URLHrefGetter, candidate, []));
-      } catch {
-        // The native URL getter rejects every non-URL object without invoking
-        // caller hooks, so ordinary values continue through recursive clone.
-      }
-    }
-    const existing = IntrinsicReflectApply(WeakMapGet, seen, [candidate]);
-    if (existing !== undefined) return existing;
-    let isArray: boolean;
-    try {
-      isArray = ArrayIsArray(candidate);
-    } catch {
-      if (allowOpaqueObjects) return candidate;
-      throw new UnsafeInputCopyError("Object input cannot be safely copied");
-    }
-    if (isArray) return cloneArray(candidate);
-    return cloneObject(candidate);
-  };
-  const cloneArrayFromDescriptors = (candidate: unknown, array: unknown[]): unknown => {
-    try {
-      // Read array descriptors without invoking a Proxy's indexed get
-      // traps. Provider-visible values must not retain the caller's array.
-      const descriptors = ObjectGetOwnPropertyDescriptors(candidate);
-      const length = descriptors.length?.value;
-      if (typeof length !== "number") throw new TypeError("Invalid array length");
-      array.length = 0;
-      array.length = length;
-      for (let index = 0; index < length; index++) {
-        const descriptor = ObjectHasOwn(descriptors, index) ? descriptors[index] : undefined;
-        array[index] = descriptor
-          ? clone(readSnapshotDescriptorValue(descriptor, candidate))
-          : undefined;
-      }
-    } catch (error) {
-      if (error instanceof UnsafeInputCopyError) throw error;
-      if (!allowOpaqueObjects) {
-        throw new UnsafeInputCopyError("Array input cannot be safely copied");
-      }
-      IntrinsicReflectApply(WeakMapSet, seen, [candidate, candidate]);
-      return candidate;
-    }
-    return array;
-  };
-  const cloneArray = (candidate: unknown): unknown => {
-    const candidateArray = candidate as unknown[];
-    const array: unknown[] = [];
-    IntrinsicReflectApply(WeakMapSet, seen, [candidate, array]);
-    try {
-      const length = candidateArray.length;
-      for (let index = 0; index < length; index++) {
-        array[index] = clone(candidateArray[index]);
-      }
-    } catch (error) {
-      if (error instanceof UnsafeInputCopyError) throw error;
-      return cloneArrayFromDescriptors(candidate, array);
-    }
-    return array;
-  };
-  const cloneObjectDescriptorValue = (
-    descriptor: PropertyDescriptor,
-    candidate: unknown,
-  ): unknown => {
-    if ("value" in descriptor) return clone(descriptor.value);
-    if (descriptor.get) return clone(IntrinsicReflectApply(descriptor.get, candidate, []));
-    return undefined;
-  };
-  const cloneObjectDescriptors = (
-    candidate: unknown,
-    descriptors: PropertyDescriptorMap,
-    object: Record<PropertyKey, unknown>,
-  ): unknown => {
-    IntrinsicReflectApply(WeakMapSet, seen, [candidate, object]);
-    for (const key of ReflectOwnKeys(descriptors)) {
-      const descriptor = descriptors[key as keyof typeof descriptors];
-      if (!descriptor?.enumerable) continue;
-      let detachedValue: unknown;
-      try {
-        detachedValue = cloneObjectDescriptorValue(descriptor, candidate);
-        ObjectDefineProperty(object, key, {
-          value: detachedValue,
-          enumerable: descriptor.enumerable,
-          configurable: true,
-          writable: true,
-        });
-      } catch (error) {
-        if (error instanceof UnsafeInputCopyError) throw error;
-        continue;
-      }
-    }
-    return object;
-  };
-  const readSnapshotPrototype = (candidate: unknown): object | null => {
-    try {
-      return ObjectGetPrototypeOf(candidate);
-    } catch {
-      return ObjectPrototype;
-    }
-  };
-  const cloneSpecialObject = (candidate: unknown): unknown => {
-    const serialize = (candidate as { toJSON?: unknown }).toJSON;
-    if (typeof serialize === "function") {
-      IntrinsicReflectApply(WeakMapSet, seen, [candidate, candidate]);
-      const serialized = IntrinsicReflectApply(serialize, candidate, []);
-      if (serialized !== candidate) {
-        const detached = clone(serialized);
-        IntrinsicReflectApply(WeakMapSet, seen, [candidate, detached]);
-        return detached;
-      }
-    }
-    const detached = IntrinsicStructuredClone(candidate);
-    IntrinsicReflectApply(WeakMapSet, seen, [candidate, detached]);
-    return detached;
-  };
-  const cloneObject = (candidate: unknown): unknown => {
-    let prototype: object | null;
-    let descriptors: PropertyDescriptorMap;
-    try {
-      prototype = readSnapshotPrototype(candidate);
-      if (prototype !== ObjectPrototype && prototype !== null) {
-        try {
-          return cloneSpecialObject(candidate);
-        } catch (error) {
-          if (error instanceof UnsafeInputCopyError) throw error;
-          // A nested Proxy can report a native prototype while exposing an
-          // ordinary record. Detach its readable fields instead of keeping a
-          // caller-owned reference after native cloning rejects it.
-          prototype = ObjectPrototype;
-        }
-      }
-      descriptors = ObjectGetOwnPropertyDescriptors(candidate);
-    } catch (error) {
-      if (error instanceof UnsafeInputCopyError) throw error;
-      if (!allowOpaqueObjects) {
-        throw new UnsafeInputCopyError("Object input cannot be safely copied");
-      }
-      return candidate;
-    }
-    return cloneObjectDescriptors(
-      candidate,
-      descriptors,
-      ObjectCreate(prototype) as Record<PropertyKey, unknown>,
-    );
-  };
-  return clone(value) as T;
-}
-
-const PROVIDER_VISIBLE_MESSAGE_PART_FIELDS = [
-  "type",
-  "text",
-  "signature",
-  "redactedData",
-  "toolCallId",
-  "tool_call_id",
-  "id",
-  "toolName",
-  "tool_name",
-  "name",
-  "args",
-  "input",
-  "inputText",
-  "providerExecuted",
-  "supportsDeferredResults",
-  "result",
-  "output",
-  "sourceId",
-  "url",
-  "title",
-  "mediaType",
-  "filename",
-  "estimatedTokens",
-  "uploadId",
-  "upload_id",
-  "uploadPath",
-  "upload_path",
-] as const;
-
-function avoidsAmbientMessagePartField(part: MessagePart, key: string): boolean {
-  // Keep structural proxy fields and custom prototype fields compatible while
-  // excluding accessors installed on the shared Object prototype.
-  if (!ObjectHasOwn(ObjectPrototype, key)) return true;
-  let current: object | null = part;
-  while (current !== null && current !== ObjectPrototype) {
-    if (ObjectHasOwn(current, key)) return true;
-    current = ObjectGetPrototypeOf(current);
-  }
-  return false;
-}
-
-function cloneKnownMessagePartFields(part: MessagePart): MessagePart {
-  const detached = ObjectCreate(ObjectPrototype) as Record<string, unknown>;
-  const source = part as Record<string, unknown>;
-  for (const key of PROVIDER_VISIBLE_MESSAGE_PART_FIELDS) {
-    let value: unknown;
-    try {
-      if (!avoidsAmbientMessagePartField(part, key)) continue;
-      value = source[key];
-    } catch {
-      continue;
-    }
-    if (value === undefined) continue;
-    ObjectDefineProperty(detached, key, {
-      value: cloneStructuredValuePreservingOpaque(value),
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
-  }
-  const cloned = detached as MessagePart;
-  return isToolResultPart(part) && isToolResultPart(cloned)
-    ? inheritTrustedPlatformPolicyToolResultPart(part, cloned)
-    : cloned;
-}
-
-function cloneOwnMessagePartFields(
-  part: MessagePart,
-  descriptors: PropertyDescriptorMap,
-  detached: Record<string, unknown>,
-): void {
-  for (const key of ObjectKeys(descriptors)) {
-    const descriptor = descriptors[key];
-    if (!descriptor) continue;
-    let value: unknown;
-    try {
-      value = readSnapshotDescriptorValue(descriptor, part);
-    } catch {
-      // Provider conversion ignores unrelated extension accessors. Preserve
-      // valid structural fields when one of those accessors cannot be read.
-      continue;
-    }
-    ObjectDefineProperty(detached, key, {
-      value: cloneStructuredValuePreservingOpaque(
-        value,
-        !(PROVIDER_VISIBLE_MESSAGE_PART_FIELDS as readonly string[]).includes(key),
-      ),
-      enumerable: descriptor.enumerable,
-      configurable: true,
-      writable: true,
-    });
-  }
-}
-
-function cloneInheritedMessagePartFields(
-  part: MessagePart,
-  descriptors: PropertyDescriptorMap,
-  detached: Record<string, unknown>,
-): void {
-  const source = part as Record<string, unknown>;
-  for (const key of PROVIDER_VISIBLE_MESSAGE_PART_FIELDS) {
-    if (ObjectHasOwn(descriptors, key)) continue;
-    let value: unknown;
-    try {
-      if (!avoidsAmbientMessagePartField(part, key)) continue;
-      value = source[key];
-    } catch {
-      continue;
-    }
-    if (value === undefined) continue;
-    ObjectDefineProperty(detached, key, {
-      value: cloneStructuredValuePreservingOpaque(value),
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
-  }
-}
-
-function cloneMessagePartForCommit(part: MessagePart): MessagePart {
-  let descriptors: PropertyDescriptorMap;
-  try {
-    descriptors = ObjectGetOwnPropertyDescriptors(part);
-  } catch {
-    // A structurally valid Proxy can expose the fields consumed by provider
-    // conversion while refusing descriptor enumeration. Detach those known
-    // fields individually so persistence does not introduce a new failure.
-    return cloneKnownMessagePartFields(part);
-  }
-  const detached = ObjectCreate(ObjectPrototype) as Record<string, unknown>;
-  cloneOwnMessagePartFields(part, descriptors, detached);
-  cloneInheritedMessagePartFields(part, descriptors, detached);
-  const cloned = detached as MessagePart;
-  return isToolResultPart(part) && isToolResultPart(cloned)
-    ? inheritTrustedPlatformPolicyToolResultPart(part, cloned)
-    : cloned;
-}
-
-function cloneMessageForCommit(message: Message): Message {
-  const parts: MessagePart[] = [];
-  for (let index = 0; index < message.parts.length; index++) {
-    const part = message.parts[index];
-    if (part !== undefined) parts[parts.length] = cloneMessagePartForCommit(part);
-  }
-  const timestamp = ObjectHasOwn(message, "timestamp") ? message.timestamp : undefined;
-  const metadata = ObjectHasOwn(message, "metadata") ? message.metadata : undefined;
-  const snapshot = {
-    __proto__: null,
-    id: message.id,
-    role: message.role,
-    parts,
-    ...(timestamp === undefined ? {} : { timestamp }),
-    ...(metadata === undefined
-      ? {}
-      : { metadata: cloneStructuredValuePreservingOpaque(metadata, true) }),
-  };
-  return snapshot;
-}
-
-function providerArraysEqual(
-  left: unknown[],
-  right: unknown[],
-  seen: WeakMap<object, object>,
-): boolean {
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index++) {
-    if (!providerValuesEqual(left[index], right[index], seen)) return false;
-  }
-  return true;
-}
-
-function providerValuesEqual(
-  left: unknown,
-  right: unknown,
-  seen: WeakMap<object, object>,
-): boolean {
-  if (ObjectIs(left, right)) return true;
-  if (
-    left === null || right === null ||
-    typeof left !== "object" || typeof right !== "object"
-  ) return false;
-
-  const knownRight = IntrinsicReflectApply(WeakMapGet, seen, [left]);
-  if (knownRight !== undefined) return knownRight === right;
-  IntrinsicReflectApply(WeakMapSet, seen, [left, right]);
-
-  const leftIsArray = ArrayIsArray(left);
-  if (leftIsArray !== ArrayIsArray(right)) return false;
-  if (leftIsArray) {
-    return providerArraysEqual(left as unknown[], right as unknown[], seen);
-  }
-
-  const leftPrototype = ObjectGetPrototypeOf(left);
-  const rightPrototype = ObjectGetPrototypeOf(right);
-  if (
-    leftPrototype !== rightPrototype ||
-    leftPrototype !== ObjectPrototype && leftPrototype !== null
-  ) return false;
-  const leftRecord = left as Record<string, unknown>;
-  const rightRecord = right as Record<string, unknown>;
-  const leftKeys = ObjectKeys(leftRecord);
-  const rightKeys = ObjectKeys(rightRecord);
-  if (leftKeys.length !== rightKeys.length) return false;
-  for (let index = 0; index < leftKeys.length; index++) {
-    const key = leftKeys[index]!;
-    if (
-      !ObjectHasOwn(rightRecord, key) ||
-      !providerValuesEqual(leftRecord[key], rightRecord[key], seen)
-    ) return false;
-  }
-  return true;
-}
-
-function providerMessagesEqual(left: Message, right: Message): boolean {
-  return left.role === right.role &&
-    providerValuesEqual(left.parts, right.parts, new IntrinsicWeakMap()) &&
-    providerValuesEqual(
-      readAttachedProviderMetadata(left),
-      readAttachedProviderMetadata(right),
-      new IntrinsicWeakMap(),
-    ) && isProviderReplayDelivered(left) === isProviderReplayDelivered(right);
-}
-
-function providerTranscriptsEqual(left: readonly Message[], right: readonly Message[]): boolean {
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index++) {
-    const leftMessage = left[index]!;
-    const rightMessage = right[index]!;
-    if (!providerMessagesEqual(leftMessage, rightMessage)) return false;
-  }
-  return true;
-}
-
-function providerTranscriptIsOrderedSubset(
-  subset: readonly Message[],
-  full: readonly Message[],
-): boolean {
-  let fullIndex = 0;
-  for (let subsetIndex = 0; subsetIndex < subset.length; subsetIndex++) {
-    const candidate = subset[subsetIndex]!;
-    let matched = false;
-    while (fullIndex < full.length) {
-      const current = full[fullIndex++]!;
-      if (providerMessagesEqual(candidate, current)) {
-        matched = true;
-        break;
-      }
-    }
-    if (!matched) return false;
-  }
-  return true;
-}
-
-/** Clone inside an owned wrapper so host brand probes never inspect the candidate. */
-function cloneStructuredValue<T>(value: T): T {
-  return (IntrinsicReflectApply(IntrinsicStructuredClone, globalThis, [[value]]) as [T])[0];
-}
-
-function getStructuredCloneFailureFingerprint(error: unknown): string | undefined {
-  if (!(error instanceof DOMException) || error.name !== "DataCloneError") {
-    return undefined;
-  }
-  return `${error.name}\u0000${error.message}`;
-}
-
-function captureOpaqueProxyCloneFailureFingerprints(): readonly string[] {
-  const revokedArrayProxy = Proxy.revocable([], {});
-  revokedArrayProxy.revoke();
-  const probes = [
-    new Proxy({}, {}),
-    new Proxy([], {}),
-    new Proxy(ObjectCreate(null), {}),
-    revokedArrayProxy.proxy,
-  ];
-  const fingerprints: string[] = [];
-  for (const probe of probes) {
-    try {
-      cloneStructuredValue(probe);
-    } catch (error) {
-      const fingerprint = getStructuredCloneFailureFingerprint(error);
-      if (fingerprint !== undefined && !fingerprints.includes(fingerprint)) {
-        pushPrivateArray(fingerprints, fingerprint);
-      }
-    }
-  }
-  return fingerprints;
-}
-
-const OPAQUE_PROXY_CLONE_FAILURE_FINGERPRINTS = captureOpaqueProxyCloneFailureFingerprints();
-
-function isOpaqueProxyCloneFailure(error: unknown): boolean {
-  const fingerprint = getStructuredCloneFailureFingerprint(error);
-  return fingerprint !== undefined &&
-    OPAQUE_PROXY_CLONE_FAILURE_FINGERPRINTS.includes(fingerprint);
-}
-
-type RuntimeStateCloneFallback =
-  | "root"
-  | "message"
-  | "provider-options"
-  | "provider-bucket"
-  | "cache-control"
-  | "provider-metadata"
-  | "opaque";
-
-function isArrayWithoutThrowing(value: object): boolean {
-  try {
-    return ArrayIsArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function shouldRecoverOpaqueProxyContainer(
-  value: object,
-  fallback: RuntimeStateCloneFallback,
-): boolean {
-  return fallback === "root"
-    ? isArrayWithoutThrowing(value)
-    : fallback !== "opaque" && fallback !== "provider-metadata";
-}
-
-function getChildRuntimeStateCloneFallback(
-  fallback: RuntimeStateCloneFallback,
-  parentIsArray: boolean,
-  key: PropertyKey,
-  providerOptionKey: string | undefined,
-): RuntimeStateCloneFallback {
-  if (fallback === "root" && parentIsArray) {
-    return "message";
-  }
-  if (fallback === "message" && key === "providerOptions") {
-    return "provider-options";
-  }
-  if (
-    fallback === "provider-options" &&
-    (key === "anthropic" || key === "veryfront-cloud" || key === providerOptionKey)
-  ) {
-    return "provider-bucket";
-  }
-  if (fallback === "provider-bucket") {
-    return key === "cacheControl" ? "cache-control" : "provider-metadata";
-  }
-  if (fallback === "cache-control") {
-    return "provider-metadata";
-  }
-  return "opaque";
-}
-
-function copyRuntimeStateDescriptors(
-  clone: unknown[] | Record<PropertyKey, unknown>,
-  descriptors: PropertyDescriptorMap,
-  isArray: boolean,
-  clones: WeakMap<object, unknown>,
-  proxyDetectionAvailable: boolean,
-  fallback: RuntimeStateCloneFallback,
-  providerOptionKey: string | undefined,
-): void {
-  const lengthDescriptor = isArray ? descriptors.length : undefined;
-  for (const key of ReflectOwnKeys(descriptors)) {
-    if (isArray && key === "length") {
-      continue;
-    }
-    const descriptor = descriptors[key as keyof PropertyDescriptorMap];
-    if (!descriptor) {
-      continue;
-    }
-    if ("value" in descriptor) {
-      descriptor.value = cloneRuntimeStateMutableValue(
-        descriptor.value,
-        clones,
-        proxyDetectionAvailable,
-        getChildRuntimeStateCloneFallback(fallback, isArray, key, providerOptionKey),
-        providerOptionKey,
-      );
-    }
-    ObjectDefineProperty(clone, key, descriptor);
-  }
-  if (lengthDescriptor) {
-    ObjectDefineProperty(clone, "length", lengthDescriptor);
-  }
-}
-
-interface RuntimeStateContainerInput {
-  value: object;
-  isArray: boolean;
-}
-
-function cloneRuntimeStateContainer(
-  input: RuntimeStateContainerInput,
-  clones: WeakMap<object, unknown>,
-  proxyDetectionAvailable: boolean,
-  fallback: RuntimeStateCloneFallback,
-  providerOptionKey: string | undefined,
-): unknown {
-  const { value, isArray } = input;
-  let prototype: object | null;
-  try {
-    prototype = ObjectGetPrototypeOf(value);
-  } catch {
-    return value;
-  }
-  if (!isArray && !isOrdinaryRecordPrototype(prototype)) {
-    return value;
-  }
-
-  let descriptors: PropertyDescriptorMap;
-  try {
-    descriptors = ObjectGetOwnPropertyDescriptors(value);
-  } catch {
-    return value;
-  }
-
-  let clone: unknown[] | Record<PropertyKey, unknown>;
-  if (isArray) clone = [];
-  else clone = ObjectCreate(prototype === null ? null : ObjectPrototype);
-  clones.set(value, clone);
-  copyRuntimeStateDescriptors(
-    clone,
-    descriptors,
-    isArray,
-    clones,
-    proxyDetectionAvailable,
-    fallback,
-    providerOptionKey,
-  );
-  return clone;
-}
-
-function cloneRuntimeStateMutableValue(
-  value: unknown,
-  clones: WeakMap<object, unknown>,
-  proxyDetectionAvailable: boolean,
-  fallback: RuntimeStateCloneFallback,
-  providerOptionKey: string | undefined,
-): unknown {
-  if (typeof value !== "object" || value === null) {
-    return value;
-  }
-  if (proxyDetectionAvailable && isProxyWithoutHooks(value)) {
-    return value;
-  }
-
-  const existing = clones.get(value);
-  if (existing !== undefined) {
-    return existing;
-  }
-
-  const inspectFrameworkContainer = shouldRecoverOpaqueProxyContainer(value, fallback);
-  if (!proxyDetectionAvailable && fallback === "provider-metadata") {
-    // Without host-level Proxy branding, unknown provider metadata cannot be
-    // reflected over safely. Keep it opaque instead of structured-cloning it,
-    // which would evaluate enumerable accessors. Known cacheControl metadata
-    // still follows the descriptor-first framework-container path.
-    return value;
-  }
-  if (!proxyDetectionAvailable && !inspectFrameworkContainer) {
-    try {
-      const clone = cloneStructuredValue(value);
-      clones.set(value, clone);
-      return clone;
-    } catch (error) {
-      // Proxy branding is unavailable on browser and edge hosts. Compare the
-      // failure with trusted, host-local Proxy failures before reflecting over
-      // the value. Unlike matching engine-specific text, this remains valid
-      // across engines and localized exception messages. Framework-owned
-      // structured-system containers are copied from descriptors before this
-      // branch so metadata accessors stay inert. Unknown values still fail
-      // closed without reflective Proxy probes.
-      if (
-        isOpaqueProxyCloneFailure(error) ||
-        getStructuredCloneFailureFingerprint(error) === undefined
-      ) {
-        return value;
-      }
-    }
-  }
-
-  const isArray = isArrayWithoutThrowing(value);
-  return cloneRuntimeStateContainer(
-    { value, isArray },
-    clones,
-    proxyDetectionAvailable,
-    fallback,
-    providerOptionKey,
-  );
-}
-
-export function cloneRuntimeStateMutableData<T>(
-  value: T,
-  proxyDetectionAvailable = canIdentifyProxyWithoutHooks,
-  providerOptionKey?: string,
-): T {
-  return cloneRuntimeStateMutableValue(
-    value,
-    new IntrinsicWeakMap<object, unknown>(),
-    proxyDetectionAvailable,
-    "root",
-    providerOptionKey,
-  ) as T;
-}
 
 type DeferredRecoveryOutput =
   | { kind: "sse"; chunk: Uint8Array; isTextEvent: boolean }
@@ -1337,361 +659,6 @@ function buildGeneratedAssistantMessage(
     role: "assistant",
     parts,
   }, response.providerMetadata);
-}
-
-const TOOL_SEARCH_NEXT_STEP_NAME_LIMIT = 5;
-
-function toolSearchMissNextStep(
-  result: ToolSearchResult | ToolMetadataSearchResult,
-  fallback: string,
-): string {
-  return ObjectHasOwn(result, "suggestedGroup")
-    ? `No executable tool matched. Try veryfront__tool_search with query: "${result.suggestedGroup}".`
-    : fallback;
-}
-
-function toolSearchLoadedNextStep(matches: readonly ToolSearchMatch[]): string {
-  let names = "";
-  let listed = 0;
-  for (let index = 0; index < matches.length; index++) {
-    if (!ObjectHasOwn(matches, index)) continue;
-    const match = matches[index]!;
-    if (match.status !== "loaded") continue;
-    if (listed === TOOL_SEARCH_NEXT_STEP_NAME_LIMIT) {
-      names += ", and more";
-      break;
-    }
-    names += `${listed === 0 ? "" : ", "}"${match.name}"`;
-    listed += 1;
-  }
-  return `Loaded tools: ${names}. Use the tool definitions supplied on the next model call. Call the matching loaded tool directly; no separate schema lookup is needed.`;
-}
-
-function quotedToolNames(names: readonly string[], conjunction: "and" | "or"): string {
-  let quoted = "";
-  for (let index = 0; index < names.length; index++) {
-    if (!ObjectHasOwn(names, index)) continue;
-    const separator = index === 0 ? "" : index === names.length - 1 ? ` ${conjunction} ` : ", ";
-    quoted += `${separator}"${names[index]}"`;
-  }
-  return quoted;
-}
-
-function toolSearchNamesNextStep(result: ToolNamesLoadResult): string {
-  const steps: string[] = [];
-  if (result.loadedCount > 0) pushPrivateArray(steps, toolSearchLoadedNextStep(result.matches));
-  const available: string[] = [];
-  for (let index = 0; index < result.matches.length; index++) {
-    if (!ObjectHasOwn(result.matches, index)) continue;
-    const match = result.matches[index]!;
-    if (match.status === "available") pushPrivateArray(available, match.name);
-  }
-  if (available.length > 0) {
-    pushPrivateArray(
-      steps,
-      `Already available: ${quotedToolNames(available, "and")}. Call them directly.`,
-    );
-  }
-  if (result.notLoaded.length > 0) {
-    pushPrivateArray(
-      steps,
-      `Not loaded within the current tool limit: ${
-        quotedToolNames(result.notLoaded, "and")
-      }. Load them in a later call once a loaded tool is no longer needed.`,
-    );
-  }
-  if (result.notFound.length > 0) {
-    pushPrivateArray(
-      steps,
-      `No authorized executable tool is named ${
-        quotedToolNames(result.notFound, "or")
-      }. Use search with a short capability phrase, or inventory: 'all', to find the exact name.`,
-    );
-  }
-  return joinPrivateArray(steps, " ");
-}
-
-type FrameworkToolSearchResult =
-  | ToolSearchResult
-  | ToolInventoryPage
-  | ToolMetadataSearchResult
-  | ToolNamesLoadResult
-  | (ToolSearchResult & { contract: ToolExposureContract });
-
-const TOOL_SEARCH_MODES = ["schema", "search", "inventory", "names", "query"] as const;
-const TOOL_SEARCH_INVENTORY_OPTIONS = ["domain", "resource", "cursor", "limit"] as const;
-
-function readToolSearchArg(args: Record<string, unknown>, key: string): unknown {
-  const property = ObjectGetOwnPropertyDescriptor(args, key);
-  if (!property) return undefined;
-  if (!ObjectHasOwn(property, "value")) {
-    throw new Error("veryfront__tool_search requires data properties");
-  }
-  return property.value;
-}
-
-function hasToolSearchArg(args: Record<string, unknown>, key: string): boolean {
-  return readToolSearchArg(args, key) !== undefined;
-}
-
-function executeFrameworkToolSearch(input: {
-  args: Record<string, unknown>;
-  plan: ToolExposurePlan;
-  state: ToolExposureState;
-}): {
-  result: FrameworkToolSearchResult & { nextStep: string };
-  checkpoint: ReturnType<typeof createToolExposureCheckpoint>;
-} {
-  if (isProxyWithoutHooks(input.args)) {
-    throw new Error("veryfront__tool_search requires data properties");
-  }
-  // The provider schema has no root combinator, so enforce exactly one mode here.
-  const modes = filterPrivateArray(
-    TOOL_SEARCH_MODES,
-    (mode) => hasToolSearchArg(input.args, mode),
-  );
-  if (modes.length !== 1) {
-    throw new Error(
-      `veryfront__tool_search requires exactly one of schema, search, inventory, names, or query; received ${
-        modes.length === 0 ? "none" : joinPrivateArray(modes, ", ")
-      }`,
-    );
-  }
-  const inventoryOptions = filterPrivateArray(
-    TOOL_SEARCH_INVENTORY_OPTIONS,
-    (option) => hasToolSearchArg(input.args, option),
-  );
-  if (modes[0] !== "inventory" && inventoryOptions.length > 0) {
-    throw new Error(
-      `veryfront__tool_search ${
-        joinPrivateArray(inventoryOptions, ", ")
-      } applies only with inventory`,
-    );
-  }
-  // Every call of one assistant turn runs against the same step plan, so read
-  // it as the earlier calls of the turn have left it.
-  const { available, deferred } = readStepToolExposure({ plan: input.plan, state: input.state });
-  const reserveAvailable = (matches: readonly { name: string; status: string }[]) =>
-    reserveStepToolNames({
-      plan: input.plan,
-      state: input.state,
-      names: mapPrivateArray(
-        filterPrivateArray(matches, (match) => match.status === "available"),
-        (match) => match.name,
-      ),
-    });
-  const checkpoint = () => createToolExposureCheckpoint(input.plan.authorized, input.state);
-  const proxyCallGuidance =
-    "Call provider-native tools, agent invocation tools and framework form_input/load_skill controls directly when exposed. Call discovered server tools with veryfront__tool_call using their exact name and input; validation runs on the server.";
-  if (modes[0] === "search") {
-    const phrase = readToolSearchArg(input.args, "search");
-    const query = typeof phrase === "string" ? privateTextTrim(phrase) : "";
-    if (!query) {
-      throw new Error(
-        "veryfront__tool_search search requires a non-empty capability phrase string",
-      );
-    }
-    const result = searchToolExposureMetadata({
-      query,
-      authorized: deferred,
-      available,
-    });
-    reserveAvailable(result.matches);
-    let nextStep = result.miss
-      ? toolSearchMissNextStep(
-        result,
-        "No executable tool matched. Use inventory to browse authorized tool names. A project resource title is not a tool name.",
-      )
-      : "Signatures summarize inputs. Call available tools directly. To load a deferred tool for the next step, pass its exact name as query.";
-    if (input.plan.proxy && !result.miss) {
-      nextStep =
-        "Preview only: this does not discover or load tools. Use names or query to discover a target first. " +
-        proxyCallGuidance;
-    }
-    if (result.remaining !== undefined && result.remaining > 0) {
-      nextStep +=
-        " More matches remain. Try a narrower search or browse inventory: 'all' with nextCursor. For groups, use query to load successive batches.";
-    }
-    return {
-      result: {
-        ...result,
-        matches: withToolSignatures(result.matches, available, deferred),
-        nextStep,
-      },
-      checkpoint: checkpoint(),
-    };
-  }
-  if (input.plan.proxy && modes[0] === "schema") {
-    throw new Error("Proxy tools use signatures, not schema loading");
-  }
-  if (modes[0] === "schema") {
-    const name = readToolSearchArg(input.args, "schema");
-    if (typeof name !== "string" || !name) {
-      throw new Error("veryfront__tool_search schema requires one exact tool name string");
-    }
-    const contract = readListedToolExposureContract({ name, authorized: input.plan.authorized });
-    if (contract === undefined) {
-      return {
-        result: {
-          matches: [],
-          resultCount: 0,
-          loadedCount: 0,
-          miss: true,
-          nextStep:
-            "No authorized executable tool has that exact name. Use search or inventory to find one, then use schema with an exact returned name.",
-        },
-        checkpoint: checkpoint(),
-      };
-    }
-    const result = searchToolExposure({
-      query: contract.name,
-      authorized: filterPrivateArray(deferred, (tool) => tool.name === contract.name),
-      available: filterPrivateArray(available, (tool) => tool.name === contract.name),
-      state: input.state,
-      maxLoadedTools: input.plan.maxLoadedTools,
-      step: input.plan,
-    });
-    // Read from the result, not the step plan: an earlier call in this step can
-    // have evicted a tool the plan still lists as visible.
-    const isAvailable = somePrivateArray(
-      result.matches,
-      (match) => match.name === contract.name && match.status === "available",
-    );
-    return {
-      result: {
-        ...result,
-        contract,
-        nextStep: isAvailable
-          ? "This tool is already available. Call it with this input schema. The output schema is the declared result contract, or null when absent."
-          : result.loadedCount > 0
-          ? "This tool is loaded for the next step. Call it with this input schema. The output schema is the declared result contract, or null when absent."
-          : "These are the exact declared schemas, but the tool could not be loaded within the current tool limit.",
-      },
-      checkpoint: checkpoint(),
-    };
-  }
-  if (modes[0] === "inventory") {
-    const scope = readToolSearchArg(input.args, "inventory");
-    const cursor = readToolSearchArg(input.args, "cursor");
-    const limit = readToolSearchArg(input.args, "limit");
-    const domain = readToolSearchArg(input.args, "domain");
-    const resource = readToolSearchArg(input.args, "resource");
-    if (scope !== "all" && scope !== "platform") {
-      throw new Error(
-        'veryfront__tool_search inventory must be "all" or "platform"; pass domain, resource, cursor, and limit as top-level fields',
-      );
-    }
-    if (domain !== undefined && typeof domain !== "string") {
-      throw new Error("Invalid tool inventory domain");
-    }
-    if (resource !== undefined && typeof resource !== "string") {
-      throw new Error("Invalid tool inventory resource");
-    }
-    if (cursor !== undefined && typeof cursor !== "string") {
-      throw new Error("Invalid tool inventory cursor");
-    }
-    if (limit !== undefined && typeof limit !== "number") {
-      throw new Error("Invalid tool inventory limit");
-    }
-    const result = listToolExposure({
-      authorized: deferred,
-      available,
-      cursor,
-      limit,
-      scope,
-      domain,
-      resource,
-    });
-    const inventoryNextStep = input.plan.proxy
-      ? "Inventory does not discover or load tools. Use names or query with a returned exact name first. " +
-        proxyCallGuidance + " Pass nextPageInput unchanged to browse the next page."
-      : "These are executable tool names, not project definitions. Call available tools directly; use schema with one exact deferred name to load its input schema for the next step. Pass nextPageInput unchanged to browse the next page. A null nextPageInput means the inventory is complete.";
-    reserveAvailable(result.matches);
-    return {
-      result: {
-        ...result,
-        nextStep: result.invalidFilter
-          ? "No authorized tool has that filter value. Use one of allowedValues, or pass restartInput unchanged to browse without domain and resource filters."
-          : inventoryNextStep,
-      },
-      checkpoint: checkpoint(),
-    };
-  }
-  if (modes[0] === "names") {
-    const result = loadToolExposureNames({
-      names: parseToolSearchNames(readToolSearchArg(input.args, "names")),
-      authorized: deferred,
-      available,
-      state: input.state,
-      maxLoadedTools: input.plan.maxLoadedTools,
-      // Every call of one assistant turn runs against the same step plan.
-      step: input.plan,
-    });
-    return {
-      result: {
-        ...result,
-        matches: withToolSignatures(result.matches, available, deferred),
-        nextStep: input.plan.proxy ? proxyCallGuidance : toolSearchNamesNextStep(result),
-      },
-      checkpoint: checkpoint(),
-    };
-  }
-  const phrase = readToolSearchArg(input.args, "query");
-  const query = typeof phrase === "string" ? privateTextTrim(phrase) : "";
-  if (!query) {
-    throw new Error('veryfront__tool_search requires a non-empty "query" string');
-  }
-  const result: ToolSearchResult = searchToolExposure({
-    query,
-    authorized: deferred,
-    available,
-    state: input.state,
-    maxLoadedTools: input.plan.maxLoadedTools,
-    step: input.plan,
-  });
-  let nextStep: string;
-  if (input.plan.proxy && result.matches.length > 0) {
-    nextStep = proxyCallGuidance;
-  } else if (result.loadedCount > 0) {
-    nextStep = toolSearchLoadedNextStep(result.matches);
-  } else if (somePrivateArray(result.matches, (match) => match.status === "available")) {
-    nextStep =
-      "Matching candidates are already available. A search match does not establish that a tool can perform the request; check its contract before calling it.";
-  } else if (result.notLoaded !== undefined) {
-    nextStep =
-      "A matching tool could not be loaded within the current tool limit. Continue with the available tools, or load it by exact name in a later step.";
-  } else if (
-    somePrivateArray(
-      deferred,
-      (tool) => !IntrinsicReflectApply(IntrinsicSetHas, input.state.loadedToolNames, [tool.name]),
-    )
-  ) {
-    nextStep = toolSearchMissNextStep(
-      result,
-      "No executable tool matched this query. Use veryfront__tool_search with inventory: 'all' to browse authorized tool names, then use schema with one exact name. A project resource title is not a tool name.",
-    );
-  } else {
-    nextStep = "Continue with the available tools or answer without a tool.";
-  }
-  if (input.plan.proxy && result.matches.length === 0) {
-    nextStep = toolSearchMissNextStep(
-      result,
-      "No executable tool matched. Browse inventory or search an exact authorized name before calling a tool.",
-    );
-  }
-  if (result.remaining !== undefined && result.remaining > 0) {
-    nextStep += result.notLoaded?.length
-      ? " More group members remain, but the current tool limit prevents loading them. Browse inventory: 'all' for their names."
-      : " More group members remain. Repeat this query on the next model step to load the next batch.";
-  }
-  return {
-    result: {
-      ...result,
-      matches: withToolSignatures(result.matches, available, deferred),
-      nextStep,
-    },
-    checkpoint: checkpoint(),
-  };
 }
 
 async function persistToolExposureCheckpointBeforeContinuation(input: {
@@ -3455,11 +2422,16 @@ type AgentRuntimeStreamCallbacks = {
 function runAgentTurn<T>(
   runtime: AgentRuntime,
   streamMasking: boolean | undefined,
+  context: Record<string, unknown> | undefined,
   turn: () => Promise<T>,
 ): Promise<T> {
   return withStreamMasking(
     streamMasking,
-    () => withRuntimeTurnLineage(runtime, () => withLocalChildRuntime(runtime, turn)),
+    () =>
+      withRuntimeTurnLineage(
+        runtime,
+        () => withLocalChildRuntime(runtime, () => runWithConsoleRun(context?.runId, turn)),
+      ),
   );
 }
 
@@ -3648,7 +2620,10 @@ export class AgentRuntime {
   private async restoreInputReplayMetadata(inputMessages: Message[]): Promise<void> {
     const checkpoints = getRuntimeProviderReplayCheckpoints(this.config);
     if (!checkpoints?.length) return;
-    const history = mapPrivateArray(await this.memory.getMessages(), cloneMessageForCommit);
+    const history = mapPrivateArray(
+      await runProjectAgentCode(() => this.memory.getMessages()),
+      cloneMessageForCommit,
+    );
     restoreTrustedPlatformPolicyResultsFromPersistedHistory(history);
     applyProviderReplayCheckpointsToMessages(
       concatPrivateArrays(history, inputMessages),
@@ -3908,7 +2883,7 @@ export class AgentRuntime {
     let memoryTransaction =
       transactionalAdmission || validateTurnMessages || validateProjectedMessages ||
         validateProviderRequest
-        ? await beginMemoryTransaction(this.memory)
+        ? await beginMemoryTransaction(this.memory, runProjectAgentCode)
         : undefined;
     let turnMemory = memoryTransaction ?? this.memory;
     let validated = committedInputMessages;
@@ -3919,7 +2894,7 @@ export class AgentRuntime {
         transactionalAdmission || validateTurnMessages || validateProjectedMessages ||
         validateProviderRequest
       ) {
-        history = await turnMemory.getMessages();
+        history = await runProjectAgentCode(() => turnMemory.getMessages());
         restoreTrustedPlatformPolicyResultsFromPersistedHistory(history);
         if (history.length > 0) validated = concatPrivateArrays(history, committedInputMessages);
         // Durable provider replay metadata can keep a reasoning-only assistant
@@ -3952,11 +2927,12 @@ export class AgentRuntime {
         });
       }
       for (let index = 0; index < committedInputMessages.length; index++) {
-        await turnMemory.add(
-          prepareTrustedPlatformPolicyMessageForPersistence(committedInputMessages[index]!),
+        const message = prepareTrustedPlatformPolicyMessageForPersistence(
+          committedInputMessages[index]!,
         );
+        await runProjectAgentCode(() => turnMemory.add(message));
       }
-      persisted = await turnMemory.getMessages();
+      persisted = await runProjectAgentCode(() => turnMemory.getMessages());
       // Newly admitted messages carry only sidecars rebuilt from live runtime
       // ownership. Restore those marks after serializing adapters clone parts.
       restoreTrustedPlatformPolicyResultsFromPersistedHistory(persisted);
@@ -3970,15 +2946,17 @@ export class AgentRuntime {
         }
       }
     } catch (error) {
-      await memoryTransaction?.rollback();
+      await runProjectAgentCode(() => memoryTransaction?.rollback());
       throw error;
     }
     let isFinalized = false;
     const finalization = createPrivateDeferred<void>();
     return {
       messages: persisted.length > 0 ? persisted : committedInputMessages,
-      addMessage: (message) =>
-        turnMemory.add(prepareTrustedPlatformPolicyMessageForPersistence(message)),
+      addMessage: (message) => {
+        const persistedMessage = prepareTrustedPlatformPolicyMessageForPersistence(message);
+        return runProjectAgentCode(() => turnMemory.add(persistedMessage));
+      },
       prepareTerminalDispatch: async () => {
         // Preserve validated admission before a terminal transport can commit.
         // Keep the turn queue held while receipts use a fresh transaction.
@@ -3988,19 +2966,20 @@ export class AgentRuntime {
         ) return;
         if (isFinalized) throw new Error("Cannot dispatch a finalized turn");
         if (memoryTransaction) {
-          await memoryTransaction.commit();
+          const transaction = memoryTransaction;
+          await runProjectAgentCode(() => transaction.commit());
           memoryTransaction = undefined;
         }
-        memoryTransaction = await beginMemoryTransaction(this.memory);
+        memoryTransaction = await beginMemoryTransaction(this.memory, runProjectAgentCode);
         turnMemory = memoryTransaction;
       },
       commit: async () => {
         if (isFinalized) return;
         isFinalized = true;
         try {
-          await memoryTransaction?.commit();
+          await runProjectAgentCode(() => memoryTransaction?.commit());
         } catch (error) {
-          await memoryTransaction?.rollback();
+          await runProjectAgentCode(() => memoryTransaction?.rollback());
           throw error;
         } finally {
           finalization.resolve();
@@ -4010,7 +2989,7 @@ export class AgentRuntime {
         if (isFinalized) return;
         isFinalized = true;
         try {
-          await memoryTransaction?.rollback();
+          await runProjectAgentCode(() => memoryTransaction?.rollback());
         } finally {
           finalization.resolve();
         }
@@ -4084,23 +3063,27 @@ export class AgentRuntime {
     providerOptionKey: string | undefined,
   ): Promise<RuntimeStepState> {
     const structuredSystem = ArrayIsArray(systemPrompt) ? systemPrompt : undefined;
-    const refreshed: ResolvedRuntimeState | undefined = await this.config.resolveRuntimeState?.({
-      agentId: this.id,
-      mode,
-      step,
-      system: typeof systemPrompt === "string"
-        ? systemPrompt
-        : flattenSystemInstructions(systemPrompt),
-      ...(structuredSystem === undefined ? {} : {
-        structuredSystem: cloneRuntimeStateMutableData(
-          structuredSystem,
-          canIdentifyProxyWithoutHooks,
-          providerOptionKey,
-        ),
-      }),
-      messages: mapPrivateArray(messages, (message) => message),
-      context,
-    });
+    const resolve = this.config.resolveRuntimeState;
+    const refreshed: ResolvedRuntimeState | undefined =
+      await (resolve && runProjectAgentCode(() =>
+        resolve.call(this.config, {
+          agentId: this.id,
+          mode,
+          step,
+          system: typeof systemPrompt === "string"
+            ? systemPrompt
+            : flattenSystemInstructions(systemPrompt),
+          ...(structuredSystem === undefined ? {} : {
+            structuredSystem: cloneRuntimeStateMutableData(
+              structuredSystem,
+              canIdentifyProxyWithoutHooks,
+              providerOptionKey,
+            ),
+          }),
+          messages: mapPrivateArray(messages, (message) => message),
+          context,
+        })
+      ));
 
     return {
       systemPrompt: refreshed?.structuredSystem ?? refreshed?.system ?? systemPrompt,
@@ -4111,10 +3094,9 @@ export class AgentRuntime {
   private async notifyToolResult(
     request: Omit<ToolExecutionResultRequest, "agentId">,
   ): Promise<void> {
-    await this.config.onToolResult?.({
-      agentId: this.id,
-      ...request,
-    });
+    const notify = this.config.onToolResult;
+    await (notify &&
+      runProjectAgentCode(() => notify.call(this.config, { agentId: this.id, ...request })));
   }
 
   private createGenerateReplacementTools(
@@ -4160,7 +3142,11 @@ export class AgentRuntime {
    * is unconstrained.
    */
   private resolveOutputSchema(override: unknown): ResolvedAgentOutputSchema | undefined {
-    return resolveAgentOutputSchema(override ?? this.config.outputSchema, this.id);
+    return resolveAgentOutputSchema(
+      override ?? this.config.outputSchema,
+      this.id,
+      runProjectAgentCode,
+    );
   }
 
   /**
@@ -4194,7 +3180,12 @@ export class AgentRuntime {
   }
 
   #generate(...args: AgentRuntimeGenerateArgs): Promise<AgentResponse> {
-    return runAgentTurn(this, this.#streamMasking, () => this.#generateWithinTurn(...args));
+    return runAgentTurn(
+      this,
+      this.#streamMasking,
+      args[1],
+      () => this.#generateWithinTurn(...args),
+    );
   }
 
   async #generateWithinTurn(
@@ -4398,7 +3389,12 @@ export class AgentRuntime {
     try {
       this.#onStreamCompletion?.(completion.promise);
       return await withRuntimeStreamOwnership(() =>
-        runAgentTurn(this, this.#streamMasking, () => this.#streamWithinTurn(lifetime, ...args))
+        runAgentTurn(
+          this,
+          this.#streamMasking,
+          args[1],
+          () => this.#streamWithinTurn(lifetime, ...args),
+        )
       );
     } catch (error) {
       // Once start runs, only its actual finalizer can report producer settlement.
@@ -4539,7 +3535,10 @@ export class AgentRuntime {
       // a Redis outage) rejects this call instead of surfacing as an in-band
       // SSE error inside a committed 200 response. The write itself still
       // happens only after the middleware chain accepts the turn.
-      const history = await withSpan("chat.probeMemory", () => this.memory.getMessages());
+      const history = await withSpan(
+        "chat.probeMemory",
+        () => runProjectAgentCode(() => this.memory.getMessages()),
+      );
       const existingMessageIds = createPrivateSet(mapPrivateArray(
         concatPrivateArrays(history, inputMessages),
         (message) => message.id,
