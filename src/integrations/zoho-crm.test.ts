@@ -75,7 +75,7 @@ describe("Zoho CRM notes and related records", () => {
           fields: "Email",
           page_token: "t1",
         },
-        "Accounts/42/Contacts?fields=Email&page=1&per_page=50&page_token=t1",
+        "Accounts/42/Contacts?fields=Email&per_page=50&page_token=t1",
       ],
       [
         "list_record_notes",

@@ -337,8 +337,7 @@
           "page": {
             "type": "number",
             "in": "query",
-            "description": "Page number to fetch",
-            "default": 1
+            "description": "Page number to fetch (up to 2,000 records); do not combine with page_token"
           },
           "per_page": {
             "type": "number",
@@ -349,7 +348,7 @@
           "page_token": {
             "type": "string",
             "in": "query",
-            "description": "info.next_page_token from the previous page; needed beyond 2,000 records"
+            "description": "info.next_page_token from the previous page, needed beyond 2,000 records; do not combine with page"
           }
         }
       }
@@ -386,8 +385,7 @@
           "page": {
             "type": "number",
             "in": "query",
-            "description": "Page number to fetch",
-            "default": 1
+            "description": "Page number to fetch (up to 2,000 records); do not combine with page_token"
           },
           "per_page": {
             "type": "number",
@@ -398,7 +396,7 @@
           "page_token": {
             "type": "string",
             "in": "query",
-            "description": "info.next_page_token from the previous page; needed beyond 2,000 records"
+            "description": "info.next_page_token from the previous page, needed beyond 2,000 records; do not combine with page"
           }
         }
       }

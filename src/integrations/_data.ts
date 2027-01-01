@@ -93719,8 +93719,8 @@ export const connectors: IntegrationConfig[] = [
           "page": {
             "type": "number",
             "in": "query",
-            "description": "Page number to fetch",
-            "default": 1,
+            "description":
+              "Page number to fetch (up to 2,000 records); do not combine with page_token",
           },
           "per_page": {
             "type": "number",
@@ -93732,7 +93732,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              "info.next_page_token from the previous page; needed beyond 2,000 records",
+              "info.next_page_token from the previous page, needed beyond 2,000 records; do not combine with page",
           },
         },
       },
@@ -93768,8 +93768,8 @@ export const connectors: IntegrationConfig[] = [
           "page": {
             "type": "number",
             "in": "query",
-            "description": "Page number to fetch",
-            "default": 1,
+            "description":
+              "Page number to fetch (up to 2,000 records); do not combine with page_token",
           },
           "per_page": {
             "type": "number",
@@ -93781,7 +93781,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              "info.next_page_token from the previous page; needed beyond 2,000 records",
+              "info.next_page_token from the previous page, needed beyond 2,000 records; do not combine with page",
           },
         },
       },
