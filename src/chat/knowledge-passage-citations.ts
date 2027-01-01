@@ -257,6 +257,14 @@ function exactDocument(
   if (index.size > 0) return { path: item.path, title, text, tokens, index };
 }
 
+function quotedPassage(doc: ExactDocument, position: number, length: number): SearchPassage {
+  const from = doc.tokens[position]!.start;
+  const to = doc.tokens[position + length - 1]!.end;
+  const punctuation = SENTENCE_TERMINATORS.has(doc.text[to] ?? "") ? 1 : 0;
+  const text = doc.text.slice(from, to + punctuation);
+  return { ...searchPassage(doc.path, doc.title, text), exactQuote: true };
+}
+
 /** Overlapping six-word matches belong to one quote. A ranked hit covers that quote only. */
 function documentMatches(
   doc: ExactDocument,
@@ -290,12 +298,7 @@ function documentMatches(
   const matches = [];
   for (const { start, end, positions, covered } of quotes) {
     if (covered) continue;
-    const position = positions[0]!;
-    const from = doc.tokens[position]!.start;
-    const to = doc.tokens[position + end - start - 1]!.end;
-    const punctuation = SENTENCE_TERMINATORS.has(doc.text[to] ?? "") ? 1 : 0;
-    const text = doc.text.slice(from, to + punctuation);
-    const passage = { ...searchPassage(doc.path, doc.title, text), exactQuote: true };
+    const passage = quotedPassage(doc, positions[0]!, end - start);
     matches.push({ passage, at: start, quoted: [] });
   }
   return matches;
