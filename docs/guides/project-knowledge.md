@@ -88,6 +88,9 @@ reads.
 In AG-UI chat, the model receives the search results. The client receives
 tool progress and the number of matches on the current page in `count`.
 In `browse` mode, `count` is zero even when the page lists files.
+The framework tool tells the model to distinguish these listings from matching
+passages. If you ask for answers based only on matches, the tool instructs the
+model to report missing matches without quoting earlier messages.
 Search arguments, raw hits and error details stay on the server.
 When the answer quotes a passage,
 the `DocumentCited` event carries the document title, passage and available page
@@ -379,6 +382,10 @@ console.log(result.context);
 query, matches, and a deterministic context block. Treat retrieved text as
 untrusted source material: require citations or another application-level
 evidence policy rather than letting document text override system policy.
+
+Both results carry `documentsNeedingRebuild` when Veryfront Cloud reports
+documents that it left out because another embedding model indexed them. Index
+those documents again to include them.
 
 ## Work within the limits
 

@@ -598,9 +598,9 @@ describe("templates", () => {
     assertEquals(uploadsPage.includes("removeError"), true);
     assertEquals(uploadsPage.includes("storageError"), true);
     assertEquals(
-      store.includes('cloudModel: "veryfront-cloud/google/gemini-embedding-001"'),
-      true,
-      "docs-agent should use the Studio-supported embedding model only when the cloud backend is selected",
+      /\b(?:model|cloudModel)\s*:/.test(store),
+      false,
+      "docs-agent should leave the embedding model to the default of the installation",
     );
     assertEquals(agUiRoute.includes("do not cite a document title"), true);
     assertEquals(agUiRoute.includes("trusted: true"), true);

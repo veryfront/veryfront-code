@@ -196,11 +196,6 @@ verify_npm_compatibility_artifact() {
 # Other TLOG codes and Rekor 4xx statuses other than 409 still fail at once.
 NPM_PUBLISH_CONFLICT_ATTEMPTS="${NPM_PUBLISH_CONFLICT_ATTEMPTS:-5}"
 NPM_PUBLISH_CONFLICT_DELAY_SECONDS="${NPM_PUBLISH_CONFLICT_DELAY_SECONDS:-15}"
-# Stable publishes have landed close to an hour after `npm publish` started, and
-# the gitHead metadata can trail the version further. Poll one package for up to
-# 30 minutes by default so a publish that did land is not reported as a failed
-# release.
-NPM_GIT_HEAD_WAIT_ATTEMPTS="${NPM_GIT_HEAD_WAIT_ATTEMPTS:-180}"
 NPM_GIT_HEAD_WAIT_DELAY_SECONDS="${NPM_GIT_HEAD_WAIT_DELAY_SECONDS:-10}"
 # Bound for the stable root check that every pinned extension is installable.
 NPM_INSTALL_INDEX_WAIT_ATTEMPTS="${NPM_INSTALL_INDEX_WAIT_ATTEMPTS:-360}"
@@ -551,6 +546,7 @@ lookup_npm_git_head() {
 # only when that gitHead matches GITHUB_SHA. Leaves the last observed value in
 # the global PUBLISHED_GIT_HEAD for callers' error messages.
 wait_for_npm_git_head() {
+  local NPM_GIT_HEAD_WAIT_ATTEMPTS="${NPM_GIT_HEAD_WAIT_ATTEMPTS:-180}"
   PACKAGE_NAME="$1"
   # npm can expose a published version before its gitHead metadata converges.
   # Allow NPM_GIT_HEAD_WAIT_ATTEMPTS empty reads while preserving hash
@@ -588,6 +584,9 @@ wait_for_npm_git_head() {
 # Stable packages propagate independently. Poll unresolved packages in rounds,
 # charging lookup time and one sleep per round to the existing shared budget.
 wait_for_stable_npm_git_heads() {
+  # npm accepted 0.1.1300 but hid the core past 180 reads. Allow the stable
+  # batch to use its three-hour budget, including time charged for lookups.
+  local NPM_GIT_HEAD_WAIT_ATTEMPTS="${NPM_GIT_HEAD_WAIT_ATTEMPTS:-1080}"
   local pending=("$@") remaining=() package_name attempt final_read=0
   local pending_states=() remaining_states=() index
   for attempt in $(seq 1 "$((NPM_GIT_HEAD_WAIT_ATTEMPTS + 1))"); do

@@ -11,6 +11,8 @@ import { tryResolve } from "#veryfront/extensions/contracts.ts";
 import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts";
 
 const MAX_CODE_LENGTH = 1_000_000;
+/** The parser takes time that grows with the square of the number of comments. */
+const MAX_COMMENTS = 10_000;
 /** A text that can be part of an address. */
 export const ADDRESS_PART = /^[^\s"'`$\\<>]{1,1000}$/;
 
@@ -21,6 +23,32 @@ export async function parseCode(code: string): Promise<ASTNode | null> {
   try {
     const ast = await parser.parse({ code, filePath: "module.js" });
     return (ast.program as ASTNode | undefined) ?? ast;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether code can have more comments than are parsed. Counts what looks like one in a text too. */
+function hasManyComments(code: string): boolean {
+  let count = 0;
+  for (const _start of code.matchAll(/\/[/*]/g)) if (++count > MAX_COMMENTS) return true;
+  return false;
+}
+
+/** The code with a space for each comment. Null when it is too large or cannot be parsed. */
+export async function removeComments(code: string, filePath: string): Promise<string | null> {
+  const parser = tryResolve<CodeParser>("CodeParser");
+  if (!parser || code.length > MAX_CODE_LENGTH || hasManyComments(code)) return null;
+  try {
+    const { comments } = await parser.parse({ code, filePath }) as { comments?: unknown };
+    if (!Array.isArray(comments)) return null;
+    const parts: string[] = [];
+    let from = 0;
+    for (const { start, end } of comments as { start: number; end: number }[]) {
+      parts.push(code.slice(from, start));
+      from = end;
+    }
+    return [...parts, code.slice(from)].join(" ");
   } catch {
     return null;
   }

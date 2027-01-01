@@ -20,7 +20,14 @@ import {
   __clearPageDataEndpointCacheForTests,
   handlePageDataEndpoint,
 } from "./page-data-endpoint-handler.ts";
-import { DEPENDENCY_PINNING_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
+import {
+  DEPENDENCY_PINNING_ENV_FLAG,
+  RELEASE_ASSET_MANIFEST_SCHEMA_VERSION,
+} from "#veryfront/release-assets/constants.ts";
+import {
+  clearReleaseAssetManifestCache,
+  registerManifestFetcherForRelease,
+} from "#veryfront/release-assets/manifest-cache.ts";
 import { getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { FILE_NOT_FOUND, PROJECT_EXECUTION_UNAVAILABLE, RENDER_ERROR } from "#veryfront/errors";
 import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
@@ -1390,6 +1397,64 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
     const cached = await callPageDataEndpoint(new Request(url), ctx);
     assertEquals(cached.status, 200);
     assertEquals(calls, 1);
+  });
+
+  it("keeps page data in the server while a release has no manifest", async () => {
+    const setting = "VERYFRONT_PAGE_FILE_LISTS";
+    const original = getHostEnv(setting);
+    const ctx = makeCtx();
+    const releaseId = ctx.releaseId!;
+    const ready = {
+      state: "ready",
+      manifest_version: 1,
+      manifest: {
+        schemaVersion: RELEASE_ASSET_MANIFEST_SCHEMA_VERSION,
+        releaseId,
+        projectId: ctx.projectId!,
+        manifestVersion: 1,
+        releaseVersion: 1,
+        builderVersion: "test",
+        sourceContentHash: "a".repeat(64),
+        createdAt: new Date(0).toISOString(),
+        assetBasePath: "/_vf/assets" as const,
+        modules: {},
+        css: [],
+        routes: {},
+        dependencyMode: "source" as const,
+        dependencies: {},
+      },
+    };
+    let hasManifest = false;
+    let calls = 0;
+    setRendererInitializer(
+      createInitializer((slug) => Promise.resolve(createPageData(slug, ++calls))),
+    );
+    const load = async () => {
+      const req = new Request("http://localhost/_veryfront/page-data/index.json");
+      const response = await callPageDataEndpoint(req, ctx);
+      await response.text();
+      return [response.headers.get("cache-control")?.includes("public"), calls];
+    };
+    const clock = new FakeTime();
+    try {
+      setEnv(setting, "*");
+      registerManifestFetcherForRelease(
+        releaseId,
+        () => Promise.resolve(hasManifest ? ready : null),
+      );
+      assertEquals(await load(), [false, 1]);
+      assertEquals(await load(), [false, 1]);
+
+      // With the manifest, the page data has to be made again. It still has no list here.
+      hasManifest = true;
+      clock.tick(5_001);
+      assertEquals(await load(), [false, 2]);
+      assertEquals(await load(), [false, 3]);
+    } finally {
+      clock.restore();
+      restoreEnv(setting, original);
+      clearReleaseAssetManifestCache();
+    }
   });
 
   it("can disable the page-data cache with max entries set to zero", async () => {

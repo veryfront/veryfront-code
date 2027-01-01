@@ -71,6 +71,7 @@ function readRouteWorkerRequest(
       "traceparent",
       "skills",
       "consoleLevelMask",
+      "mcpDiscovery",
       ...(kind === "execute-pages-route" ? ["hostedFiles"] : []),
     ],
     "payload",
@@ -86,7 +87,12 @@ function readRouteWorkerRequest(
 }
 
 function snapshotRouteWorkerRequestHead(request: DataRecord) {
+  const mcpDiscovery = readOptionalDataProperty(request, "mcpDiscovery");
+  if (mcpDiscovery.present && typeof mcpDiscovery.value !== "boolean") {
+    return invalidWorkerRequest("mcpDiscovery");
+  }
   return {
+    ...(mcpDiscovery.present && mcpDiscovery.value === true ? { mcpDiscovery: true } : {}),
     consoleLevelMask: snapshotConsoleLevelMask(request),
     traceparent: readOptionalDataProperty(request, "traceparent").present
       ? requireString(readDataProperty(request, "traceparent"), "traceparent", 55, false)

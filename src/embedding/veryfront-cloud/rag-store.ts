@@ -32,7 +32,7 @@ import type {
   RagDocumentScope,
   RagRefreshOptions,
   RagSearchOptions,
-  RagSearchResult,
+  RagSearchResults,
   RagStore,
   RagStoreConfig,
 } from "../types.ts";
@@ -74,6 +74,8 @@ interface CloudSearchResponse {
     };
     score: number;
   }>;
+  /** Sent only when the search left out documents that another model indexed. */
+  documents_needing_rebuild?: number | null;
 }
 
 interface CloudRetrievalDocumentResponse {
@@ -1011,7 +1013,7 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
     async search(
       query: string,
       options?: RagSearchOptions,
-    ): Promise<RagSearchResult[]> {
+    ): Promise<RagSearchResults> {
       if (!query.trim()) return [];
       const context = getCloudStoreContext(config);
       const queryEmbedder = createEmbedder(config);
@@ -1042,7 +1044,7 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
 
       assertScopedSearchApplied(response, options?.documentScope);
 
-      const results = (response?.data ?? [])
+      const results: RagSearchResults = (response?.data ?? [])
         .filter((result) =>
           result.chunk.metadata?.kind !== "rag-manifest" &&
           result.chunk.metadata?.kind !== "rag-manifest-padding"
@@ -1058,9 +1060,14 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
             source: toStringValue(metadata.source, result.chunk.file_path),
             type: toStringValue(metadata.type, ""),
           };
-        });
+        })
+        .slice(0, topK);
 
-      return results.slice(0, topK);
+      const needingRebuild = response?.documents_needing_rebuild;
+      if (Number.isSafeInteger(needingRebuild) && needingRebuild! > 0) {
+        results.documentsNeedingRebuild = needingRebuild!;
+      }
+      return results;
     },
 
     async listDocuments(): Promise<RagDocumentMeta[]> {

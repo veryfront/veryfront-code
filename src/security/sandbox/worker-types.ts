@@ -138,6 +138,8 @@ export interface ExecuteAppRouteRequest {
   consoleLevelMask?: number;
   traceparent?: string;
   type: "execute-app-route";
+  /** The route can request its project's discovered MCP definitions. */
+  mcpDiscovery?: boolean;
   id: string;
   module: PreparedWorkerModule;
   /** Required logical route identity and bounded diagnostic; never imported by the worker. */
@@ -173,6 +175,8 @@ export interface ExecutePagesRouteRequest {
   consoleLevelMask?: number;
   traceparent?: string;
   type: "execute-pages-route";
+  /** The route can request its project's discovered MCP definitions. */
+  mcpDiscovery?: boolean;
   /** The request has a read-only service for its virtual project files. */
   hostedFiles?: boolean;
   id: string;

@@ -42,6 +42,7 @@ import {
 import { beginAgentInventory, finishAgentInventory, recordAgentSource } from "./agent-sources.ts";
 import { filenameToId, resolveDiscoveryDir } from "./discovery-utils.ts";
 import { replaceProjectSkills } from "./declarative-discovery.ts";
+import { recordMCPDiscoveryFailure } from "#veryfront/mcp/registry.ts";
 
 const logger = agentLogger.component("discovery");
 
@@ -182,7 +183,7 @@ function getCandidateId<T, Candidate, Prepared>(
 }
 
 /** What {@link DiscoveryConfig.loadAgentModule} loads. */
-const AGENT_MODULE_TYPES = ["agent", "tool", "prompt"];
+const AGENT_MODULE_TYPES = ["agent", "tool", "resource", "prompt"];
 
 async function loadItemModule(
   file: string,
@@ -467,6 +468,7 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
   if (config.agentEntrypoint) result.agentEntrypointErrors = result.errors.slice(agentErrorStart);
 
   // Discover resources
+  const mcpErrorStart = result.errors.length;
   await discoverConfiguredItems(
     config.resourceDirs,
     ["resources"],
@@ -477,7 +479,12 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
     config.verbose,
   );
 
+  if (config.loadAgentModule) {
+    recordMCPDiscoveryFailure(result, "resource", result.errors[mcpErrorStart]?.error);
+  }
+
   // Discover prompts
+  const promptErrorStart = result.errors.length;
   await discoverConfiguredItems(
     config.promptDirs,
     ["prompts"],
@@ -487,6 +494,10 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
     promptHandler,
     config.verbose,
   );
+
+  if (config.loadAgentModule) {
+    recordMCPDiscoveryFailure(result, "prompt", result.errors[promptErrorStart]?.error);
+  }
 
   // Discover workflows
   await discoverConfiguredItems(

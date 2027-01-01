@@ -1849,6 +1849,35 @@ describe("npm package publishing", () => {
     });
   });
 
+  it("allows stable registry processing past 180 reads without polling settled extensions again", async () => {
+    const output = await runBash(
+      [
+        "set -euo pipefail",
+        'source "$SCRIPT_PATH"',
+        "round=0",
+        "extensions=0",
+        "sleep() { round=$((round + 1)); }",
+        "lookup_npm_git_head() {",
+        '  PUBLISHED_GIT_HEAD=""',
+        '  if [ "$1" = extension ]; then',
+        "    extensions=$((extensions + 1))",
+        '    PUBLISHED_GIT_HEAD="$GITHUB_SHA"',
+        '  elif [ "$round" -ge 200 ]; then',
+        '    PUBLISHED_GIT_HEAD="$GITHUB_SHA"',
+        "  fi",
+        "}",
+        "wait_for_stable_npm_git_heads extension veryfront",
+        'echo "rounds=$round extensions=$extensions"',
+      ].join("\n"),
+      { VERSION: "0.1.1300", GITHUB_SHA: "expected-head" },
+    );
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertStringIncludes(
+      decoder.decode(output.stdout),
+      "rounds=200 extensions=1",
+    );
+  });
+
   for (
     const scenario of [
       "converges",

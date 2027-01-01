@@ -2,9 +2,9 @@
  * Server side of agents whose project code runs in the project worker.
  *
  * Discovery receives stand-ins instead of the project's own objects. A
- * stand-in is an ordinary agent or tool built from the worker's description.
- * The server runs its loop, approvals and persistence as for any other, and
- * only a tool's `execute` and a system prompt function go to the worker.
+ * stand-in is an ordinary agent, tool, resource or prompt built from the
+ * worker's description. The server runs the agent loop, approvals and
+ * persistence. Tool calls, resource reads and prompt functions run in the worker.
  *
  * A description is project data. It is parsed, and only settings listed here
  * take effect. An agent or tool that needs anything else is still listed, but
@@ -23,6 +23,10 @@ import { getAgent } from "#veryfront/agent/composition/index.ts";
 import { resolveVisibleRegistryTool } from "#veryfront/agent/runtime/tool-helpers.ts";
 import type { Agent, AgentConfig, AgentSystem } from "#veryfront/agent/types.ts";
 import type { Prompt } from "#veryfront/prompt";
+import { prompt as createPrompt } from "#veryfront/prompt/factory.ts";
+import { resource as createResource } from "#veryfront/resource/factory.ts";
+import type { Resource } from "#veryfront/resource";
+import { defineSchema, type JsonValue } from "#veryfront/schemas/index.ts";
 import type { WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
 import { markWorkerAgentRefusal, setAgentStartCheck } from "./worker-agent-refusal.ts";
 import { confirmToolStart } from "#veryfront/tool/approval-start-gate.ts";
@@ -38,6 +42,8 @@ import {
   AGENT_TOOL_PLATFORM_CALL_SERVICE,
   getWorkerAgentModuleDescriptionSchema,
   getWorkerPlatformCallSchema,
+  getWorkerPromptRenderResultSchema,
+  getWorkerResourceReadResultSchema,
   type WorkerAgentModuleDescription,
   type WorkerAgentToolContext,
   type WorkerAgentToolDescription,
@@ -53,6 +59,7 @@ export type RunWorkerAgentWork = (
 type ModuleItem = WorkerAgentModuleDescription["items"][number];
 type AgentDescription = Extract<ModuleItem, { kind: "agent" }>;
 type PromptDescription = Extract<ModuleItem, { kind: "prompt" }>["prompt"];
+type ResourceDescription = Extract<ModuleItem, { kind: "resource" }>["resource"];
 
 /** Settings a stand-in needs and does not have. Copies of an agent or tool keep it. */
 const UNSUPPORTED = Symbol("veryfront.project-worker.unsupported");
@@ -266,16 +273,72 @@ export function describeWorkerToolRefusal(tool: Tool): string | undefined {
   return unsupported.length > 0 ? `This tool ${cannotRun(unsupported)}` : undefined;
 }
 
-function createPromptStandIn({ id, ...shown }: PromptDescription): Prompt {
-  return {
-    ...shown,
-    // Discovery names a prompt that has no id.
-    id: id ?? "",
-    getContent: () =>
-      Promise.reject(
-        NOT_SUPPORTED.create({ detail: "A prompt cannot be rendered by a project worker" }),
-      ),
+const getResourceStandInParamsSchema = defineSchema((v) => v.unknown());
+
+const READ_RESOURCE = Symbol("veryfront.project-worker.read-resource");
+type WorkerResourceRead = (params: unknown, signal?: AbortSignal) => Promise<unknown>;
+
+/** The host can cancel an isolated resource read when its owning request ends. */
+export function readWorkerResource(
+  resource: Resource,
+  params: unknown,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const read = (resource as { [READ_RESOURCE]?: WorkerResourceRead })[READ_RESOURCE];
+  if (!read) {
+    throw INVALID_ARGUMENT.create({ detail: "The resource does not run in a project worker" });
+  }
+  return read(params, signal);
+}
+
+function createResourceStandIn(
+  description: ResourceDescription,
+  exportName: string,
+  run: RunWorkerAgentWork,
+): Resource {
+  const read: WorkerResourceRead = async (params, signal) => {
+    const output = getWorkerResourceReadResultSchema().safeParse(
+      await run({
+        op: "read-resource",
+        exportName,
+        params: params as JsonValue,
+      }, { signal }),
+    );
+    if (!output.success) throw INVALID_ARGUMENT.create({ detail: "Invalid resource result" });
+    return output.data.result;
   };
+  return Object.assign(
+    createResource({
+      ...description,
+      // The resource's schema, including transforms, runs with the resource in its worker.
+      paramsSchema: getResourceStandInParamsSchema(),
+      load: (params) => read(params),
+    }),
+    { [READ_RESOURCE]: read },
+  );
+}
+
+function createPromptStandIn(
+  { id, ...shown }: PromptDescription,
+  exportName: string,
+  run: RunWorkerAgentWork,
+): Prompt {
+  return createPrompt({
+    ...shown,
+    id,
+    generate: async (variables, context) => {
+      const output = getWorkerPromptRenderResultSchema().safeParse(
+        await run({
+          op: "render-prompt",
+          exportName,
+          variables: variables as Record<string, JsonValue> | undefined,
+          deadline: context?.deadline,
+        }, { signal: readSignal(context) }),
+      );
+      if (!output.success) throw INVALID_ARGUMENT.create({ detail: "Invalid prompt result" });
+      return output.data.content;
+    },
+  });
 }
 
 function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWork): Agent {
@@ -340,12 +403,17 @@ export function checkAgentWhenStarted(agent: Agent): void {
   });
 }
 
-function createStandIn(item: ModuleItem, run: RunWorkerAgentWork): Agent | Prompt | Tool {
+function createStandIn(
+  item: ModuleItem,
+  run: RunWorkerAgentWork,
+): Agent | Prompt | Resource | Tool {
   switch (item.kind) {
     case "agent":
       return createAgentStandIn(item, run);
+    case "resource":
+      return createResourceStandIn(item.resource, item.exportNames[0]!, run);
     case "prompt":
-      return createPromptStandIn(item.prompt);
+      return createPromptStandIn(item.prompt, item.exportNames[0]!, run);
     case "tool":
       return createToolStandIn(item.tool, { exportName: item.exportNames[0]! }, run);
   }
@@ -359,7 +427,7 @@ export async function loadWorkerAgentModule(
     await run({ op: "describe-module" }),
   );
   if (!parsed.success) {
-    throw INVALID_ARGUMENT.create({ detail: "The module's agents and tools cannot be described" });
+    throw INVALID_ARGUMENT.create({ detail: "The project module cannot be described" });
   }
   const exports: Record<string, unknown> = Object.create(null);
   for (const item of parsed.data.items) {

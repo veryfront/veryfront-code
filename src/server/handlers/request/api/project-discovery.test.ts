@@ -26,6 +26,10 @@ import {
 import { getProjectEnv, runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
 import type { DiscoveryResult } from "#veryfront/discovery";
+import {
+  runWithImmediateWorkerAdmission,
+  WorkerPoolLimitError,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import type { HandlerContext } from "../../types.ts";
 import {
   __setProjectDiscoveryClockForTests,
@@ -738,10 +742,25 @@ describe(
 
       const firstDiscovery = ensureProjectDiscovery(first);
       await firstEnumerationStarted.promise;
+      try {
+        await assertRejects(
+          () => runWithImmediateWorkerAdmission(() => ensureProjectDiscovery(second)),
+          WorkerPoolLimitError,
+          "Project discovery is already in progress",
+        );
+      } catch (error) {
+        resumeFirstEnumeration.resolve();
+        await firstDiscovery;
+        throw error;
+      }
       const secondDiscovery = ensureProjectDiscovery(second);
       resumeFirstEnumeration.resolve();
 
       assertStrictEquals(await secondDiscovery, await firstDiscovery);
+      assertStrictEquals(
+        await runWithImmediateWorkerAdmission(() => ensureProjectDiscovery(second)),
+        await firstDiscovery,
+      );
       assertEquals(secondEnumerationCount, 0);
     });
 

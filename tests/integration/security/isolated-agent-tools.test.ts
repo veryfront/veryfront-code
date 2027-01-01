@@ -52,6 +52,7 @@ import {
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import { discoverAll, type DiscoveryResult } from "#veryfront/discovery";
+import { createMCPServer } from "#veryfront/mcp/server.ts";
 import { discoverEvals } from "#veryfront/eval/discovery.ts";
 import type { Logger } from "#veryfront/utils/logger/logger.ts";
 import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
@@ -63,6 +64,7 @@ function it(name: string, fn: () => void | Promise<void>): void {
 
 const PLATFORM_TOKEN = fixtureCredential();
 const PROJECT_ID = "isolated-agent-tools";
+const OTHER_PROJECT_ID = "isolated-mcp-other";
 const PROJECT_DIR = "/test/isolated-agent-tools";
 const APPROVER = "11111111-1111-4111-8111-111111111111";
 const REPOSITORY_ROOT = fromFileUrl(new URL("../../../", import.meta.url)).replace(/\/$/, "");
@@ -225,17 +227,17 @@ const PROJECT_FILES: Record<string, string> = {
   "tasks/nightly.ts": `globalThis.__vfProjectCodeRan = true; export default {};`,
 };
 
-function createSharedServerContext(files = PROJECT_FILES): HandlerContext {
+function createSharedServerContext(files = PROJECT_FILES, projectId = PROJECT_ID): HandlerContext {
   const adapter = createMockAdapter();
   for (const [path, source] of Object.entries(files)) {
     adapter.fs.files.set(`${PROJECT_DIR}/${path}`, source);
   }
   return {
     projectDir: PROJECT_DIR,
-    projectId: PROJECT_ID,
-    projectSlug: PROJECT_ID,
+    projectId,
+    projectSlug: projectId,
     resolvedEnvironment: "preview",
-    requestContext: { slug: PROJECT_ID, branch: "main", mode: "preview", token: "" },
+    requestContext: { slug: projectId, branch: "main", mode: "preview", token: "" },
     adapter,
     securityConfig: null,
     isLocalProject: false,
@@ -244,16 +246,16 @@ function createSharedServerContext(files = PROJECT_FILES): HandlerContext {
   } as unknown as HandlerContext;
 }
 
-function inRun<T>(fn: () => Promise<T>): Promise<T> {
+function inRun<T>(fn: () => Promise<T>, projectId = PROJECT_ID): Promise<T> {
   return runWithCacheKeyContext(
-    { projectId: PROJECT_ID, mode: "preview", versionId: "main" },
+    { projectId, mode: "preview", versionId: "main" },
     () =>
       runWithExactSourceIntegrationPolicy(
         normalizeSourceIntegrationPolicy({ allow: {} }),
         () =>
           runWithTrustedProjectEnv(
             { REGION: "north", VERYFRONT_API_TOKEN: PLATFORM_TOKEN },
-            { projectId: PROJECT_ID, projectSlug: PROJECT_ID },
+            { projectId, projectSlug: projectId },
             fn,
           ),
       ),
@@ -298,6 +300,7 @@ describe("agent tools in the project worker", () => {
     deleteEnv("WORKER_ISOLATION_ENABLED");
     deleteEnv("WORKER_ISOLATION_AGENTS");
     clearProjectDiscoveryCacheForProject(PROJECT_ID);
+    clearProjectDiscoveryCacheForProject(OTHER_PROJECT_ID);
     await __resetPoolForTests();
     delete (globalThis as Record<string, unknown>).__vfProjectCodeRan;
   });
@@ -305,6 +308,185 @@ describe("agent tools in the project worker", () => {
   afterAll(async () => {
     __setProjectBuildLimiterForTests(undefined)?.close();
     await stopEsbuild();
+  });
+
+  it("lists and reads project resources and prompts through MCP without host imports", async () => {
+    const ctx = createSharedServerContext({
+      "resources/hours.ts": `
+        import { resource } from "veryfront/resource";
+        import { defineSchema } from "veryfront/schemas";
+        globalThis.__vfProjectCodeRan = true;
+        export default resource({
+          pattern: "restaurant://hours",
+          description: "Hours",
+          paramsSchema: defineSchema(v => v.object({}))(),
+          load: () => "open",
+        });
+      `,
+      "resources/people/[id].ts": `
+        import { resource } from "veryfront/resource";
+        import { defineSchema } from "veryfront/schemas";
+        globalThis.__vfProjectCodeRan = true;
+        export default resource({
+          pattern: "/users/:id/profile",
+          description: "Profile",
+          paramsSchema: defineSchema(v => v.object({ id: v.string().transform(id => id.toUpperCase()) }))(),
+          load: ({ id }) => ({ id }),
+        });
+      `,
+      "resources/contact.ts": `
+        import { resource } from "veryfront/resource";
+        import { defineSchema } from "veryfront/schemas";
+        export default resource({ description: "Contact", paramsSchema: defineSchema(v => v.object({}))(), load: () => "contact" });
+      `,
+      "resources/hidden.ts": `
+        import { resource } from "veryfront/resource";
+        import { defineSchema } from "veryfront/schemas";
+        export default resource({ description: "Hidden", paramsSchema: defineSchema(v => v.object({}))(), mcp: { enabled: false }, load: () => "hidden" });
+      `,
+      "prompts/hidden.ts": `
+        import { prompt } from "veryfront/prompt";
+        export default prompt({ id: "hidden", description: "Hidden", content: "hidden", mcp: { enabled: false } });
+      `,
+      "prompts/greet.ts": `
+        import { prompt } from "veryfront/prompt";
+        globalThis.__vfProjectCodeRan = true;
+        export default prompt({ id: "greet", description: "Greeting", generate: ({ name }) => "Hello " + name });
+      `,
+    });
+    const server = createMCPServer({
+      enabled: true,
+      auth: { type: "none", allowUnauthenticated: true },
+    });
+    const request = (method: string, params?: Record<string, unknown>) =>
+      server.handleRequest({ jsonrpc: "2.0", id: 1, method, params });
+    await inRun(async () => {
+      const discovery = await ensureProjectDiscovery(ctx);
+      assertEquals(discovery.errors, []);
+      const resources = (await request("resources/list")).result as {
+        resources: { uri: string }[];
+      };
+      assertEquals(resources.resources.map(({ uri }) => uri).sort(), [
+        "/contact",
+        "restaurant://hours",
+      ]);
+      const templates = (await request("resources/templates/list")).result as {
+        resourceTemplates: { uriTemplate: string }[];
+      };
+      assertEquals(templates.resourceTemplates.map(({ uriTemplate }) => uriTemplate), [
+        "/users/{id}/profile",
+      ]);
+      for (
+        const [uri, expected] of [
+          ["restaurant://hours", "open"],
+          ["/hours", "open"],
+          ["/contact", "contact"],
+          ["/users/alice/profile", { id: "ALICE" }],
+          ["/people/alice", { id: "ALICE" }],
+        ] as const
+      ) {
+        const response = await request("resources/read", { uri });
+        assertEquals(response.error, undefined);
+        assertEquals(response.result, {
+          contents: [{
+            uri,
+            mimeType: "application/json",
+            text: JSON.stringify(expected, null, 2),
+          }],
+        });
+      }
+      assertEquals((await request("prompts/list")).result, {
+        prompts: [{ name: "greet", description: "Greeting" }],
+      });
+      assertEquals(
+        (await request("prompts/get", { name: "greet", arguments: { name: "Ada" } })).result,
+        {
+          description: "Prompt: greet",
+          messages: [{ role: "user", content: { type: "text", text: "Hello Ada" } }],
+        },
+      );
+      assert((await request("resources/read", { uri: "/hidden" })).error);
+      assert((await request("prompts/get", { name: "hidden" })).error);
+      assertEquals(await discovery.prompts.get("hidden")?.getContent(), "hidden");
+      assertEquals((globalThis as Record<string, unknown>).__vfProjectCodeRan, undefined);
+    });
+    const other = createSharedServerContext({
+      "resources/hours.ts": `
+        import { resource } from "veryfront/resource";
+        import { defineSchema } from "veryfront/schemas";
+        export default resource({ pattern: "restaurant://other", description: "Other", paramsSchema: defineSchema(v => v.object({}))(), load: () => "other" });
+      `,
+    }, OTHER_PROJECT_ID);
+    await inRun(async () => {
+      assertEquals((await ensureProjectDiscovery(other)).errors, []);
+      assertEquals((await request("resources/list")).result, {
+        resources: [
+          {
+            uri: "restaurant://other",
+            name: "hours",
+            description: "Other",
+            mimeType: "application/json",
+          },
+        ],
+      });
+      assertEquals((await request("prompts/list")).result, { prompts: [] });
+      assert((await request("resources/read", { uri: "restaurant://hours" })).error);
+      assert((await request("prompts/get", { name: "greet" })).error);
+      assertEquals((await request("resources/read", { uri: "/hours" })).result, {
+        contents: [{ uri: "/hours", mimeType: "application/json", text: JSON.stringify("other") }],
+      });
+    }, OTHER_PROJECT_ID);
+    await inRun(async () => {
+      assertEquals((await request("resources/read", { uri: "/hours" })).result, {
+        contents: [{ uri: "/hours", mimeType: "application/json", text: JSON.stringify("open") }],
+      });
+      assert((await request("resources/read", { uri: "restaurant://other" })).error);
+    });
+  });
+
+  it("rejects failed MCP module discovery and retries it on the next request", async () => {
+    const ctx = createSharedServerContext({
+      "resources/broken.ts": `throw new Error("resource cannot load"); export default {};`,
+    });
+    const server = createMCPServer({
+      enabled: true,
+      auth: { type: "none", allowUnauthenticated: true },
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await inRun(async () => {
+        const discovery = await ensureProjectDiscovery(ctx);
+        assertEquals(discovery.errors.length, 1);
+        const response = await server.handleRequest({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "resources/list",
+        });
+        assert(response.error);
+      });
+    }
+    await ctx.adapter.fs.writeFile(
+      `${PROJECT_DIR}/resources/broken.ts`,
+      `
+      import { resource } from "veryfront/resource";
+      import { defineSchema } from "veryfront/schemas";
+      export default resource({ description: "Recovered", paramsSchema: defineSchema(v => v.object({}))(), load: () => { throw new Error("read failed"); } });
+    `,
+    );
+    await inRun(async () => {
+      const discovery = await ensureProjectDiscovery(ctx);
+      assertEquals(discovery.errors, []);
+      const server = createMCPServer({
+        enabled: true,
+        auth: { type: "none", allowUnauthenticated: true },
+      });
+      const response = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "resources/read",
+        params: { uri: "/broken" },
+      });
+      assertStringIncludes(response.error?.message ?? "", "read failed");
+    });
   });
 
   it("starts each discovered tool call with fresh module state", async () => {

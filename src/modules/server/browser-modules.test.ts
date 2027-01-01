@@ -3790,6 +3790,61 @@ describe("browser modules", () => {
       ["ui/a.json", script('"/_vf_modules/ui/a.js"')],
       ["lib/a.ts", script("{`/_vf_modules/@/lib/${n}.js`}")],
       ["ui/a.ts", `/* note */ ${script('"_vf_modules/ui/a.js"')}`],
+      ["ui/a.ts", `/*\n */ ${script('"_vf_modules/ui/a.js"')}`],
+      ["ui/a.ts", `const site = "https://a.test"; ${script('"_vf_modules/ui/a.js"')}`],
+      [
+        "ui/a.ts",
+        `export const tag = (n) => '<script type="module" src="_vf_modules/ui/' + n + '.js"></script>';`,
+      ],
+      [
+        "ui/a.ts",
+        `export const tag = (n) => "<script type='module' src='../_vf_modules/ui/" + n + ".js'></script>";`,
+      ],
+      ["ui/a.ts", 'export const tag = (n) => `<script src="_vf_modules/ui/${n}.js"></script>`;'],
+      ["ui/a.ts", `export const tag = '<script src="_vf_modules/ui/a.js"></script>';`],
+      [
+        "ui/a.ts",
+        `export const tag = "<script type=module src = " + "_vf_modules/ui/a.js" + "></script>";`,
+      ],
+      ["ui/a(1).ts", `export const list = "b," + "_vf_modules/ui/a(1).js";`],
+      ["ui/a.ts", `export const list = "b-" + "_vf_modules/ui/a.js";`],
+      ["ui/a.ts", `export const list = "b." + "_vf_modules/" + "-c";`, "/@"],
+      ["ui/a.ts", `export const list = "b\\0" + "_vf_modules/ui/a.js" + "-c";`],
+      ["ui/a.ts", `export const list = "_vf_modules/ui/a.js" + "," + "_vf_modules/ui/b.js";`],
+      ["ui/a.ts", "enum E { V = 'ui/a.js' } " + script("{`_vf_modules/${E.V}`}"), "/@"],
+      ["ui/a.ts", script('{("_vf_modules/") + "ui/a.js"}'), "/@"],
+      ["ui/a.ts", script('{"_vf_modules/" /* root */ + "ui/a.js"}'), "/@"],
+      ["ui/a.ts", script('{`_vf_modules/${"ui/a.js"}`}'), "/@"],
+      ["ui/café.ts", script('{`_vf_modules/${"ui/café.js"}`}'), "/@"],
+      [
+        "ui/a.ts",
+        `export const load = () => { const root = "_vf_modules/"; return (root + "UI/A.JS").toLowerCase(); };`,
+        "/@",
+      ],
+      [
+        `ui/a)/${"deep/".repeat(70)}a.ts`,
+        `export const tag = "<script src=_vf_modules/ui/a)/${"deep/".repeat(70)}a.js></script>";`,
+      ],
+      ["ui/a.ts", `const site = /"/; /* "_vf_modules/" */ ${script('"_vf_modules/ui/a.js"')}`],
+      [
+        "ui/a.ts",
+        `const root = "_vf_modules/" + "b/"; export const load = () => fetch(root.replace("b/", "ui/") + "a.js");`,
+        "/@",
+      ],
+      ["ui/café.ts", script('"_vf_modules/ui/café.js"')],
+      ["ui/a.ts", `export const list = "b," + "_vf_modules/ui/a.js";`],
+      ["ui/a.ts", `export const list = "b\\n" + "_vf_modules/ui/a.js";`],
+      ["ui/a.ts", "export const tag = '<script src=_vf_modules/ui/a.js></script>';"],
+      ["ui/it's.ts", script('"/_vf_modules/ui/it\'s.js"')],
+      ["ui/it's.ts", script("{`/_vf_modules/ui/it's${n}.js`}")],
+      ["ui/a.ts", `const a = 1; // "_vf_modules/"\n${script('"/_vf_modules/ui/a.js"')}`],
+      ["ui/a.ts", `/*! "_vf_modules/" */\n${script('"/_vf_modules/ui/a.js"')}`],
+      // The time to parse the code grows with the square of its comments, so it is read as it is.
+      [
+        "ui/a.ts",
+        `/* "_vf_modules/" */ ${script('"/_vf_modules/ui/a.js"')}${"/**/".repeat(10_001)}`,
+        "/@",
+      ],
       ["ui/a.ts", `// "_vf_modules/"\n${script('"/_vf_modules/ui/a.js"')}`],
     ];
     for (const [target, source, root] of cases) {
@@ -3810,6 +3865,29 @@ describe("browser modules", () => {
       );
       const plain = await collect(files, undefined, false, undefined, false);
       assertEquals([plain.addressed.size, plain.paths], [0, paths], source);
+    }
+  });
+
+  it("reads a long text with many addresses in one pass", async () => {
+    for (
+      const repeated of [
+        "=_vf_modules/",
+        "=/_vf_modules/",
+        "(../_vf_modules/",
+        "&_vf_modules/",
+        "-_vf_modules/",
+      ]
+    ) {
+      const files = {
+        "pages/index.tsx":
+          `import data from "../lib/data.json"; import "../lib/text.ts"; export default () => data;`,
+        "lib/data.json": JSON.stringify(repeated.repeat(100_000)),
+        "lib/text.ts": `export const text = "${repeated.repeat(100_000)}";`,
+      };
+      const startedAt = performance.now();
+      await collect(files);
+      // Reading the rest of the text again for each address takes minutes, or all memory.
+      assert(performance.now() - startedAt < 20_000);
     }
   });
 

@@ -81,7 +81,9 @@ it("security keeps implementation helpers on the internal entry point", async ()
   assertEquals(config.exports["./internal/security"], "./src/security/internal.ts");
   assertEquals(config.imports["veryfront/internal/security"], "./src/security/internal.ts");
   const tsconfig = JSON.parse(await Deno.readTextFile(new URL("tsconfig.json", root)));
-  assertEquals(tsconfig.compilerOptions.paths["veryfront/security"], ["./src/security/public.ts"]);
+  assertEquals(tsconfig.compilerOptions.paths["veryfront/security"], [
+    config.imports["veryfront/security"],
+  ]);
   assertEquals(tsconfig.compilerOptions.paths["veryfront/internal/security"], [
     "./src/security/internal.ts",
   ]);

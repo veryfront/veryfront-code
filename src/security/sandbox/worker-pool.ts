@@ -108,6 +108,7 @@ import {
   runOutsideRequests,
 } from "#veryfront/utils/logger/request-context.ts";
 import { getHeapStats } from "#veryfront/utils/memory/index.ts";
+import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import { runWithoutRequestScopedFileCache } from "#veryfront/platform/request-context-access.ts";
 import { getHostEnv, memoryUsage, unrefTimer } from "#veryfront/platform/compat/process.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/fs.ts";
@@ -163,6 +164,17 @@ import {
 } from "./worker-types.ts";
 
 const logger = serverLogger.component("worker-pool");
+const immediateAdmission = new AsyncLocalStorage<boolean>();
+
+/** Work requested by an admitted caller must not queue for a slot that caller holds. */
+export function runWithImmediateWorkerAdmission<T>(fn: () => T): T {
+  return immediateAdmission.run(true, fn);
+}
+
+export function requiresImmediateWorkerAdmission(): boolean {
+  return immediateAdmission.getStore() === true;
+}
+
 const apply = Reflect.apply;
 const stringToLowerCase = String.prototype.toLowerCase;
 const stringTrim = String.prototype.trim;
@@ -2991,7 +3003,10 @@ export class WorkerPool {
         provisional,
       );
     } catch (error) {
-      if (provisional || !this.canWaitOut(error, workerKey, kind)) throw error;
+      if (
+        provisional || requiresImmediateWorkerAdmission() ||
+        !this.canWaitOut(error, workerKey, kind)
+      ) throw error;
       waitReason = error as Error;
     }
 
