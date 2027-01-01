@@ -72,6 +72,28 @@ describe("Klaviyo JSON:API", () => {
     });
   }
 
+  for (
+    const [id, args, path, data] of [
+      ["update_profile", { profileId: "p1" }, "profiles/p1", {
+        type: "profile",
+        id: "p1",
+        attributes: { first_name: null, location: null },
+      }],
+      ["upsert_profile", {}, "profile-import", {
+        type: "profile",
+        attributes: { email: "one@example.org", title: null, properties: null },
+      }],
+    ] as const
+  ) {
+    it("sends null to clear profile attributes with " + id, async () => {
+      await execute(id, { ...args, data }, ({ url, init }) => {
+        assertEquals(String(url), origin + "/api/" + path);
+        assertEquals(JSON.parse(String(init.body)), { data });
+        return Promise.resolve(Response.json({ data }));
+      });
+    });
+  }
+
   it("rejects malformed or consent-changing requests before transport", async () => {
     const unexpected = () => {
       throw new Error("Unexpected request");
@@ -80,6 +102,9 @@ describe("Klaviyo JSON:API", () => {
       const [id, args] of [
         ["update_profile", { profileId: "p1", data: profile }],
         ["upsert_profile", { data: { type: "profile", attributes: { first_name: "Sam" } } }],
+        ["upsert_profile", {
+          data: { type: "profile", attributes: { email: null, external_id: null } },
+        }],
         ["create_list", {
           data: { type: "list", attributes: { name: "News", opt_in_process: "single_opt_in" } },
         }],
