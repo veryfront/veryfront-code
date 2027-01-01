@@ -13,6 +13,7 @@
  * @module
  */
 
+import "#veryfront/agent/runtime/agent-code-required.ts";
 import { createError, toError } from "#veryfront/errors";
 import {
   getAnthropicEnvConfig,

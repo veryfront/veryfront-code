@@ -2,8 +2,10 @@ import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/so
 import {
   WORKER_SKILL_CATALOG_MAX_ENTRIES,
   WORKER_SKILL_CATALOG_MAX_UTF8_BYTES,
-  type WorkerSkillCatalog,
-  type WorkerSkillCatalogEntry,
+} from "#veryfront/skill/limits.ts";
+import type {
+  WorkerSkillCatalog,
+  WorkerSkillCatalogEntry,
 } from "#veryfront/skill/worker-catalog.ts";
 import {
   arrayElement,

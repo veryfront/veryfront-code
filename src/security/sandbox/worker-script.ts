@@ -143,21 +143,14 @@ import {
   takeHostAgentHandoff,
 } from "#veryfront/agent/ag-ui/host-agent-handoff.ts";
 import { enableHostRagStore, HOST_RAG_STORE_SERVICE } from "#veryfront/embedding/host-rag-store.ts";
-import { enableHostModelProvider } from "#veryfront/agent/runtime/host-model-resolver.ts";
-import { enableHostApplicationInferenceAdmission } from "#veryfront/agent/runtime/host-application-inference-admitter.ts";
 import {
-  createWorkerHostApplicationInferenceAdmitter,
-  createWorkerHostModelProvider,
-  HOST_AGENT_MODEL_SERVICE,
-  type HostAgentModelCall,
-  isHostAgentModelControlCall,
-  MAX_HOST_AGENT_MODEL_WORK_CALLS,
-} from "#veryfront/agent/hosted/worker-model-bridge.ts";
-import { applyWorkerSkillCatalog } from "#veryfront/skill/worker-catalog.ts";
+  leaveOutAgentCode,
+  requireAgentCode,
+} from "#veryfront/agent/runtime/agent-code-admission.ts";
+import type { WorkerSkillCatalog } from "#veryfront/skill/worker-catalog.ts";
 import {
   abandonWorkerHostCalls,
   callWorkerHost,
-  holdWorkerRequest,
   installWorkerHostCallSender,
   runWithQueuedWorkerHostCalls,
   runWithWorkerHostCalls,
@@ -222,6 +215,8 @@ installWorkerConsole((message) => sendControlMessage(message));
 type InitializeEgressMessage = {
   type: "initialize-egress";
   rendererModuleUrl?: string;
+  /** Start without the code for agents, models and skills, which no page can use. */
+  rendersPagesOnly?: boolean;
   options: InstalledWorkerEgressGuardOptions;
   controlPort: MessagePort;
 };
@@ -343,6 +338,14 @@ const MAX_WORKER_PATH_CHARS = 32 * 1024;
 const MAX_WORKER_ROUTE_METHOD_COUNT = 128;
 
 let egressInitialized = false;
+let bootstrapStarted = false;
+/** Undefined in a worker that only renders pages. */
+let agentSupport: typeof import("./worker-agent-support.ts") | undefined;
+
+function applyWorkerSkillCatalog(catalog: WorkerSkillCatalog | undefined): void {
+  if (!agentSupport) return requireAgentCode();
+  agentSupport.applyWorkerSkillCatalog(catalog);
+}
 let exitNotifierInstalled = false;
 let workerControlPort: MessagePort | null = null;
 let postControlPortMessage:
@@ -2459,7 +2462,8 @@ async function handleRenderSSR(
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
     async () => {
-      applyWorkerSkillCatalog(req.skills);
+      // A worker that only renders pages has no agents to read them.
+      agentSupport?.applyWorkerSkillCatalog(req.skills);
       return await runWithRequestEnvironment(req.projectEnv, () => renderSSR(req, execution));
     },
   );
@@ -3856,13 +3860,31 @@ function snapshotWorkerEgressBootstrapOptions(
   };
 }
 
-function handleWorkerBootstrapMessage(
-  event: MessageEvent<
-    InitializeEgressMessage
-  >,
-): void {
+/** Load the framework modules this worker may use, before any project module. */
+async function loadWorkerModules(rendersPagesOnly: boolean): Promise<void> {
+  try {
+    if (rendersPagesOnly) {
+      leaveOutAgentCode();
+      // The one module a render would otherwise load by itself.
+      await import("#veryfront/server/project-env/storage.ts");
+    } else {
+      agentSupport = await import("./worker-agent-support.ts");
+    }
+  } catch (error) {
+    // No project code has run yet, so the error is the framework's own.
+    nativeConsoleError("[project-worker] The worker could not load its modules:", error);
+    throw error;
+  }
+}
+
+function handleWorkerBootstrapMessage(event: MessageEvent<InitializeEgressMessage>): void {
+  // A rejection stays unhandled, which ends the worker as a thrown error does.
+  void startFromBootstrap(event);
+}
+
+async function startFromBootstrap(event: MessageEvent<InitializeEgressMessage>): Promise<void> {
   if (
-    egressInitialized ||
+    bootstrapStarted ||
     !isTrustedMessageEventFrom(event, self)
   ) {
     return;
@@ -3872,10 +3894,11 @@ function handleWorkerBootstrapMessage(
   const bootstrap = requireRecordShape(
     message,
     ["type", "options", "controlPort"],
-    ["rendererModuleUrl"],
+    ["rendererModuleUrl", "rendersPagesOnly"],
     "bootstrap",
   );
   if (readDataProperty(bootstrap, "type") !== "initialize-egress") return;
+  bootstrapStarted = true;
 
   const port = readDataProperty(bootstrap, "controlPort");
   if (!(port instanceof NativeMessagePort)) {
@@ -3901,6 +3924,10 @@ function handleWorkerBootstrapMessage(
     );
   };
   installWorkerExitNotifier();
+  const rendersPagesOnly = readOptionalDataProperty(bootstrap, "rendersPagesOnly");
+  // No request arrives before the control port starts.
+  await loadWorkerModules(rendersPagesOnly.present && rendersPagesOnly.value === true);
+
   const options = snapshotWorkerEgressBootstrapOptions(
     readDataProperty(bootstrap, "options"),
   );
@@ -3921,17 +3948,7 @@ function handleWorkerBootstrapMessage(
   // The local RAG store writes files; the host runs it for this worker.
   installWorkerHostCallSender(sendControlMessage);
   enableHostRagStore((call) => callWorkerHost(HOST_RAG_STORE_SERVICE, call));
-  // An agent that runs here has its model routed and called by the host.
-  const callHostAgentModel = (call: HostAgentModelCall) =>
-    callWorkerHost(
-      HOST_AGENT_MODEL_SERVICE,
-      call,
-      isHostAgentModelControlCall(call) ? undefined : MAX_HOST_AGENT_MODEL_WORK_CALLS,
-    );
-  enableHostModelProvider(createWorkerHostModelProvider(callHostAgentModel));
-  enableHostApplicationInferenceAdmission(
-    createWorkerHostApplicationInferenceAdmitter(callHostAgentModel, holdWorkerRequest),
-  );
+  agentSupport?.enableWorkerHostModels();
   egressInitialized = true;
 }
 

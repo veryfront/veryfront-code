@@ -3,10 +3,8 @@ import { assert, assertEquals, assertThrows } from "#veryfront/testing/assert.ts
 import { describe, it } from "#veryfront/testing/bdd.ts";
 // The worker script reads Deno.* at import, so this file runs on Deno only.
 import { snapshotWorkerRequest } from "./worker-script.ts";
-import {
-  WORKER_SKILL_CATALOG_MAX_ENTRIES,
-  type WorkerSkillCatalogEntry,
-} from "#veryfront/skill/worker-catalog.ts";
+import { WORKER_SKILL_CATALOG_MAX_ENTRIES } from "#veryfront/skill/limits.ts";
+import type { WorkerSkillCatalogEntry } from "#veryfront/skill/worker-catalog.ts";
 
 const TEST_SOURCE_INTEGRATION_POLICY = { schemaVersion: 1, mode: "unrestricted" } as const;
 

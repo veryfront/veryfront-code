@@ -1,3 +1,4 @@
+import "#veryfront/agent/runtime/agent-code-required.ts";
 import type { Extension, ExtensionFactory, ExtensionLogger, ResolvedExtension } from "./types.ts";
 import { register, tryResolve } from "./contracts.ts";
 import { EXTENSION_VALIDATION_ERROR } from "./errors.ts";

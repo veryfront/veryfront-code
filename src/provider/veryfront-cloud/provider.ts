@@ -1,3 +1,4 @@
+import "#veryfront/agent/runtime/agent-code-required.ts";
 import { createAnthropicProviderModel } from "@veryfront/ext-llm-anthropic";
 import { createGoogleProviderModel } from "@veryfront/ext-llm-google";
 

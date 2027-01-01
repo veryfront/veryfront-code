@@ -214,6 +214,7 @@ class ControlledWorker {
   readonly allowInternalEgress: boolean | undefined;
   readonly permissions: ProjectWorkerOptions["permissions"];
   readonly isolatedSsrRendererModuleUrl: string | undefined;
+  readonly rendersPagesOnly: boolean | undefined;
   readonly requestTimeoutMs: number;
   readonly runner: ProjectWorkerOptions["runner"];
   readonly runnerSpares: ProjectWorkerOptions["runnerSpares"];
@@ -254,6 +255,7 @@ class ControlledWorker {
     this.allowInternalEgress = options.allowInternalEgress;
     this.permissions = options.permissions;
     this.isolatedSsrRendererModuleUrl = options.isolatedSsrRendererModuleUrl;
+    this.rendersPagesOnly = options.rendersPagesOnly;
     this.requestTimeoutMs = options.requestTimeoutMs;
     this.runner = options.runner;
     this.behavior = behavior;
@@ -615,6 +617,7 @@ testSuite("WorkerPool", () => {
     assertEquals((await pending).type, "result");
     assertEquals(resolverCalls, 0);
     assertEquals(worker.isolatedSsrRendererModuleUrl, undefined);
+    assertEquals(worker.rendersPagesOnly, false);
   });
 
   it("rejects malformed isolated SSR provider accessors without executing them", async () => {
@@ -675,6 +678,7 @@ testSuite("WorkerPool", () => {
         worker.isolatedSsrRendererModuleUrl,
         TEST_ISOLATED_SSR_RENDERER_PROVIDER.moduleUrl,
       );
+      assertEquals(worker.rendersPagesOnly, true);
 
       worker.completeStream("ssr-permissions-request");
       await new Response(stream).arrayBuffer();

@@ -17,6 +17,10 @@ export const SKILL_ALLOWED_TOOL_PATTERN_MAX_LENGTH = 256;
 export const SKILL_SUBDIR_MAX_ENTRIES = 1_000;
 export const SKILL_SELECTOR_MAX_DEFINITIONS = SKILL_SUBDIR_MAX_ENTRIES;
 export const SKILL_SELECTOR_MAX_ENTRIES = SKILL_SUBDIR_MAX_ENTRIES;
+/** Most skills the catalog of one project worker may carry. */
+export const WORKER_SKILL_CATALOG_MAX_ENTRIES = SKILL_SELECTOR_MAX_DEFINITIONS;
+/** Combined UTF-8 size of every string in that catalog. */
+export const WORKER_SKILL_CATALOG_MAX_UTF8_BYTES = 4 * 1024 * 1024;
 // load_skill merges references/, resources/, and assets/ into one read-only
 // capability list, so its aggregate budget is three bounded subdirectories.
 export const SKILL_LOADABLE_REFERENCE_MAX_ENTRIES = SKILL_SUBDIR_MAX_ENTRIES * 3;

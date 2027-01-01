@@ -1402,6 +1402,7 @@ export class WorkerPool {
       routeStreamLimits: this.routeStreamLimits(),
       allowInternalEgress: disposable?.offline ? false : this.config.allowInternalEgress,
       isolatedSsrRendererModuleUrl: rendererModuleUrl ?? undefined,
+      rendersPagesOnly: kind === "render",
       runner,
       ...(runner === "process" && this.runnerSpares ? { runnerSpares: this.runnerSpares } : {}),
       ...(kind === "render" && runner === "process"

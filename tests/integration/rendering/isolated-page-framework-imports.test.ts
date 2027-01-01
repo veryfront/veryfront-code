@@ -55,21 +55,27 @@ async function setIsolation(on: boolean): Promise<void> {
 /** The markup inside the page's `main`, rendered on the host or in the worker. */
 async function renderMain(projectDir: string, isolated: boolean): Promise<string> {
   await setIsolation(isolated);
-  const url = new URL("http://localhost/");
+  return await (await rendererOf(projectDir))("");
+}
+
+async function rendererOf(projectDir: string): Promise<(slug: string) => Promise<string>> {
   const renderer = await createRenderer({ projectDir, mode: "production" });
-  const { html } = await runWithExactSourceIntegrationPolicy(
-    { schemaVersion: 1, mode: "unrestricted" },
-    () =>
-      renderer.renderPage("", {
-        url,
-        request: new Request(url),
-        skipCacheCheck: true,
-        skipCachePersist: true,
-      }),
-  );
-  const main = /<main[^>]*>.*<\/main>/s.exec(html)?.[0];
-  if (main === undefined) throw new Error(`The page has no main element: ${html}`);
-  return main;
+  return async (slug) => {
+    const url = new URL(`http://localhost/${slug}`);
+    const { html } = await runWithExactSourceIntegrationPolicy(
+      { schemaVersion: 1, mode: "unrestricted" },
+      () =>
+        renderer.renderPage(slug, {
+          url,
+          request: new Request(url),
+          skipCacheCheck: true,
+          skipCachePersist: true,
+        }),
+    );
+    const main = /<main[^>]*>.*<\/main>/s.exec(html)?.[0];
+    if (main === undefined) throw new Error(`The page has no main element: ${html}`);
+    return main;
+  };
 }
 
 async function assertSameAsHost(files: Record<string, string>): Promise<string> {
@@ -215,6 +221,21 @@ export default function Page() {
       const bytes = new TextEncoder().encode(module.source).byteLength;
       assertEquals(bytes < MAX_WORKER_MODULE_SOURCE_BYTES / 2, true, `${bytes} bytes`);
       assertEquals(await renderMain(projectDir, true), `<main>${specifiers.length + 1}</main>`);
+    });
+  });
+
+  it("renders a page beside one that imports agent code", async () => {
+    await inProject({
+      "pages/index.tsx": "export default () => <main>plain</main>;\n",
+      "pages/agent.tsx":
+        'import { agent } from "veryfront/agent";\nexport default () => <main>{typeof agent}</main>;\n',
+    }, async (projectDir) => {
+      await setIsolation(true);
+      const render = await rendererOf(projectDir);
+      assertEquals(await render(""), "<main>plain</main>");
+      const error = await assertRejects(() => render("agent"));
+      assertStringIncludes(String(error), '"veryfront/agent"');
+      assertEquals(await render(""), "<main>plain</main>");
     });
   });
 

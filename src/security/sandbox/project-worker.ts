@@ -331,6 +331,8 @@ export interface ProjectWorkerOptions {
   workerScriptUrl?: string;
   /** Extension-owned renderer module imported only for isolated SSR requests. */
   isolatedSsrRendererModuleUrl?: string;
+  /** Start without the code for agents, models and skills, which no page can use. */
+  rendersPagesOnly?: boolean;
   /**
    * Lets a worker process take provisional renders. Called once when it must take
    * no other render; `lingers` while accepted ones may still send requests.
@@ -688,6 +690,7 @@ export class ProjectWorker {
   private readonly runner: "worker" | "process";
   private readonly runnerSpares: ProjectWorkerOptions["runnerSpares"];
   private readonly isolatedSsrRendererModuleUrl?: string;
+  private readonly rendersPagesOnly: boolean;
   private egressResolveHost?: ResolveWorkerHost;
   private readonly allowInternalEgress: boolean;
   private egressBroker: WorkerEgressBroker | null = null;
@@ -708,6 +711,7 @@ export class ProjectWorker {
     this.workerScriptUrl = options.workerScriptUrl;
     this.runner = options.runner === "process" ? "process" : "worker";
     this.runnerSpares = options.runnerSpares;
+    this.rendersPagesOnly = options.rendersPagesOnly === true;
     this.isolatedSsrRendererModuleUrl = options.isolatedSsrRendererModuleUrl === undefined
       ? undefined
       : validateIsolatedSsrRendererModuleUrl(options.isolatedSsrRendererModuleUrl);
@@ -896,6 +900,7 @@ export class ProjectWorker {
             ...(this.isolatedSsrRendererModuleUrl === undefined
               ? {}
               : { rendererModuleUrl: this.isolatedSsrRendererModuleUrl }),
+            ...(this.rendersPagesOnly ? { rendersPagesOnly: true } : {}),
             options: {
               allowInternalEgress,
               socksProxy: this.egressBroker?.config.socksProxy,

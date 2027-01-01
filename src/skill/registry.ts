@@ -12,6 +12,7 @@
  * @module
  */
 
+import "#veryfront/agent/runtime/agent-code-required.ts";
 import type { Skill } from "./types.ts";
 import {
   ScopedRegistryFacade,

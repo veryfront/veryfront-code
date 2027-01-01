@@ -4,6 +4,7 @@
  * @module provider/local
  */
 
+import "#veryfront/agent/runtime/agent-code-required.ts";
 import { generate, generateStream, verifyLocalRuntime } from "./local-engine.ts";
 import type { ChatMessage, GenerateOptions } from "./local-engine.ts";
 import { DEFAULT_LOCAL_MODEL } from "./model-catalog.ts";
