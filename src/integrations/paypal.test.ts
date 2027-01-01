@@ -167,7 +167,7 @@ describe("PayPal reads", () => {
   });
 
   for (const { name, label, path, id, query, headers, result } of cases) {
-    it(`executes ${name}${label ? ` ${label}` : ""} with PayPal's path and filters`, async () => {
+    it(`executes ${[name, label].filter(Boolean).join(" ")} with PayPal's path and filters`, async () => {
       const toolId = `paypal__${name}`;
       const tool = paypal?.tools.find((candidate) => candidate.id === toolId);
       assert(tool?.endpoint, `Missing ${toolId}`);
