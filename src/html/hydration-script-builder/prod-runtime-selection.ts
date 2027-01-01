@@ -23,7 +23,8 @@ export function hasImmutableReleaseHydrationRuntime(
 export async function* listReleaseRuntimes(
   { fs, projectDir, buildOutDir }: ProdHydrationModuleSelectionOptions,
 ): AsyncGenerator<string> {
-  const folder = join(resolve(projectDir, buildOutDir || "dist"), "_veryfront");
+  const outDir = buildOutDir?.length ? buildOutDir : "dist";
+  const folder = join(resolve(projectDir, outDir), "_veryfront");
   for await (const entry of fs.readDir(folder)) {
     const path = `/_veryfront/${entry.name}`;
     if (entry.isFile && isVersionedProdHydrationModulePath(path)) yield path;
