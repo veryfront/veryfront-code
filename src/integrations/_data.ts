@@ -95640,6 +95640,533 @@ export const connectors: IntegrationConfig[] = [
         },
         "response": { "transform": "data" },
       },
+    }, {
+      "id": "xentral__list_invoices",
+      "name": "List Invoices",
+      "description": "List invoices",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/invoices",
+        "params": {
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Search invoices by number, date, address name or email",
+          },
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Field to filter on: documentNumber, documentDate, address.id or project.id",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter operator: equals or notEquals on any key, contains or startsWith on documentNumber, greaterThan or lessThan on documentDate",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated sort fields; prefix a field with - for descending, e.g. -documentDate,documentNumber",
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+          "perPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 15, max 1000)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+        },
+      },
+    }, {
+      "id": "xentral__get_invoice",
+      "name": "Get Invoice",
+      "description": "Get invoice",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/invoices/{invoiceId}",
+        "params": {
+          "invoiceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Invoice ID from the list tool",
+            "required": true,
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "xentral__list_credit_notes",
+      "name": "List Credit Notes",
+      "description": "List credit notes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/creditNotes",
+        "params": {
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Search credit notes by number, date, address name or email",
+          },
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Field to filter on: documentNumber, documentDate, address.id or project.id",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter operator: equals or notEquals on any key, contains or startsWith on documentNumber, greaterThan or lessThan on documentDate",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated sort fields; prefix a field with - for descending, e.g. -documentDate,documentNumber",
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+          "perPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 15, max 1000)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+        },
+      },
+    }, {
+      "id": "xentral__get_credit_note",
+      "name": "Get Credit Note",
+      "description": "Get credit note",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/creditNotes/{creditNoteId}",
+        "params": {
+          "creditNoteId": {
+            "type": "string",
+            "in": "path",
+            "description": "Credit note ID from the list tool",
+            "required": true,
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "xentral__list_delivery_notes",
+      "name": "List Delivery Notes",
+      "description": "List delivery notes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/deliveryNotes",
+        "params": {
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Search delivery notes by number, date, address name or email",
+          },
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Field to filter on: documentNumber, documentDate, address.id or project.id",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter operator: equals or notEquals on any key, contains or startsWith on documentNumber, greaterThan or lessThan on documentDate",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated sort fields; prefix a field with - for descending, e.g. -documentDate,documentNumber",
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+          "perPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 15, max 1000)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+        },
+      },
+    }, {
+      "id": "xentral__get_delivery_note",
+      "name": "Get Delivery Note",
+      "description": "Get delivery note",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/deliveryNotes/{deliveryNoteId}",
+        "params": {
+          "deliveryNoteId": {
+            "type": "string",
+            "in": "path",
+            "description": "Delivery note ID from the list tool",
+            "required": true,
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "xentral__list_offers",
+      "name": "List Offers",
+      "description": "List offers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/offers",
+        "params": {
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Search offers by number, date, address name or email",
+          },
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Field to filter on: documentNumber, documentDate, address.id or project.id",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter operator: equals or notEquals on any key, contains or startsWith on documentNumber, greaterThan or lessThan on documentDate",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated sort fields; prefix a field with - for descending, e.g. -documentDate,documentNumber",
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+          "perPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 15, max 1000)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+        },
+      },
+    }, {
+      "id": "xentral__get_offer",
+      "name": "Get Offer",
+      "description": "Get offer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/offers/{offerId}",
+        "params": {
+          "offerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Offer ID from the list tool",
+            "required": true,
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "xentral__list_return_orders",
+      "name": "List Return Orders",
+      "description": "List return orders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/returnOrders",
+        "params": {
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Search return orders by number, date, address name or email",
+          },
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Field to filter on: documentNumber, documentDate, address.id or project.id",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter operator: equals or notEquals on any key, contains or startsWith on documentNumber, greaterThan or lessThan on documentDate",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated sort fields; prefix a field with - for descending, e.g. -documentDate,documentNumber",
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+          "perPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 15, max 1000)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+        },
+      },
+    }, {
+      "id": "xentral__get_return_order",
+      "name": "Get Return Order",
+      "description": "Get return order",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/returnOrders/{returnOrderId}",
+        "params": {
+          "returnOrderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Return order ID from the list tool",
+            "required": true,
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "xentral__list_purchase_orders",
+      "name": "List Purchase Orders",
+      "description": "List purchase orders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/purchaseOrders",
+        "params": {
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Search purchase orders by number, date, address name or email",
+          },
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Field to filter on: documentNumber, documentDate, address.id or project.id",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter operator: equals or notEquals on any key, contains or startsWith on documentNumber, greaterThan or lessThan on documentDate",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated sort fields; prefix a field with - for descending, e.g. -documentDate,documentNumber",
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+          "perPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 15, max 1000)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+        },
+      },
+    }, {
+      "id": "xentral__get_purchase_order",
+      "name": "Get Purchase Order",
+      "description": "Get purchase order",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/purchaseOrders/{purchaseOrderId}",
+        "params": {
+          "purchaseOrderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Purchase order ID from the list tool",
+            "required": true,
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "xentral__list_shipments",
+      "name": "List Shipments",
+      "description": "List shipments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/shipments",
+        "params": {
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description": "Field to filter on: id, deliveryNote.id or salesOrder.id",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter operator: equals or notEquals",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated sort fields; prefix a field with - for descending, e.g. -createdAt,id",
+          },
+          "perPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 15, max 100)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+        },
+      },
+    }, {
+      "id": "xentral__get_product_stock",
+      "name": "Get Product Stock",
+      "description": "Get product stock",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/products/{productId}/stock",
+        "params": {
+          "productId": {
+            "type": "string",
+            "in": "path",
+            "description": "Product ID from List Products",
+            "required": true,
+          },
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description": "Field to filter on: warehouse.id or salesChannel.id",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter operator: equals",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "xentral__list_stock_movements",
+      "name": "List Stock Movements",
+      "description": "List stock movements",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/stockMovements",
+        "params": {
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description": "Field to filter on: product.id, warehouse.id or postedAt",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter operator: equals or notEquals on any key, greaterThan or lessThan on postedAt",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated sort fields; prefix a field with - for descending, e.g. -postedAt,id",
+          },
+          "perPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 15, max 100)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+        },
+      },
     }],
     "prompts": [{
       "id": "open_sales_orders",
