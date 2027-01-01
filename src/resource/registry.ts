@@ -17,27 +17,54 @@ type RegisteredResource = Resource<any, any>;
 
 const resourceRegistryManager = new ProjectScopedRegistryManager<RegisteredResource>("resource");
 
+export const resourcePaths = Symbol("resourcePaths");
+type DiscoveredResource = RegisteredResource & {
+  [resourcePaths]?: { declared: string | undefined; file: string };
+};
+
+function findMatch(
+  resources: DiscoveredResource[],
+  uri: string,
+  patternOf: (resource: DiscoveredResource) => string | undefined,
+) {
+  for (const resource of resources) {
+    const pattern = patternOf(resource);
+    if (pattern === uri) {
+      return { resource, params: matchResourcePattern(uri, pattern) ?? {} };
+    }
+  }
+  for (const resource of resources) {
+    const pattern = patternOf(resource);
+    if (pattern === undefined) continue;
+    const params = matchResourcePattern(uri, pattern);
+    if (params) return { resource, params };
+  }
+  return undefined;
+}
+
+/** File addresses are read aliases and must never shadow a declared template. */
+export function resolveMCPResource(uri: string) {
+  const resources = Array.from(resourceRegistry.getAll().values()).filter(
+    (resource) => resource.mcp?.enabled !== false,
+  );
+  return findMatch(
+    resources,
+    uri,
+    (resource) => resource[resourcePaths] ? resource[resourcePaths].declared : resource.pattern,
+  ) ?? findMatch(resources, uri, (resource) => resource[resourcePaths]?.file);
+}
+
 class ResourceRegistry extends ScopedRegistryFacade<RegisteredResource> {
   findByPattern(
     uri: string,
     include: (resource: RegisteredResource) => boolean = () => true,
   ): RegisteredResource | undefined {
     const resources = Array.from(this.getAll().values()).filter(include);
-    for (const resource of resources) {
-      if (resource.pattern === uri) return resource;
-    }
-    for (const resource of resources) {
-      if (this.matchPattern(uri, resource.pattern)) return resource;
-    }
-    return undefined;
-  }
-
-  private matchPattern(uri: string, pattern: string): Record<string, string> | undefined {
-    return matchResourcePattern(uri, pattern);
+    return findMatch(resources, uri, (resource) => resource.pattern)?.resource;
   }
 
   extractParams(uri: string, pattern: string): Record<string, string> {
-    return this.matchPattern(uri, pattern) ?? {};
+    return matchResourcePattern(uri, pattern) ?? {};
   }
 
   list(): string[] {

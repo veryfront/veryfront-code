@@ -141,12 +141,12 @@ describe(
 
       assertEquals(result.resources.size >= 1, true);
       assertEquals(
-        result.resources.get("profile")?.pattern,
+        result.resources.get("users::[userId]::profile")?.pattern,
         "/users/:userId/profile",
         "dynamic [param] segments must become :param in the derived resource pattern",
       );
       assertExists(
-        resourceRegistry.get("profile"),
+        resourceRegistry.get("users::[userId]::profile"),
         "a discovered resource must be registered in the MCP resource registry",
       );
     });

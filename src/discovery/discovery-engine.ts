@@ -168,7 +168,12 @@ function getCandidateId<T, Candidate, Prepared>(
   handler: DiscoveryHandler<T, Candidate, Prepared>,
   useExportNameFallback: boolean,
 ): string {
-  const derivedId = handler.getId(candidate.item, file, dir);
+  const derivedId = handler.getId(
+    candidate.item,
+    file,
+    dir,
+    useExportNameFallback ? candidate.exportName : undefined,
+  );
   if (!useExportNameFallback || handler.hasDeclaredId?.(candidate.item)) return derivedId;
 
   const fileId = filenameToId(file);
