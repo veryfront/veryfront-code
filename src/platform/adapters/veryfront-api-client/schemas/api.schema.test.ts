@@ -317,11 +317,7 @@ describe("schemas", () => {
       }
     });
 
-    it("keeps the legacy dependency history key as an alias", () => {
-      assertEquals(
-        API_ENDPOINTS.readDependencyMetadataHistory,
-        API_ENDPOINTS.getDependencyHistory,
-      );
+    it("describes dependency history and resolution requests", () => {
       assertEquals(API_ENDPOINTS.getDependencyHistory.method, "GET");
       assertEquals(API_ENDPOINTS.resolveDependencies.method, "POST");
       assertEquals(
@@ -341,14 +337,6 @@ describe("schemas", () => {
       assertEquals(
         API_ENDPOINTS.startStyleArtifactBuild.path,
         "/projects/{projectRef}/style-artifacts/current/builds",
-      );
-    });
-
-    it("keeps the legacy style artifact keys as aliases", () => {
-      assertEquals(API_ENDPOINTS.resolveStyleArtifact, API_ENDPOINTS.getStyleArtifact);
-      assertEquals(
-        API_ENDPOINTS.ensureStyleArtifactBuild,
-        API_ENDPOINTS.startStyleArtifactBuild,
       );
     });
 

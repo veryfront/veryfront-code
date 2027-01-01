@@ -1,3 +1,4 @@
+import { runProjectCode } from "#veryfront/routing/api/project-console.ts";
 import type { Tool, ToolExecutionContext } from "./types.ts";
 import { toolRegistry } from "./registry.ts";
 import { createError, toError } from "#veryfront/errors";
@@ -31,5 +32,17 @@ export function executeTool(
     );
   }
 
-  return registeredTool.execute(input, context);
+  return executeProjectTool(registeredTool, input, context);
+}
+
+/** Execute project tool code with its console attributed to this call. */
+export function executeProjectTool(
+  tool: Tool,
+  input: unknown,
+  context?: ToolExecutionContext,
+): Promise<unknown> {
+  return runProjectCode(() => tool.execute(input, context), {
+    ...(context?.runId === undefined ? {} : { run_id: context.runId }),
+    tool_name: tool.id,
+  });
 }

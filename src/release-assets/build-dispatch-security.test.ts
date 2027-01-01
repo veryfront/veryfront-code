@@ -7,7 +7,7 @@
  * the control plane POSTs a signed operation envelope to
  * `/api/control-plane/runs/{runId}/execute` with `target:
  * "task:release-asset-build"`, and only that dispatch calls
- * `beginReleaseAssetManifestBuild`. Until it lands, the manifest does not
+ * `startReleaseAssetManifestBuild`. Until it lands, the manifest does not
  * exist, and `veryfront deploy` reports
  * `Release assets were not ready within 120s (last state: missing)`.
  *
@@ -139,7 +139,7 @@ async function dispatchReleaseAssetBuild(
   const deps = {
     executeReleaseAssetBuild: () => {
       // Stands in for `runReleaseAssetBuild`, whose first act is
-      // `beginReleaseAssetManifestBuild`. Reaching it is what moves the
+      // `startReleaseAssetManifestBuild`. Reaching it is what moves the
       // manifest off `missing`.
       begun = true;
       return Promise.resolve({

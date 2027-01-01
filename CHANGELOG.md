@@ -6,6 +6,22 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Rename the filesystem dependency history capability
+
+Custom filesystem adapters that implement `readDependencyMetadataHistory` must
+rename that optional method to `getDependencyMetadataHistory`. Its arguments,
+return value and request behavior are unchanged. The internal API client uses
+`dependencies.getHistory({ branch, signal })` for the same operation.
+
+Affected exports
+
+- `src/platform/adapters/base#FileSystemAdapter changed`
+
+The optional `APIRoute.maxBodySize` setting remains compatible. Its declaration
+also references the renamed filesystem capability.
+
+- `.#APIRoute changed`
+
 ### Breaking: `veryfront/knowledge` no longer repeats "Project" in its names
 
 Rename `projectKnowledge()` to `knowledge()`. It takes the same options and
@@ -36,6 +52,37 @@ These helpers, which the framework uses itself, are no longer exported:
 `searchProjectKnowledge()`, and the `context` that `retrieve()` returns instead
 of `formatKnowledgeContext()`.
 
+Affected exports
+
+- `./knowledge#createSearchKnowledgeTool changed`
+- `./knowledge#CreateSearchKnowledgeToolOptions changed`
+- `./knowledge#enableHostKnowledgeSearch export-removed`
+- `./knowledge#findUnmatchedProjectKnowledgeScopeIncludes export-removed`
+- `./knowledge#formatKnowledgeContext export-removed`
+- `./knowledge#HostKnowledgeSearch export-removed`
+- `./knowledge#normalizedProjectKnowledgeScopeGrantsAnyPath export-removed`
+- `./knowledge#NormalizedProjectKnowledgeScopeSelector export-removed`
+- `./knowledge#normalizeKnowledgeQuery export-removed`
+- `./knowledge#normalizeProjectKnowledgeScopeSelector export-removed`
+- `./knowledge#OKF_SPEC_REVISION export-removed`
+- `./knowledge#OKF_SPEC_VERSION export-removed`
+- `./knowledge#projectKnowledge export-removed`
+- `./knowledge#ProjectKnowledge export-removed`
+- `./knowledge#ProjectKnowledgeConfig export-removed`
+- `./knowledge#ProjectKnowledgeLookupFrontmatterField export-removed`
+- `./knowledge#ProjectKnowledgeLookupInput export-removed`
+- `./knowledge#ProjectKnowledgeLookupItem export-removed`
+- `./knowledge#ProjectKnowledgeLookupOutput export-removed`
+- `./knowledge#ProjectKnowledgeLookupPageInfo export-removed`
+- `./knowledge#ProjectKnowledgeLookupShard export-removed`
+- `./knowledge#ProjectKnowledgeResult export-removed`
+- `./knowledge#ProjectKnowledgeRetrieveOptions export-removed`
+- `./knowledge#ProjectKnowledgeScopeSelector export-removed`
+- `./knowledge#projectKnowledgeScopeSelectorGrantsAnyPath export-removed`
+- `./knowledge#SearchKnowledgeTool changed`
+- `./knowledge#searchProjectKnowledge export-removed`
+- `./knowledge#searchRunProjectKnowledge export-removed`
+
 ### Breaking: `veryfront/sandbox` exports only the sandbox and its shell tools
 
 The names that start with `AgentServiceSandbox`, `createAgentServiceSandbox`,
@@ -50,14 +97,26 @@ option, use `CreateSandboxBashTool`.
 `unwrapSandboxWorkingDirectoryCommand` are internal now and have no
 replacement.
 
-### Fixed: MCP resources use their declared addresses
+Affected exports
 
-MCP lists resources and resource templates at the `pattern` you declare in
-`resource()`. A resource with no declared pattern keeps its file path address.
-Clients can still read resources at their previous file path addresses unless
-another resource declares a matching pattern. Nested resource names now include
-the folder path, such as `menus::list` instead of `list`. Update clients that
-use the names or addresses from resource and template listings.
+- `./sandbox#AgentServiceSandboxBackgroundCommandClient export-removed`
+- `./sandbox#AgentServiceSandboxClient export-removed`
+- `./sandbox#AgentServiceSandboxClientOptions export-removed`
+- `./sandbox#AgentServiceSandboxToolsOptions export-removed`
+- `./sandbox#AgentServiceSandboxToolsResult export-removed`
+- `./sandbox#createAgentServiceSandboxClient export-removed`
+- `./sandbox#createAgentServiceSandboxTools export-removed`
+- `./sandbox#createHostedSandboxClient export-removed`
+- `./sandbox#createHostedSandboxTools export-removed`
+- `./sandbox#HostedSandboxBackgroundCommandClient export-removed`
+- `./sandbox#HostedSandboxClient export-removed`
+- `./sandbox#HostedSandboxClientOptions export-removed`
+- `./sandbox#HostedSandboxToolsOptions export-removed`
+- `./sandbox#HostedSandboxToolsResult export-removed`
+- `./sandbox#normalizeBashToolSet export-removed`
+- `./sandbox#renameSandboxFileTools export-removed`
+- `./sandbox#resolveDefaultSandboxRuntimeEndpoint export-removed`
+- `./sandbox#unwrapSandboxWorkingDirectoryCommand export-removed`
 
 ### Fixed: Prompt starters require an explicit choice to send content
 
@@ -85,6 +144,14 @@ Use `getEnv()` to read a server variable.
 
 A package that uses `import.meta` in a way that cannot be bundled still fails
 to build. The error now names the package and what it does.
+
+### Fixed: Show task, workflow and direct tool console output in project logs
+
+What your tasks, workflow functions and directly called tools print with `console`
+now appears in project logs. Lines carry the run ID when the call belongs to a run,
+and tool calls carry the tool name. MCP tool calls use the same capture. Worker task
+output also carries its run ID. The existing redaction, message size and project
+rate limits apply.
 
 ### Fixed: Show what an agent's tools print in project logs
 
@@ -246,6 +313,15 @@ With an `outputSchema`, masked answers stay valid JSON. Strings and object keys 
 masked, and everything else stays as the model wrote it, including large numbers.
 Keys that get the same label are numbered, such as `[EMAIL]` and `[EMAIL_2]`. An
 answer fails with an error if a number is a valid card number.
+
+### Fixed: MCP resources use their declared addresses
+
+MCP lists resources and resource templates at the `pattern` you declare in
+`resource()`. A resource with no declared pattern keeps its file path address.
+Clients can still read resources at their previous file path addresses unless
+another resource declares a matching pattern. Nested resource names now include
+the folder path, such as `menus::list` instead of `list`. Update clients that
+use the names or addresses from resource and template listings.
 
 ### Fixed: MDX providers apply to runtime pages
 

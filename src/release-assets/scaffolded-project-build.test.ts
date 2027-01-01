@@ -134,18 +134,18 @@ function makeClient(
   projectScope: string,
 ): ReleaseAssetBuildClient {
   return {
-    beginReleaseAssetManifestBuild: () =>
+    startReleaseAssetManifestBuild: () =>
       Promise.resolve({ id: "b1", manifest_version: 1, state: "building" }),
     listAllReleaseFiles: () => Promise.resolve(files),
-    uploadReleaseAsset: (_v, hash, contentType, bytes) => {
+    writeReleaseAsset: (_v, hash, contentType, bytes) => {
       rec.uploads.push({ hash, contentType, bytes });
       return Promise.resolve({ stored: true, existed: false });
     },
-    putReleaseAssetManifest: (_v, manifest) => {
+    writeReleaseAssetManifest: (_v, manifest) => {
       rec.manifest = manifest;
       return Promise.resolve({ state: "ready", manifest_version: 1 });
     },
-    reportReleaseAssetManifestState: (_v, state, error) => {
+    updateReleaseAssetManifestState: (_v, state, error) => {
       rec.states.push({ state, error });
       return Promise.resolve(undefined);
     },

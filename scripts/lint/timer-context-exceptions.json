@@ -1190,7 +1190,7 @@
     "reason": "Bounded caller-owned deadline or awaited delay; completion ends this operation rather than starting shared maintenance."
   },
   {
-    "file": "src/server/handlers/request/project-run-execute.handler.ts",
+    "file": "src/server/handlers/request/project-run/observation-mirror.ts",
     "source": "TaskSetTimeout(resolve, delay)",
     "reason": "Bounded caller-owned deadline or awaited delay; completion ends this operation rather than starting shared maintenance."
   },
@@ -1300,7 +1300,7 @@
     "reason": "Request-owned detached lease expiry, renewal and bounded finalization retry; native timer inheritance avoids mutable ambient context methods during project execution."
   },
   {
-    "file": "src/server/handlers/request/project-run-execute.handler.ts",
+    "file": "src/server/handlers/request/project-run/observation-mirror.ts",
     "source": "TaskSetTimeout(() => {\n      flushTimer = undefined;\n      schedulePendingBatches(true);\n    }, PROJECT_RUN_OBSERVATION_FLUSH_DELAY_MS)",
     "reason": "Request-owned bounded observation flush; native timer inheritance avoids mutable ambient context methods during capability-backed execution."
   },

@@ -37,6 +37,13 @@ function createAdapter(): VeryfrontFSAdapter {
   });
 }
 
+function stubHistoryReader(
+  adapter: VeryfrontFSAdapter,
+  getHistory: ReturnType<VeryfrontFSAdapter["getClient"]>["dependencies"]["getHistory"],
+): void {
+  Object.defineProperty(adapter.getClient(), "dependencies", { value: { getHistory } });
+}
+
 describe("VeryfrontFSAdapter dependency metadata history", () => {
   it("reads the exact active branch scope", async () => {
     const adapter = createAdapter();
@@ -53,12 +60,12 @@ describe("VeryfrontFSAdapter dependency metadata history", () => {
       branch: "feature/exact",
       entries: [] as const,
     };
-    adapter.getClient().readDependencyMetadataHistory = (branch, signal) => {
+    stubHistoryReader(adapter, ({ branch = null, signal } = {}) => {
       calls.push({ branch, signal });
       return Promise.resolve(history);
-    };
+    });
 
-    assertEquals(await adapter.readDependencyMetadataHistory(controller.signal), history);
+    assertEquals(await adapter.getDependencyMetadataHistory(controller.signal), history);
     assertEquals(calls, [{ branch: "feature/exact", signal: controller.signal }]);
   });
 
@@ -71,11 +78,11 @@ describe("VeryfrontFSAdapter dependency metadata history", () => {
     });
     adapter.setRequestBranch("feature/exact");
     const calls: Array<string | null> = [];
-    adapter.getClient().readDependencyMetadataHistory = (branch) => {
+    stubHistoryReader(adapter, ({ branch = null } = {}) => {
       calls.push(branch);
       return Promise.resolve({ version: 1, projectId: PROJECT_ID, branch, entries: [] });
-    };
-    assertEquals((await adapter.readDependencyMetadataHistory()).branch, "feature/exact");
+    });
+    assertEquals((await adapter.getDependencyMetadataHistory()).branch, "feature/exact");
     assertEquals(calls, ["feature/exact"]);
     adapter.dispose();
   });
@@ -100,13 +107,13 @@ describe("VeryfrontFSAdapter dependency metadata history", () => {
       markInitializationStarted();
       return initialization;
     };
-    adapter.getClient().readDependencyMetadataHistory = () => {
+    stubHistoryReader(adapter, () => {
       historyCalls++;
       return Promise.resolve({ version: 1, projectId: PROJECT_ID, branch: null, entries: [] });
-    };
+    });
     const controller = new AbortController();
     const cancellation = new Error("direct initialization wait cancelled");
-    const history = adapter.readDependencyMetadataHistory(controller.signal);
+    const history = adapter.getDependencyMetadataHistory(controller.signal);
     await initializationStarted;
 
     controller.abort(cancellation);
@@ -174,14 +181,14 @@ describe("VeryfrontFSAdapter dependency metadata history", () => {
         adapter.runWithContext(
           "project-a",
           "token-a",
-          () => adapter.readDependencyMetadataHistory(),
+          () => adapter.getDependencyMetadataHistory(),
           "10000000-1000-4000-8000-100000000001",
           { branch: "branch-a" },
         ),
         adapter.runWithContext(
           "project-b",
           "token-b",
-          () => adapter.readDependencyMetadataHistory(),
+          () => adapter.getDependencyMetadataHistory(),
           "20000000-2000-4000-8000-200000000002",
           { branch: "branch-b" },
         ),
@@ -247,7 +254,7 @@ describe("VeryfrontFSAdapter dependency metadata history", () => {
       const history = adapter.runWithContext(
         "project-a",
         "token-a",
-        () => adapter.readDependencyMetadataHistory(controller.signal),
+        () => adapter.getDependencyMetadataHistory(controller.signal),
         PROJECT_ID,
         { branch: "feature/exact" },
       );
@@ -306,7 +313,7 @@ describe("VeryfrontFSAdapter dependency metadata history", () => {
     const history = adapter.runWithContext(
       "project-a",
       "token-a",
-      () => adapter.readDependencyMetadataHistory(controller.signal),
+      () => adapter.getDependencyMetadataHistory(controller.signal),
       PROJECT_ID,
       { branch: "feature/exact" },
     );
@@ -346,13 +353,13 @@ describe("VeryfrontFSAdapter dependency metadata history", () => {
       const adapter = createAdapter();
       adapter.setContentContext(context);
       let called = false;
-      adapter.getClient().readDependencyMetadataHistory = () => {
+      stubHistoryReader(adapter, () => {
         called = true;
         return Promise.reject(new Error("must not call"));
-      };
+      });
 
       await assertRejects(
-        () => adapter.readDependencyMetadataHistory(),
+        () => adapter.getDependencyMetadataHistory(),
         Error,
         "branch sources",
       );

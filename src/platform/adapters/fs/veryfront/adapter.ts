@@ -3329,7 +3329,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
     return this.#getCurrentSourceSnapshotIdentity();
   }
 
-  async readDependencyMetadataHistory(signal?: AbortSignal): Promise<DependencyMetadataHistory> {
+  async getDependencyMetadataHistory(signal?: AbortSignal): Promise<DependencyMetadataHistory> {
     throwIfAborted(signal);
     await awaitAbortable(this.#ensureExactReadInitialized(), signal);
     const source = this.getEffectiveContentContext();

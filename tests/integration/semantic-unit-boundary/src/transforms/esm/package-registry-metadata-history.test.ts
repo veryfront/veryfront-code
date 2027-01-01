@@ -62,7 +62,7 @@ describe("package registry metadata history recovery", () => {
       branch: null as string | null,
       entries: [{ dependencies: {}, expiresAt: Date.now() + 60_000 }],
     };
-    adapter.fs.readDependencyMetadataHistory = () => {
+    adapter.fs.getDependencyMetadataHistory = () => {
       reads++;
       return Promise.resolve(history);
     };
@@ -176,7 +176,7 @@ describe("package registry metadata history recovery", () => {
   it("passes the registry cancellation signal to the captured history reader", async () => {
     const f = fixture();
     const signals: AbortSignal[] = [];
-    f.adapter.fs.readDependencyMetadataHistory = (signal?: AbortSignal) => {
+    f.adapter.fs.getDependencyMetadataHistory = (signal?: AbortSignal) => {
       if (signal) signals.push(signal);
       return Promise.resolve(f.history);
     };
@@ -222,7 +222,7 @@ describe("package registry metadata history recovery", () => {
   it("captures the original own reader and carries it through tracked filesystems", async () => {
     const f = fixture();
     const source = createDependencyPinningSource(f.options);
-    f.adapter.fs.readDependencyMetadataHistory = () => Promise.reject(new Error("replaced"));
+    f.adapter.fs.getDependencyMetadataHistory = () => Promise.reject(new Error("replaced"));
     const tracked = withDependencyPinningSourceFileSystem(source, "/tracked", {
       readFile: f.adapter.fs.readFile,
       stat: f.adapter.fs.stat,
@@ -237,7 +237,7 @@ describe("package registry metadata history recovery", () => {
   it("does not invoke accessors when capturing the reader", () => {
     const f = fixture();
     let invoked = false;
-    Object.defineProperty(f.adapter.fs, "readDependencyMetadataHistory", {
+    Object.defineProperty(f.adapter.fs, "getDependencyMetadataHistory", {
       get() {
         invoked = true;
         throw new Error("must not invoke");
@@ -249,7 +249,7 @@ describe("package registry metadata history recovery", () => {
 
   it("treats an optional undefined capability as absent", async () => {
     const f = fixture();
-    f.adapter.fs.readDependencyMetadataHistory = undefined;
+    f.adapter.fs.getDependencyMetadataHistory = undefined;
     const source = createDependencyPinningSource(f.options);
     assertEquals(await resolveRequestedDependencyPinningSnapshot(source, emptyKey), undefined);
   });
