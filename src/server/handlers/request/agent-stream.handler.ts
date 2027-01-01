@@ -1887,6 +1887,9 @@ export class AgentStreamHandler extends BaseHandler {
     if (!this.shouldHandle(req, ctx)) {
       return this.continue();
     }
+    const streamedPIIInheritanceSupported = IntrinsicReflectApply(HeadersGet, req.headers, [
+      "X-Veryfront-Streamed-PII-Inheritance",
+    ]) === "1";
 
     // Lame-duck: reject NEW agent streams during graceful shutdown before any
     // control-plane verification, discovery, or runtime-owner resolution, so the
@@ -2422,6 +2425,7 @@ export class AgentStreamHandler extends BaseHandler {
         const runAgentStream = () =>
           createRuntimeAgentStreamResponse(runtimeInput, runtimeAgent, {
             ...this.deps,
+            streamedPIIInheritanceSupported,
             runIdBindsToolAuthorization,
             verifiedRunId: runIdBindsToolAuthorization ? currentRunId : undefined,
             ...(currentRunId ? { canonicalRunId: currentRunId } : {}),

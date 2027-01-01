@@ -840,7 +840,8 @@ setting over depends on how it runs:
   agent when it uses tools from its project. The sub-agent takes it over only
   when it has no streaming masking setting of its own. An explicit
   `filterStreamedPII: false` or `security: false` keeps its own behavior, subject
-  to the exceptions below. Older framework versions
+  to the exceptions below. The project runtime reports the caller's effective
+  setting when the control plane supports inheritance. Older framework versions
   ignore the inherited setting, so set `filterStreamedPII: true` on those
   sub-agents to mask their stream and saved conversation. The caller logs a
   compatibility warning and masks the answer returned to it either way.
