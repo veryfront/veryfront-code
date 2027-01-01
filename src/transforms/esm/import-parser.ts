@@ -905,14 +905,13 @@ async function resolveAliasImportPath(
     );
   }
 
-  const resolved = await findFirstExistingFile(candidates, createFileSystem(), containment);
+  const resolved = await findFirstExistingFile(candidates, containment);
   if (!resolved) return null;
   return await toContainedImportPath(resolved, containment);
 }
 
 async function findFirstExistingFile(
   paths: string[],
-  fs: ReturnType<typeof createFileSystem>,
   containment: ContainmentContext,
 ): Promise<string | null> {
   const pending: Array<Promise<string | null>> = [];
@@ -920,15 +919,7 @@ async function findFirstExistingFile(
     const path = paths[pathIndex]!;
     arrayPush(
       pending,
-      (async () => {
-        try {
-          const stat = await fs.stat(path);
-          return stat.isFile ? path : null;
-        } catch (error) {
-          recordProbeError(containment, error);
-          return null;
-        }
-      })(),
+      checkFileExists(path, containment).then((exists) => exists ? path : null),
     );
   }
   const results = await promiseAll(pending);

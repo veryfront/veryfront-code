@@ -15,6 +15,8 @@ import {
   normalizePath,
 } from "#veryfront/utils/path-utils.ts";
 
+import type { MissingImport } from "../esm/import-parser.ts";
+
 const ESBUILD_SOURCE_DIAGNOSTIC = Symbol.for(
   "veryfront.bundler.esbuild-source-diagnostic",
 );
@@ -91,7 +93,7 @@ function isProjectSourceFile(filePath: string, projectDir: string): boolean {
 
 /** Record an import refused by the resolver in a project's own source. */
 export function recordProjectImportDiagnostic(
-  diagnostic: object,
+  diagnostic: Error | MissingImport,
   filePath: string,
   projectDir: string,
 ): void {
