@@ -2588,6 +2588,10 @@ describe("browser modules", () => {
     assertEquals(plain.paths, full.paths);
     assertEquals([plain.loose, plain.complete], [full.loose, full.complete]);
     assertEquals([plain.links.server.size, plain.links.browser.size], [0, 0]);
+    assertEquals([full.addressed.size > 0, plain.addressed.size], [true, 0]);
+    const open = { ...files, "lib/load.ts": `export const load = (name) => import(name);` };
+    assertEquals((await collect(open)).addressed.size > 1, true);
+    assertEquals((await collect(open, undefined, false, undefined, false)).addressed.size, 0);
     assertEquals(plain.findFile("/_vf_modules/lib/named.js"), undefined);
   });
 

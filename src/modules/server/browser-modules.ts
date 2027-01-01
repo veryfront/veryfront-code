@@ -226,7 +226,7 @@ export interface BrowserModules {
   paths: ReadonlySet<string>;
   /** The files in `paths` that are listed only because code can name any file. */
   loose: ReadonlySet<string>;
-  /** The files that project code names by a module address. Complete only with `withPageFiles`. */
+  /** The files that project code names by a module address. Empty without `withPageFiles`. */
   addressed: ReadonlySet<string>;
   /** What each file imports. Empty without `withPageFiles`. */
   links: ModuleLinks;
@@ -1449,9 +1449,7 @@ class BrowserModuleCollector {
     return {
       paths: this.#browser,
       loose,
-      addressed: this.#computed.size > 0 || this.#hasOpenAddress || this.#namesAnyFile
-        ? new Set([...this.#browser].filter(isOpenFolder))
-        : this.#addressed,
+      addressed: this.#listAddressed(),
       links: this.#links,
       findFile: this.#input.withPageFiles ? createFileFinder(this.#project) : findNoFile,
       bundleable: server ? this.#listBundleable(server) : this.#browser,
@@ -1993,8 +1991,8 @@ class BrowserModuleCollector {
 
   #addImports(imports: FileImports, path: string, address: string, audience: Audience): void {
     const isBrowser = audience === "browser";
-    const linked = this.#links[audience].get(path) ?? [];
-    if (this.#input.withPageFiles) this.#links[audience].set(path, linked);
+    const linked = this.#input.withPageFiles ? this.#links[audience].get(path) ?? [] : null;
+    if (linked) this.#links[audience].set(path, linked);
     for (const specifier of [...imports.specifiers, ...imports.named]) {
       let isFound = false;
       for (const lookup of this.#lookups(specifier)) {
@@ -2006,7 +2004,7 @@ class BrowserModuleCollector {
           audience,
         );
         isFound ||= files.length > 0;
-        linked.push(...files);
+        linked?.push(...files);
         for (const target of files) this.#add(target, audience, folder);
       }
       if (isBrowser && !isFound) this.#addUnresolved(path, specifier);
@@ -2030,7 +2028,7 @@ class BrowserModuleCollector {
       const targets = this.#addComputedStart(start, audience);
       if (audience === "server") this.#links.server.get(path)?.push(...targets);
       // The browser imports these by an address that it completes itself.
-      else for (const target of targets) this.#addressed.add(target);
+      else for (const target of targets) this.#markAddressed(target);
     }
   }
 
@@ -2057,7 +2055,7 @@ class BrowserModuleCollector {
     for (const stem of listModuleSourceStems(start, this.#input.hostedRelease).slice(1)) {
       for (const path of findImportable(this.#sortedPaths, stem)) {
         if (!SCRIPT_FILE.test(path) || (stem === "" && path.includes("/"))) continue;
-        this.#addressed.add(path);
+        this.#markAddressed(path);
         // The browser resolves the imports of the file from the address it asked for.
         if (looseFilesFor) {
           this.#addOtherFolder(path, parentFolder(start + path.slice(stem.length)));
@@ -2107,9 +2105,20 @@ class BrowserModuleCollector {
     return resolveAddressPattern(split, this.#sortedPaths);
   }
 
+  #listAddressed(): ReadonlySet<string> {
+    const namesAnyFile = this.#computed.size > 0 || this.#hasOpenAddress || this.#namesAnyFile;
+    return this.#input.withPageFiles && namesAnyFile
+      ? new Set([...this.#browser].filter(isOpenFolder))
+      : this.#addressed;
+  }
+
   #addAddressed(path: string, folder?: string): void {
-    this.#addressed.add(path);
+    this.#markAddressed(path);
     this.#add(path, "browser", folder);
+  }
+
+  #markAddressed(path: string): void {
+    if (this.#input.withPageFiles) this.#addressed.add(path);
   }
 
   async #readImports(
@@ -2152,13 +2161,13 @@ class BrowserModuleCollector {
     const { addresses, addressPatterns } = findModuleAddresses(source);
     for (const address of new Set(addresses)) {
       for (const target of resolveAddress(address, this.#project, "browser").files) {
-        this.#addressed.add(target);
+        this.#markAddressed(target);
       }
     }
     for (const pattern of new Set(addressPatterns)) {
       if (splitAddressPattern(pattern) === null) this.#namesAnyFile = true;
       for (const target of this.#matchOnce(pattern, this.#unreadPatterns)) {
-        this.#addressed.add(target);
+        this.#markAddressed(target);
       }
     }
   }

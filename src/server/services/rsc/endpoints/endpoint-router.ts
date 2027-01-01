@@ -547,7 +547,7 @@ async function handleModuleEndpoint({
         config,
       }, entryPolicy.canonicalPath);
       if (access === "unavailable") return listUnavailable();
-      if (access !== "open") {
+      if (access === "closed") {
         return new Response("Not Found", {
           status: HttpStatus.NOT_FOUND,
           headers: { "cache-control": "no-store" },

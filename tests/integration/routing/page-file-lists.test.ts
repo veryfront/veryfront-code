@@ -365,6 +365,30 @@ describe("files that a published page lists", () => {
     });
   });
 
+  it("sends a page's code at each address when project code can name any file", async () => {
+    const load = { "lib/inner.ts": `export const inner = (name: string) => import(name);` };
+    const named = { "lib/widgets/chart.tsx": `import "/_vf_modules/app/client/page.js";` };
+    const cases = [
+      ["pages", load, "/_veryfront/pages/other.js", "components/Other"],
+      ["app", load, "/_veryfront/rsc/module?rel=app/client/page.tsx", "TEXT_client"],
+      // The code holds what it imports, so it needs no other address.
+      ["app", named, "/_veryfront/rsc/module?rel=app/client/page.tsx", "TEXT_client"],
+    ] as const;
+    for (const [mode, changed, address, text] of cases) {
+      const broken: string[][] = [];
+      for (const setting of ["", "*"]) {
+        await withSite(mode, { ...makeFiles(mode), ...changed }, async ({ request }) => {
+          const response = await request(address);
+          const code = await response.text();
+          assertEquals(response.status, 200, code);
+          assertStringIncludes(code, text);
+          broken.push(await findBroken(request, address));
+        }, setting);
+      }
+      assertEquals(broken[1], broken[0]);
+    }
+  });
+
   it("sends no listed file while the release's list can't be read", async () => {
     for (const mode of ["pages", "app"] as const) {
       await withSite(mode, makeFiles(mode), async ({ request, releaseId }) => {

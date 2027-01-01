@@ -95,9 +95,9 @@ export function handlePageModule(
           );
         }
 
-        const { access } = await checkPageAddress(slug, ctx, req.signal);
-        if (access !== "open") {
-          const isMissing = access !== "unavailable";
+        const { access, useHashes } = await checkPageAddress(slug, ctx, req.signal);
+        if (access === "closed" || access === "unavailable") {
+          const isMissing = access === "closed";
           const refused = ResponseBuilder.error(
             isMissing ? 404 : 503,
             isMissing ? "Module not found" : "Module unavailable",
@@ -120,7 +120,8 @@ export function handlePageModule(
           dependencyPinningSource,
         });
 
-        const code = pageModule && await getBrowserPageCode(pageModule);
+        const pageCode = pageModule && await getBrowserPageCode(pageModule);
+        const code = pageCode && useHashes ? await useHashes(pageCode, requestUrl) : pageCode;
         if (!code) {
           return respond(
             ResponseBuilder.error(404, "Module not found", req, {
