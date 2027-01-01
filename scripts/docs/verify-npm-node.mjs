@@ -96,10 +96,13 @@ try {
   assertType(agentMod.agent, "function", "agent() is function");
   assertType(agentMod.createAgUiHandler, "function", "createAgUiHandler is function");
   assertType(agentMod.registerAgent, "function", "registerAgent is function");
+  assertType(agentMod.getAgent, "function", "getAgent is function");
+  assertType(agentMod.getAllAgents, "function", "getAllAgents is function");
+  assert(!("agentRegistry" in agentMod), "agentRegistry is not public");
   assertType(agentMod.getAgentsAsTools, "function", "getAgentsAsTools is function");
   assertType(agentMod.agentAsTool, "function", "agentAsTool is function");
   assertType(agentMod.createMemory, "function", "createMemory is function");
-  console.log("  OK    agent — 6 checks");
+  console.log("  OK    agent — 9 checks");
 } catch (err) {
   failed++;
   errors.push(`agent: ${err.message}`);
@@ -299,7 +302,7 @@ try {
   assertType(promptMod.getAllPrompts, "function", "getAllPrompts is function");
   assertType(promptMod.registerPrompt, "function", "registerPrompt is function");
   assert(!("promptRegistry" in promptMod), "promptRegistry is not public");
-  console.log("  OK    prompt — 2 checks");
+  console.log("  OK    prompt — 5 checks");
 } catch (err) {
   failed++;
   errors.push(`prompt: ${err.message}`);
@@ -315,7 +318,7 @@ try {
   assertType(resMod.getAllResources, "function", "getAllResources is function");
   assertType(resMod.registerResource, "function", "registerResource is function");
   assert(!("resourceRegistry" in resMod), "resourceRegistry is not public");
-  console.log("  OK    resource — 2 checks");
+  console.log("  OK    resource — 5 checks");
 } catch (err) {
   failed++;
   errors.push(`resource: ${err.message}`);

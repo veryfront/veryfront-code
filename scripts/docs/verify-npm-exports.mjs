@@ -60,6 +60,7 @@ const REQUIRED_EXPORTS = {
   "./workflow": ["workflow", "step", "parallel", "branch", "dag", "waitForApproval", "createWorkflowClient"],
   "./prompt": ["prompt", "getPrompt", "getAllPrompts", "registerPrompt"],
   "./resource": ["resource", "getResource", "getAllResources", "registerResource"],
+  "./skill": ["getSkill", "getAllSkills", "registerSkill"],
   "./mcp": ["createMCPServer", "registerTool", "registerPrompt", "registerResource"],
   "./middleware": ["cors", "rateLimit", "logger", "timeout", "MiddlewarePipeline"],
   "./oauth": ["createOAuthInitHandler", "createOAuthCallbackHandler", "githubConfig", "slackConfig", "MemoryTokenStore"],
