@@ -12,6 +12,7 @@ import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.t
 import { warmVeryfrontCloudCatalog } from "#veryfront/provider/veryfront-cloud/provider.ts";
 import { isVeryfrontCloudEnabled } from "#veryfront/platform/cloud/resolver.ts";
 import { resolveProviderOptionsWithDefaults } from "./default-provider-options.ts";
+import { runProjectAgentCode } from "./project-console.ts";
 import {
   isImplicitAgentModel,
   resolveConfiguredAgentModel,
@@ -346,13 +347,15 @@ export async function resolveAgentModelTransport(
       transport = await withSpan(
         "chat.resolveModelTransportHook",
         async () =>
-          hook.call(input.config, {
-            agentId: input.agentId,
-            requestedModel,
-            resolvedModel: routedModelString,
-            context: input.context,
-            mode: input.mode,
-          }),
+          runProjectAgentCode(() =>
+            hook.call(input.config, {
+              agentId: input.agentId,
+              requestedModel,
+              resolvedModel: routedModelString,
+              context: input.context,
+              mode: input.mode,
+            })
+          ),
       );
     }
   }

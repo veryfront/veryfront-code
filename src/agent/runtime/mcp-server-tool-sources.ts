@@ -68,6 +68,7 @@ import {
   getActiveRuntimeRemoteToolSources,
   isInlineMcpServersBlockedInContext,
 } from "./remote-tool-source-context.ts";
+import { runProjectAgentCode } from "./project-console.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { withPlatformToolSchemaLimit } from "#veryfront/tool/remote-mcp.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
@@ -331,7 +332,9 @@ async function resolveValue<T>(
   context?: ToolExecutionContext,
 ): Promise<T> {
   return typeof value === "function"
-    ? await (value as (context?: ToolExecutionContext) => T | Promise<T>)(context)
+    ? await runProjectAgentCode(() =>
+      (value as (context?: ToolExecutionContext) => T | Promise<T>)(context)
+    )
     : value;
 }
 

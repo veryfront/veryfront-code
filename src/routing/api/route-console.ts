@@ -52,7 +52,17 @@ const LOGGER_LEVEL: Readonly<Record<LoggerMethod, LogLevel>> = {
   error: LogLevel.ERROR,
 };
 
-interface RouteConsoleScope {
+/** Identifies captured lines that belong to more than their request, such as an agent run. */
+export type ConsoleCaptureFields = Readonly<{ run_id?: string; tool_name?: string }>;
+
+export interface ConsoleCaptureOptions {
+  /** Added to every line, also to the lines of a project worker that the code calls. */
+  fields?: ConsoleCaptureFields;
+  /** Whether project logs take one more line. A refused line goes to the console. */
+  accepts?: (logger: Logger) => boolean;
+}
+
+interface RouteConsoleScope extends ConsoleCaptureOptions {
   readonly logger: Logger;
 }
 
@@ -295,8 +305,10 @@ function captureWrapper(method: CapturedMethod, original: ConsoleFunction): Cons
     // route's `console.debug` or `console.log` is never silently lost.
     if (scope && !isFrameworkConsoleWrite() && isLogLevelEnabled(LOGGER_LEVEL[loggerMethod])) {
       try {
-        scope.logger[loggerMethod](formatRouteConsoleMessage(args));
-        return;
+        if (!scope.accepts || scope.accepts(scope.logger)) {
+          scope.logger[loggerMethod](formatRouteConsoleMessage(args));
+          return;
+        }
       } catch (_) {
         /* fall back to the original console so the output is never lost */
       }
@@ -338,15 +350,46 @@ installRouteConsoleCapture();
  * project logs. Without a request logger (no project request context), the
  * handler runs unchanged.
  */
-export function runWithRouteConsoleCapture<T>(fn: () => T): T {
-  const requestLogger = getRequestLogger();
-  if (!requestLogger) return fn();
-  installRouteConsoleCapture();
-  const logger = requestLogger.child({
-    event_kind: "route_console",
-    user_visible: "true",
-  });
-  return routeConsoleScope.run({ logger }, fn);
+export function runWithRouteConsoleCapture<T>(
+  fn: () => T,
+  options: ConsoleCaptureOptions = {},
+): T {
+  const scope = openScope(options);
+  return scope ? routeConsoleScope.run(scope, fn) : fn();
+}
+
+/** Undefined without a request logger, or when capture fails: the code then runs uncaptured. */
+function openScope(options: ConsoleCaptureOptions): RouteConsoleScope | undefined {
+  try {
+    const requestLogger = getRequestLogger();
+    if (!requestLogger) return undefined;
+    installRouteConsoleCapture();
+    const logger = requestLogger.child({
+      ...options.fields,
+      event_kind: "route_console",
+      user_visible: "true",
+    });
+    return { ...options, logger };
+  } catch {
+    /* expected: a logger that fails must not fail the project's code */
+    return undefined;
+  }
+}
+
+/** The fields of the capture that is active now. */
+export function getConsoleCaptureFields(): ConsoleCaptureFields | undefined {
+  return routeConsoleScope.getStore()?.fields;
+}
+
+/** Runs framework code that captured code calls, with its console output left uncaptured. */
+export function runWithoutConsoleCapture<T>(fn: () => T): T {
+  return routeConsoleScope.exit(fn);
+}
+
+/** Binds `fn` to the capture that is active now, for framework code that captured code calls. */
+export function bindConsoleCapture<T>(fn: () => T): () => T {
+  const scope = routeConsoleScope.getStore();
+  return () => scope ? routeConsoleScope.run(scope, fn) : routeConsoleScope.exit(fn);
 }
 
 /** Restore the console methods replaced by route console capture. Testing only. */

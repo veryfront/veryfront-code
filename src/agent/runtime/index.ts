@@ -224,6 +224,7 @@ import {
   securityMiddleware,
 } from "../middleware/security/validator.ts";
 import { MiddlewareChain } from "../middleware/chain.ts";
+import { runProjectAgentCode, runWithConsoleRun } from "./project-console.ts";
 import {
   getTurnInputValidator,
   getTurnMessageProjectionValidator,
@@ -2840,11 +2841,16 @@ type AgentRuntimeStreamCallbacks = {
 function runAgentTurn<T>(
   runtime: AgentRuntime,
   streamMasking: boolean | undefined,
+  context: Record<string, unknown> | undefined,
   turn: () => Promise<T>,
 ): Promise<T> {
   return withStreamMasking(
     streamMasking,
-    () => withRuntimeTurnLineage(runtime, () => withLocalChildRuntime(runtime, turn)),
+    () =>
+      withRuntimeTurnLineage(
+        runtime,
+        () => withLocalChildRuntime(runtime, () => runWithConsoleRun(context?.runId, turn)),
+      ),
   );
 }
 
@@ -3469,23 +3475,27 @@ export class AgentRuntime {
     providerOptionKey: string | undefined,
   ): Promise<RuntimeStepState> {
     const structuredSystem = ArrayIsArray(systemPrompt) ? systemPrompt : undefined;
-    const refreshed: ResolvedRuntimeState | undefined = await this.config.resolveRuntimeState?.({
-      agentId: this.id,
-      mode,
-      step,
-      system: typeof systemPrompt === "string"
-        ? systemPrompt
-        : flattenSystemInstructions(systemPrompt),
-      ...(structuredSystem === undefined ? {} : {
-        structuredSystem: cloneRuntimeStateMutableData(
-          structuredSystem,
-          canIdentifyProxyWithoutHooks,
-          providerOptionKey,
-        ),
-      }),
-      messages: mapPrivateArray(messages, (message) => message),
-      context,
-    });
+    const resolve = this.config.resolveRuntimeState;
+    const refreshed: ResolvedRuntimeState | undefined =
+      await (resolve && runProjectAgentCode(() =>
+        resolve.call(this.config, {
+          agentId: this.id,
+          mode,
+          step,
+          system: typeof systemPrompt === "string"
+            ? systemPrompt
+            : flattenSystemInstructions(systemPrompt),
+          ...(structuredSystem === undefined ? {} : {
+            structuredSystem: cloneRuntimeStateMutableData(
+              structuredSystem,
+              canIdentifyProxyWithoutHooks,
+              providerOptionKey,
+            ),
+          }),
+          messages: mapPrivateArray(messages, (message) => message),
+          context,
+        })
+      ));
 
     return {
       systemPrompt: refreshed?.structuredSystem ?? refreshed?.system ?? systemPrompt,
@@ -3496,10 +3506,9 @@ export class AgentRuntime {
   private async notifyToolResult(
     request: Omit<ToolExecutionResultRequest, "agentId">,
   ): Promise<void> {
-    await this.config.onToolResult?.({
-      agentId: this.id,
-      ...request,
-    });
+    const notify = this.config.onToolResult;
+    await (notify &&
+      runProjectAgentCode(() => notify.call(this.config, { agentId: this.id, ...request })));
   }
 
   private createGenerateReplacementTools(
@@ -3579,7 +3588,12 @@ export class AgentRuntime {
   }
 
   #generate(...args: AgentRuntimeGenerateArgs): Promise<AgentResponse> {
-    return runAgentTurn(this, this.#streamMasking, () => this.#generateWithinTurn(...args));
+    return runAgentTurn(
+      this,
+      this.#streamMasking,
+      args[1],
+      () => this.#generateWithinTurn(...args),
+    );
   }
 
   async #generateWithinTurn(
@@ -3783,7 +3797,12 @@ export class AgentRuntime {
     try {
       this.#onStreamCompletion?.(completion.promise);
       return await withRuntimeStreamOwnership(() =>
-        runAgentTurn(this, this.#streamMasking, () => this.#streamWithinTurn(lifetime, ...args))
+        runAgentTurn(
+          this,
+          this.#streamMasking,
+          args[1],
+          () => this.#streamWithinTurn(lifetime, ...args),
+        )
       );
     } catch (error) {
       // Once start runs, only its actual finalizer can report producer settlement.
