@@ -149,9 +149,12 @@ function protocolMessageToParts(
     if (!toolCallId) return [];
     return [{ type: "tool-result", toolCallId, result: error ? { error } : content ?? "" }];
   }
-  const parts: AgUiMessagePart[] = typeof content === "string"
-    ? content ? [{ type: "text", text: content }] : []
-    : (content ?? []).map(contentBlockToPart);
+  const parts: AgUiMessagePart[] = [];
+  if (typeof content === "string") {
+    if (content) parts.push({ type: "text", text: content });
+  } else {
+    parts.push(...(content ?? []).map(contentBlockToPart));
+  }
   for (const call of role === "assistant" ? toolCalls ?? [] : []) {
     parts.push({
       type: "tool-call",

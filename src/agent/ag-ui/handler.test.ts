@@ -373,10 +373,8 @@ describe("agent/ag-ui-handler", () => {
       },
       { role: "user", parts: [{ type: "text", text: "Thanks" }] },
     ]);
-    assertEquals(
-      (testAgent.capturedContext?.agUi as { context: unknown }).context,
-      [{ type: "text", title: "Page", text: "pricing" }],
-    );
+    const agUi = testAgent.capturedContext?.agUi as { context: unknown } | undefined;
+    assertEquals(agUi?.context, [{ type: "text", title: "Page", text: "pricing" }]);
   });
 
   it("keeps conversation turns from earlier clients", async () => {

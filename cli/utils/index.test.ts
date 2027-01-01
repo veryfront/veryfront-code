@@ -360,7 +360,11 @@ describe("ignoreClosedOutputPipes", () => {
     ignoreClosedOutputPipes([
       undefined,
       { write() {} },
-      { on: (_event: string, added: (error: Error) => void) => void (listener = added) },
+      {
+        on(_event: string, added: (error: Error) => void) {
+          listener = added;
+        },
+      },
     ]);
     assert(listener);
     return listener;

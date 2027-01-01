@@ -1,4 +1,3 @@
-import { LOCAL_RELEASE_ASSET_MANIFEST_PATH } from "#veryfront/release-assets/constants.ts";
 import {
   captureLocalReactPeers,
   type LocalReactPeerSnapshot,
@@ -9,6 +8,7 @@ import { dirname, join } from "#veryfront/compat/path/index.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import {
+  LOCAL_RELEASE_ASSET_MANIFEST_PATH,
   RELEASE_ASSET_BASE_PATH,
   RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG,
   RELEASE_ASSET_MANIFEST_SCHEMA_VERSION,
