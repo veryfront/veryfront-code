@@ -107,7 +107,11 @@ import type { HandlerContext } from "#veryfront/types";
 import type { EntityResolutionOptions } from "#veryfront/types/entities/getEntityInfo.ts";
 import { isRequestFailure } from "./query-reads.ts";
 import { getCapacityError, isCapacityError } from "./capacity-error.ts";
-import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
+import {
+  RenderPipelineTimeoutError,
+  TimeoutError,
+  withTimeoutThrow,
+} from "./utils/stream-utils.ts";
 import {
   Singleflight,
   type SingleflightControl,
@@ -1370,6 +1374,7 @@ export class Renderer {
         RENDER_PIPELINE_TIMEOUT_MS,
         `Render pipeline for ${ctx.projectId}:${slug}`,
         {
+          timeoutErrorClass: RenderPipelineTimeoutError,
           signal: callerSignal,
           onAbort: (reason) => renderAbortController.abort(reason),
           onTimeout: (error) => renderAbortController.abort(error),

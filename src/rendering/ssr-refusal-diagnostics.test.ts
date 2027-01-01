@@ -1,9 +1,15 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { PROJECT_EXECUTION_UNAVAILABLE, SERVICE_OVERLOADED } from "#veryfront/errors/index.ts";
+import { RenderPipelineTimeoutError } from "./utils/stream-utils.ts";
 import { ssrRefusalLogFields } from "./ssr-refusal-diagnostics.ts";
 
 describe("ssrRefusalLogFields", () => {
+  it("identifies a render deadline without its project or route", () => {
+    const error = new RenderPipelineTimeoutError("Render pipeline for private-id:table", 60_000);
+    assertEquals(ssrRefusalLogFields(error), { errorSlug: "render-pipeline-timeout" });
+  });
+
   it("names the refusal by slug and framework detail", () => {
     assertEquals(
       ssrRefusalLogFields(SERVICE_OVERLOADED.create({ detail: "Render generation is draining" })),

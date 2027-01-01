@@ -13,7 +13,7 @@ import { buildRenderCachePrefix } from "#veryfront/cache/keys.ts";
 import { SERVICE_OVERLOADED } from "#veryfront/errors";
 import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { QueryReads } from "./query-reads.ts";
-import { errorBoundaryRendered } from "./ssr-outcome.ts";
+import { errorBoundaryRendered, resolveSSRFailure } from "./ssr-outcome.ts";
 import { SSRTimeoutError } from "#veryfront/react/compat/ssr-adapter/timeout.ts";
 import { StreamTimeoutError, TimeoutError } from "./utils/stream-utils.ts";
 import { DEPENDENCY_PINNING_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
@@ -3440,8 +3440,11 @@ describe("Renderer release asset cache isolation", () => {
 
     await time.tickAsync(60_000);
 
-    await rejected;
+    const error = await rejected;
     assertEquals(observedSignal?.aborted, true);
+    const failure = resolveSSRFailure(error, { isLocalProject: false });
+    assertEquals(failure.kind, "overloaded");
+    if (failure.kind === "overloaded") assertEquals(failure.status, 503);
   });
 
   it("propagates caller cancellation into render pipeline work", async () => {

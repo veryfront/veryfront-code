@@ -11,6 +11,7 @@
  * @module rendering/ssr-refusal-diagnostics
  */
 
+import { RenderPipelineTimeoutError } from "./utils/stream-utils.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import type {
   DeclarativeConfigErrorCode,
@@ -74,6 +75,7 @@ function configEvaluationFields(context: unknown): SSRRefusalLogFields["configEv
 
 /** Structured, data-free fields that explain why SSR refused a render with 503. */
 export function ssrRefusalLogFields(error: Error): SSRRefusalLogFields {
+  if (error instanceof RenderPipelineTimeoutError) return { errorSlug: "render-pipeline-timeout" };
   if (!(error instanceof VeryfrontError)) return { errorSlug: "unknown" };
   const detail = typeof error.detail === "string" && error.detail.length > 0
     ? error.detail.slice(0, MAX_DETAIL_LENGTH)

@@ -19,7 +19,11 @@ import {
 } from "#veryfront/react/compat/ssr-adapter/server-loader.ts";
 import type { HandlerContext, HandlerResult } from "../../types.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
-import type { SSRRenderOptions } from "../../../services/rendering/ssr.service.ts";
+import {
+  RenderPipelineTimeoutError,
+  TimeoutError,
+} from "#veryfront/rendering/utils/stream-utils.ts";
+import { type SSRRenderOptions, SSRService } from "../../../services/rendering/ssr.service.ts";
 import { createMockAdapter, createMockSSRService, makeCtx } from "./ssr.handler.test-helpers.ts";
 import { preparePreviewDocumentSourceSnapshot } from "../source-snapshot-freshness.ts";
 import { getCurrentRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
@@ -1352,6 +1356,38 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
 
       assertEquals(result.continue, false);
       assertEquals(result.response!.status, 500);
+    });
+
+    it("returns a retryable response only for the full render deadline", async () => {
+      const request = async (error: Error) => {
+        const service = new SSRService({
+          rendererProvider: { getRenderer: () => Promise.reject(error) },
+        });
+        const result = await new SSRHandler(service).handle(
+          new Request("http://localhost/table"),
+          makeCtx({ allowHostProjectCodeExecution: true }),
+        );
+        return result.response!;
+      };
+      const deadline = new RenderPipelineTimeoutError(
+        "Render pipeline for private-id:table",
+        60_000,
+      );
+      const response = await request(deadline);
+      assertEquals(response.status, 503);
+      assertEquals(response.headers.get("retry-after"), "5");
+      assertEquals(response.headers.get("cache-control"), "no-store");
+      const body = await response.text();
+      assertStringIncludes(body, "This page took too long to render. Please try again.");
+      assertEquals(body.includes("private-id"), false);
+
+      for (
+        const other of [new Error(deadline.message), new TimeoutError("page data fetch", 15_000)]
+      ) {
+        const failure = await request(other);
+        assertEquals(failure.status, 500);
+        assertEquals(failure.headers.get("retry-after"), null);
+      }
     });
 
     it("tells the client when to retry a page refused by the shared worker pool", async () => {
