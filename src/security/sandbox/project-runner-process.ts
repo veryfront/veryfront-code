@@ -229,7 +229,8 @@ export async function cacheSourceRunnerPackages(packages: string[]): Promise<voi
 // Concurrent runners share the framework graph. A failed preparation can be
 // retried on the next launch.
 let frameworkCache: Promise<void> | undefined;
-function cacheRunnerFramework(): Promise<void> {
+/** Resolve the framework graph once before launching source runners. */
+export function cacheRunnerFramework(): Promise<void> {
   frameworkCache ??= cacheSourceModules([
     import.meta.resolve("./project-runner-main.ts"),
     import.meta.resolve("./worker-script.ts"),

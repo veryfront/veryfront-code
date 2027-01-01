@@ -3,7 +3,13 @@ import { isExtendedFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts"
 import { BaseHandler } from "../response/base.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
 import { serverLogger } from "#veryfront/utils";
-import { renderSnippet } from "#veryfront/rendering/snippet-renderer.ts";
+import { getProjectRenderStage } from "#veryfront/rendering/project-render-stage.ts";
+import { findProjectProcessGap } from "#veryfront/security/project-execution.ts";
+import {
+  renderIsolatedSnippet,
+  renderSnippet,
+  type SnippetRenderOptions,
+} from "#veryfront/rendering/snippet-renderer.ts";
 import {
   isHostPageRenderingRefused,
   pageRenderTargetOf,
@@ -64,7 +70,14 @@ export class SnippetHandler extends BaseHandler {
     }
 
     const requiresIsolatedRuntime = requiresIsolatedProjectRuntime(ctx);
-    if (requiresIsolatedRuntime || isHostPageRenderingRefused(pageRenderTargetOf(ctx))) {
+    const target = pageRenderTargetOf(ctx);
+    const { environment } = target;
+    const projectId = ctx.projectId;
+    const isolated = !ctx.isLocalProject && projectId && projectId === target.projectId &&
+      (environment === "preview" || environment === "production") &&
+      getProjectRenderStage(projectId, environment) === "enforced" &&
+      findProjectProcessGap() === undefined;
+    if (!isolated && (requiresIsolatedRuntime || isHostPageRenderingRefused(target))) {
       return this.respond(
         buildProjectExecutionUnavailableResponse(this.helpers, req, ctx, {
           detail: requiresIsolatedRuntime
@@ -120,7 +133,7 @@ export class SnippetHandler extends BaseHandler {
         const isDev = !!ctx.isLocalProject;
         const dependencyIdentity = getHandlerDependencyPinningIdentity(ctx);
 
-        const result = await this.deps.renderSnippet(content, {
+        const options = {
           mode: isDev ? "development" : "production",
           environment: ctx.resolvedEnvironment ?? ctx.requestContext?.mode,
           projectDir: ctx.projectDir,
@@ -137,7 +150,14 @@ export class SnippetHandler extends BaseHandler {
           projectSlug: dependencyIdentity.projectSlug,
           config: ctx.config,
           pageId,
-        });
+        } satisfies SnippetRenderOptions;
+        const result = isolated
+          ? await renderIsolatedSnippet(content, {
+            ...options,
+            projectId,
+            environment,
+          }, req.signal)
+          : await this.deps.renderSnippet(content, options);
 
         logger.debug("Snippet rendered", {
           htmlLength: result.html.length,
@@ -168,6 +188,16 @@ export class SnippetHandler extends BaseHandler {
           ctx.securityConfig,
         );
         if (storageFailure) return this.respond(storageFailure);
+        if (isolated) {
+          logger.warn("Isolated snippet unavailable", {
+            filePath,
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
+          return this.respond(buildProjectExecutionUnavailableResponse(this.helpers, req, ctx, {
+            detail: "The project process could not render this snippet",
+            instance: pathname,
+          }));
+        }
         if (
           error instanceof VeryfrontError && error.slug === "api-client-error" &&
           error.status === 404

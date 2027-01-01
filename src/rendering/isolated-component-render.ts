@@ -29,6 +29,8 @@ import {
 
 export interface IsolatedComponentRenderInput {
   modulePath: string;
+  /** Pin a snippet to the MDX used for its hydration module. */
+  expectedSource?: string;
   /** Plain data; an error goes in `error`. */
   props: Record<string, unknown>;
   /** Reaches the component as `err`, with its name and message only. */
@@ -77,6 +79,7 @@ export function renderIsolatedComponent(input: IsolatedComponentRenderInput): Pr
         prepareComponentModule({
           projectDir,
           modulePath,
+          expectedSource: input.expectedSource,
           adapter: input.adapter,
           config: input.config,
           dependencies: input.dependencySnapshot.dependencies,
