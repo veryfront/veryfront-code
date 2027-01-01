@@ -830,7 +830,7 @@
     "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
   },
   {
-    "file": "src/server/handlers/request/project-run-execute.handler.ts",
+    "file": "src/server/handlers/request/project-run/workflow-execution.ts",
     "source": "setTimeout(() => {\n            signal.removeEventListener(\"abort\", forwardCancellation);\n            ReflectApply(TaskAbort, pollingStopped, []);\n            resolve({ timedOut: true });\n          }, deps.workflowResumeTimeoutMs ?? DEFAULT_WORKFLOW_RESUME_TIMEOUT_MS)",
     "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
   },
@@ -1185,7 +1185,7 @@
     "reason": "Bounded caller-owned deadline or awaited delay; completion ends this operation rather than starting shared maintenance."
   },
   {
-    "file": "src/server/handlers/request/project-run-execute.handler.ts",
+    "file": "src/server/handlers/request/project-run/workflow-execution.ts",
     "source": "TaskSetTimeout(() => resolve(false), timeoutMs)",
     "reason": "Bounded caller-owned deadline or awaited delay; completion ends this operation rather than starting shared maintenance."
   },
