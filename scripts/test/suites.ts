@@ -11,6 +11,9 @@ export const DENO_TEST_ENV: Readonly<Record<string, string>> = Object.freeze({
   LOG_FORMAT: "text",
 });
 
+/** Bound the number of parallel unit files sharing a Deno process, including coverage. */
+export const UNIT_FILES_PER_PROCESS = 100;
+
 /** Unit-only environment enabling the first-party offline React transport. */
 export const UNIT_DENO_TEST_ENV: Readonly<Record<string, string>> = Object
   .freeze({
@@ -276,6 +279,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/rendering/project-render-stage-target.test.ts",
   "tests/integration/rendering/project-render-trial-outcomes.test.ts",
   "tests/integration/rendering/project-render-trial.test.ts",
+  "tests/integration/rendering/page-without-data-function.test.ts",
   "tests/integration/rendering/pipeline-worker-isolation.test.ts",
   // Short busy windows, but the same accounting: a peer allocation during one is charged to it.
   "tests/integration/rendering/isolated-page-check.test.ts",

@@ -196,6 +196,9 @@ export class DataFetcher {
 
     const budget = remainingMs();
     if (budget <= 0) throw new TimeoutError(`data fetch for ${pathname}`, timeoutMs);
+    if (options.skipsWithoutDataFunction && module.noDataFunction) {
+      return { result: { props: {} }, fetcher: "none" };
+    }
     const isolated = await serverFetcher.fetchIsolatedModule(context, {
       ...options,
       prepareModule,

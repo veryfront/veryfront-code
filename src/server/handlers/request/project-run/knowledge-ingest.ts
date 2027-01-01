@@ -111,7 +111,9 @@ export async function executeKnowledgeIngestRun(
         serviceLayer: "cloud",
       }, () => {
         const modelId = getDefaultVeryfrontCloudEmbeddingModel();
-        const model = createProjectRunInferenceEmbeddingModel(modelId);
+        const model = createProjectRunInferenceEmbeddingModel(modelId, {
+          purpose: "knowledge-index",
+        });
         if (!model) {
           throw new TaskError("Knowledge indexing requires a managed run inference credential.");
         }

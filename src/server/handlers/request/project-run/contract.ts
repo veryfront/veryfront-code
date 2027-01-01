@@ -21,7 +21,11 @@ export interface ProjectRunExecuteRequest {
   /** Persisted creator from the signed dispatch, independent of tool arguments and eval config. */
   runCreatedByUserId?: string;
   /** The target selected at admission, independent of the current branch contents. */
-  evalTarget?: { kind: "agent" | "tool"; id: string };
+  evalTarget?: {
+    kind: "agent" | "tool";
+    id: string;
+    delegatedIntegrationTools?: readonly string[];
+  };
   /** Current dispatch lease identity, included in the signed body for captured execution. */
   executionAttemptId?: string;
   kind: "task" | "workflow" | "tool";

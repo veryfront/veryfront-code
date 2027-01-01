@@ -70,6 +70,27 @@ describe("ServerDataFetcher", () => {
     await runWithProjectEnv({}, () => assertRejects(read, Error, "not needed"));
   });
 
+  it("counts the build of a module without a data function against the deadline", async () => {
+    const read = (buildMs: number, timeoutMs: number) =>
+      new DataFetcher().fetchModuleDataIsolated(createContext(), {
+        modulePath: "pages/page.tsx",
+        projectDir: "/project",
+        select: "server-preferred",
+        skipsWithoutDataFunction: true,
+        timeoutMs,
+        prepareModule: () => {
+          // Blocks, so that the deadline passes before its timer can run.
+          const end = performance.now() + buildMs;
+          while (performance.now() < end);
+          return Promise.resolve({ source: "export {};", sha256: "", noDataFunction: true });
+        },
+      });
+    await runWithProjectEnv({}, async () => {
+      assertEquals(await read(0, 60_000), { result: { props: {} }, fetcher: "none" });
+      await assertRejects(() => read(20, 5), TimeoutError);
+    });
+  });
+
   describe("constructor", () => {
     it("should create instance without adapter", () => {
       assertExists(new ServerDataFetcher());

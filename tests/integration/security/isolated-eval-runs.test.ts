@@ -58,7 +58,7 @@ import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import { runTask } from "#veryfront/task/runner.ts";
 import { type MetricsAPI, setGlobalMetricsAPI } from "#veryfront/observability/tracing/api-shim.ts";
 import { metrics as runtimeMetrics } from "#veryfront/metrics";
-import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
+import { makeTempDir, withEnv } from "#veryfront/testing/deno-compat.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { observeWorkerAccess, type WorkerAccess } from "./tool-test-access.fixture.ts";
 
@@ -85,6 +85,25 @@ const PROJECT_FILES: Record<string, string> = {
       description: "Look up a city",
       inputSchema: defineSchema((v) => v.object({ country: v.string() }))(),
       execute: ({ country }) => ({ city: country === "France" ? "Paris" : "Madrid" }),
+    });
+  `,
+  "tools/issues.ts": `
+    import { tool } from "veryfront/tool";
+    import { defineSchema } from "veryfront/schemas";
+    export default tool({
+      id: "issues",
+      description: "List issues",
+      delegatedIntegrationTools: ["github__list_issues"],
+      inputSchema: defineSchema((v) => v.object({}))(),
+      execute: () => [],
+    });
+  `,
+  "evals/issues.eval.ts": `
+    import { datasets, evalTool } from "veryfront/eval";
+    export default evalTool({
+      target: "tool:issues",
+      dataset: datasets.inline([{ id: "one", input: {} }]),
+      metrics: [],
     });
   `,
   "tools/ask.ts": `
@@ -218,6 +237,7 @@ function createSharedServerContext(publicKeyPem: string): HandlerContext {
   }
   return {
     ...createCtx(publicKeyPem),
+    config: {},
     projectDir: PROJECT_DIR,
     projectId: PROJECT_ID,
     projectSlug: PROJECT_ID,
@@ -317,7 +337,8 @@ describe("eval runs in the project worker", () => {
     { config, ...request }: {
       config?: Record<string, unknown>;
       input?: unknown;
-      evalTarget?: { kind: "tool" | "agent"; id: string };
+      runCreatedByUserId?: string;
+      evalTarget?: { kind: "tool" | "agent"; id: string; delegatedIntegrationTools?: string[] };
     } = {},
     overrides: Partial<ProjectRunExecuteHandlerDeps> = {},
   ): Promise<RunResponse> {
@@ -376,6 +397,26 @@ describe("eval runs in the project worker", () => {
     assertEquals(uploaded, []);
     assertEquals(response.success, false);
     assertStringIncludes(response.error ?? "", "Eval target changed");
+  });
+
+  it("refuses a matching signed operation without a broker before grading or upload", async () => {
+    grantsHostExecution = false;
+    const response = await withEnv({
+      WORKER_ISOLATION_PROCESS: "1",
+      WORKER_ISOLATION_PROCESS_LAUNCHER: "/usr/bin/env",
+    }, () =>
+      run("issues", {
+        runCreatedByUserId: "92868236-dc7c-4cba-9e6d-96a1d9a51ac1",
+        evalTarget: {
+          kind: "tool",
+          id: "issues",
+          delegatedIntegrationTools: ["github__list_issues"],
+        },
+      }));
+    assertEquals(asked, []);
+    assertEquals(uploaded.length, 0);
+    assertEquals(response.success, false);
+    assertStringIncludes(response.error ?? "", "delegatedIntegrationTools");
   });
 
   it("grades an agent's answers for a dataset file of the project", async () => {
