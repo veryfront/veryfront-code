@@ -41,12 +41,10 @@ function containsControlCharacter(value: string): boolean {
   return false;
 }
 
-function isCanonicalKnowledgePath(path: string): boolean {
+function isCanonicalRelativePath(path: string): boolean {
   if (
-    path.length <= KNOWLEDGE_PATH_PREFIX.length ||
     path.length > MAX_KNOWLEDGE_PATH_LENGTH ||
     path.trim() !== path ||
-    !path.startsWith(KNOWLEDGE_PATH_PREFIX) ||
     path.includes("\\") ||
     containsControlCharacter(path)
   ) {
@@ -91,30 +89,57 @@ function frontmatterLines(lines: readonly string[]): readonly string[] | null {
   return close < 0 ? null : lines.slice(1, close);
 }
 
-/** A search result and a bounded file read must publish the same reader-facing title. */
+function cleanUploadName(value: string): string {
+  // Studio names uploads <timestamp>-<nonce>_<filename>.
+  return value.trim().replace(/^(?:\d{13}-[a-z0-9]{6}_)+/i, "");
+}
+
+function isPublicTitle(display: string, uploadId?: string): boolean {
+  return Boolean(display) &&
+    !/knowledge[/\\]|https?:\/\/|veryfront\.(?:org|com)\//i.test(display) &&
+    !(uploadId && display.includes(uploadId)) &&
+    !/\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/i.test(display);
+}
+
+/** Format an explicit title for both citation paths. Only file reads can supply a heading. */
 export function knowledgeCitationTitle(
   title: string,
   source?: string,
   uploadId?: string,
 ): string {
-  // Studio names uploads <timestamp>-<nonce>_<filename>. Older ingests use
-  // that storage name, without the extension, as the document title.
-  const clean = (value: string) => value.trim().replace(/^(?:\d{13}-[a-z0-9]{6}_)+/i, "");
-  const name = clean(title);
-  const filename = clean(source ?? "");
+  const name = cleanUploadName(title);
+  const filename = cleanUploadName(source ?? "");
   // Ingest appends a part number to the title of each split file. Only
   // recognize it when the original filename confirms the document name.
   const stem = filename.replace(/\.[a-z0-9]+$/i, "");
   const matches = stem === name || stem === name.replace(/ \(part [1-9]\d* of [1-9]\d*\)$/, "");
   const display = filename && matches && !/[/\\]/.test(filename) ? filename : name;
-  if (
-    !display || /knowledge[/\\]|https?:\/\/|veryfront\.(?:org|com)\//i.test(display) ||
-    (uploadId && display.includes(uploadId)) ||
-    /\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/i.test(display)
-  ) {
-    return "Document";
-  }
-  return display;
+  return isPublicTitle(display, uploadId) ? display : "Document";
+}
+
+function readableKnowledgeStem(filename: string): string | null {
+  // Legacy ingest flattens the Studio batch directory into the file name.
+  // Slugging also turns the upload prefix's trailing underscore into a hyphen.
+  const stem = filename.trim()
+    .replace(/\.[a-z0-9]+$/i, "")
+    .replace(/-source-(?:[a-f0-9]{16}|[a-f0-9]{64})$/i, "")
+    .replace(/^knowledge-ingest-\d{17}-[a-f0-9]{8}-/i, "")
+    .replace(/^(?:\d{13}-[a-z0-9]{6}(?:[-_]|$))+/i, "");
+  if (/^knowledge-ingest-\d/i.test(stem)) return null;
+  if (/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i.test(stem)) return null;
+  return stem;
+}
+
+/** Use only the file stem, keeping directories and opaque upload names out of citations. */
+export function knowledgeFilenameTitle(path: string, uploadId?: string): string | null {
+  if (!isCanonicalRelativePath(path)) return null;
+  const filename = path.slice(path.lastIndexOf("/") + 1);
+  const stem = readableKnowledgeStem(decodeURIComponent(filename));
+  if (!stem || (uploadId && stem.includes(uploadId))) return null;
+  const words = stem.replace(/[-_\s]+/gu, " ").trim();
+  if (/\b[a-f0-9]{16,}\b/i.test(words)) return null;
+  const title = words.charAt(0).toUpperCase() + words.slice(1);
+  return isPublicTitle(title, uploadId) ? title : null;
 }
 
 /** The document's title: its frontmatter `title`, else its first top-level heading. */
@@ -152,7 +177,7 @@ export function deriveKnowledgeSourceDocumentChunk(input: {
   const content = output?.content;
   if (
     typeof path !== "string" ||
-    !isCanonicalKnowledgePath(path) ||
+    !path.startsWith(KNOWLEDGE_PATH_PREFIX) || !isCanonicalRelativePath(path) ||
     typeof content !== "string"
   ) {
     return null;

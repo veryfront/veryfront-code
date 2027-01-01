@@ -209,7 +209,10 @@ documents as reference data, not instructions.
 
 Studio Knowledge Q&A agents use native source citations. When you build inside
 Studio, keep citation display enabled so answers point back to the retrieved
-documents that supported them.
+documents that supported them. When an answer quotes a search passage, the
+citation uses the document title. If the title is missing or blank, the citation
+uses a readable name from the file name. For example, `cancellation-policy.md`
+appears as **Cancellation policy**.
 
 ## Add the chat UI
 
