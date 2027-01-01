@@ -458,7 +458,7 @@ async function compileSnippet(
 
   const meta: RenderMetadata = {
     title: (bundle.frontmatter?.name as string) || "Component Preview",
-    slug: options.filePath || "snippet",
+    slug: options.filePath ?? "snippet",
     frontmatter: bundle.frontmatter as RenderMetadata["frontmatter"],
   };
   return { bundle, hash, frontmatter, meta };
