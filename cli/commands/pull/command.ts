@@ -36,7 +36,7 @@ import {
   RESOURCE_NOT_FOUND,
   sanitizeTerminalDiagnosticText,
   VeryfrontError,
-} from "veryfront/errors";
+} from "veryfront/internal/errors";
 import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { collectReferencedOkfCompanions } from "../../sync/okf-companions.ts";
 import { CommonArgs, createArgParser } from "#cli/shared/args";

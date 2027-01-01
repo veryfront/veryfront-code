@@ -20,7 +20,11 @@ import {
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
   parseIntegrationToolIdentity,
 } from "veryfront/integrations";
-import { defineError, INVALID_ARGUMENT, sanitizeTerminalDiagnosticText } from "veryfront/errors";
+import {
+  defineError,
+  INVALID_ARGUMENT,
+  sanitizeTerminalDiagnosticText,
+} from "veryfront/internal/errors";
 import { exitProcess, registerTerminationSignals } from "#cli/utils";
 import { trustOperatorConfiguredVeryfrontApiOrigins } from "#cli/outbound-fetch";
 import {

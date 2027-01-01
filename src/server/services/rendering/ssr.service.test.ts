@@ -25,7 +25,7 @@ import {
   RENDER_ERROR,
   SERVICE_OVERLOADED,
   VeryfrontError,
-} from "#veryfront/errors/index.ts";
+} from "#veryfront/errors/internal.ts";
 import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import {

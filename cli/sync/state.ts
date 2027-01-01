@@ -1,5 +1,5 @@
 import { isNotFoundError, lstat, realPath } from "veryfront/fs";
-import { SYNC_STATE_INVALID } from "veryfront/errors";
+import { SYNC_STATE_INVALID } from "veryfront/internal/errors";
 import { join, relative } from "veryfront/internal/platform/path";
 import { normalizeControlPlane } from "../shared/deployment-provenance.ts";
 

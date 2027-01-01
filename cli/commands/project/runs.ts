@@ -1,4 +1,4 @@
-import { API_CLIENT_ERROR, INVALID_ARGUMENT } from "veryfront/errors";
+import { API_CLIENT_ERROR, INVALID_ARGUMENT } from "veryfront/internal/errors";
 import type { ParsedArgs } from "#cli/shared/types";
 import type {
   RunsCallOptions,

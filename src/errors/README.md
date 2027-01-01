@@ -1,5 +1,9 @@
 # Error Handling
 
+`veryfront/errors` exports the promised application error API. Framework packages
+and the CLI use `veryfront/internal/errors` for registry and diagnostic helpers.
+The `#veryfront/errors` source alias resolves to that internal barrel.
+
 `src/errors` owns Veryfront's typed error identity, RFC 9457 problem responses,
 boundary adapters, retry helpers, diagnostic logging, tracing metadata, and
 user-facing troubleshooting guidance.

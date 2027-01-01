@@ -15,7 +15,7 @@ import {
   RESOURCE_NOT_FOUND,
   sanitizeTerminalDiagnosticText,
   VeryfrontError,
-} from "veryfront/errors";
+} from "veryfront/internal/errors";
 import {
   type ApiClient,
   type NamedProjectReference,

@@ -30,7 +30,7 @@ import {
   loadEnv,
   markConfigFileSource,
 } from "veryfront/utils/env-loader";
-import { ERROR_REGISTRY, formatCLIError, PROJECT_API_URL, VeryfrontError } from "veryfront/errors";
+import { ERROR_REGISTRY, formatCLIError, PROJECT_API_URL, VeryfrontError } from "veryfront/internal/errors";
 import { detachBoundaryError } from "#veryfront/errors/middleware/wrap-unknown.ts";
 import { applyQualifiedRuntimeAuth } from "#cli/shared/runtime-auth";
 import {

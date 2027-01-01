@@ -9,7 +9,7 @@ import {
   type ProxyRoutingInvalidationPublishResult,
 } from "veryfront/internal/extensions/distributed/routing-invalidation-support";
 import { getEnv } from "veryfront/platform/env";
-import { getErrorMessage } from "veryfront/errors";
+import { getErrorMessage } from "veryfront/internal/errors";
 
 const ROUTING_INVALIDATION_CHANNEL = "vf-proxy-routing-invalidations-v1";
 const ROUTING_INVALIDATION_ACK_PREFIX = `${ROUTING_INVALIDATION_CHANNEL}:ack:`;

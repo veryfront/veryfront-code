@@ -1,6 +1,6 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { PROJECT_EXECUTION_UNAVAILABLE, SERVICE_OVERLOADED } from "#veryfront/errors/index.ts";
+import { PROJECT_EXECUTION_UNAVAILABLE, SERVICE_OVERLOADED } from "#veryfront/errors/internal.ts";
 import { RenderPipelineTimeoutError } from "./utils/stream-utils.ts";
 import { ssrRefusalLogFields } from "./ssr-refusal-diagnostics.ts";
 

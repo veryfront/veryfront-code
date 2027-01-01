@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { isProxy as isProxyWithoutHooks } from "node:util/types";
 import type { ExtensionFactory } from "veryfront/extensions";
 import { type CSSCompiler, type CSSProcessor, CSSProcessorName } from "veryfront/extensions/css";
-import { IMPORT_RESOLUTION_ERROR } from "veryfront/errors";
+import { IMPORT_RESOLUTION_ERROR } from "veryfront/internal/errors";
 import { compile } from "tailwindcss";
 import vendorSources from "../vendor-sources.json" with { type: "json" };
 import extensionPackage from "../deno.json" with { type: "json" };

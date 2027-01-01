@@ -39,7 +39,7 @@ import {
   RELEASE_MISSING_VERSION,
   SOURCE_DIGEST_MISMATCH,
   VeryfrontError,
-} from "veryfront/errors";
+} from "veryfront/internal/errors";
 import {
   computeSourceDigest,
   type GitSource,

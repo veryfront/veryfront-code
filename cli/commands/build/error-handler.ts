@@ -1,7 +1,7 @@
 import { brand, dim } from "#cli/ui";
 import { cliLogger, isVerbose, logError } from "#cli/utils";
 import { exit } from "#cli/process-lifecycle";
-import { sanitizeTerminalDiagnosticText } from "veryfront/errors";
+import { sanitizeTerminalDiagnosticText } from "veryfront/internal/errors";
 import { getStdout } from "veryfront/internal/platform";
 
 const STACK_FRAME_WITH_PARENS =
