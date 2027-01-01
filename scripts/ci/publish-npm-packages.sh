@@ -535,7 +535,7 @@ lookup_npm_git_head() {
     local current_rc
     current_rc="$(lookup_npm_rc_tag "$1")" || return 1
     # Keep the existing metadata budget while the dedicated tag endpoint
-    # catches up. Do not release the publisher lock on version metadata alone.
+    # catches up. Version metadata alone cannot confirm a tag write.
     if [[ "${current_rc}" != "${VERSION}" ]]; then
       PUBLISHED_GIT_HEAD=""
     fi
@@ -797,16 +797,10 @@ run_rc_publish() {
   # RC tags after propagation, before the locked dispatch gate can deploy.
 }
 
-# The publisher lock serializes RC runs, but npm can acknowledge a publish
-# minutes before the version and its rc tag become visible. A run that
-# released the lock on the acknowledgement let the next run read a stale rc
-# tag, publish an older version with --tag rc, and move rc backwards when that
-# write landed last (veryfront-issue-inbox#4564). Hold the lock until every
-# package of this run is visible in its uncached abbreviated packument with rc
-# at or above the package's highest prerelease, for two consecutive rounds in
-# which the whole batch is settled.
-# Trusted publishing cannot write dist-tags, so this only waits; it never
-# moves a tag, and validation stays read-only.
+# The lock serializes writes. The durable intent guards the interval between
+# npm acknowledgement and visibility. Confirm each candidate and its rc tag
+# against the highest published prerelease in the uncached packument for two
+# consecutive clean rounds across all packages. Confirmation never moves a tag.
 NPM_RC_TAG_SETTLE_ROUNDS="${NPM_RC_TAG_SETTLE_ROUNDS:-72}"
 NPM_RC_TAG_SETTLE_DELAY_SECONDS="${NPM_RC_TAG_SETTLE_DELAY_SECONDS:-10}"
 
@@ -929,9 +923,7 @@ fetch_rc_packuments() {
 }
 
 # own: after publishing, wait for this run's versions and rc tags.
-# prior: before choosing any tag, refuse to publish while an earlier run's rc
-# write is still landing. A publisher that timed out in its own settle wait
-# releases the lock, so this check must not trust that it held (#4564).
+# prior: before choosing any tag, refuse while a visible RC outranks rc.
 run_rc_tag_settle() (
   local scope="${1:-own}" deferred="${2:-false}" package_dir
   require_env VERSION
@@ -1120,11 +1112,9 @@ check_rc_tag_round() {
   return "${RC_NOT_SETTLED_STATUS}"
 }
 
-# Before its first npm write, every RC publisher uploads an
-# rc-publication-intent artifact naming its version and packages, and after its
-# own settle wait succeeds an rc-publication-settled artifact. An intent without
-# a settled artifact belongs to a run that failed, was cancelled or lost its
-# runner, whose write can still land and move rc backwards (issue-inbox#4564).
+# Each RC writer uploads rc-publication-intent before its first npm write.
+# The read-only validator uploads rc-publication-settled after confirmation.
+# Until then the write may still land, even if a runner fails or is cancelled.
 # Refuse to publish until every such version is visible with rc at or above it.
 # To clear one, re-run that run's prerelease job, or delete its intent artifact
 # once you have checked that its version will never land.

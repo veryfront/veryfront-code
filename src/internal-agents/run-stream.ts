@@ -445,6 +445,7 @@ export interface RuntimeAgentStreamExecutionDeps {
     ) => Promise<ReadableStream<Uint8Array>>;
   };
   providerReplayCheckpointEmissionEnabled?: boolean;
+  streamedPIIInheritanceSupported?: boolean;
   providerReplayCheckpoints?: readonly ProviderReplayCheckpoint[];
   persistProviderReplayCheckpoint?: ProviderReplayCheckpointPersister;
 }
@@ -1453,6 +1454,7 @@ function createProviderReplayCheckpointRelay(): {
   complete: (
     messageId: string,
     invokeAgentToolCalls?: ProviderReplayInvokeAgentToolCall[],
+    callerFiltersStreamedPII?: boolean,
   ) => Promise<void>;
   fail: (failure?: ProviderReplayTurnFailure) => Promise<void>;
   endInput: () => void;
@@ -1487,7 +1489,7 @@ function createProviderReplayCheckpointRelay(): {
   };
 
   return {
-    complete: async (messageId, invokeAgentToolCalls) => {
+    complete: async (messageId, invokeAgentToolCalls, callerFiltersStreamedPII) => {
       const validatedInvokeAgentToolCalls = invokeAgentToolCalls === undefined
         ? undefined
         : getProviderReplayInvokeAgentToolCallsSchema().parse(invokeAgentToolCalls);
@@ -1496,6 +1498,7 @@ function createProviderReplayCheckpointRelay(): {
         payload: {
           type: "AGENT_RUN_PROVIDER_REPLAY_TURN_FINISHED",
           messageId,
+          ...(callerFiltersStreamedPII !== undefined ? { callerFiltersStreamedPII } : {}),
           ...(validatedInvokeAgentToolCalls
             ? { invokeAgentToolCalls: validatedInvokeAgentToolCalls }
             : {}),
@@ -1989,6 +1992,8 @@ export async function createRuntimeAgentStreamResponse(
     const inheritMasking = isRecord(overrides) && Object.hasOwn(overrides, "filterStreamedPII") &&
       overrides.filterStreamedPII === true &&
       readStreamMasking(agent.config.security) === undefined;
+    const callerFiltersStreamedPII = inheritMasking ||
+      readStreamMasking(agent.config.security) === true;
     const runtimeAgent: RuntimeFilteredAgent = {
       ...agent,
       config: {
@@ -2025,7 +2030,14 @@ export async function createRuntimeAgentStreamResponse(
             __vfProviderReplayInvokeAgentToolNames: [...controlPlaneInvokeAgentToolNames],
             __vfProviderReplayCheckpointTurnComplete: (
               invokeAgentToolCalls?: ProviderReplayInvokeAgentToolCall[],
-            ) => providerReplayCheckpointRelay.complete(input.messageId!, invokeAgentToolCalls),
+            ) =>
+              providerReplayCheckpointRelay.complete(
+                input.messageId!,
+                invokeAgentToolCalls,
+                deps.streamedPIIInheritanceSupported === true
+                  ? callerFiltersStreamedPII
+                  : undefined,
+              ),
             __vfProviderReplayCheckpointTurnFailed: providerReplayCheckpointRelay.fail,
           }
           : {}),
