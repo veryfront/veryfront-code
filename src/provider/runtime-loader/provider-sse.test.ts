@@ -69,6 +69,44 @@ describe("provider/runtime-loader/provider-sse", () => {
     });
   });
 
+  it("keeps escaped quote and backslash keys distinct across consecutive events", () => {
+    const events = [{ "": "", "\\": 1 }, { "": "", '"': 2 }];
+    const stream = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+    assertEquals(parseSseChunk(stream).events, events);
+  });
+
+  it("preserves nested names, literal prototype keys and the last duplicate value", () => {
+    const payload = '{"0":[{"\\\\":1,"\\"":2,"__proto__":3,"\\u0061":4,"a":5}]}';
+    assertEquals(parseSseChunk("data: " + payload + "\n\n").events, [
+      { "0": [{ "\\": 1, '"': 2, ["__proto__"]: 3, a: 5 }] },
+    ]);
+  });
+
+  it("keeps literal aliases and marker-like names in insertion order", () => {
+    const payload = '{"a":1,"~0":2,"\\u0061":3,"~~0":4,"a":5,"\\u007e0":6}';
+    const result = parseSseChunk("data: " + payload + "\n\n").events;
+    assertEquals(JSON.stringify(result), '[{"a":5,"~0":6,"~~0":4}]');
+  });
+
+  it("separates escaped controls and quotes from their literal spellings", () => {
+    const event = { "\0": 1, "~00": 2, '"': 3, "~22": 4, "\\": 5, "~5c": 6, nested: { ok: true } };
+    assertEquals(parseSseChunk("data: " + JSON.stringify(event) + "\n\n").events, [event]);
+    assertEquals(parseSseChunk('data: {"\\u0061" : "b"}\n\n').events, [{ a: "b" }]);
+  });
+
+  it("handles escaped names under deep arrays without recursive traversal", () => {
+    const payload = "[".repeat(10_000) + '{"\\"":1}' + "]".repeat(10_000);
+    let value = parseSseChunk("data: " + payload + "\n\n").events[0];
+    while (Array.isArray(value)) value = value[0];
+    assertEquals(value, { '"': 1 });
+  });
+
+  it("refuses malformed escaped keys and incomplete strings", () => {
+    for (const payload of ['{"\\q":1}', '{"a":"\\', '{"\\t":1,}']) {
+      assertThrows(() => parseSseChunk("data: " + payload + "\n\n"), SyntaxError, "malformed JSON");
+    }
+  });
+
   it("bounds delimiter-free provider SSE data", () => {
     assertThrows(
       () => parseSseChunk("x".repeat(MAX_PROVIDER_SSE_BUFFER_CODE_UNITS + 1)),
