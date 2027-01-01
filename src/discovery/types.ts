@@ -118,6 +118,8 @@ export interface DiscoveryHandler<T, Candidate = T, Prepared = Candidate> {
   getId: (item: Candidate, file: string, dir: string, exportNameFallback?: string) => string;
   /** Whether the item declares its own id, which then wins over the export-name fallback. */
   hasDeclaredId?: (item: Candidate) => boolean;
+  /** Whether an index-module export under `id` only re-exports an already registered item. */
+  isReexport?: (id: string, registeredIds: Iterable<string>) => boolean;
   register: (
     id: string,
     item: Candidate,

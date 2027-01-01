@@ -143,6 +143,21 @@ describe("MCP resource discovery", () => {
     ]);
   });
 
+  it("lists a resource once when a barrel re-exports it", async () => {
+    const request = await discoverResources({
+      "menus/list": `export const list = ${definition("restaurant://menus")}`,
+      "menus/dinner-list": `export const dinnerList = ${definition()}`,
+      "index": `
+        export { list } from "./menus/list.ts";
+        export { dinnerList } from "./menus/dinner-list.ts";
+      `,
+    });
+    assertEquals(await listResources(request), [
+      ["menus::dinner-list", "/menus/dinner-list"],
+      ["menus::list", "restaurant://menus"],
+    ]);
+  });
+
   it("keeps disabled resources hidden at both addresses", async () => {
     const request = await discoverResources({
       "private": `export default ${definition("restaurant://private", false)}`,

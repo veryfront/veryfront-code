@@ -240,7 +240,11 @@ async function discoverItems<T, Candidate, Prepared>(
       useExportName: boolean,
     ): void => {
       const id = getCandidateId(candidate, file, dir, handler, useExportName);
-      if (resultMap.has(id)) {
+      if (
+        isIndexModule(file) && !resultMap.has(id) && handler.isReexport?.(id, resultMap.keys())
+      ) {
+        if (verbose) logger.warn(`Skipping ${handler.typeName} "${id}" re-exported by ${file}`);
+      } else if (resultMap.has(id)) {
         if (verbose) logger.warn(`Duplicate ${handler.typeName} "${id}" in ${file}; keeping first`);
       } else {
         const registered = handler.register(

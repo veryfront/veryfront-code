@@ -32,5 +32,12 @@ export const resourceHandler: DiscoveryHandler<Resource> = {
     registerResource(id, resourceWithMeta);
     return resourceWithMeta;
   },
+  isReexport: (id, registeredIds) => {
+    for (const registered of registeredIds) {
+      const name = registered.split("::").pop() ?? registered;
+      if (id === name || id === filenameToId(name)) return true;
+    }
+    return false;
+  },
   getResultMap: (result) => result.resources,
 };
