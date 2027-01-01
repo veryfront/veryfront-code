@@ -15,7 +15,7 @@ import { defineSchema } from "#veryfront/schemas/index.ts";
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool";
-import { toolRegistry } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { createWorkflowClient, WorkflowClient } from "./workflow-client.ts";
 import { MemoryBackend } from "../backends/memory.ts";
 import type {

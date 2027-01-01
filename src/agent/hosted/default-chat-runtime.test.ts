@@ -40,8 +40,8 @@ import {
   tool,
   type ToolDefinition,
   type ToolExecutionContext,
-  toolRegistry,
 } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
 import {
   hasTrustedHostToolProvenance,

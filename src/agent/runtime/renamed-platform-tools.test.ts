@@ -8,8 +8,8 @@ import {
   tool,
   type ToolApprovalRequest,
   type ToolDefinition,
-  toolRegistry,
 } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { defineSchema } from "#veryfront/schemas";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { createHostedProjectRemoteToolSource } from "../hosted/project-remote-tool-source.ts";

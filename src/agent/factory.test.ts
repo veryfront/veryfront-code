@@ -17,12 +17,8 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
-import {
-  loadRemoteToolsFromSource,
-  type RemoteToolSource,
-  tool,
-  toolRegistry,
-} from "#veryfront/tool";
+import { loadRemoteToolsFromSource, type RemoteToolSource, tool } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import { getEffectiveAgentSystem } from "./runtime/effective-agent-system.ts";

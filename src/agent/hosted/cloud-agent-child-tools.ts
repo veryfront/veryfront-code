@@ -16,8 +16,8 @@ import {
   isToolVisibleTo,
   type RemoteMCPToolSourceConfig,
   type RemoteToolSource,
-  toolRegistry,
 } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { isSkillInfrastructureToolId } from "#veryfront/skill/types.ts";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { parseProviderError } from "../../chat/provider-errors.ts";

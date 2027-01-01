@@ -47,3 +47,18 @@ class ResourceRegistry extends ScopedRegistryFacade<RegisteredResource> {
 
 /** Shared resource registry value. */
 export const resourceRegistry = new ResourceRegistry(resourceRegistryManager);
+
+/** Register a resource in the current project scope. */
+export function registerResource(id: string, value: RegisteredResource): void {
+  resourceRegistry.register(id, value);
+}
+
+/** Return a resource from the current project scope. */
+export function getResource(id: string): RegisteredResource | undefined {
+  return resourceRegistry.get(id);
+}
+
+/** Return the visible resources as an ID-keyed snapshot. */
+export function getAllResources(): Map<string, RegisteredResource> {
+  return resourceRegistry.getAll();
+}

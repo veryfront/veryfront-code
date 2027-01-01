@@ -6,6 +6,15 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Consistent registry functions
+
+Use `getAgent`, `getAllAgents`, and `registerAgent` for agents. Skills,
+tools, prompts, and resources follow the same `getX`, `getAllX`, and
+`registerX` pattern. The `skillRegistry`, `toolRegistry`, `promptRegistry`,
+and `resourceRegistry` objects are no longer public exports. Replace
+`toolRegistry.get(id)` with `getTool(id)` and pass `{ get: getTool }` when
+an executor needs a tool registry. Enumeration returns an ID-keyed `Map`.
+
 ### Fixed: Pages can use packages that look up `import.meta.env`
 
 Pages and API routes that run in a project worker failed to build when a

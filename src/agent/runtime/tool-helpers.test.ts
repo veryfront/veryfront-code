@@ -22,8 +22,8 @@ import {
   role,
   tool,
   type ToolDefinition,
-  toolRegistry,
 } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import type { ToolApprovalRequest } from "#veryfront/tool/approval.ts";
 import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";

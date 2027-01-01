@@ -310,7 +310,7 @@ Deno.test("discoverAll preserves directory-agent colocated skills through the sk
 // ── Colocated tool loading through the real transpiler (esbuild) ─────────
 
 import { clearMCPRegistry } from "#veryfront/mcp";
-import { toolRegistry } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { executeTool } from "#veryfront/tool";
 
 Deno.test({

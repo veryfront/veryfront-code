@@ -61,7 +61,8 @@ import { stripLeadingEmptyObjectPlaceholder } from "../streaming/tool-input.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 
 import type { RemoteToolSource, Tool, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
-import { executeTool, isToolVisibleTo, toolRegistry } from "#veryfront/tool";
+import { executeTool, isToolVisibleTo } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { assertLocalToolId, toolToProviderDefinition } from "#veryfront/tool/registry.ts";
 import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
 import { readSensitiveArguments } from "#veryfront/tool/sensitive-arguments.ts";

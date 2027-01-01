@@ -199,7 +199,7 @@ export type {
   ProjectScopedRemoteToolOptions,
 } from "./project-scoped-remote-tools.ts";
 
-export { toolRegistry } from "./registry.ts";
+export { getAllTools, getTool, registerTool } from "./registry.ts";
 
 export { executeTool, isToolVisibleTo } from "./executor.ts";
 

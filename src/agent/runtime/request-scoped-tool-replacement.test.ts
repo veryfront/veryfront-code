@@ -4,7 +4,8 @@ import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { type ModelRuntime } from "#veryfront/provider";
 import { defineSchema } from "#veryfront/schemas/index.ts";
-import { tool, toolRegistry } from "#veryfront/tool";
+import { tool } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { agent } from "../index.ts";
 import type { RuntimeToolFilterConfig } from "./runtime-tool-config.ts";
 

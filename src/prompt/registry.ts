@@ -60,3 +60,18 @@ class PromptRegistry extends ScopedRegistryView<Prompt> {
  * composition roots should use `promptRegistryInternal` for that behavior.
  */
 export const promptRegistry = new PromptRegistry(promptRegistryInternal);
+
+/** Register a prompt in the current project scope. */
+export function registerPrompt(id: string, value: Prompt): void {
+  promptRegistry.register(id, value);
+}
+
+/** Return a prompt from the current project scope. */
+export function getPrompt(id: string): Prompt | undefined {
+  return promptRegistry.get(id);
+}
+
+/** Return the visible prompts as an ID-keyed snapshot. */
+export function getAllPrompts(): Map<string, Prompt> {
+  return promptRegistry.getAll();
+}

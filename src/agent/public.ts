@@ -114,6 +114,7 @@ export {
   getAgent,
   getAgentsAsTools,
   getAllAgentIds,
+  getAllAgents,
   registerAgent,
   SummaryMemory,
   veryfrontApiMcpServer,
