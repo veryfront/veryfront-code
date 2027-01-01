@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -289,7 +290,7 @@ describe("eval/metrics", () => {
           inputTokens: 12,
           outputTokens: 4,
           totalTokens: 16,
-          veryfrontBilledUsd: 0.01,
+          ...legacyCharges,
           costCredits: 1,
           costSource: "gateway",
         },
@@ -311,7 +312,7 @@ describe("eval/metrics", () => {
     );
     assertEquals((await cost.evaluate(createRecord())).pass, true);
     assertEquals(
-      (await cost.evaluate(createRecord({ usage: { veryfrontBilledUsd: 0.01 } }))).explanation,
+      (await cost.evaluate(createRecord({ usage: { ...legacyCharges } }))).explanation,
       "Eval cost was not measured.",
     );
   });

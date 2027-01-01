@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 /**
  * ext-eval-report-mlflow extension tests.
  *
@@ -993,10 +994,7 @@ describe("ext-eval-report-mlflow", () => {
         providerInputCostUsd: 0.01,
         providerOutputCostUsd: 0.02,
         providerCostUsd: 0.03,
-        veryfrontInputChargeUsd: 0.04,
-        veryfrontOutputChargeUsd: 0.05,
-        veryfrontChargeUsd: 0.09,
-        veryfrontBilledUsd: 0.1,
+        ...legacyCharges,
       };
 
       await exporter.export(report, {});

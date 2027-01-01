@@ -1,3 +1,4 @@
+import { legacyCharges, legacyChargeStrings } from "#veryfront/testing/legacy-usage.ts";
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createZodAdapter } from "../../../extensions/ext-schema-zod/src/adapter.ts";
@@ -62,6 +63,21 @@ const check = (value: unknown, definition: string) =>
   );
 
 describe("canonical source annotations", () => {
+  it("accepts only well-formed historical charges on replayed billing segments", () => {
+    const schema = { $ref: "#/$defs/RunFinishedMetadataOutput" };
+    const segment = {
+      provider: "gateway",
+      model: "test",
+      inputTokens: 1,
+      outputTokens: 2,
+      finishReason: "stop",
+      ...legacyChargeStrings,
+    };
+    assertEquals(matchesSync(segment, schema), true);
+    assertEquals(matchesSync({ ...segment, ...legacyCharges }, schema), false);
+    assertEquals(matchesSync({ ...segment, unexpected: "0" }, schema), false);
+  });
+
   it("accepts supported hosted service identities while preserving project ownership constraints", () => {
     const schema = { $ref: "#/$defs/ServiceIdentityAuthorizationBinding" };
     for (

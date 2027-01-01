@@ -126,6 +126,29 @@ non-empty static content instead. Unmarked prompts and published snapshots
 keep their starter messages. The button label comes from `mcp.title`,
 `description`, or the prompt id.
 
+### Breaking: Use credits for customer charges
+
+Agent response usage, eval records and summaries, and chat metadata no longer
+declare the deprecated input, output, total and billed USD charges. Chat
+metadata also drops `costUsd`. Read `costCredits` for the customer charge.
+
+Replace those metrics and `costUsd` in model comparison constraints and
+objectives with `costCredits`. Recalculate thresholds in credits. The CLI
+and `compareEvalModelReports` reject the old keys. Saved reports, baselines
+and messages remain readable. Eval adapters can still supply `costUsd`,
+and internal provider costs remain in USD.
+
+Affected exports
+
+- `./agent#Agent changed`
+- `./agent#AgentConfig changed`
+- `./chat#ChatMessageMetadata changed`
+- `./eval#EvalModelComparisonMetricName changed`
+- `./eval#EvalModelReportSummary changed`
+- `./eval#EvalUsage changed`
+- `./eval#EvalUsageSummary changed`
+- `src/agent/schemas/agent.schema#getAgentResponseSchema changed`
+
 ### Breaking: Replace deprecated beta worker client methods
 
 If you use the beta worker client from `veryfront/agent/service`, replace

@@ -1217,7 +1217,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
       "candidateModels",
       "comparison.json",
       "Use `costCredits` for credits-only gateway runs",
-      "costUsd was not measured",
+      "reject `costUsd` and retired customer",
       "set thresholds in credits",
     ],
     verificationHeading: "## Verify the comparison",

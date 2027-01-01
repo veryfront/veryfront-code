@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -496,10 +497,7 @@ describe("input-utils", () => {
         providerInputCostUsd: 0.001,
         providerOutputCostUsd: 0.0005,
         providerCostUsd: 0.0015,
-        veryfrontInputChargeUsd: 0.001,
-        veryfrontOutputChargeUsd: 0.002,
-        veryfrontChargeUsd: 0.003,
-        veryfrontBilledUsd: 0.002,
+        ...legacyCharges,
         costCredits: 2,
       });
       accumulateUsage(total, {
@@ -507,7 +505,7 @@ describe("input-utils", () => {
         providerInputCostUsd: 0.0005,
         providerOutputCostUsd: 0.0005,
         providerCostUsd: 0.001,
-        veryfrontBilledUsd: 0.004,
+        ...legacyCharges,
         costCredits: 3,
       });
       assertEquals(total, {

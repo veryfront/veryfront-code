@@ -563,10 +563,6 @@ function anthropicUsageCostFields(
     | "providerInputCostUsd"
     | "providerOutputCostUsd"
     | "providerCostUsd"
-    | "veryfrontInputChargeUsd"
-    | "veryfrontOutputChargeUsd"
-    | "veryfrontChargeUsd"
-    | "veryfrontBilledUsd"
     | "costCredits"
   >,
 ): RuntimeUsage {
@@ -580,19 +576,6 @@ function anthropicUsageCostFields(
       ? {}
       : { providerOutputCostUsd: sums.providerOutputCostUsd }),
     ...(sums.providerCostUsd === undefined ? {} : { providerCostUsd: sums.providerCostUsd }),
-    // Deprecated customer USD fields are preserved for compatibility.
-    ...(sums.veryfrontInputChargeUsd === undefined
-      ? {}
-      : { veryfrontInputChargeUsd: sums.veryfrontInputChargeUsd }),
-    ...(sums.veryfrontOutputChargeUsd === undefined
-      ? {}
-      : { veryfrontOutputChargeUsd: sums.veryfrontOutputChargeUsd }),
-    ...(sums.veryfrontChargeUsd === undefined
-      ? {}
-      : { veryfrontChargeUsd: sums.veryfrontChargeUsd }),
-    ...(sums.veryfrontBilledUsd === undefined
-      ? {}
-      : { veryfrontBilledUsd: sums.veryfrontBilledUsd }),
     ...(sums.costCredits === undefined ? {} : { costCredits: sums.costCredits }),
   };
 }
@@ -673,23 +656,6 @@ export function addAnthropicUsage(
     sanitizedCurrent.providerCostUsd,
     sanitizedNext.providerCostUsd,
   );
-  // Sum deprecated customer USD fields for compatibility.
-  const veryfrontInputChargeUsd = addOptionalCost(
-    sanitizedCurrent.veryfrontInputChargeUsd,
-    sanitizedNext.veryfrontInputChargeUsd,
-  );
-  const veryfrontOutputChargeUsd = addOptionalCost(
-    sanitizedCurrent.veryfrontOutputChargeUsd,
-    sanitizedNext.veryfrontOutputChargeUsd,
-  );
-  const veryfrontChargeUsd = addOptionalCost(
-    sanitizedCurrent.veryfrontChargeUsd,
-    sanitizedNext.veryfrontChargeUsd,
-  );
-  const veryfrontBilledUsd = addOptionalCost(
-    sanitizedCurrent.veryfrontBilledUsd,
-    sanitizedNext.veryfrontBilledUsd,
-  );
   const costCredits = addOptionalCost(
     sanitizedCurrent.costCredits,
     sanitizedNext.costCredits,
@@ -712,10 +678,6 @@ export function addAnthropicUsage(
       providerInputCostUsd,
       providerOutputCostUsd,
       providerCostUsd,
-      veryfrontInputChargeUsd,
-      veryfrontOutputChargeUsd,
-      veryfrontChargeUsd,
-      veryfrontBilledUsd,
       costCredits,
     }),
     ...(costSource === undefined ? {} : { costSource }),

@@ -168,7 +168,6 @@ const MODEL_COMPARISON_METRICS = [
   "gateFailures",
   "groundednessScore",
   "totalTokens",
-  "costUsd",
   "costCredits",
   "p95Ms",
 ] as const satisfies readonly EvalModelComparisonMetricName[];
@@ -513,8 +512,9 @@ function readNumberField(
 
 function assertKnownComparisonMetric(metric: string, path: string): EvalModelComparisonMetricName {
   if (MODEL_COMPARISON_METRIC_SET.has(metric)) return metric as EvalModelComparisonMetricName;
+  const hint = metric.endsWith("Usd") ? " Use costCredits for customer charges." : "";
   throw INVALID_ARGUMENT.create({
-    detail: `Invalid --comparison-policy: ${path} uses unknown metric "${metric}".`,
+    detail: `Invalid --comparison-policy: ${path} uses unknown metric "${metric}".${hint}`,
   });
 }
 

@@ -705,9 +705,10 @@ describe("ext-llm-anthropic/anthropic-stream", () => {
       `retained content exceeded ${MAX_ANTHROPIC_RETAINED_CONTENT_ITEMS} empty fragments`,
     );
     // The fixed diagnostic stays reachable as the wrapper's cause.
+    assertInstanceOf(error, ProviderRequestError);
     assertInstanceOf(error.cause, RangeError);
     assertEquals(
-      (error.cause as Error).message,
+      error.cause.message,
       `Anthropic retained content exceeded ${MAX_ANTHROPIC_RETAINED_CONTENT_ITEMS} empty fragments (text delta)`,
     );
   });
@@ -923,6 +924,7 @@ describe("ext-llm-anthropic/anthropic-stream", () => {
             provider_input_cost_usd: 0.0004,
             provider_output_cost_usd: 0.0006,
             provider_cost_usd: 0.001,
+            cost_credits: "1.25",
             veryfront_input_charge_usd: 0.001,
             veryfront_output_charge_usd: 0.0015,
             veryfront_charge_usd: 0.0025,
@@ -949,6 +951,7 @@ describe("ext-llm-anthropic/anthropic-stream", () => {
           billableInputTokens: 8,
           billableOutputTokens: 5,
           costSource: "gateway",
+          costCredits: 1.25,
           billingMode: "deferred",
           usageCaptureStatus: "complete",
         },

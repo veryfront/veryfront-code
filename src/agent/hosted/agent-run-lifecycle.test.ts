@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
@@ -281,10 +282,7 @@ describe("hosted-agent-run-lifecycle", () => {
         providerInputCostUsd: 0.021,
         providerOutputCostUsd: 0.01,
         providerCostUsd: 0.031,
-        veryfrontInputChargeUsd: 0.023,
-        veryfrontOutputChargeUsd: 0.012,
-        veryfrontChargeUsd: 0.035,
-        veryfrontBilledUsd: 0.035,
+        ...legacyCharges,
         costCredits: 34.8974,
         costSource: "gateway",
         billingMode: "deferred",

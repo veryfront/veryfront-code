@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { normalizeConversationRunEvent } from "../agent/conversation/run-event-normalization.ts";
 import { buildAnthropicMessagesRequest } from "../../extensions/ext-llm-anthropic/src/anthropic-request-builder.ts";
@@ -2787,7 +2788,10 @@ describe("runtime-bridge", () => {
       assertEquals(result.usage.costUsd, costUsd);
       assertEquals(result.usage.providerCostUsd, 0.25);
       assertEquals(result.usage.costCredits, undefined);
-      assertEquals(result.usage.veryfrontChargeUsd, undefined);
+      assertEquals(
+        Object.keys(legacyCharges).some((key) => Object.hasOwn(result.usage ?? {}, key)),
+        false,
+      );
       accumulateUsage(total, {
         promptTokens: result.usage.inputTokens,
         completionTokens: result.usage.outputTokens,
@@ -2802,7 +2806,7 @@ describe("runtime-bridge", () => {
     assertEquals(total.completionTokens, 16);
     assertEquals(total.totalTokens, 28);
     assertEquals(total.costCredits, undefined);
-    assertEquals(total.veryfrontChargeUsd, undefined);
+    assertEquals(Object.keys(legacyCharges).some((key) => Object.hasOwn(total ?? {}, key)), false);
   });
 
   for (const source of ["flat usage", "stream total"] as const) {
@@ -2824,10 +2828,7 @@ describe("runtime-bridge", () => {
       };
       const usage = {
         ...expected,
-        veryfrontInputChargeUsd: 0.0001,
-        veryfrontOutputChargeUsd: 0.0002,
-        veryfrontChargeUsd: 0.0003,
-        veryfrontBilledUsd: 0.0003,
+        ...legacyCharges,
       };
       const model = source === "flat usage"
         ? createGenerateModel("test", "test/flat-usage-billing", async () => ({
