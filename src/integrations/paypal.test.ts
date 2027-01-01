@@ -4,6 +4,8 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { connectors } from "./_data.ts";
 import { executeLocalIntegrationEndpoint } from "./local-endpoint-executor.ts";
 import { toolDefinition } from "./local-tool-source.ts";
+import { maskOldToolOutputs } from "../chat/message-prep.ts";
+import type { ProviderModelMessage } from "../chat/types.ts";
 
 const paypal = connectors.find((connector) => connector.name === "paypal");
 const item = { id: "record" };
@@ -11,6 +13,7 @@ const window = { start_time: "2026-12-01T00:00:00Z", end_time: "2026-12-31T00:00
 const pages = { page: 2, page_size: 20, total_required: true };
 const cases: {
   name: string;
+  label?: string;
   path: string;
   id?: string;
   query?: Record<string, unknown>;
@@ -18,16 +21,29 @@ const cases: {
 }[] = [
   {
     name: "list_disputes",
+    label: "by update window",
     path: "v1/customer/disputes",
     query: {
       page_size: 50,
       next_page_token: "next+/=",
-      dispute_state: "REQUIRED_ACTION",
-      disputed_transaction_id: "TX1",
-      start_time: window.start_time,
+      dispute_state: "REQUIRED_ACTION,APPEALABLE",
       update_time_after: window.start_time,
       update_time_before: window.end_time,
     },
+    result: { items: [{ dispute_id: "PP-D-1" }], links: [] },
+  },
+  {
+    name: "list_disputes",
+    label: "by transaction",
+    path: "v1/customer/disputes",
+    query: { disputed_transaction_id: "TX1" },
+    result: { items: [{ dispute_id: "PP-D-1" }], links: [] },
+  },
+  {
+    name: "list_disputes",
+    label: "by creation time",
+    path: "v1/customer/disputes",
+    query: { start_time: window.start_time },
     result: { items: [{ dispute_id: "PP-D-1" }], links: [] },
   },
   { name: "get_dispute", path: "v1/customer/disputes", id: "disputeId", result: item },
@@ -147,8 +163,8 @@ describe("PayPal reads", () => {
     );
   });
 
-  for (const { name, path, id, query, result } of cases) {
-    it(`executes ${name} with PayPal's path and filters`, async () => {
+  for (const { name, label, path, id, query, result } of cases) {
+    it(`executes ${name}${label ? ` ${label}` : ""} with PayPal's path and filters`, async () => {
       const toolId = `paypal__${name}`;
       const tool = paypal?.tools.find((candidate) => candidate.id === toolId);
       assert(tool?.endpoint, `Missing ${toolId}`);
@@ -186,4 +202,71 @@ describe("PayPal reads", () => {
       assertEquals(calls, 1);
     });
   }
+
+  it("keeps amounts and webhook event names when older results are compacted", () => {
+    const money = (value: string) => ({ currency_code: "USD", value });
+    const compacted = (toolName: string, value: Record<string, unknown>) => {
+      const messages = [
+        { role: "user", content: "check paypal" },
+        {
+          role: "assistant",
+          content: [{ type: "tool-call", toolCallId: toolName, toolName, input: {} }],
+        },
+        {
+          role: "tool",
+          content: [{
+            type: "tool-result",
+            toolCallId: toolName,
+            toolName,
+            output: { type: "json", value: { ...value, debug: "detail ".repeat(400) } },
+          }],
+        },
+        { role: "user", content: "summarize" },
+      ] satisfies ProviderModelMessage[];
+      const output = maskOldToolOutputs(messages)[2];
+      assert(output?.role === "tool");
+      const part = output.content[0]?.output;
+      assert(part?.type === "text", "expected compacted text output");
+      return JSON.parse(part.value);
+    };
+
+    const transactions = compacted("paypal__list_subscription_transactions", {
+      transactions: [{
+        id: "TX1",
+        status: "COMPLETED",
+        amount_with_breakdown: {
+          gross_amount: money("10.00"),
+          fee_amount: money("0.59"),
+          net_amount: money("9.41"),
+        },
+        payer_email: "payer@example.com",
+        time: "2026-12-01T00:00:00Z",
+      }],
+      total_items: 1,
+      total_pages: 1,
+    });
+    assertEquals(transactions.transactions, [{
+      id: "TX1",
+      status: "COMPLETED",
+      gross_amount: money("10.00"),
+      fee_amount: money("0.59"),
+      net_amount: money("9.41"),
+      time: "2026-12-01T00:00:00Z",
+    }]);
+    assertEquals(transactions.total_items, 1);
+
+    const webhooks = compacted("paypal__list_webhooks", {
+      webhooks: [{
+        id: "WH1",
+        url: "https://example.com/hook",
+        event_types: [{ name: "PAYMENT.CAPTURE.COMPLETED", description: "Captured" }],
+        links: [{ href: "https://api-m.paypal.com/v1/notifications/webhooks/WH1", rel: "self" }],
+      }],
+    });
+    assertEquals(webhooks.webhooks, [{
+      id: "WH1",
+      url: "https://example.com/hook",
+      event_types: ["PAYMENT.CAPTURE.COMPLETED"],
+    }]);
+  });
 });

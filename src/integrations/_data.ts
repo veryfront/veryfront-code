@@ -62530,24 +62530,26 @@ export const connectors: IntegrationConfig[] = [
           "disputed_transaction_id": {
             "type": "string",
             "in": "query",
-            "description": "Only disputes on this PayPal transaction ID",
+            "description":
+              "Only disputes on this PayPal transaction ID; do not combine with start_time",
           },
           "start_time": {
             "type": "string",
             "in": "query",
             "description":
-              "Only disputes created at or after this ISO 8601 time; cannot be combined with update time filters",
+              "Only disputes created at or after this ISO 8601 time; do not combine with disputed_transaction_id or the update time filters",
           },
           "update_time_after": {
             "type": "string",
             "in": "query",
-            "description": "Only disputes updated after this ISO 8601 time",
+            "description":
+              "Only disputes updated after this ISO 8601 time; do not combine with start_time",
           },
           "update_time_before": {
             "type": "string",
             "in": "query",
             "description":
-              "Only disputes updated before this ISO 8601 time (within 180 days of update_time_after)",
+              "Only disputes updated before this ISO 8601 time, within 180 days of update_time_after",
           },
           "page_size": {
             "type": "number",
@@ -62557,23 +62559,7 @@ export const connectors: IntegrationConfig[] = [
           "next_page_token": {
             "type": "string",
             "in": "query",
-            "description": "Token from the rel=next link of the previous page",
-          },
-        },
-        "response": {
-          "historicalSummary": {
-            "collectionKeys": ["items"],
-            "collectionName": "disputes",
-            "itemFields": [
-              { "name": "dispute_id" },
-              { "name": "reason" },
-              { "name": "status" },
-              { "name": "dispute_amount", "kind": "object" },
-              { "name": "create_time" },
-              { "name": "update_time" },
-            ],
-            "outputFields": [{ "name": "links", "kind": "object" }],
-            "omitted": "disputed transactions, messages and evidence",
+            "description": "Token from the rel=next link href of the previous page",
           },
         },
       },
@@ -62704,8 +62690,17 @@ export const connectors: IntegrationConfig[] = [
             "collectionKeys": ["transactions"],
             "collectionName": "transactions",
             "itemFields": [{ "name": "id" }, { "name": "status" }, {
-              "name": "amount_with_breakdown",
+              "name": "gross_amount",
               "kind": "object",
+              "path": ["amount_with_breakdown", "gross_amount"],
+            }, {
+              "name": "fee_amount",
+              "kind": "object",
+              "path": ["amount_with_breakdown", "fee_amount"],
+            }, {
+              "name": "net_amount",
+              "kind": "object",
+              "path": ["amount_with_breakdown", "net_amount"],
             }, { "name": "time" }],
             "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }],
             "omitted": "payer name and email",
@@ -62788,7 +62783,7 @@ export const connectors: IntegrationConfig[] = [
             "collectionName": "webhooks",
             "itemFields": [{ "name": "id" }, { "name": "url" }, {
               "name": "event_types",
-              "kind": "object",
+              "kind": "named-array",
             }],
             "omitted": "links",
           },
@@ -62846,17 +62841,6 @@ export const connectors: IntegrationConfig[] = [
             "type": "number",
             "in": "query",
             "description": "Events per page (default 10)",
-          },
-        },
-        "response": {
-          "historicalSummary": {
-            "collectionKeys": ["events"],
-            "collectionName": "events",
-            "itemFields": [{ "name": "id" }, { "name": "event_type" }, { "name": "summary" }, {
-              "name": "resource_type",
-            }, { "name": "create_time" }],
-            "outputFields": [{ "name": "count" }, { "name": "links", "kind": "object" }],
-            "omitted": "event resources",
           },
         },
       },
