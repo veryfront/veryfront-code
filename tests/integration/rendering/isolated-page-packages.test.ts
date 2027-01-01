@@ -68,6 +68,20 @@ export const useValue = () => useContext(Context);
   // A module the registry has already built names its React by path.
   "example-built@1.0.0":
     `import { useId } from "/react@18.3.1/es2022/react.mjs";\nexport const value = useId;\n`,
+  // The published forms of libraries that read a bundler's mode.
+  "jotai@2.10.3":
+    `const mode = () => (import.meta.env ? import.meta.env.MODE : void 0) !== "production";
+let count = 0;
+export function atom(init) {
+  const key = "atom" + ++count;
+  return { init, toString() { return mode() && this.debugLabel ? key + ":" + this.debugLabel : key; } };
+}
+export const read = (value) => value.init + " " + Object.assign(value, { debugLabel: "a" });
+`,
+  "zustand@5.0.2": `export const create = (init) => () => init();
+export const devtools = (init, options) =>
+  (options?.enabled ?? (import.meta.env ? import.meta.env.MODE : void 0) !== "production") ? init : null;
+`,
   "react@18.3.1": `export const useId = () => "18";\n`,
 };
 
@@ -110,10 +124,14 @@ function pinned(dependencies: Record<string, string>) {
   };
 }
 
+type RequestOptions = Partial<ReturnType<typeof pinned>> & {
+  environment?: "preview" | "production";
+};
+
 /** Render the home page of a project made of these files. */
 async function renderHome(
   files: Record<string, string>,
-  options: Partial<ReturnType<typeof pinned>> = {},
+  options: RequestOptions = {},
 ): Promise<string> {
   const [html] = await renderHomeEach(files, [options]);
   return html!;
@@ -122,7 +140,7 @@ async function renderHome(
 /** Render the home page once with each of these options, on one renderer. */
 async function renderHomeEach(
   files: Record<string, string>,
-  requests: Partial<ReturnType<typeof pinned>>[],
+  requests: RequestOptions[],
 ): Promise<string[]> {
   const pages: string[] = [];
   await withTestContext("isolated-packages", async ({ projectDir }) => {
@@ -179,6 +197,40 @@ describe("npm packages of pages rendered in the project worker", () => {
   });
 
   const HTML = '<article data-version="2.0.0">hello</article>';
+
+  for (const environment of ["production", "preview"] as const) {
+    it(`renders packages that look up import.meta.env in ${environment}`, async () => {
+      const page = (data: string) => ({
+        "pages/index.tsx": `import { atom, read } from "jotai";
+import { create, devtools } from "zustand/middleware";
+const value = atom(0);
+const useStore = create(devtools(() => "stored"));
+${data}
+export default function Page({ text = "" }) {
+  return <p id="env">{read(value) + " " + useStore() + text}</p>;
+}
+`,
+        "package.json": JSON.stringify({ dependencies: { jotai: "2.10.3", zustand: "5.0.2" } }),
+      });
+      const options = {
+        ...pinned({ react: REACT_DEFAULT_VERSION, jotai: "2.10.3", zustand: "5.0.2" }),
+        environment,
+      };
+      assertStringIncludes(
+        await renderHome(page(""), options),
+        ">0 atom1:a stored</p>",
+      );
+      assertStringIncludes(
+        await renderHome(
+          page(
+            `export function getServerData() { return { props: { text: " " + read(value) } }; }`,
+          ),
+          options,
+        ),
+        ">0 atom1:a stored 0 atom1:a</p>",
+      );
+    });
+  }
 
   it("resolves server-only markers in both data and render workers", async () => {
     const html = await renderHome({

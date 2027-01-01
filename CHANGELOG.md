@@ -6,6 +6,18 @@ versions are listed at
 
 ## Unreleased
 
+### Fixed: Pages can use packages that look up `import.meta.env`
+
+Pages and API routes that run in a project worker failed to build when a
+package read `import.meta.env`, as `jotai` and `zustand/middleware` do. They
+now build. `import.meta.env` is `undefined` there, as it is in the browser, so
+it never holds server variables. `typeof import.meta` and a test for
+`import.meta` work too. This also applies to your own modules in those builds.
+Use `getEnv()` to read a server variable.
+
+A package that uses `import.meta` in a way that cannot be bundled still fails
+to build. The error now names the package and what it does.
+
 ### Fixed: Show what an agent's tools print in project logs
 
 What your tools print with `console` during an agent run now appears in the
