@@ -5,7 +5,7 @@ import {
   NOT_SUPPORTED,
   TEMPLATE_NOT_FOUND,
   toError,
-} from "veryfront/errors";
+} from "veryfront/internal/errors";
 import { isNotFoundError } from "veryfront/fs";
 import { cliLogger as logger } from "#cli/utils";
 import { createFileSystem, type FileSystem } from "veryfront/internal/platform";

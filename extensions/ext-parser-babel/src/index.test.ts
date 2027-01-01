@@ -1,7 +1,7 @@
 import { assert, assertEquals } from "@std/assert";
 import { describe, it } from "@std/testing/bdd";
 import extBabel, { BabelCodeParser } from "./index.ts";
-import { VeryfrontError } from "veryfront/errors";
+import { VeryfrontError } from "veryfront/internal/errors";
 import type { CodeParser } from "veryfront/extensions/parser";
 
 const TestObjectDefineProperty = Object.defineProperty;

@@ -1,4 +1,4 @@
-import { createError, isVeryfrontError, TIMEOUT_ERROR, toError } from "veryfront/errors";
+import { createError, isVeryfrontError, TIMEOUT_ERROR, toError } from "veryfront/internal/errors";
 import { serverLogger } from "veryfront/internal/utils/logger";
 import { ClientClosedError, createClient } from "redis";
 import {

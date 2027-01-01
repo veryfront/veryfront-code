@@ -6,7 +6,7 @@ import typography from "@tailwindcss/typography";
 import daisyui from "daisyui";
 import scrollbarHide from "tailwind-scrollbar-hide";
 import tailwindcssAnimate from "tailwindcss-animate";
-import { IMPORT_RESOLUTION_ERROR, SECURITY_VIOLATION } from "veryfront/errors";
+import { IMPORT_RESOLUTION_ERROR, SECURITY_VIOLATION } from "veryfront/internal/errors";
 import {
   bareName,
   resolveTailwindPluginPolicy,

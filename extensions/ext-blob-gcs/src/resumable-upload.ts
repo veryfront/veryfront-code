@@ -1,4 +1,4 @@
-import { API_ERROR, INVALID_ARGUMENT } from "veryfront/errors";
+import { API_ERROR, INVALID_ARGUMENT } from "veryfront/internal/errors";
 
 export const MIN_RESUMABLE_CHUNK_SIZE = 256 * 1024;
 export const DEFAULT_RESUMABLE_CHUNK_SIZE = 8 * 1024 * 1024;

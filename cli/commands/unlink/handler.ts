@@ -1,7 +1,7 @@
 import type { ParsedArgs } from "#cli/shared/types";
 import { parseArgsOrThrow } from "#cli/shared/args";
 import { logInfo, logSuccess } from "#cli/utils";
-import { sanitizeTerminalDiagnosticText } from "veryfront/errors";
+import { sanitizeTerminalDiagnosticText } from "veryfront/internal/errors";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
 import {
   parseUnlinkArgs,

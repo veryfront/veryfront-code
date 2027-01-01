@@ -16,7 +16,7 @@ import {
   isMissingProjectSourceError,
   resolveSSRFailure,
 } from "#veryfront/rendering/ssr-outcome.ts";
-import { REDIRECT_DESTINATION_NOT_ALLOWED, VeryfrontError } from "#veryfront/errors/index.ts";
+import { REDIRECT_DESTINATION_NOT_ALLOWED, VeryfrontError } from "#veryfront/errors/internal.ts";
 import {
   isRedirectDestinationAllowed,
   type RedirectPolicy,

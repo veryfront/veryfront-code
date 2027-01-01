@@ -39,6 +39,7 @@
       "name": "List Reviews",
       "description": "List reviews",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/reviews",
@@ -123,6 +124,7 @@
       "name": "Get Review",
       "description": "Get review",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/reviews/{reviewId}",
@@ -141,6 +143,7 @@
       "name": "List Channels",
       "description": "List channels",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/channels"
@@ -151,6 +154,7 @@
       "name": "Get Channel Aggregate Rating",
       "description": "Get channel aggregate rating",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/channels/{channelId}/service-reviews/aggregate-rating",
@@ -169,6 +173,7 @@
       "name": "Create Review Invites",
       "description": "Schedule review invitations",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.etrusted.com/invites",
@@ -201,6 +206,7 @@
       "name": "Get Reviews Count",
       "description": "Get reviews count",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/reviews/count",
@@ -254,6 +260,7 @@
       "name": "Reply to Review",
       "description": "Save public review reply",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.etrusted.com/reviews/{reviewId}/reply",
@@ -274,6 +281,251 @@
           "sendNotification": {
             "type": "boolean",
             "description": "Notify the reviewer about the reply (default false)"
+          }
+        }
+      }
+    },
+    {
+      "id": "trusted-shops__list_channel_invites",
+      "name": "List Channel Invites",
+      "description": "List a channel's review invites",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/channels/{channelId}/invites",
+        "params": {
+          "channelId": {
+            "type": "string",
+            "in": "path",
+            "description": "Channel ID, e.g. chl-xxxxxxxx-yyyy-xxxx-yyyy-xxxxxxxxxxxx",
+            "required": true
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Invites per page"
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Invite ID; return only invites sent before it (next page)"
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Invite ID; return only invites sent after it (previous page)"
+          },
+          "query": {
+            "type": "string",
+            "in": "query",
+            "description": "Match against the transaction reference or customer email"
+          }
+        }
+      }
+    },
+    {
+      "id": "trusted-shops__get_review_veto",
+      "name": "Get Review Veto",
+      "description": "Get a review's veto",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/reviews/{reviewId}/vetos",
+        "params": {
+          "reviewId": {
+            "type": "string",
+            "in": "path",
+            "description": "Review ID, e.g. rev-xxxxxxxx-yyyy-xxxx-yyyy-xxxxxxxxxxxx",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "trusted-shops__list_event_types",
+      "name": "List Event Types",
+      "description": "List event types",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/event-types",
+        "params": {
+          "name": {
+            "type": "string",
+            "in": "query",
+            "description": "Only the event type with this name, e.g. checkout"
+          }
+        }
+      }
+    },
+    {
+      "id": "trusted-shops__get_event_type",
+      "name": "Get Event Type",
+      "description": "Get event type",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/event-types/{eventTypeId}",
+        "params": {
+          "eventTypeId": {
+            "type": "string",
+            "in": "path",
+            "description": "Event type ID, e.g. ety-xxxxxxxx-yyyy-xxxx-yyyy-xxxxxxxxxxxx",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "trusted-shops__get_event",
+      "name": "Get Event",
+      "description": "Get event",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/events/{eventRef}",
+        "params": {
+          "eventRef": {
+            "type": "string",
+            "in": "path",
+            "description": "Event reference returned when the event was created, e.g. evt-xxxxxxxx-yyyy-xxxx-yyyy-xxxxxxxxxxxx",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "trusted-shops__list_invite_settings",
+      "name": "List Invite Settings",
+      "description": "List invite settings",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/invite-settings",
+        "params": {
+          "channelId": {
+            "type": "string",
+            "in": "query",
+            "queryName": "channel-id",
+            "description": "Only settings of this channel ID (chl-...)"
+          },
+          "eventTypeId": {
+            "type": "string",
+            "in": "query",
+            "queryName": "event-type-id",
+            "description": "Only settings of this event type ID (ety-...)"
+          }
+        }
+      }
+    },
+    {
+      "id": "trusted-shops__get_invite_settings",
+      "name": "Get Invite Settings",
+      "description": "Get invite settings",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/invite-settings/{inviteSettingsId}",
+        "params": {
+          "inviteSettingsId": {
+            "type": "string",
+            "in": "path",
+            "description": "Invite settings ID from List Invite Settings",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "trusted-shops__list_invite_reminder_settings",
+      "name": "List Invite Reminder Settings",
+      "description": "List invite reminder settings",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/invite-reminder-settings",
+        "params": {
+          "channelId": {
+            "type": "string",
+            "in": "query",
+            "queryName": "channel-id",
+            "description": "Only reminder settings of this channel ID (chl-...)"
+          },
+          "eventTypeId": {
+            "type": "string",
+            "in": "query",
+            "queryName": "event-type-id",
+            "description": "Only reminder settings of this event type ID (ety-...)"
+          }
+        }
+      }
+    },
+    {
+      "id": "trusted-shops__get_invite_reminder_settings",
+      "name": "Get Invite Reminder Settings",
+      "description": "Get invite reminder settings",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/invite-reminder-settings/{reminderSettingsId}",
+        "params": {
+          "reminderSettingsId": {
+            "type": "string",
+            "in": "path",
+            "description": "Invite reminder settings ID from List Invite Reminder Settings",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "trusted-shops__list_templates",
+      "name": "List Templates",
+      "description": "List email and SMS templates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/templates",
+        "params": {
+          "type": {
+            "type": "string",
+            "in": "query",
+            "description": "Only this template type: QUESTIONNAIRE, INVITE, REMINDER, DOUBLE_OPT_IN_REVIEW or REVIEW_REPLY"
+          },
+          "transport": {
+            "type": "string",
+            "in": "query",
+            "description": "Only this transport: EMAIL or SMS"
+          },
+          "version": {
+            "type": "string",
+            "in": "query",
+            "description": "Only this template version, e.g. 2.1"
+          },
+          "isGlobal": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only global (true) or account-specific (false) templates"
+          },
+          "isDefault": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only default (true) or non-default (false) templates"
+          },
+          "hasTranslations": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only templates with (true) or without (false) translations"
           }
         }
       }

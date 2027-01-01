@@ -56,7 +56,7 @@ import {
   PUSH_CONFLICT,
   sanitizeTerminalDiagnosticText,
   VeryfrontError,
-} from "veryfront/errors";
+} from "veryfront/internal/errors";
 import { brand, createNoopSpinner, createSpinner, formatDuration } from "#cli/ui";
 import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { validateSourceApprovals } from "#cli/approval-validation";

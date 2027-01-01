@@ -1,6 +1,6 @@
 import { getConfig } from "veryfront/config";
 import { cliLogger } from "#cli/utils";
-import { ALREADY_EXISTS, CONFIG_INVALID, createError, toError } from "veryfront/errors";
+import { ALREADY_EXISTS, CONFIG_INVALID, createError, toError } from "veryfront/internal/errors";
 import { parseExtensionManifest } from "veryfront/extensions";
 import { exists, join, readTextFile } from "veryfront/fs";
 import { generateIntegration } from "./integration-generator.ts";

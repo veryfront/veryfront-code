@@ -1,4 +1,4 @@
-import { sanitizeTerminalDiagnosticText } from "veryfront/errors";
+import { sanitizeTerminalDiagnosticText } from "veryfront/internal/errors";
 import type { VeryfrontConfig } from "veryfront/config";
 import type { Agent, AgentConfig } from "veryfront/agent";
 import { agentRegistry } from "veryfront/agent/composition";

@@ -6,7 +6,7 @@ import {
   INVALID_ARGUMENT,
   PROJECT_LINK_STALE,
   RESOURCE_NOT_FOUND,
-} from "veryfront/errors";
+} from "veryfront/internal/errors";
 import type { ResolvedConfig } from "#cli/shared/config";
 import type { ProjectTargetRef } from "./project-resolution.ts";
 import {
