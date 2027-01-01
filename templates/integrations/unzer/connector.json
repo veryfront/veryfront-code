@@ -38,6 +38,7 @@
       "name": "Get Payment",
       "description": "Get payment",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.unzer.com/v1/payments/{paymentId}",
@@ -56,6 +57,7 @@
       "name": "Get Charge",
       "description": "Get charge",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.unzer.com/v1/payments/{paymentId}/charges/{chargeId}",
