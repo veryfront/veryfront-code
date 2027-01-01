@@ -448,6 +448,12 @@ const ADDRESS_TEXT: Record<string, RegExp> = {
 const TEXT_UP_TO_ANY_QUOTE = /[^\s"'`$\\<>?#]*/y;
 /** Ends where another address starts, so that a text with many of them is read once. */
 const UNQUOTED_ADDRESS_TEXT = /(?:(?![^\w$./@\\-][./]*_vf_modules\/)[^\s"'`$\\<>?#)])*/y;
+/** The same up to any quote, for a name with such a character in it. Long texts stay cheap. */
+const MAX_UNQUOTED_LENGTH = 300;
+const SHORT_TEXT_UP_TO_ANY_QUOTE = new RegExp(
+  `[^\\s"'\`$\\\\<>?#]{0,${MAX_UNQUOTED_LENGTH}}`,
+  "y",
+);
 
 /**
  * Find the addresses that `findModuleAddresses` does not read whole: those without a leading
@@ -465,9 +471,10 @@ function findOtherAddresses(text: string, addressStart = ADDRESS_START): Address
     // Another quote can belong to the name or end the text, as in `'<a href="_vf_modules/' + name`.
     const quoted = ADDRESS_TEXT[quote!];
     const upToAnyQuote = read(quoted ? TEXT_UP_TO_ANY_QUOTE : UNQUOTED_ADDRESS_TEXT);
-    const whole = quoted ? read(quoted) : upToAnyQuote;
+    const whole = read(quoted ?? SHORT_TEXT_UP_TO_ANY_QUOTE);
     const addresses = folders === "/" ? [] : [upToAnyQuote];
-    if (whole !== upToAnyQuote) addresses.push(whole);
+    const isCut = !quoted && whole.length === MAX_UNQUOTED_LENGTH;
+    if (whole !== upToAnyQuote && !isCut) addresses.push(whole);
     for (const address of addresses) found.push([`/${address}`, from + address.length]);
   }
   return sortAddresses(text, found);
@@ -1192,8 +1199,8 @@ function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : 1;
 }
 
-/** Find the paths that start with a text. The paths must be sorted. */
-function findByStart(sorted: readonly string[], start: string): string[] {
+/** Where the paths that start with a text begin, if there are any. The paths must be sorted. */
+function findFirst(sorted: readonly string[], start: string): number {
   let low = 0;
   let high = sorted.length;
   while (low < high) {
@@ -1201,21 +1208,15 @@ function findByStart(sorted: readonly string[], start: string): string[] {
     if (sorted[middle]! < start) low = middle + 1;
     else high = middle;
   }
-  let end = low;
-  while (end < sorted.length && sorted[end]!.startsWith(start)) end++;
-  return sorted.slice(low, end);
+  return low;
 }
 
-function listFolders(paths: ReadonlySet<string>): Set<string> {
-  const folders = new Set([""]);
-  for (const path of paths) {
-    let end = path.lastIndexOf("/") + 1;
-    while (end > 0 && !folders.has(path.slice(0, end))) {
-      folders.add(path.slice(0, end));
-      end = path.lastIndexOf("/", end - 2) + 1;
-    }
-  }
-  return folders;
+/** Find the paths that start with a text. The paths must be sorted. */
+function findByStart(sorted: readonly string[], start: string): string[] {
+  const first = findFirst(sorted, start);
+  let end = first;
+  while (end < sorted.length && sorted[end]!.startsWith(start)) end++;
+  return sorted.slice(first, end);
 }
 
 /** Files that an address can name when code completes it. */
@@ -1464,8 +1465,6 @@ class BrowserModuleCollector {
   readonly #rootPaths: readonly string[];
   /** Notes the files of each address and pattern that code names, once per kind. */
   readonly #named = new Map<string, () => void>();
-  /** Every folder with files, with a slash at its end. The project folder is empty. */
-  readonly #folders: ReadonlySet<string>;
   /** A standalone server looks files up in another order than a hosted release. */
   readonly #lookupOrders: readonly ProjectFiles[];
   readonly #computedStarts = new Set<string>();
@@ -1513,7 +1512,6 @@ class BrowserModuleCollector {
       found: { browser: new Map(), server: new Map() },
     }];
     this.#sortedPaths = [...this.#paths].sort(compareCodeUnits);
-    this.#folders = input.withPageFiles ? listFolders(this.#paths) : new Set();
     this.#rootPaths = this.#sortedPaths.filter((path) => !path.includes("/"));
   }
 
@@ -2339,7 +2337,10 @@ class BrowserModuleCollector {
 
   /** The folders with files in which the module server looks for a file of this folder. */
   #listLookupFolders(folder: string): readonly string[] {
-    return listModuleSourceStems(folder).filter((next) => this.#folders.has(next));
+    const paths = this.#sortedPaths;
+    return listModuleSourceStems(folder).filter((next) =>
+      paths[findFirst(paths, next)]?.startsWith(next)
+    );
   }
 
   /** The module server also finds `lib/a.json` for `lib/a`. */

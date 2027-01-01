@@ -3806,6 +3806,7 @@ describe("browser modules", () => {
         "ui/a.ts",
         `export const tag = "<script type=module src = " + "_vf_modules/ui/a.js" + "></script>";`,
       ],
+      ["ui/a(1).ts", `export const list = "b," + "_vf_modules/ui/a(1).js";`],
       ["ui/café.ts", script('"_vf_modules/ui/café.js"')],
       ["ui/a.ts", `export const list = "b," + "_vf_modules/ui/a.js";`],
       ["ui/a.ts", `export const list = "b\\n" + "_vf_modules/ui/a.js";`],
