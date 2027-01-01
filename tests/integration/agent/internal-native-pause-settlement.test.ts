@@ -7,7 +7,7 @@ import { tool } from "#veryfront/tool";
 import { defineSchema } from "#veryfront/schemas";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
 import { createRunBoundAgentManualPause } from "#veryfront/agent/hosted/manual-pause-credential.ts";
-import type { AgentServiceSandboxToolsResult } from "#veryfront/sandbox";
+import type { AgentServiceSandboxToolsResult } from "#veryfront/sandbox/agent-service-tools.ts";
 import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
 import {
   createRuntimeAgentStreamResponse,

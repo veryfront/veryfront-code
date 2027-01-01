@@ -62,9 +62,9 @@ import { PageContextProvider, usePageContext } from "../../src/react/context/ind
 import { Link, RouterProvider, useRouter } from "../../src/react/router/index.tsx";
 import {
   createSearchKnowledgeTool,
+  knowledge,
   normalizeKnowledgeQuery,
-  projectKnowledge,
-} from "../../src/knowledge/index.ts";
+} from "../../src/knowledge/knowledge.ts";
 import { Sandbox } from "../../src/sandbox/index.ts";
 import { schedule } from "../../src/schedule/index.ts";
 import { webhook } from "../../src/webhook/index.ts";
@@ -1631,21 +1631,21 @@ describe("Guide: project-structure.md", () => {
 describe("Guide: project-knowledge.md", () => {
   it("uses the public manifest and RAG helper contracts", async () => {
     const guide = await readGuide("project-knowledge.md");
-    const knowledge = projectKnowledge({ projectDir: "." });
+    const docs = knowledge({ projectDir: "." });
     const searchKnowledge = createSearchKnowledgeTool({
       id: "search_knowledge",
       description: "Search the project's reviewed support knowledge.",
     });
 
-    assertEquals(typeof knowledge.lookup, "function");
-    assertEquals(typeof knowledge.index, "function");
-    assertEquals(typeof knowledge.retrieve, "function");
-    assertEquals(typeof knowledge.search, "function");
+    assertEquals(typeof docs.lookup, "function");
+    assertEquals(typeof docs.index, "function");
+    assertEquals(typeof docs.retrieve, "function");
+    assertEquals(typeof docs.search, "function");
     assertEquals(searchKnowledge.id, "search_knowledge");
     assertEquals(normalizeKnowledgeQuery("  SSO   recovery  "), "SSO recovery");
     assertStringIncludes(
       guide,
-      'import { projectKnowledge } from "veryfront/knowledge"',
+      'import { knowledge } from "veryfront/knowledge"',
     );
     assertStringIncludes(guide, "page.mode");
     assertStringIncludes(guide, "page_info.next");

@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { createAgentServiceSandboxTools } from "#veryfront/sandbox";
+import { createAgentServiceSandboxTools } from "#veryfront/sandbox/agent-service-tools.ts";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { it } from "#veryfront/testing/bdd.ts";
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";

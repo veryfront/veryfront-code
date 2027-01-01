@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import "#veryfront/knowledge/index.ts";
+import "#veryfront/knowledge/knowledge.ts";
 import { getRemoteIntegrationToolDiscovery } from "#veryfront/integrations/remote-tools.ts";
 import { withMockHostTransport } from "#veryfront/testing/mock-fetch.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
