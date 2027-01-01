@@ -77,6 +77,7 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 import type { HandlerContext } from "../../types.ts";
 import { adaptManagedEvalRunStream } from "../managed-eval-run-stream.ts";
+import { toolTestAdmissionError, toolTestDeclarationError } from "../tool-test-operations.ts";
 import { missingToolEnvironmentVariable } from "../tool-environment.ts";
 import type { ProjectRunExecuteRequest, ProjectRunExecuteResponse } from "./contract.ts";
 import { createKnowledgeEventLogger } from "./event-logger.ts";
@@ -1027,6 +1028,8 @@ function createEvalRunAdapters(
   if (!tool) {
     return { response: failedEvalResponse(run, `Tool "${toolId}" not found for eval target.`) };
   }
+  const changed = toolTestDeclarationError(tool, request.evalTarget?.delegatedIntegrationTools);
+  if (changed) return { response: failedEvalResponse(run, changed) };
   const missing = missingToolEnvironmentVariable(tool, ctx.environmentName);
   if (missing) return { response: failedEvalResponse(run, missing) };
   const execute = createToolAdapter(tool, {
@@ -1210,6 +1213,12 @@ async function runEvalRequest(
   options: EvalRunOptions = {},
 ): Promise<ProjectRunExecuteResponse> {
   const run: EvalRun = { request, ctx, req, deps, options, startedAt: deps.now() };
+  const refusalReason = toolTestAdmissionError(
+    ctx,
+    request.evalTarget?.delegatedIntegrationTools,
+    request.runCreatedByUserId,
+  );
+  if (refusalReason) return failedEvalResponse(run, refusalReason);
   let workerEvals: WorkerEvalExecution | undefined;
   if (isAgentIsolationEnabled()) {
     assertProjectRunHasProcess(ctx);

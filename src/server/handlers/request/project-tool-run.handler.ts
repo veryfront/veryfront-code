@@ -26,6 +26,11 @@ import {
   discoverProjectAgents,
 } from "./api/project-agents.ts";
 import { ensureProjectDiscovery } from "./api/project-discovery.ts";
+import {
+  toolTestAdmissionError,
+  toolTestDeclarationError,
+  toolTestOperationsSchema,
+} from "./tool-test-operations.ts";
 import { missingToolEnvironmentVariable } from "./tool-environment.ts";
 import type { Tool } from "#veryfront/tool/types.ts";
 import { executeProjectTool, isToolVisibleTo } from "#veryfront/tool/executor.ts";
@@ -48,6 +53,7 @@ const requestSchema = defineSchema((v) =>
     toolId: v.string().min(1),
     arguments: v.record(v.string(), v.unknown()),
     userId: v.string().min(1),
+    delegatedIntegrationTools: toolTestOperationsSchema().optional(),
   })
 );
 
@@ -111,6 +117,9 @@ export class ProjectToolRunHandler extends BaseHandler {
             }, 200),
           );
         if (stopped()) return failed();
+        if (toolTestAdmissionError(ctx, payload.delegatedIntegrationTools, payload.userId)) {
+          return failed();
+        }
         const discovery = await discoverProjectAgents(
           ctx,
           (context) => this.deps.ensureProjectDiscovery(context),
@@ -121,6 +130,7 @@ export class ProjectToolRunHandler extends BaseHandler {
         if (!selected || !isToolVisibleTo(selected)) {
           return this.respond(builder.json({ error: "Tool not found" }, 404));
         }
+        if (toolTestDeclarationError(selected, payload.delegatedIntegrationTools)) return failed();
         const checkInWorker = getWorkerToolInputCheck(selected);
         if (checkInWorker) {
           const valid = await checkToolInputInWorker(checkInWorker, payload.arguments, signal)

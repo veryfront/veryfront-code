@@ -1,6 +1,7 @@
 import type { RuntimeConfigurationReference } from "#veryfront/agent/runtime/runtime-configuration-reference.ts";
 import { INPUT_VALIDATION_FAILED } from "#veryfront/errors";
 import { ControlPlaneRequestError } from "#veryfront/internal-agents/control-plane-auth.ts";
+import { toolTestOperationsSchema } from "../tool-test-operations.ts";
 import { MAX_TOOL_APPROVERS } from "#veryfront/tool/approval.ts";
 import { parseDispatchUuid, parseProjectRunConfiguration } from "../project-run-configuration.ts";
 import type { ProjectRunExecuteRequest, WorkflowResumeSignal } from "./contract.ts";
@@ -211,6 +212,14 @@ function parseEvalTarget(
     typeof id !== "string" || !id || id.length > 128 || id.trim() !== id
   ) {
     throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid evalTarget" });
+  }
+  const operations = readOwnRecordProperty(value, "delegatedIntegrationTools");
+  if (operations !== undefined) {
+    const parsed = toolTestOperationsSchema().safeParse(operations);
+    if (targetKind !== "tool" || !parsed.success) {
+      throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid evalTarget" });
+    }
+    return { kind: targetKind, id, delegatedIntegrationTools: parsed.data };
   }
   return { kind: targetKind, id };
 }
