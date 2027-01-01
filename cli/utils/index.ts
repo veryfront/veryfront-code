@@ -291,6 +291,7 @@ export function exitProcess(code: number): void {
 
 export {
   exitProcessAfterOutput,
+  ignoreClosedOutputPipes,
   type QueuedOutputStream,
   queuedOutputStreams,
   setQueuedOutputStreamsForTesting,

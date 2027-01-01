@@ -127,6 +127,7 @@ const nativeSlotProbeName = "x-veryfront-brand-probe";
 const noArguments: unknown[] = [];
 const nativeSlotProbeArguments = [nativeSlotProbeToken];
 const nativeSlotProbeNameArguments = [nativeSlotProbeName];
+const NativeErrorConstructor = Error;
 const structuredCloneTransferIteratorResult = freeze({ done: true, value: undefined });
 const structuredCloneEmptyTransferIterator = freeze({
   next: () => structuredCloneTransferIteratorResult,
@@ -152,6 +153,30 @@ function hasNativeSlot(
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Run native-slot probes that are expected to throw without collecting a stack
+ * trace for each error, which costs more than the probe itself.
+ *
+ * `read` must run only captured native methods: an error that project code
+ * creates inside it would have no stack. The limit is left alone unless it is a
+ * plain writable number, so this never calls a project-defined setter.
+ */
+export function withoutProbeStackTraces<T>(read: () => T): T {
+  const descriptor = getOwnPropertyDescriptor(NativeErrorConstructor, "stackTraceLimit");
+  if (
+    descriptor === undefined || !hasOwn(descriptor, "value") ||
+    typeof descriptor.value !== "number" || descriptor.writable !== true
+  ) {
+    return read();
+  }
+  NativeErrorConstructor.stackTraceLimit = 0;
+  try {
+    return read();
+  } finally {
+    NativeErrorConstructor.stackTraceLimit = descriptor.value;
   }
 }
 
@@ -224,7 +249,8 @@ function hasPrototypeDisguisedNativeSlot(value: unknown): boolean {
   } catch {
     return false;
   }
-  return hasNativeSlot(value, weakRefDeref) ||
+  return withoutProbeStackTraces(() =>
+    hasNativeSlot(value, weakRefDeref) ||
     hasNativeSlot(value, finalizationRegistryUnregister, nativeSlotProbeArguments) ||
     hasNativeSlot(value, urlHrefGet) ||
     hasNativeSlot(value, urlSearchParamsToString) ||
@@ -234,7 +260,8 @@ function hasPrototypeDisguisedNativeSlot(value: unknown): boolean {
     hasNativeSlot(value, abortControllerSignalGet) ||
     hasNativeSlot(value, formDataHas, nativeSlotProbeNameArguments) ||
     hasWebIdlBrandDataProperty(value) ||
-    hasUnsupportedNativeClone(value);
+    hasUnsupportedNativeClone(value)
+  );
 }
 
 function snapshotNativeBrandChecks(value: unknown): NativeBrandChecks | undefined {

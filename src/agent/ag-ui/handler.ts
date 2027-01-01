@@ -1,3 +1,4 @@
+import { formatStandardAgUiEvent, type StandardAgUiRun } from "./standard-event.ts";
 import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { readAgentAvatarUrl } from "#veryfront/agent/runtime-agent-config.ts";
 import { formAnswerHeader } from "#veryfront/chat/form-answer.ts";
@@ -41,7 +42,6 @@ import {
 import {
   createStreamTransformState,
   finalizeRunEvents,
-  formatAgUiEvent,
 } from "#veryfront/internal-agents/ag-ui-sse.ts";
 import { createChatUiMessageStreamFromDataStream } from "../streaming/chat-ui-message-stream.ts";
 import { streamDataStreamEvents } from "../streaming/data-stream.ts";
@@ -271,17 +271,21 @@ function closeController(controller: ReadableStreamDefaultController<Uint8Array>
   }
 }
 
-function enqueueEvent(
+/** Write one frame of a run. Returns false once the client is gone. */
+type EnqueueAgUiEvent = (event: string, payload: Record<string, unknown>) => boolean;
+
+function createAgUiEventEnqueuer(
   controller: ReadableStreamDefaultController<Uint8Array>,
-  event: string,
-  payload: Record<string, unknown>,
-): boolean {
-  try {
-    controller.enqueue(formatAgUiEvent(event, payload));
-    return true;
-  } catch {
-    return false;
-  }
+  run: StandardAgUiRun,
+): EnqueueAgUiEvent {
+  return (event, payload) => {
+    try {
+      controller.enqueue(formatStandardAgUiEvent(event, payload, run));
+      return true;
+    } catch {
+      return false;
+    }
+  };
 }
 
 function hasFinalizedAssistantOutput(response: AgentResponse | null): boolean {
@@ -339,7 +343,7 @@ async function pumpAgUiChatStreamEvents(
   responseMessageId: string,
   encoder: AgUiChatUiChunkEncoder,
   recording: AgUiRunEventRecording,
-  controller: ReadableStreamDefaultController<Uint8Array>,
+  enqueueEvent: EnqueueAgUiEvent,
   recordRunError: (event: string) => void,
   prepareToolResultIfNeeded: (event: string, payload: Record<string, unknown>) => void,
 ): Promise<boolean> {
@@ -382,7 +386,7 @@ async function pumpAgUiChatStreamEvents(
       for (const mapped of encoder.encode(encoded)) {
         recordRunError(mapped.event);
         prepareToolResultIfNeeded(mapped.event, mapped.payload);
-        if (!enqueueEvent(controller, mapped.event, mapped.payload)) {
+        if (!enqueueEvent(mapped.event, mapped.payload)) {
           return false;
         }
       }
@@ -397,12 +401,12 @@ async function pumpAgUiChatStreamEvents(
 
 function enqueueAgUiFinalEvents(
   finalEvents: readonly { event: string; payload: Record<string, unknown> }[],
-  controller: ReadableStreamDefaultController<Uint8Array>,
+  enqueueEvent: EnqueueAgUiEvent,
   recordRunError: (event: string) => void,
 ): boolean {
   for (const event of finalEvents) {
     recordRunError(event.event);
-    if (!enqueueEvent(controller, event.event, event.payload)) {
+    if (!enqueueEvent(event.event, event.payload)) {
       return false;
     }
   }
@@ -410,19 +414,19 @@ function enqueueAgUiFinalEvents(
 }
 
 function enqueueAgUiInitialEvents(
-  controller: ReadableStreamDefaultController<Uint8Array>,
+  enqueueEvent: EnqueueAgUiEvent,
   run: Record<string, unknown>,
   request: AgUiRequest,
 ): boolean {
-  if (!enqueueEvent(controller, "RunStarted", run)) return false;
-  if (!enqueueEvent(controller, "StateSnapshot", { snapshot: {} })) return false;
-  return enqueueEvent(controller, "MessagesSnapshot", { messages: request.messages });
+  if (!enqueueEvent("RunStarted", run)) return false;
+  if (!enqueueEvent("StateSnapshot", { snapshot: {} })) return false;
+  return enqueueEvent("MessagesSnapshot", { messages: request.messages });
 }
 
 function finalizeAgUiEmptyUpstream(
   state: ReturnType<typeof createStreamTransformState>,
   completedResponse: AgentResponse | null,
-  controller: ReadableStreamDefaultController<Uint8Array>,
+  enqueueEvent: EnqueueAgUiEvent,
   recordRunError: (event: string) => void,
   finishRun: () => void,
 ): void {
@@ -430,7 +434,7 @@ function finalizeAgUiEmptyUpstream(
   if (
     !enqueueAgUiFinalEvents(
       finalizeRunEvents(state, completedResponse),
-      controller,
+      enqueueEvent,
       recordRunError,
     )
   ) return;
@@ -593,6 +597,7 @@ async function createAgUiStreamResponse(
   let recording: AgUiRunEventRecording | undefined;
   const stream = new ReadableStream<Uint8Array>({
     start: async (controller) => {
+      const enqueueEvent = createAgUiEventEnqueuer(controller, { threadId, runId });
       const state = createStreamTransformState();
       const prepareToolResultIfNeeded = (event: string, payload: Record<string, unknown>) => {
         if (
@@ -609,7 +614,7 @@ async function createAgUiStreamResponse(
       };
 
       if (
-        !enqueueAgUiInitialEvents(controller, {
+        !enqueueAgUiInitialEvents(enqueueEvent, {
           runId,
           threadId,
           agentId,
@@ -651,7 +656,7 @@ async function createAgUiStreamResponse(
           finalizeAgUiEmptyUpstream(
             state,
             getCompletedResponse?.() ?? null,
-            controller,
+            enqueueEvent,
             recordRunError,
             finishRun,
           );
@@ -667,7 +672,7 @@ async function createAgUiStreamResponse(
             `${runId}:assistant`,
             encoder,
             recording,
-            controller,
+            enqueueEvent,
             recordRunError,
             prepareToolResultIfNeeded,
           ))
@@ -676,14 +681,14 @@ async function createAgUiStreamResponse(
         if (
           !enqueueAgUiFinalEvents(
             encoder.finalize(getCompletedResponse?.() ?? null),
-            controller,
+            enqueueEvent,
             recordRunError,
           )
         ) return;
         finishRun();
       } catch (error) {
         recordFailure(error);
-        enqueueEvent(controller, "RunError", {
+        enqueueEvent("RunError", {
           message: error instanceof Error ? error.message : "Agent run failed",
         });
       } finally {

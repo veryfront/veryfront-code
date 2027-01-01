@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { captureHostBuiltinModuleLoader } from "./native-brand-checks.ts";
+import { captureHostBuiltinModuleLoader, withoutProbeStackTraces } from "./native-brand-checks.ts";
 
 describe("native brand checks", () => {
   it("captures only an own host loader and calls its getter once with the host receiver", () => {
@@ -256,6 +256,38 @@ describe("native brand checks", () => {
     assertEquals(plainResult, false);
     assertEquals(nativeResult, true);
     assertEquals(iteratorCalls, 0);
+  });
+
+  it("skips stack traces only while native slots are probed", () => {
+    const original = Object.getOwnPropertyDescriptor(Error, "stackTraceLimit");
+    let setterCalls = 0;
+    try {
+      Object.defineProperty(Error, "stackTraceLimit", {
+        configurable: true,
+        enumerable: true,
+        value: 7,
+        writable: true,
+      });
+      assertEquals(withoutProbeStackTraces(() => Error.stackTraceLimit), 0);
+      assertEquals(Error.stackTraceLimit, 7);
+      assertThrows(() =>
+        withoutProbeStackTraces(() => {
+          throw new TypeError("probe");
+        }), TypeError);
+      assertEquals(Error.stackTraceLimit, 7);
+
+      // A limit that project code controls is never written to.
+      Object.defineProperty(Error, "stackTraceLimit", {
+        configurable: true,
+        get: () => 7,
+        set: () => void setterCalls++,
+      });
+      assertEquals(withoutProbeStackTraces(() => "read"), "read");
+      assertEquals(setterCalls, 0);
+    } finally {
+      if (original) Object.defineProperty(Error, "stackTraceLimit", original);
+      else delete (Error as { stackTraceLimit?: number }).stackTraceLimit;
+    }
   });
 
   it("does not invoke proxy traps while checking non-plain builtins", async () => {

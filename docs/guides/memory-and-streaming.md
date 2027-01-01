@@ -259,7 +259,9 @@ full content in stored history.
 ### Server-side streaming
 
 Use `createAgUiHandler()` for chat UI routes. It validates the request, invokes
-the agent, and returns AG-UI SSE:
+the agent, and returns AG-UI SSE that Veryfront chat hooks and standard AG-UI
+clients such as `HttpAgent` from `@ag-ui/client` can read. `threadId` can be any
+string of 1 to 256 characters.
 
 ```ts
 // app/api/ag-ui/route.ts

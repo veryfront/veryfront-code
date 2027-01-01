@@ -266,7 +266,11 @@ type AgUiEventName =
   | "FileAttached"
   | "RuntimeEventRecorded";
 
-export function formatAgUiEvent(event: string, payload: Record<string, unknown>): Uint8Array {
+/** Validate one frame's payload and stamp its timing, without encoding it. */
+export function resolveAgUiEventPayload(
+  event: string,
+  payload: Record<string, unknown>,
+): Record<string, unknown> {
   const eventNameMatch = AG_UI_EVENT_NAME_PATTERN.exec(event);
   if (!eventNameMatch || eventNameMatch[0] !== event) {
     throw new TypeError(
@@ -310,7 +314,11 @@ export function formatAgUiEvent(event: string, payload: Record<string, unknown>)
       }
       : {}),
   };
-  const validatedPayload = schema ? schema.parse(timedPayload) : timedPayload;
+  return schema ? schema.parse(timedPayload) : timedPayload;
+}
+
+export function formatAgUiEvent(event: string, payload: Record<string, unknown>): Uint8Array {
+  const validatedPayload = resolveAgUiEventPayload(event, payload);
   return encoder.encode(`event: ${event}\ndata: ${JSON.stringify(validatedPayload)}\n\n`);
 }
 

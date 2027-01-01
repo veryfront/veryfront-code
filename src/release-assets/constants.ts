@@ -136,3 +136,5 @@ export function isAllowedReleaseAssetContentType(
 export function isValidContentHash(hash: string): boolean {
   return /^[0-9a-f]{64}$/.test(hash);
 }
+
+export const LOCAL_RELEASE_ASSET_MANIFEST_PATH = "_veryfront/release-asset-manifest.json";

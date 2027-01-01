@@ -1,3 +1,4 @@
+import { LOCAL_RELEASE_ASSET_MANIFEST_PATH } from "#veryfront/release-assets/constants.ts";
 import {
   captureLocalReactPeers,
   type LocalReactPeerSnapshot,
@@ -34,7 +35,7 @@ import { VERSION } from "#veryfront/utils/version.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 
-export const LOCAL_RELEASE_ASSET_MANIFEST_PATH = "_veryfront/release-asset-manifest.json";
+export { LOCAL_RELEASE_ASSET_MANIFEST_PATH };
 
 export interface LocalReleaseAssetOptions {
   reactPeers?: LocalReactPeerSnapshot;
