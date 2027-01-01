@@ -96,6 +96,11 @@ When the answer quotes a passage,
 the `DocumentCited` event carries the document title, passage and available page
 number so the reader can check it without opening a project file.
 
+An exact path lookup returns the document body. If the answer quotes it,
+the runtime can cite a short excerpt from the body. The index holds up to 32,768
+characters per document and 65,536 characters per run, excluding frontmatter.
+A matching search passage takes priority because it can include a page number.
+
 Use `createAgUiHandler` or `createAgUiRuntimeHandler` for app chat. Each
 withholds tool arguments and results when a resumed stream has no tool name.
 The lower-level `createAgUiChunkEncoderBridge` and

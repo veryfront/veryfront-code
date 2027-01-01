@@ -336,6 +336,31 @@ describe("agent/ag-ui passage citations", () => {
     }
   });
 
+  it("cites the quoted document returned by an exact path on hosted and runtime streams", async () => {
+    const path = "knowledge/reef-log.md";
+    const quote = "The field station code is TIDE-428.";
+    const output = {
+      mode: "search",
+      query: path,
+      data: [{ path, matched_fields: ["path"], content: "Private notes.\n\n" + quote }],
+    };
+    const events = [
+      SEARCH_EVENTS[0]!,
+      { ...SEARCH_EVENTS[1]!, input: { query: path } },
+      { ...SEARCH_EVENTS[2]!, output },
+      QUOTING_RUN[3]!,
+      { type: "text-delta", id: "text-1", delta: quote },
+      ...QUOTING_RUN.slice(-2),
+    ];
+    for (const frames of await runAllPaths(events)) {
+      const { text, citations } = readAnswer(frames);
+      assertEquals(text, quote + "[1]");
+      assertEquals(citations.length, 1);
+      assertEquals(JSON.stringify(citations).includes("Private notes"), false);
+      assertEquals(JSON.stringify(citations).includes(path), false);
+    }
+  });
+
   it("emits the citation the hosted path emits, once on each path", async () => {
     const hosted = readAnswer(await runHostedPath(QUOTING_RUN));
 

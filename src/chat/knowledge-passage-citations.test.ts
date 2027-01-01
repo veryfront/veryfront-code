@@ -77,6 +77,175 @@ function sourcesOf(events: ChatStreamEvent[]) {
 }
 
 describe("chat/knowledge-passage-citations", () => {
+  const station = "The field station code is TIDE-428.";
+  const exact = (content: string, path = "knowledge/reef-log.md") => ({
+    mode: "search",
+    query: path,
+    data: [{ path, matched_fields: ["path"], content }],
+  });
+
+  it("cites a quote from the document returned for a path, without publishing its other text", () => {
+    const result = exact("Private notes.\n\n" + station + "\n\nOther observations.");
+    for (const output of [result, { structuredContent: result }, JSON.stringify(result)]) {
+      const events = run([searchOutput(output), ...answer(station)]);
+      assertEquals(textOf(events), station + "[1]");
+      const sources = sourcesOf(events);
+      assertEquals(sources.length, 1);
+      assertEquals(sources[0]?.title, "Reef log");
+      assert(sources[0]?.passage?.includes("TIDE-428"));
+      assert(!JSON.stringify(sources).includes("Private"));
+      assert(!JSON.stringify(sources).includes("Other observations"));
+      assert(!JSON.stringify(sources).includes("knowledge/"));
+    }
+  });
+
+  it("cites a repeated phrase once near the end of a long document", () => {
+    const content = "A quiet morning. ".repeat(1100) + station + " Unrelated. ".repeat(120) +
+      station;
+    const events = run([searchOutput(exact(content)), ...answer(station)]);
+    assertEquals(textOf(events), station + "[1]");
+    assertEquals(sourcesOf(events).length, 1);
+    assert(sourcesOf(events)[0]?.passage?.includes("TIDE-428"));
+    assert(!sourcesOf(events)[0]?.passage?.includes("Unrelated"));
+  });
+
+  it("bounds document indexing across lookups without displacing regular search hits", () => {
+    const large = exact("A quiet morning at the field station. ".repeat(1000) + station);
+    const other = exact(large.data[0]!.content, "knowledge/second.md");
+    const documents = [
+      searchOutput(large),
+      searchOutput(other),
+      searchOutput(exact(station, "knowledge/third.md")),
+    ];
+    assertEquals(sourcesOf(run([...documents, ...answer(station)])), []);
+    const regular = {
+      data: [{ path: "knowledge/third.md", passages: [{ text: station, page: 5 }] }],
+    };
+    const events = run([...documents, searchOutput(regular), ...answer(station)]);
+    assertEquals(sourcesOf(events).map((source) => source.page), [5]);
+  });
+
+  it("keeps earlier quotes available when a duplicate lookup would exceed the budget", () => {
+    const first = exact("A quiet morning. ".repeat(1200) + station);
+    const second = exact(
+      "The second report describes a different site. ".repeat(1000),
+      "knowledge/second.md",
+    );
+    const events = run([
+      searchOutput(first),
+      searchOutput(second),
+      searchOutput(first),
+      ...answer(station),
+    ]);
+    assertEquals(textOf(events), station + "[1]");
+  });
+
+  it("cites both a ranked passage and a different exact quote in one sentence", () => {
+    const phrase = "Early visitors should register before leaving the office";
+    const regular = {
+      data: [{ path: "knowledge/guide.md", passages: [{ text: phrase + ".", page: 5 }] }],
+    };
+    const events = run([
+      searchOutput(regular),
+      searchOutput(exact(station)),
+      ...answer(phrase + ", and " + station),
+    ]);
+    assertEquals(sourcesOf(events).map((source) => source.title), ["Guide", "Reef log"]);
+  });
+
+  it("skips a cross-paragraph phrase when a later paragraph contains the quote", () => {
+    const quote = "Marine researchers record coastal temperatures every morning before breakfast.";
+    const content = quote.replace("researchers ", "researchers\n\n") + "\n\n" + quote;
+    const events = run([searchOutput(exact(content)), ...answer(quote)]);
+    assertEquals(textOf(events), quote + "[1]");
+    assertEquals(sourcesOf(events)[0]?.passage, quote);
+  });
+
+  it("cites only the ranked source when it covers part of a longer quote", () => {
+    const quote = "Marine researchers record coastal temperatures every morning before breakfast.";
+    const exactOutput = exact(quote);
+    const regular = {
+      data: [{ path: exactOutput.query, passages: [{ text: quote.split(" before")[0], page: 5 }] }],
+    };
+    const events = run([searchOutput(regular), searchOutput(exactOutput), ...answer(quote)]);
+    assertEquals(sourcesOf(events).map((source) => source.page), [5]);
+  });
+
+  it("cites two separate paragraphs from one document in the same sentence", () => {
+    const first = "Marine researchers record coastal temperatures every morning";
+    const content = first + ".\n\nDo not include this text.\n\n" + station;
+    const events = run([searchOutput(exact(content)), ...answer(first + ", and " + station)]);
+    assertEquals(sourcesOf(events).map((source) => source.passage), [first + ".", station]);
+  });
+
+  it("cites the complete quote when another paragraph shares its opening", () => {
+    const prefix = "Marine researchers record coastal temperatures every ";
+    const quote = prefix + "morning before breakfast.";
+    for (const separator of [" ", "\n\n"]) {
+      const content = prefix + "evening after dinner." + separator + quote;
+      const events = run([searchOutput(exact(content)), ...answer(quote)]);
+      assertEquals(sourcesOf(events).map((source) => source.passage), [quote]);
+    }
+  });
+
+  it("keeps a lowercase quote at document edges intact without adding surrounding words", () => {
+    const quote = "field researchers measure coastal water temperatures before sunrise";
+    const events = run([searchOutput(exact(quote)), ...answer(quote)]);
+    assertEquals(sourcesOf(events).map((source) => source.passage), [quote]);
+  });
+
+  it("checks newly appended text when the agent looks up the same file again", () => {
+    const prefix = "A quiet morning at the field station.\n\n";
+    const events = run([
+      searchOutput(exact(prefix)),
+      searchOutput(exact(prefix + station)),
+      ...answer(station),
+    ]);
+    assertEquals(sourcesOf(events).map((source) => source.passage), [station]);
+  });
+
+  it("keeps adjacent paragraphs separate even when the answer joins them with a comma", () => {
+    const first = "Marine researchers record coastal temperatures every morning";
+    const content = first + ".\n\n" + station;
+    const events = run([searchOutput(exact(content)), ...answer(first + ", " + station)]);
+    assertEquals(sourcesOf(events).map((source) => source.passage), [first + ".", station]);
+  });
+
+  it("keeps overlapping quotes when the document contains them in separate paragraphs", () => {
+    const first = "Marine researchers record coastal temperatures every morning";
+    const second = "Every morning before breakfast they check instruments.";
+    const content = first + ".\n\n" + second;
+    const events = run([
+      searchOutput(exact(content)),
+      ...answer(first + " before breakfast they check instruments."),
+    ]);
+    assertEquals(sourcesOf(events).map((source) => source.passage), [first + ".", second]);
+  });
+
+  it("prefers an existing passage over a second citation from a full lookup", () => {
+    const result = {
+      data: [{ path: "knowledge/reef-log.md", passages: [{ text: station, page: 2 }] }],
+    };
+    const events = run([searchOutput(exact(station)), searchOutput(result), ...answer(station)]);
+    assertEquals(sourcesOf(events).map((source) => source.page), [2]);
+  });
+
+  it("does not turn a browse result, unquoted content or YAML metadata into a source", () => {
+    for (
+      const output of [
+        { ...exact(station), mode: "browse" },
+        exact("The current location is still unknown."),
+        exact("---\nsummary: " + station + "\n---\nObservations"),
+        {
+          mode: "search",
+          data: [{ path: "knowledge/log.md", content: station, matched_fields: ["title"] }],
+        },
+      ]
+    ) {
+      assertEquals(sourcesOf(run([searchOutput(output), ...answer(station)])), []);
+    }
+  });
+
   it("cites the quoted passage with its title, page and whole sentences", () => {
     const events = run([
       searchOutput(),
