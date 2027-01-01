@@ -1928,3 +1928,5 @@ export {
 } from "./hosted/accepted-child-input-scope.ts";
 
 export { getVerifiedHostedTaskInput } from "./hosted/task-input.ts";
+// Deployment-owned service code. Use `veryfront/tool` for every other source.
+export { claimPlatformRemoteMCPToolSourceFactory } from "../tool/remote-mcp.ts";
