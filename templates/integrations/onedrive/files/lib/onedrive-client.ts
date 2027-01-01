@@ -1,8 +1,8 @@
-import { OAuthService, oneDriveConfig } from "veryfront/oauth";
+import { OAuthService, microsoftOneDriveConfig } from "veryfront/oauth";
 import { tokenStore } from "./token-store.ts";
 
 // OAuthService refreshes expired tokens under the store's refresh lock.
-const onedriveService = new OAuthService(oneDriveConfig, tokenStore);
+const onedriveService = new OAuthService(microsoftOneDriveConfig, tokenStore);
 
 const GRAPH_API_URL = "https://graph.microsoft.com/v1.0";
 

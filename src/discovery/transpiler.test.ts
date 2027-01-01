@@ -193,8 +193,8 @@ describe("embedding module static import", () => {
 });
 
 describe("knowledge module static import", () => {
-  it("exports projectKnowledge", () => {
-    assertEquals(typeof knowledgeMod.projectKnowledge, "function");
+  it("exports knowledge", () => {
+    assertEquals(typeof knowledgeMod.knowledge, "function");
   });
 });
 

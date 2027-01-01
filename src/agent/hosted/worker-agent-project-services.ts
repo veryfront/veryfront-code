@@ -12,10 +12,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { INVALID_ARGUMENT, PERMISSION_DENIED } from "#veryfront/errors";
 import { resolveHostOwnedApiBaseUrl } from "#veryfront/config/host-api-base.ts";
 import {
-  type ProjectKnowledgeLookupInput,
-  type ProjectKnowledgeScopeSelector,
-  searchRunProjectKnowledge,
-} from "#veryfront/knowledge/index.ts";
+  type KnowledgeLookupInput,
+  type KnowledgeScopeSelector,
+  searchRunKnowledge,
+} from "#veryfront/knowledge/knowledge.ts";
 import {
   fetchSandboxUrl,
   type HostSandboxResponse,
@@ -63,12 +63,12 @@ export async function runWorkerKnowledgeSearch(
   if (!search.success) throw INVALID_ARGUMENT.create({ detail: "Invalid knowledge search" });
   const authToken = requireRunCredential(context);
   const { input, config } = search.data;
-  return await searchRunProjectKnowledge(
+  return await searchRunKnowledge(
     {
-      input: input as ProjectKnowledgeLookupInput,
+      input: input as KnowledgeLookupInput,
       config: {
         contentDir: config.contentDir,
-        scope: config.scope as ProjectKnowledgeScopeSelector | undefined,
+        scope: config.scope as KnowledgeScopeSelector | undefined,
       },
     },
     { ...context, authToken },

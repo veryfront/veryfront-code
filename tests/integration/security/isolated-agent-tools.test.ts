@@ -188,7 +188,7 @@ const PROJECT_FILES: Record<string, string> = {
     "project",
     `async (input) => {
       const { Sandbox } = await import("veryfront/sandbox");
-      const { searchProjectKnowledge } = await import("veryfront/knowledge");
+      const { knowledge } = await import("veryfront/knowledge");
       const attempt = (run) => run().catch((error) => String(error.detail ?? error.message));
       if (input.query === "cancel") {
         const cancelled = await attempt(() =>
@@ -197,7 +197,7 @@ const PROJECT_FILES: Record<string, string> = {
       }
       return input.query === "sandbox"
         ? await attempt(async () => (await Sandbox.create()).id)
-        : await attempt(() => searchProjectKnowledge({ query: input.query }));
+        : await attempt(() => knowledge().lookup({ query: input.query }));
     }`,
   ),
   "tools/prints.ts": toolSource(

@@ -27,7 +27,7 @@ import {
   xeroConfig,
   zoomConfig,
 } from "./common.ts";
-import { bitbucketConfig } from "./atlassian.ts";
+import { atlassianBitbucketConfig } from "./atlassian.ts";
 import { OAuthService } from "./base.ts";
 import { INTEGRATIONS_REQUIRING_PROVIDER_ADAPTER } from "#veryfront/integrations/feature-flags.ts";
 
@@ -140,7 +140,7 @@ describe("oauth provider configs", () => {
     assertEquals(airtableConfig.pkceMode, "required");
     assertEquals(hubspotConfig.tokenUrl, "https://api.hubapi.com/oauth/v3/token");
     assertEquals(hubspotConfig.pkceMode, "unsupported");
-    assertEquals(bitbucketConfig.useBasicAuth, true);
+    assertEquals(atlassianBitbucketConfig.useBasicAuth, true);
     assertEquals(quickbooksConfig.useBasicAuth, true);
     assertEquals(xeroConfig.useBasicAuth, true);
     assertEquals(twitterConfig.authorizationUrl, "https://x.com/i/oauth2/authorize");

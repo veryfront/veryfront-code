@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd";
 import { assertEquals, assertNotStrictEquals, assertThrows } from "#veryfront/testing/assert";
 import type { Prompt } from "./types.ts";
 import { prompt } from "./factory.ts";
-import { promptRegistry, promptRegistryInternal } from "./registry.ts";
+import {
+  getAllPrompts,
+  getPrompt,
+  promptRegistry,
+  promptRegistryInternal,
+  registerPrompt,
+} from "./registry.ts";
 
 describe("prompt registry", () => {
   beforeEach(() => {
@@ -12,6 +18,16 @@ describe("prompt registry", () => {
 
   afterEach(() => {
     promptRegistryInternal.clearAll();
+  });
+
+  it("keeps a registered prompt available after its snapshot is cleared", async () => {
+    const value = prompt({ id: "welcome", description: "Greeting", content: "Hi {name}" });
+    registerPrompt(value.id, value);
+    const snapshot = getAllPrompts();
+    assertEquals(snapshot.get(value.id)?.id, value.id);
+    snapshot.clear();
+    assertEquals(getPrompt(value.id)?.id, value.id);
+    assertEquals(await promptRegistry.getContent(value.id, { name: "Ada" }), "Hi Ada");
   });
 
   describe("getContent()", () => {

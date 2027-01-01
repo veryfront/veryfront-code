@@ -33,7 +33,7 @@ import {
   type AgentServiceSandboxToolsOptions,
   type AgentServiceSandboxToolsResult,
   createAgentServiceSandboxTools,
-} from "#veryfront/sandbox";
+} from "#veryfront/sandbox/agent-service-tools.ts";
 import {
   createLiveStudioMcpTools,
   type LiveStudioMcpToolsOptions,

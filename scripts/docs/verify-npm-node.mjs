@@ -122,22 +122,28 @@ try {
   assertType(toolMod.registerTool, "function", "registerTool is function");
   assert(!("toolRegistry" in toolMod), "toolRegistry is not public");
 
-  // Sanity: create a tool and verify it has the right shape
-  const { z } = await import(resolve(NPM, "node_modules/zod/index.cjs"));
+  const { ensureBuiltinSchemaValidator } = await import(
+    resolve(NPM, "esm/src/extensions/builtin-schema-validator.js")
+  );
+  ensureBuiltinSchemaValidator();
+  const { defineSchema } = await imp("./schemas");
   const testTool = toolMod.tool({
     id: "test-tool",
     description: "A test tool",
-    inputSchema: z.object({ query: z.string() }),
+    inputSchema: defineSchema((v) => v.object({ query: v.string() }))(),
     execute: async ({ query }) => ({ result: query }),
   });
   assert(testTool.id === "test-tool", "tool().id is correct");
   assert(testTool.description === "A test tool", "tool().description is correct");
   assertType(testTool.execute, "function", "tool().execute is function");
 
-  // Execute the tool
-  const result = await testTool.execute({ query: "hello" });
+  toolMod.registerTool(testTool.id, testTool);
+  const registered = toolMod.getTool(testTool.id);
+  assert(registered?.id === testTool.id, "getTool returns the registered tool");
+  assert(toolMod.getAllTools().get(testTool.id) === registered, "getAllTools includes the registered tool");
+  const result = await registered.execute({ query: "hello" });
   assert(result.result === "hello", "tool execute returns correct result");
-  console.log("  OK    tool — 9 checks");
+  console.log("  OK    tool — 14 checks");
 } catch (err) {
   failed++;
   errors.push(`tool: ${err.message}`);
@@ -293,6 +299,20 @@ try {
   console.log(`  FAIL  fs — ${err.message}`);
 }
 
+// --- Skill ---
+console.log("veryfront/skill:");
+try {
+  const skillMod = await imp("./skill");
+  assertType(skillMod.getSkill, "function", "getSkill is function");
+  assertType(skillMod.getAllSkills, "function", "getAllSkills is function");
+  assertType(skillMod.registerSkill, "function", "registerSkill is function");
+  assert(!("skillRegistry" in skillMod), "skillRegistry is not public");
+  console.log("  OK    skill — 4 checks");
+} catch (err) {
+  failed++;
+  errors.push(`skill: ${err.message}`);
+}
+
 // --- Prompt ---
 console.log("veryfront/prompt:");
 try {
@@ -389,7 +409,7 @@ try {
 
 // --- Summary ---
 console.log(`\n${"=".repeat(50)}`);
-console.log(`${passed} passed, ${failed} failed (${passed + failed} total checks across 19 modules)`);
+console.log(`${passed} passed, ${failed} failed (${passed + failed} total checks across 20 modules)`);
 
 if (errors.length > 0) {
   console.log("\nFailures:");

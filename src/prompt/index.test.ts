@@ -16,6 +16,7 @@ describe("prompt/index.ts exports", () => {
 
   it("keeps public exports wired to their owning modules", () => {
     assertStrictEquals(promptModule.prompt, factoryModule.prompt);
+    assertStrictEquals(publicPromptModule.prompt, promptModule.prompt);
     for (const name of ["getPrompt", "getAllPrompts", "registerPrompt"] as const) {
       assertStrictEquals(promptModule[name], registryModule[name]);
       assertStrictEquals(publicPromptModule[name], promptModule[name]);

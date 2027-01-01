@@ -17,7 +17,7 @@ const microsoftBase = {
 } satisfies Omit<OAuthServiceConfig, "serviceId" | "apiBaseUrl" | "defaultScopes">;
 
 /** Configuration used by outlook. */
-export const outlookConfig: OAuthServiceConfig = {
+export const microsoftOutlookConfig: OAuthServiceConfig = {
   ...microsoftBase,
   additionalAuthParams: { ...microsoftBase.additionalAuthParams },
   serviceId: "outlook",
@@ -36,7 +36,7 @@ export const outlookConfig: OAuthServiceConfig = {
 };
 
 /** Configuration used by teams. */
-export const teamsConfig: OAuthServiceConfig = {
+export const microsoftTeamsConfig: OAuthServiceConfig = {
   ...microsoftBase,
   additionalAuthParams: { ...microsoftBase.additionalAuthParams },
   serviceId: "teams",
@@ -55,7 +55,7 @@ export const teamsConfig: OAuthServiceConfig = {
 };
 
 /** Configuration used by share point. */
-export const sharePointConfig: OAuthServiceConfig = {
+export const microsoftSharePointConfig: OAuthServiceConfig = {
   ...microsoftBase,
   additionalAuthParams: { ...microsoftBase.additionalAuthParams },
   serviceId: "sharepoint",
@@ -72,7 +72,7 @@ export const sharePointConfig: OAuthServiceConfig = {
 };
 
 /** Configuration used by one drive. */
-export const oneDriveConfig: OAuthServiceConfig = {
+export const microsoftOneDriveConfig: OAuthServiceConfig = {
   ...microsoftBase,
   additionalAuthParams: { ...microsoftBase.additionalAuthParams },
   serviceId: "onedrive",
@@ -88,8 +88,8 @@ export const oneDriveConfig: OAuthServiceConfig = {
 };
 
 export const microsoftServices = {
-  outlook: outlookConfig,
-  teams: teamsConfig,
-  sharepoint: sharePointConfig,
-  onedrive: oneDriveConfig,
+  outlook: microsoftOutlookConfig,
+  teams: microsoftTeamsConfig,
+  sharepoint: microsoftSharePointConfig,
+  onedrive: microsoftOneDriveConfig,
 } as const;

@@ -758,7 +758,7 @@ describe("prompt-reference suggestions", () => {
     return { records, stop };
   }
 
-  it("shows the Studio name and sends the request for both saved prompt shapes", async () => {
+  it("preserves unmarked starters and resolves explicitly marked content", async () => {
     promptRegistryInternal.clearAll();
     try {
       const content = "Divide 42 euros between three friends.";
@@ -776,7 +776,13 @@ describe("prompt-reference suggestions", () => {
       );
       promptRegistry.register(
         "edited",
-        prompt({ id: "edited", description: name, suggestion: content, content }),
+        prompt({
+          id: "edited",
+          description: name,
+          suggestion: name,
+          suggestionSource: "content",
+          content,
+        }),
       );
       const metadata = await getRuntimeAgentPublicMetadata(
         "support",
@@ -790,7 +796,7 @@ describe("prompt-reference suggestions", () => {
 
       assertEquals(metadata.suggestions, {
         suggestions: [
-          { type: "prompt", id: "split-the-bill", title: name, prompt: content },
+          { type: "prompt", id: "split-the-bill", title: "split-the-bill", prompt: name },
           { type: "prompt", id: "edited", title: name, prompt: content },
         ],
       });

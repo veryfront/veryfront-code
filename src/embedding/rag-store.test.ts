@@ -6,7 +6,7 @@ import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
 import { join } from "#veryfront/compat/path";
 import { VeryfrontError } from "#veryfront/errors";
-import { projectKnowledge } from "#veryfront/knowledge/index.ts";
+import { knowledge } from "#veryfront/knowledge/knowledge.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
 import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
 import { withLocalJsonStoreLock } from "./local-json-store-lock.ts";
@@ -2076,7 +2076,7 @@ describe("ragStore", () => {
           return new Response(`Unexpected ${request.method} ${url.pathname}`, { status: 500 });
         },
         async () => {
-          const knowledge = projectKnowledge({
+          const docs = knowledge({
             backend: "veryfront-cloud",
             branch: "preview",
             contentDir: "knowledge",
@@ -2088,10 +2088,10 @@ describe("ragStore", () => {
             },
           });
 
-          assertEquals(await knowledge.search("secret", { topK: 0 }), []);
-          await knowledge.search("secret", { topK: 8, threshold: 0 });
-          await knowledge.search("secret", { topK: 101, threshold: 0 });
-          const result = await knowledge.retrieve("secret", { topK: 1, threshold: 0 });
+          assertEquals(await docs.search("secret", { topK: 0 }), []);
+          await docs.search("secret", { topK: 8, threshold: 0 });
+          await docs.search("secret", { topK: 101, threshold: 0 });
+          const result = await docs.retrieve("secret", { topK: 1, threshold: 0 });
           assertEquals(result.matches.map((match) => match.source), ["knowledge/allowed/topic.md"]);
         },
       );
@@ -2132,7 +2132,7 @@ describe("ragStore", () => {
           return new Response(`Unexpected ${request.method} ${url.pathname}`, { status: 500 });
         },
         async () => {
-          const knowledge = projectKnowledge({
+          const docs = knowledge({
             backend: "veryfront-cloud",
             branch: "preview",
             contentDir: "knowledge",
@@ -2142,7 +2142,7 @@ describe("ragStore", () => {
           });
 
           const error = await assertRejects(
-            () => knowledge.retrieve("secret", { topK: 1, threshold: 0 }),
+            () => docs.retrieve("secret", { topK: 1, threshold: 0 }),
             VeryfrontError,
             "did not acknowledge document scope",
           );

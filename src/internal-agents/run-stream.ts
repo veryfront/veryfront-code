@@ -138,8 +138,8 @@ import {
 import type {
   AgentServiceSandboxToolsOptions,
   AgentServiceSandboxToolsResult,
-} from "#veryfront/sandbox";
-import { createAgentServiceSandboxTools } from "#veryfront/sandbox";
+} from "#veryfront/sandbox/agent-service-tools.ts";
+import { createAgentServiceSandboxTools } from "#veryfront/sandbox/agent-service-tools.ts";
 import { tryResolve } from "#veryfront/extensions/contracts.ts";
 import { importFirstPartyExtensionModule } from "#veryfront/extensions/first-party-import.ts";
 import {

@@ -314,7 +314,7 @@ page at a time.
 
 ### Handle a refused session update
 
-`updateRunSession` and its deprecated alias `recordSession` throw
+`updateRunSession` throws
 `ExternalAgentWorkerRunLeaseLostError` when the API answers HTTP 400 with
 `code: RUN_LEASE_LOST`. Import the error from `veryfront/agent/service` and use
 `instanceof ExternalAgentWorkerRunLeaseLostError` or check its stable `code`

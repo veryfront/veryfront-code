@@ -1,9 +1,9 @@
-import { OAuthService, teamsConfig } from "veryfront/oauth";
+import { OAuthService, microsoftTeamsConfig } from "veryfront/oauth";
 import { tokenStore } from "./token-store.ts";
 import { htmlToPlainText } from "./teams-plain-text.ts";
 
 // OAuthService refreshes expired tokens under the store's refresh lock.
-const teamsService = new OAuthService(teamsConfig, tokenStore);
+const teamsService = new OAuthService(microsoftTeamsConfig, tokenStore);
 
 const GRAPH_API_BASE = "https://graph.microsoft.com/v1.0";
 

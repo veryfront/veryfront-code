@@ -93,12 +93,12 @@
  * const researcher = agent({ system: "Research topics thoroughly." });
  * const writer = agent({ system: "Write clear prose." });
  *
- * registerAgent(researcher);
- * registerAgent(writer);
+ * registerAgent("researcher", researcher);
+ * registerAgent("writer", writer);
  *
  * const orchestrator = agent({
  *   system: "Coordinate research and writing.",
- *   tools: getAgentsAsTools(["researcher", "writer"]),
+ *   tools: getAgentsAsTools(),
  *   maxSteps: 8,
  * });
  * ```
@@ -795,36 +795,6 @@ export {
 } from "./runtime/agent-invocation-contract.ts";
 export { normalizeAgUiRuntimeMessages } from "./ag-ui/runtime-support.ts";
 export {
-  type AgUiBrowserChunkEncoder,
-  type AgUiBrowserEncodedEvent,
-  type AgUiBrowserEncoderState,
-  type AgUiBrowserFinalizeTracker,
-  type AgUiBrowserResponseEncoder,
-  type AgUiBrowserResponseExecution,
-  type AgUiBrowserResponseRequestState,
-  type AgUiBrowserRunFinishedMetadata,
-  type AgUiChatUiChunkBrowserEncoder,
-  buildAgUiBrowserFinalizeResponse,
-  createAgUiBrowserChunkEncoder,
-  type CreateAgUiBrowserChunkEncoderOptions,
-  createAgUiBrowserEncoderState,
-  createAgUiBrowserFinalizeTracker,
-  type CreateAgUiBrowserFinalizeTrackerOptions,
-  createAgUiBrowserResponseStream,
-  type CreateAgUiBrowserResponseStreamInput,
-  createAgUiChatUiChunkBrowserEncoder,
-  type CreateAgUiChatUiChunkBrowserEncoderOptions,
-  createAgUiChatUiTrackedBrowserResponse,
-  type CreateAgUiChatUiTrackedBrowserResponseInput,
-  createAgUiRuntimeBrowserResponse,
-  type CreateAgUiRuntimeBrowserResponseInput,
-  createAgUiTrackedBrowserResponse,
-  type CreateAgUiTrackedBrowserResponseInput,
-  finalizeAgUiBrowserEvents,
-  mapRuntimeStreamEventToAgUiBrowserEvents,
-  normalizeAgUiBrowserRuntimeRequest,
-} from "./ag-ui/browser-aliases.ts";
-export {
   type AgUiEncodedEvent,
   type AgUiEncoderState,
   type AgUiRunFinishedMetadata,
@@ -905,7 +875,6 @@ export {
   buildRecoveredStepParts,
   createForkRuntimeStreamMappingState,
   createForkRuntimeUserMessage,
-  createFrameworkStreamState,
   createInitialForkRuntimeMessages,
   createStreamedStepState,
   DEFAULT_FORK_RESPONSE_PROMISE_TIMEOUT_MS,
@@ -917,16 +886,12 @@ export {
   type ForkRuntimeStreamLogger,
   type ForkRuntimeStreamMappingState,
   type ForkRuntimeStreamResult,
-  type FrameworkStreamState,
   getMaxForkRuntimeStepCount,
   mapAgUiRuntimeEventToForkParts,
-  mapFrameworkEventToForkParts,
   resolveForkRuntimeContinuationState,
   resolveForkStepResponse,
   runAgentRuntimeForkStep,
   type RunAgentRuntimeForkStepInput,
-  runFrameworkForkStep,
-  type RunFrameworkForkStepInput,
   shouldContinueForkRuntimeStep,
   startAgentRuntimeFork,
   type StartAgentRuntimeForkInput,
@@ -1018,10 +983,7 @@ export {
   ConversationMessageRecordSchema,
   type ConversationRecord,
   ConversationRecordSchema,
-  createConversationMessage,
-  createConversationRecord,
   ensureConversationProjectLink,
-  fetchConversationRecord,
   findLatestUserConversationMessageContext,
   getConversationMessageRecordSchema,
   getConversationRecordSchema,
@@ -1652,7 +1614,6 @@ export {
   type ConversationRunTargets,
   ConversationRunTargetsSchema,
   ConversationRunTerminalStateError,
-  createConversationAgentRun,
   createConversationRunEventQueueController,
   finalizeConversationAgentRun,
   flushConversationRunEventBatches,
@@ -1660,7 +1621,6 @@ export {
   getAppendConversationRunEventsResponseSchema,
   getCanonicalRunStatus,
   getCompleteConversationRunResponseSchema,
-  getConversationRun,
   getConversationRunProjectionSchema,
   getConversationRunStatusSchema,
   getConversationRunTargetsSchema,
@@ -1674,7 +1634,6 @@ export {
   recoverConversationRunAppendFailure,
   recoverConversationRunCursorMismatch,
   resolveConversationRunTargets,
-  resyncConversationRunAppendCursor,
   type TerminalConversationRunStatus,
 } from "./conversation/durable.ts";
 export {
@@ -1697,8 +1656,6 @@ export {
   ExternalAgentWorkerSchema,
   type ExternalAgentWorkerSession,
   ExternalAgentWorkerSessionSchema,
-  type RecordExternalAgentWorkerSessionInput,
-  type RegisterExternalAgentWorkerInput,
   type RenewExternalAgentWorkerRunLeaseInput,
   type UpdateExternalAgentWorkerRunSessionInput,
 } from "./service/external-worker-client.ts";

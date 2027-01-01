@@ -38,4 +38,31 @@ describe("prompt configuration schema", () => {
       );
     }
   });
+  it("matches the factory's static-content requirement for marked starters", () => {
+    const schema = getPromptConfigSchema();
+    for (
+      const { content, marked, accepted } of [
+        { content: "Classify.", marked: true, accepted: true },
+        { content: undefined, marked: true, accepted: false },
+        { content: " ", marked: true, accepted: false },
+        { content: undefined, marked: false, accepted: true },
+        { content: "", marked: false, accepted: true },
+      ]
+    ) {
+      const config = {
+        description: "Triage ticket",
+        suggestionSource: marked ? "content" as const : undefined,
+        content,
+        generate: () => "Generated instructions",
+      };
+      let factoryAccepted = true;
+      try {
+        prompt(config);
+      } catch {
+        factoryAccepted = false;
+      }
+      assertEquals(schema.safeParse(config).success, accepted);
+      assertEquals(factoryAccepted, accepted);
+    }
+  });
 });

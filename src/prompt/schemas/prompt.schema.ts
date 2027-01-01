@@ -54,6 +54,8 @@ export const getPromptConfigSchema = defineSchema((v) => {
     description: v.string(),
     /** Example message text to use as a chat suggestion */
     suggestion: v.string().optional(),
+    /** Send static content as the starter message only when explicitly selected. */
+    suggestionSource: v.enum(["content"]).optional(),
     /** MCP exposure and argument metadata. */
     mcp: getPromptMCPConfigSchema().optional(),
   };
@@ -71,7 +73,12 @@ export const getPromptConfigSchema = defineSchema((v) => {
       content: v.string().optional(),
       generate: generator,
     }),
-  ]);
+  ]).refine(
+    (config) =>
+      config.suggestionSource !== "content" ||
+      (typeof config.content === "string" && config.content.trim().length > 0),
+    { message: "A content suggestion must define non-empty static content" },
+  );
 });
 
 /** Configuration used by prompt. An explicit id must contain non-whitespace text. */

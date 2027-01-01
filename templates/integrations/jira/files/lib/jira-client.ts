@@ -1,9 +1,9 @@
-import { jiraConfig, OAuthService } from "veryfront/oauth";
+import { atlassianJiraConfig, OAuthService } from "veryfront/oauth";
 import { getEnv } from "./env.ts";
 import { tokenStore } from "./token-store.ts";
 
 // OAuthService refreshes expired tokens under the store's refresh lock.
-const jiraService = new OAuthService(jiraConfig, tokenStore);
+const jiraService = new OAuthService(atlassianJiraConfig, tokenStore);
 
 /**
  * The Atlassian site's cloud ID: JIRA_CLOUD_ID when set, otherwise the first site the

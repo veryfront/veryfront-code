@@ -18,7 +18,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
-import type { CreateSearchKnowledgeToolOptions, ProjectKnowledgeScopeSelector } from "./index.ts";
+import type { CreateSearchKnowledgeToolOptions, KnowledgeScopeSelector } from "./knowledge.ts";
 
 /** One file of the pinned source release's knowledge folder. */
 export interface SourceReleaseKnowledgeFile {
@@ -30,7 +30,7 @@ export interface SourceReleaseKnowledgeFile {
 export interface HostedKnowledgeSourceScope {
   readonly releaseId: string;
   /** The signed agent's knowledge selector; reads never exceed it. */
-  readonly knowledge: ProjectKnowledgeScopeSelector;
+  readonly knowledge: KnowledgeScopeSelector;
   /** Lists the release's knowledge folder; the host binds its credential. */
   readonly listKnowledgeFiles: () => Promise<readonly SourceReleaseKnowledgeFile[]>;
 }
