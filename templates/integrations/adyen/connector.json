@@ -90,6 +90,7 @@
       "name": "Get Session Result",
       "description": "Get session result",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/sessions/{sessionId}",
@@ -114,6 +115,7 @@
       "name": "List Payment Methods",
       "description": "List payment methods",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/paymentMethods",

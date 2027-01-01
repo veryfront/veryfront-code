@@ -3493,6 +3493,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Session Result",
       "description": "Get session result",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/sessions/{sessionId}",
@@ -3516,6 +3517,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Payment Methods",
       "description": "List payment methods",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/paymentMethods",
@@ -77582,6 +77584,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Shipments",
       "description": "List shipments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://panel.sendcloud.sc/api/v3/shipments",
@@ -77631,6 +77634,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Shipment",
       "description": "Get shipment",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://panel.sendcloud.sc/api/v3/shipments/{shipmentId}",
@@ -77701,6 +77705,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Shipping Options",
       "description": "List shipping options",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://panel.sendcloud.sc/api/v3/shipping-options",
@@ -77735,6 +77740,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Tracking",
       "description": "Get tracking",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://panel.sendcloud.sc/api/v3/parcels/tracking/{trackingNumber}",
@@ -77752,6 +77758,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Cancel Shipment",
       "description": "Cancel shipment before carrier collection",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://panel.sendcloud.sc/api/v3/shipments/{shipmentId}/cancel",
@@ -91912,6 +91919,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Payment",
       "description": "Get payment",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.unzer.com/v1/payments/{paymentId}",
@@ -91929,6 +91937,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Charge",
       "description": "Get charge",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.unzer.com/v1/payments/{paymentId}/charges/{chargeId}",
@@ -93903,6 +93912,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Query Products",
       "description": "Query products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/stores/v1/products/query",
@@ -93924,6 +93934,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Orders",
       "description": "Search orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/ecom/v1/orders/search",
@@ -93941,6 +93952,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://www.wixapis.com/ecom/v1/orders/{orderId}",
@@ -93959,6 +93971,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Query Contacts",
       "description": "Query contacts (1000 maximum per request)",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/contacts/v4/contacts/query",
@@ -93976,6 +93989,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Fulfillment",
       "description": "Mark order items as fulfilled",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/ecom/v1/fulfillments/orders/{orderId}/create-fulfillment",
@@ -94001,6 +94015,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Contact",
       "description": "Create contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/contacts/v4/contacts",
@@ -94024,6 +94039,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Product",
       "description": "Create product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/stores/v1/products",
@@ -95403,6 +95419,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Sales Orders",
       "description": "List sales orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v1/salesOrders",
@@ -95445,6 +95462,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Sales Order",
       "description": "Get sales order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v1/salesOrders/{salesOrderId}",
@@ -95463,6 +95481,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Products",
       "description": "List products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v2/products",
@@ -95499,6 +95518,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v2/customers",
@@ -95535,6 +95555,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Sales Order",
       "description": "Create sales order",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v1/salesOrders/actions/import",
@@ -95586,6 +95607,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Product",
       "description": "Get product",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v2/products/{productId}",
@@ -95604,6 +95626,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Customer",
       "description": "Get customer",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v2/customers/{customerId}",

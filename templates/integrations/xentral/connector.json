@@ -38,6 +38,7 @@
       "name": "List Sales Orders",
       "description": "List sales orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v1/salesOrders",
@@ -80,6 +81,7 @@
       "name": "Get Sales Order",
       "description": "Get sales order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v1/salesOrders/{salesOrderId}",
@@ -101,6 +103,7 @@
       "name": "List Products",
       "description": "List products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v2/products",
@@ -143,6 +146,7 @@
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v2/customers",
@@ -185,6 +189,7 @@
       "name": "Create Sales Order",
       "description": "Create sales order",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v1/salesOrders/actions/import",
@@ -239,6 +244,7 @@
       "name": "Get Product",
       "description": "Get product",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v2/products/{productId}",
@@ -260,6 +266,7 @@
       "name": "Get Customer",
       "description": "Get customer",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v2/customers/{customerId}",
