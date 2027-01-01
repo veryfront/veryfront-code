@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -305,10 +306,7 @@ describe("agent/ag-ui-runtime-chat-stream-encoder", () => {
           providerInputCostUsd: 0.01,
           providerOutputCostUsd: 0.02,
           providerCostUsd: 0.03,
-          veryfrontInputChargeUsd: 0.02,
-          veryfrontOutputChargeUsd: 0.03,
-          veryfrontChargeUsd: 0.05,
-          veryfrontBilledUsd: 0.06,
+          ...legacyCharges,
           costCredits: 0.25,
         },
       }),

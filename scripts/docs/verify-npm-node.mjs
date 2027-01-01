@@ -96,10 +96,13 @@ try {
   assertType(agentMod.agent, "function", "agent() is function");
   assertType(agentMod.createAgUiHandler, "function", "createAgUiHandler is function");
   assertType(agentMod.registerAgent, "function", "registerAgent is function");
+  assertType(agentMod.getAgent, "function", "getAgent is function");
+  assertType(agentMod.getAllAgents, "function", "getAllAgents is function");
+  assert(!("agentRegistry" in agentMod), "agentRegistry is not public");
   assertType(agentMod.getAgentsAsTools, "function", "getAgentsAsTools is function");
   assertType(agentMod.agentAsTool, "function", "agentAsTool is function");
   assertType(agentMod.createMemory, "function", "createMemory is function");
-  console.log("  OK    agent — 6 checks");
+  console.log("  OK    agent — 9 checks");
 } catch (err) {
   failed++;
   errors.push(`agent: ${err.message}`);
@@ -114,24 +117,33 @@ try {
   assertType(toolMod.dynamicTool, "function", "dynamicTool is function");
   assertType(toolMod.executeTool, "function", "executeTool is function");
   assertType(toolMod.createRemoteMCPToolSource, "function", "createRemoteMCPToolSource is function");
-  assert(toolMod.toolRegistry !== undefined, "toolRegistry exists");
+  assertType(toolMod.getTool, "function", "getTool is function");
+  assertType(toolMod.getAllTools, "function", "getAllTools is function");
+  assertType(toolMod.registerTool, "function", "registerTool is function");
+  assert(!("toolRegistry" in toolMod), "toolRegistry is not public");
 
-  // Sanity: create a tool and verify it has the right shape
-  const { z } = await import(resolve(NPM, "node_modules/zod/index.cjs"));
+  const { ensureBuiltinSchemaValidator } = await import(
+    resolve(NPM, "esm/src/extensions/builtin-schema-validator.js")
+  );
+  ensureBuiltinSchemaValidator();
+  const { defineSchema } = await imp("./schemas");
   const testTool = toolMod.tool({
     id: "test-tool",
     description: "A test tool",
-    inputSchema: z.object({ query: z.string() }),
+    inputSchema: defineSchema((v) => v.object({ query: v.string() }))(),
     execute: async ({ query }) => ({ result: query }),
   });
   assert(testTool.id === "test-tool", "tool().id is correct");
   assert(testTool.description === "A test tool", "tool().description is correct");
   assertType(testTool.execute, "function", "tool().execute is function");
 
-  // Execute the tool
-  const result = await testTool.execute({ query: "hello" });
+  toolMod.registerTool(testTool.id, testTool);
+  const registered = toolMod.getTool(testTool.id);
+  assert(registered?.id === testTool.id, "getTool returns the registered tool");
+  assert(toolMod.getAllTools().get(testTool.id) === registered, "getAllTools includes the registered tool");
+  const result = await registered.execute({ query: "hello" });
   assert(result.result === "hello", "tool execute returns correct result");
-  console.log("  OK    tool — 9 checks");
+  console.log("  OK    tool — 14 checks");
 } catch (err) {
   failed++;
   errors.push(`tool: ${err.message}`);
@@ -287,13 +299,30 @@ try {
   console.log(`  FAIL  fs — ${err.message}`);
 }
 
+// --- Skill ---
+console.log("veryfront/skill:");
+try {
+  const skillMod = await imp("./skill");
+  assertType(skillMod.getSkill, "function", "getSkill is function");
+  assertType(skillMod.getAllSkills, "function", "getAllSkills is function");
+  assertType(skillMod.registerSkill, "function", "registerSkill is function");
+  assert(!("skillRegistry" in skillMod), "skillRegistry is not public");
+  console.log("  OK    skill — 4 checks");
+} catch (err) {
+  failed++;
+  errors.push(`skill: ${err.message}`);
+}
+
 // --- Prompt ---
 console.log("veryfront/prompt:");
 try {
   const promptMod = await imp("./prompt");
   assertType(promptMod.prompt, "function", "prompt is function");
-  assert(promptMod.promptRegistry !== undefined, "promptRegistry exists");
-  console.log("  OK    prompt — 2 checks");
+  assertType(promptMod.getPrompt, "function", "getPrompt is function");
+  assertType(promptMod.getAllPrompts, "function", "getAllPrompts is function");
+  assertType(promptMod.registerPrompt, "function", "registerPrompt is function");
+  assert(!("promptRegistry" in promptMod), "promptRegistry is not public");
+  console.log("  OK    prompt — 5 checks");
 } catch (err) {
   failed++;
   errors.push(`prompt: ${err.message}`);
@@ -305,8 +334,11 @@ console.log("veryfront/resource:");
 try {
   const resMod = await imp("./resource");
   assertType(resMod.resource, "function", "resource is function");
-  assert(resMod.resourceRegistry !== undefined, "resourceRegistry exists");
-  console.log("  OK    resource — 2 checks");
+  assertType(resMod.getResource, "function", "getResource is function");
+  assertType(resMod.getAllResources, "function", "getAllResources is function");
+  assertType(resMod.registerResource, "function", "registerResource is function");
+  assert(!("resourceRegistry" in resMod), "resourceRegistry is not public");
+  console.log("  OK    resource — 5 checks");
 } catch (err) {
   failed++;
   errors.push(`resource: ${err.message}`);
@@ -377,7 +409,7 @@ try {
 
 // --- Summary ---
 console.log(`\n${"=".repeat(50)}`);
-console.log(`${passed} passed, ${failed} failed (${passed + failed} total checks across 19 modules)`);
+console.log(`${passed} passed, ${failed} failed (${passed + failed} total checks across 20 modules)`);
 
 if (errors.length > 0) {
   console.log("\nFailures:");

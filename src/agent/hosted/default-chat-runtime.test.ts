@@ -11,7 +11,7 @@ import {
   hasTrustedPlatformPolicyToolDefinition,
   isLoadSkillToolName,
 } from "#veryfront/agent/runtime/skill-policy-enforcement.ts";
-import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
+import { toolRegistry, toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
@@ -40,7 +40,6 @@ import {
   tool,
   type ToolDefinition,
   type ToolExecutionContext,
-  toolRegistry,
 } from "#veryfront/tool";
 import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
 import {

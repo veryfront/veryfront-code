@@ -5,7 +5,7 @@ import {
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import { forEachPrivateArray } from "#veryfront/security/private-array.ts";
 import type { ChatRuntimeOverrides } from "../../chat/types.ts";
-import { type HostedChatRequest, hostedChatRuntimeOverridesSchema } from "./chat-request.ts";
+import { getHostedChatRuntimeOverridesSchema, type HostedChatRequest } from "./chat-request.ts";
 import type {
   RuntimeAgentMarkdownDefinition,
   RuntimeAgentThinkingConfig,
@@ -180,7 +180,7 @@ export function getForwardedHostedRuntimeOverrides(
 ): ChatRuntimeOverrides | undefined {
   const runtimeOverrides = forwardedProps?.runtimeOverrides;
   const parsedRuntimeOverrides = isRecord(runtimeOverrides)
-    ? hostedChatRuntimeOverridesSchema.safeParse(runtimeOverrides)
+    ? getHostedChatRuntimeOverridesSchema().safeParse(runtimeOverrides)
     : undefined;
   if (parsedRuntimeOverrides && !parsedRuntimeOverrides.success) {
     return undefined;

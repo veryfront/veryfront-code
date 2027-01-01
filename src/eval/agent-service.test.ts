@@ -1,3 +1,4 @@
+import { legacyCharges, legacyChargeStrings } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
@@ -12,7 +13,7 @@ import {
   HEADER_METHODS,
   installCredentialProbes,
 } from "#veryfront/security/http/credential-probes.test-helpers.ts";
-import { AgUiRequestSchema } from "veryfront/agent";
+import { getAgUiRequestSchema } from "veryfront/agent";
 import { datasets, evalAgent, type EvalAgentAdapterResult, metrics, runEval } from "veryfront/eval";
 import { defineSchema } from "veryfront/schemas";
 import { type Tool, tool } from "veryfront/tool";
@@ -214,7 +215,7 @@ describe("eval/agent-service", () => {
         parts: [{ type: "text", text: "List files" }],
       },
     ]);
-    const parsedAgUiRequest = AgUiRequestSchema.parse(body);
+    const parsedAgUiRequest = getAgUiRequestSchema().parse(body);
     assertEquals(parsedAgUiRequest.messages[0]?.parts, [{ type: "text", text: "List files" }]);
     assertEquals(body.forwardedProps, {
       veryfront: {
@@ -605,10 +606,7 @@ describe("eval/agent-service", () => {
                 providerInputCostUsd: 0.0004,
                 providerOutputCostUsd: 0.0006,
                 providerCostUsd: 0.001,
-                veryfrontInputChargeUsd: 0.001,
-                veryfrontOutputChargeUsd: 0.0015,
-                veryfrontChargeUsd: 0.0025,
-                veryfrontBilledUsd: 0.1,
+                ...legacyCharges,
                 costCredits: 1,
                 costSource: "gateway",
                 cacheReadInputTokens: 3,
@@ -905,8 +903,7 @@ describe("eval/agent-service", () => {
                 outputTokens: 8,
                 totalTokens: 20,
                 providerCostUsd: "0.0010000000",
-                veryfrontChargeUsd: "0.0025000000",
-                veryfrontBilledUsd: "0.1000000000",
+                ...legacyChargeStrings,
                 costCredits: "1.0000000000",
                 costSource: "gateway",
               },

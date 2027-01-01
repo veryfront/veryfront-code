@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -89,10 +90,7 @@ describe("runtime stream Provider Adapter", () => {
             cacheCreation1hInputTokens: 3,
             cacheReadInputTokens: 2,
             costCredits: 0.5,
-            veryfrontInputChargeUsd: 0.04,
-            veryfrontOutputChargeUsd: 0.05,
-            veryfrontChargeUsd: 0.09,
-            veryfrontBilledUsd: 0.09,
+            ...legacyCharges,
             costUsd: 0.03,
             providerInputCostUsd: 0.01,
             providerOutputCostUsd: 0.02,

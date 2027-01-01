@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -244,10 +245,7 @@ describe("agent/agent-trace-attributes", () => {
       providerOutputCostUsd: 0.01,
       providerCostUsd: 0.03,
       costUsd: 0.04,
-      veryfrontInputChargeUsd: 0.025,
-      veryfrontOutputChargeUsd: 0.015,
-      veryfrontChargeUsd: 0.04,
-      veryfrontBilledUsd: 0.04,
+      ...legacyCharges,
     };
 
     assertEquals(buildFinalizedAgentRunTraceAttributes({ status: "completed", usage }), {

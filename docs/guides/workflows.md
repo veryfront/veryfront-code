@@ -133,7 +133,7 @@ Use `createWorkflowClient()` to register and start a workflow from server code:
 ```ts
 // app/api/start-content-workflow/route.ts
 import { getAgent, getAllAgentIds } from "veryfront/agent";
-import { toolRegistry } from "veryfront/tool";
+import { getTool } from "veryfront/tool";
 import { createWorkflowClient } from "veryfront/workflow";
 import contentPipeline from "../../../workflows/content-pipeline.ts";
 
@@ -146,7 +146,7 @@ const workflows = createWorkflowClient({
   executor: {
     stepExecutor: {
       agentRegistry,
-      toolRegistry,
+      toolRegistry: { get: getTool },
     },
   },
 });
@@ -183,7 +183,7 @@ Inside an agent tool, start the workflow from `execute`:
 // tools/start-content-workflow.ts
 import { getAgent, getAllAgentIds } from "veryfront/agent";
 import { defineSchema } from "veryfront/schemas";
-import { tool, toolRegistry } from "veryfront/tool";
+import { getTool, tool } from "veryfront/tool";
 import { createWorkflowClient } from "veryfront/workflow";
 import contentPipeline from "../workflows/content-pipeline.ts";
 
@@ -196,7 +196,7 @@ const workflows = createWorkflowClient({
   executor: {
     stepExecutor: {
       agentRegistry,
-      toolRegistry,
+      toolRegistry: { get: getTool },
     },
   },
 });
@@ -761,7 +761,7 @@ back through the same client:
 ```ts
 // app/api/verify-content-workflow/route.ts
 import { getAgent, getAllAgentIds } from "veryfront/agent";
-import { toolRegistry } from "veryfront/tool";
+import { getTool } from "veryfront/tool";
 import { createWorkflowClient } from "veryfront/workflow";
 import contentPipeline from "../../../workflows/content-pipeline.ts";
 
@@ -769,7 +769,7 @@ const workflows = createWorkflowClient({
   executor: {
     stepExecutor: {
       agentRegistry: { get: getAgent, list: getAllAgentIds },
-      toolRegistry,
+      toolRegistry: { get: getTool },
     },
   },
 });

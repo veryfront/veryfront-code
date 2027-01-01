@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertNotEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -164,10 +165,7 @@ describe("eval/report", () => {
           providerInputCostUsd: 0.0004,
           providerOutputCostUsd: 0.0006,
           providerCostUsd: 0.001,
-          veryfrontInputChargeUsd: 0.001,
-          veryfrontOutputChargeUsd: 0.0015,
-          veryfrontChargeUsd: 0.0025,
-          veryfrontBilledUsd: 0.1,
+          ...legacyCharges,
           costCredits: 1,
           costSource: "gateway",
           billingMode: "deferred",
@@ -194,10 +192,7 @@ describe("eval/report", () => {
           providerInputCostUsd: 0.0008,
           providerOutputCostUsd: 0.0012,
           providerCostUsd: 0.002,
-          veryfrontInputChargeUsd: 0.002,
-          veryfrontOutputChargeUsd: 0.003,
-          veryfrontChargeUsd: 0.005,
-          veryfrontBilledUsd: 0.2,
+          ...legacyCharges,
           costCredits: 2,
           costSource: "gateway",
           billingMode: "deferred",
@@ -522,7 +517,7 @@ describe("eval/report", () => {
         usage: {
           inputTokens: 10,
           outputTokens: 5,
-          veryfrontChargeUsd: 0.01,
+          ...legacyCharges,
           providerCostUsd: 0.004,
           costCredits: 4,
           costSource: "gateway",
@@ -533,7 +528,7 @@ describe("eval/report", () => {
         usage: {
           inputTokens: 20,
           outputTokens: 10,
-          veryfrontChargeUsd: 0.02,
+          ...legacyCharges,
           providerCostUsd: 0.006,
           costCredits: 16,
           costSource: "gateway",
@@ -541,8 +536,10 @@ describe("eval/report", () => {
       }),
     ]);
 
-    assertEquals(summary.usage?.veryfrontBilledUsd, undefined);
-    assertEquals(summary.usage?.veryfrontChargeUsd, undefined);
+    assertEquals(
+      Object.keys(legacyCharges).some((key) => Object.hasOwn(summary.usage ?? {}, key)),
+      false,
+    );
     assertEquals(summary.usage?.providerCostUsd, 0.01);
     assertEquals(summary.usage?.costCredits, 20);
   });

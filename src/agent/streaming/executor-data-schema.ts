@@ -1,3 +1,4 @@
+import { withoutLegacyCharges } from "#veryfront/provider/legacy-usage.ts";
 import { readStructuredAgentOutput } from "#veryfront/agent/output-schema.ts";
 import {
   AGENT_PROVIDER_AUTH_ERROR,
@@ -16,46 +17,41 @@ import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
 
 const getUsageSchema = defineSchema((v) => {
   const count = v.number().nonnegative().optional();
-  return v.object({
-    inputTokens: count,
-    outputTokens: count,
-    totalTokens: count,
-    promptTokens: count,
-    completionTokens: count,
-    reasoningTokens: count,
-    cachedInputTokens: count,
-    cacheReadInputTokens: count,
-    cacheCreationInputTokens: count,
-    cacheCreation1hInputTokens: count,
-    billableInputTokens: count,
-    billableOutputTokens: count,
-    /** Internal provider cost in USD; use `costCredits` for customer charges. */
-    costUsd: count,
-    /** Internal provider cost for input in USD. */
-    providerInputCostUsd: count,
-    /** Internal provider cost for output in USD. */
-    providerOutputCostUsd: count,
-    /** Total internal provider cost in USD. */
-    providerCostUsd: count,
-    /** @deprecated Use `costCredits` for customer charges. */
-    veryfrontInputChargeUsd: count,
-    /** @deprecated Use `costCredits` for customer charges. */
-    veryfrontOutputChargeUsd: count,
-    /** @deprecated Use `costCredits` for customer charges. */
-    veryfrontChargeUsd: count,
-    /** @deprecated Use `costCredits` for customer charges. */
-    veryfrontBilledUsd: count,
-    costCredits: count,
-    inputTokenDetails: v.object({
-      noCacheTokens: count,
-      cacheReadTokens: count,
-      cacheWriteTokens: count,
-    }).strict().optional(),
-    outputTokenDetails: v.object({ textTokens: count, reasoningTokens: count }).strict().optional(),
-    costSource: v.enum(["gateway", "missing", "partial"] as const).optional(),
-    billingMode: v.enum(["direct", "deferred"] as const).optional(),
-    usageCaptureStatus: v.enum(["complete", "partial", "missing"] as const).optional(),
-  }).strict();
+  return v.unknown().transform((value) => withoutLegacyCharges(value)).pipe(
+    v.object({
+      inputTokens: count,
+      outputTokens: count,
+      totalTokens: count,
+      promptTokens: count,
+      completionTokens: count,
+      reasoningTokens: count,
+      cachedInputTokens: count,
+      cacheReadInputTokens: count,
+      cacheCreationInputTokens: count,
+      cacheCreation1hInputTokens: count,
+      billableInputTokens: count,
+      billableOutputTokens: count,
+      /** Internal provider cost in USD; use `costCredits` for customer charges. */
+      costUsd: count,
+      /** Internal provider cost for input in USD. */
+      providerInputCostUsd: count,
+      /** Internal provider cost for output in USD. */
+      providerOutputCostUsd: count,
+      /** Total internal provider cost in USD. */
+      providerCostUsd: count,
+      costCredits: count,
+      inputTokenDetails: v.object({
+        noCacheTokens: count,
+        cacheReadTokens: count,
+        cacheWriteTokens: count,
+      }).strict().optional(),
+      outputTokenDetails: v.object({ textTokens: count, reasoningTokens: count }).strict()
+        .optional(),
+      costSource: v.enum(["gateway", "missing", "partial"] as const).optional(),
+      billingMode: v.enum(["direct", "deferred"] as const).optional(),
+      usageCaptureStatus: v.enum(["complete", "partial", "missing"] as const).optional(),
+    }).strict(),
+  );
 });
 
 /** The runtime data-event vocabulary consumed by the hosted UI converter. */

@@ -1,4 +1,4 @@
-import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import {
   appendConversationRunEvents,
@@ -27,13 +27,6 @@ export const getInvokeAgentChildRunLifecycleValueSchema = defineSchema((v) =>
   })
 );
 
-/** Schema for invoke agent child run lifecycle value.
- * @deprecated Use getInvokeAgentChildRunLifecycleValueSchema()
- */
-export const InvokeAgentChildRunLifecycleValueSchema = lazySchema(
-  getInvokeAgentChildRunLifecycleValueSchema,
-);
-
 /** Public API contract for invoke agent child run lifecycle value. */
 export type InvokeAgentChildRunLifecycleValue = InferSchema<
   ReturnType<typeof getInvokeAgentChildRunLifecycleValueSchema>
@@ -53,13 +46,6 @@ export const getInvokeAgentChildRunStateDeltaSchema = defineSchema((v) =>
   })
 );
 
-/** Schema for invoke agent child run state delta.
- * @deprecated Use getInvokeAgentChildRunStateDeltaSchema()
- */
-export const InvokeAgentChildRunStateDeltaSchema = lazySchema(
-  getInvokeAgentChildRunStateDeltaSchema,
-);
-
 /** Public API contract for invoke agent child run state delta. */
 export type InvokeAgentChildRunStateDelta = InferSchema<
   ReturnType<typeof getInvokeAgentChildRunStateDeltaSchema>
@@ -72,13 +58,6 @@ export const getInvokeAgentChildRunLifecycleCustomEventSchema = defineSchema((v)
     name: v.literal("veryfront.invoke_agent.lifecycle"),
     value: getInvokeAgentChildRunLifecycleValueSchema(),
   })
-);
-
-/** Schema for invoke agent child run lifecycle custom event.
- * @deprecated Use getInvokeAgentChildRunLifecycleCustomEventSchema()
- */
-export const InvokeAgentChildRunLifecycleCustomEventSchema = lazySchema(
-  getInvokeAgentChildRunLifecycleCustomEventSchema,
 );
 
 /** Event emitted for invoke agent child run lifecycle custom. */

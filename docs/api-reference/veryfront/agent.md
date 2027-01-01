@@ -10,10 +10,10 @@ status: stable
 ```ts
 import {
   agent,
-  agentAsTool,
-  createAgUiHandler,
   createMemory,
+  getAgent,
   getAgentsAsTools,
+  getAllAgents,
   registerAgent,
 } from "veryfront/agent";
 ```
@@ -116,12 +116,12 @@ import { agent, getAgentsAsTools, registerAgent } from "veryfront/agent";
 const researcher = agent({ system: "Research topics thoroughly." });
 const writer = agent({ system: "Write clear prose." });
 
-registerAgent(researcher);
-registerAgent(writer);
+registerAgent("researcher", researcher);
+registerAgent("writer", writer);
 
 const orchestrator = agent({
   system: "Coordinate research and writing.",
-  tools: getAgentsAsTools(["researcher", "writer"]),
+  tools: getAgentsAsTools(),
   maxSteps: 8,
 });
 ```
@@ -234,6 +234,7 @@ Clear all stored messages from memory.
 | `getAgent`                 | Return agent.                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/agent/composition/composition.ts)              |
 | `getAgentsAsTools`         | Return agents as tools.                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/agent/composition/composition.ts)              |
 | `getAllAgentIds`           | Return all agent IDs.                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/agent/composition/composition.ts)              |
+| `getAllAgents`             | Return the visible agents as an ID-keyed snapshot.                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/agent/composition/composition.ts)              |
 | `registerAgent`            | Registers agent.                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/agent/composition/composition.ts)              |
 | `veryfrontApiMcpServer`    | Veryfront API MCP server helper.                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/agent/hosted/veryfront-cloud-agent-service.ts) |
 | `veryfrontStudioMcpServer` | Veryfront Studio MCP server helper.                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/agent/hosted/veryfront-cloud-agent-service.ts) |

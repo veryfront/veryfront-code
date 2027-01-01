@@ -153,8 +153,8 @@ import {
   isToolVisibleTo,
   type Tool,
   type ToolExecutionContext,
-  toolRegistry,
 } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { skillRegistry } from "#veryfront/skill/registry.ts";
 import {
   addSpanEvent,

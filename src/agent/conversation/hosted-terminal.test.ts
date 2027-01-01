@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import {
   type BoundConversationAgentRunFinalizer,
   ControlPlaneResponseError,
@@ -120,10 +121,7 @@ describe("agent/conversation-hosted-terminal", () => {
           costCredits: 35,
           costSource: "gateway",
           costUsd: 0.036,
-          veryfrontInputChargeUsd: 0.023,
-          veryfrontOutputChargeUsd: 0.012,
-          veryfrontChargeUsd: 0.035,
-          veryfrontBilledUsd: 0.035,
+          ...legacyCharges,
         },
       },
     });

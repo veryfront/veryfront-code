@@ -1,7 +1,10 @@
 // This complexity regression intentionally observes a shared-realm prototype,
 // so it belongs in the integration suite rather than a unit module.
 import "#veryfront/schemas/_test-setup.ts";
-import { hostedChatRequestSchema, MAX_HOSTED_CHAT_REQUEST_MESSAGE_PARTS } from "#veryfront/agent";
+import {
+  getHostedChatRequestSchema,
+  MAX_HOSTED_CHAT_REQUEST_MESSAGE_PARTS,
+} from "#veryfront/agent";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 
@@ -38,7 +41,7 @@ describe("hosted chat replay validation complexity", () => {
         return Reflect.apply(originalSet, this, [key, value]) as Map<unknown, unknown>;
       };
 
-      const parsed = hostedChatRequestSchema.safeParse({
+      const parsed = getHostedChatRequestSchema().safeParse({
         messages: [{
           id: "assistant-message-1",
           role: "assistant",

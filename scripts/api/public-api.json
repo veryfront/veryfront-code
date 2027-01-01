@@ -93,7 +93,8 @@
         "getAllAgentIds",
         "registerAgent",
         "veryfrontApiMcpServer",
-        "veryfrontStudioMcpServer"
+        "veryfrontStudioMcpServer",
+        "getAllAgents"
       ]
     },
     "./agent/service": {
@@ -264,9 +265,11 @@
         "ToolDisplay",
         "ToolExecutionContext",
         "ToolExecutionDataEvent",
-        "toolRegistry",
         "ToolSet",
-        "user"
+        "user",
+        "getTool",
+        "getAllTools",
+        "registerTool"
       ]
     },
     "./workflow": {
@@ -459,7 +462,6 @@
         "Skill",
         "SkillContent",
         "SkillMetadata",
-        "skillRegistry",
         "SkillSelector"
       ]
     },

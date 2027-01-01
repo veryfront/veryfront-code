@@ -511,12 +511,7 @@ function normalizeFinishReason(
 
 // Cached input uses its fallback below; customer charges are reported in credits.
 const STREAM_USAGE_TAIL_FIELDS = RUNTIME_USAGE_OPTIONAL_TAIL_FIELDS.filter(
-  (field) =>
-    field !== "cachedInputTokens" &&
-    field !== "veryfrontInputChargeUsd" &&
-    field !== "veryfrontOutputChargeUsd" &&
-    field !== "veryfrontChargeUsd" &&
-    field !== "veryfrontBilledUsd",
+  (field) => field !== "cachedInputTokens",
 );
 
 function normalizeRuntimeUsage(

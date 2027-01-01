@@ -279,11 +279,11 @@ export default {
       ];
       const files: Record<string, string> = {
         "agents/report.ts": `import { getAllAgentIds } from "veryfront/agent";
-import { toolRegistry } from "veryfront/tool";
+import { getAllTools } from "veryfront/tool";
 import { getAllWorkflowIds } from "veryfront/workflow";
 ` + agentSource(
           "report",
-          `"ids:" + [...getAllAgentIds(), ...toolRegistry.getAll().keys(), ...getAllWorkflowIds()].join() + ":ids"`,
+          `"ids:" + [...getAllAgentIds(), ...getAllTools().keys(), ...getAllWorkflowIds()].join() + ":ids"`,
         ),
         "pages/api/report.ts": `import { createAgUiHandler } from "veryfront/agent";
 export const POST = createAgUiHandler("report");

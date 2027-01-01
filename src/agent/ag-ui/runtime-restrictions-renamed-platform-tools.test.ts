@@ -5,12 +5,8 @@ import type { AgentConfig } from "#veryfront/agent/types.ts";
 import { getRuntimeRemoteToolSources } from "#veryfront/agent/runtime/mcp-server-tool-sources.ts";
 import { getRuntimeAllowedRemoteTools } from "#veryfront/agent/runtime/runtime-tool-config.ts";
 import { getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
-import {
-  type RemoteToolSource,
-  type Tool,
-  type ToolDefinition,
-  toolRegistry,
-} from "#veryfront/tool";
+import { type RemoteToolSource, type Tool, type ToolDefinition } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { applyAgUiRuntimeRestrictions } from "./runtime-restrictions.ts";
 

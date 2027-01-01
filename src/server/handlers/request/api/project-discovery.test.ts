@@ -1,9 +1,8 @@
-import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
-import { skillRegistryInternal } from "#veryfront/skill/registry.ts";
+import { toolRegistry, toolRegistryInternal } from "#veryfront/tool/registry.ts";
+import { skillRegistry, skillRegistryInternal } from "#veryfront/skill/registry.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { clearRegistryScope } from "#veryfront/registry/project-scoped-registry-manager.ts";
 import { getAgent } from "#veryfront/agent";
-import { toolRegistry } from "#veryfront/tool";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import {
   assert,
@@ -39,7 +38,6 @@ import {
 import { agentRegistry } from "#veryfront/agent/composition/composition.ts";
 import { getRuntimeAgentPublicMetadata } from "#veryfront/channels/control-plane.ts";
 import { promptRegistry, promptRegistryInternal } from "#veryfront/prompt/registry.ts";
-import { skillRegistry } from "#veryfront/skill/registry.ts";
 import { resourceRegistry } from "#veryfront/resource/registry.ts";
 import { workflowRegistry, workflowRegistryInternal } from "#veryfront/workflow/registry.ts";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";

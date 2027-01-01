@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { schemaToJsonSchema } from "#veryfront/schemas/index.ts";
@@ -297,10 +298,7 @@ describe("eval/studio", () => {
         usage: {
           ...run.summary?.usage,
           costUsd: 0.04,
-          veryfrontInputChargeUsd: 0.01,
-          veryfrontOutputChargeUsd: 0.02,
-          veryfrontChargeUsd: 0.03,
-          veryfrontBilledUsd: 0.03,
+          ...legacyCharges,
         },
       },
     });
@@ -314,10 +312,7 @@ describe("eval/studio", () => {
     for (
       const field of [
         "costUsd",
-        "veryfrontInputChargeUsd",
-        "veryfrontOutputChargeUsd",
-        "veryfrontChargeUsd",
-        "veryfrontBilledUsd",
+        ...Object.keys(legacyCharges),
       ]
     ) {
       assertEquals(Object.hasOwn(properties ?? {}, field), false);

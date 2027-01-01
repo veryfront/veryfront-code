@@ -1,4 +1,4 @@
-import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
+import { toolRegistry, toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import { clearModelProviders, registerModelProvider } from "#veryfront/provider";
 import "#veryfront/schemas/_test-setup.ts";
 import {
@@ -20,12 +20,7 @@ import {
 } from "#veryfront/observability/application-errors.ts";
 import { register, unregister } from "#veryfront/extensions/contracts.ts";
 import { SandboxShellToolsProviderName } from "#veryfront/extensions/sandbox/index.ts";
-import {
-  type RemoteMCPToolSourceConfig,
-  type RemoteToolSource,
-  tool,
-  toolRegistry,
-} from "#veryfront/tool";
+import { type RemoteMCPToolSourceConfig, type RemoteToolSource, tool } from "#veryfront/tool";
 import { createPlatformRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";

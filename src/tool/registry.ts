@@ -162,3 +162,18 @@ export function toolToProviderDefinition(tool: Tool): ToolDefinition {
     ...snapshotProviderMcpMetadata(tool.mcp, tool.id),
   });
 }
+
+/** Register a tool in the current project scope. */
+export function registerTool(id: string, value: Tool): void {
+  toolRegistry.register(id, value);
+}
+
+/** Return a tool from the current project scope. */
+export function getTool(id: string): Tool | undefined {
+  return toolRegistry.get(id);
+}
+
+/** Return the visible tools as an ID-keyed snapshot. */
+export function getAllTools(): Map<string, Tool> {
+  return toolRegistry.getAll();
+}
