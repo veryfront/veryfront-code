@@ -13387,7 +13387,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Brevo",
     "icon": "brevo.svg",
     "description":
-      "Send transactional email and manage contacts, lists, campaign drafts and templates in Brevo",
+      "Send transactional email and manage contacts, lists, campaign drafts, templates and sales CRM records in Brevo",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -14308,6 +14308,263 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description": "Only senders on this domain",
+          },
+        },
+      },
+    }, {
+      "id": "brevo__list_companies",
+      "name": "List Companies",
+      "description": "List CRM companies",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.brevo.com/v3/companies",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Index of the first document on the page",
+          },
+          "limit": { "type": "number", "in": "query", "description": "Results per page" },
+        },
+      },
+    }, {
+      "id": "brevo__create_company",
+      "name": "Create Company",
+      "description": "Create a CRM company",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.brevo.com/v3/companies",
+        "body": {
+          "name": { "type": "string", "description": "Company name", "required": true },
+          "attributes": { "type": "object", "description": "Company attributes keyed by API name" },
+          "countryCode": {
+            "type": "number",
+            "description": "Country code for the phone_number attribute",
+          },
+          "linkedContactsIds": {
+            "type": "array",
+            "description": "Contact IDs to link",
+            "inputSchema": {
+              "type": "array",
+              "description": "Contact IDs to link",
+              "items": { "type": "integer" },
+            },
+          },
+          "linkedDealsIds": {
+            "type": "array",
+            "description": "Deal IDs to link",
+            "inputSchema": {
+              "type": "array",
+              "description": "Deal IDs to link",
+              "items": { "type": "string" },
+            },
+          },
+        },
+      },
+    }, {
+      "id": "brevo__list_pipelines",
+      "name": "List Pipelines",
+      "description": "List sales pipelines and stages",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.brevo.com/v3/crm/pipeline/details/all" },
+    }, {
+      "id": "brevo__list_deals",
+      "name": "List Deals",
+      "description": "List CRM deals",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.brevo.com/v3/crm/deals",
+        "params": {
+          "offset": { "type": "number", "in": "query", "description": "Index of the first result" },
+          "limit": { "type": "number", "in": "query", "description": "Results per page" },
+        },
+      },
+    }, {
+      "id": "brevo__create_deal",
+      "name": "Create Deal",
+      "description": "Create a CRM deal",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.brevo.com/v3/crm/deals",
+        "body": {
+          "name": { "type": "string", "description": "Deal name", "required": true },
+          "attributes": {
+            "type": "object",
+            "description":
+              "Deal attributes including pipeline and deal_stage IDs from List Pipelines",
+          },
+          "linkedCompaniesIds": {
+            "type": "array",
+            "description": "Company IDs to link",
+            "inputSchema": {
+              "type": "array",
+              "description": "Company IDs to link",
+              "items": { "type": "string" },
+            },
+          },
+          "linkedContactsIds": {
+            "type": "array",
+            "description": "Contact IDs to link",
+            "inputSchema": {
+              "type": "array",
+              "description": "Contact IDs to link",
+              "items": { "type": "integer" },
+            },
+          },
+        },
+      },
+    }, {
+      "id": "brevo__list_task_types",
+      "name": "List Task Types",
+      "description": "List CRM task types",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.brevo.com/v3/crm/tasktypes" },
+    }, {
+      "id": "brevo__list_tasks",
+      "name": "List Tasks",
+      "description": "List CRM tasks",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.brevo.com/v3/crm/tasks",
+        "params": {
+          "offset": { "type": "number", "in": "query", "description": "Index of the first result" },
+          "limit": { "type": "number", "in": "query", "description": "Results per page" },
+        },
+      },
+    }, {
+      "id": "brevo__create_task",
+      "name": "Create Task",
+      "description": "Create a CRM follow-up task",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.brevo.com/v3/crm/tasks",
+        "body": {
+          "name": { "type": "string", "description": "Task name", "required": true },
+          "date": {
+            "type": "string",
+            "description": "Due date and time in ISO 8601 format",
+            "required": true,
+          },
+          "taskTypeId": {
+            "type": "string",
+            "description": "Task type ID from List Task Types",
+            "required": true,
+          },
+          "notes": { "type": "string", "description": "Task notes" },
+          "companiesIds": {
+            "type": "array",
+            "description": "Company IDs to link",
+            "inputSchema": {
+              "type": "array",
+              "description": "Company IDs to link",
+              "items": { "type": "string" },
+            },
+          },
+          "contactsIds": {
+            "type": "array",
+            "description": "Contact IDs to link",
+            "inputSchema": {
+              "type": "array",
+              "description": "Contact IDs to link",
+              "items": { "type": "integer" },
+            },
+          },
+          "dealsIds": {
+            "type": "array",
+            "description": "Deal IDs to link",
+            "inputSchema": {
+              "type": "array",
+              "description": "Deal IDs to link",
+              "items": { "type": "string" },
+            },
+          },
+        },
+      },
+    }, {
+      "id": "brevo__list_notes",
+      "name": "List Notes",
+      "description": "List CRM notes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.brevo.com/v3/crm/notes",
+        "params": {
+          "entity": {
+            "type": "string",
+            "in": "query",
+            "description": "Record type to filter by (companies, deals or contacts)",
+          },
+          "entityIds": {
+            "type": "string",
+            "in": "query",
+            "description": "Record IDs to filter by",
+          },
+          "offset": { "type": "number", "in": "query", "description": "Index of the first result" },
+          "limit": { "type": "number", "in": "query", "description": "Results per page" },
+        },
+      },
+    }, {
+      "id": "brevo__create_note",
+      "name": "Create Note",
+      "description": "Create a CRM note",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.brevo.com/v3/crm/notes",
+        "body": {
+          "text": {
+            "type": "string",
+            "description": "Note content, up to 10000 characters",
+            "inputSchema": {
+              "type": "string",
+              "description": "Note content, up to 10000 characters",
+              "minLength": 1,
+              "maxLength": 10000,
+            },
+            "required": true,
+          },
+          "companyIds": {
+            "type": "array",
+            "description": "Company IDs to link",
+            "inputSchema": {
+              "type": "array",
+              "description": "Company IDs to link",
+              "items": { "type": "string" },
+            },
+          },
+          "contactIds": {
+            "type": "array",
+            "description": "Contact IDs to link",
+            "inputSchema": {
+              "type": "array",
+              "description": "Contact IDs to link",
+              "items": { "type": "integer" },
+            },
+          },
+          "dealIds": {
+            "type": "array",
+            "description": "Deal IDs to link",
+            "inputSchema": {
+              "type": "array",
+              "description": "Deal IDs to link",
+              "items": { "type": "string" },
+            },
           },
         },
       },
