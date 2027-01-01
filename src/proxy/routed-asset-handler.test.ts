@@ -17,7 +17,11 @@ const context = {
 
 function upstream(policy = "private, no-store"): Response {
   return new Response(bytes, {
-    headers: { "Content-Type": "text/javascript", "Cache-Control": policy },
+    headers: {
+      "Content-Type": "text/javascript",
+      "Cache-Control": policy,
+      "X-Veryfront-Asset-Protocol": "1",
+    },
   });
 }
 
@@ -82,9 +86,11 @@ describe("routed asset responses", () => {
     for (
       const upstreamResponse of [
         new Response("other", {
-          headers: { "Content-Type": "text/javascript" },
+          headers: { "Content-Type": "text/javascript", "X-Veryfront-Asset-Protocol": "1" },
         }),
-        new Response(bytes, { headers: { "Content-Type": "text/html" } }),
+        new Response(bytes, {
+          headers: { "Content-Type": "text/html", "X-Veryfront-Asset-Protocol": "1" },
+        }),
       ]
     ) {
       const response = await handleRoutedAssetRequest(new Request(url), url, {
@@ -162,7 +168,11 @@ it("serves routed stylesheet responses", async () => {
     fetchImpl: (() =>
       Promise.resolve(
         new Response(css, {
-          headers: { "Content-Type": "text/css", "Cache-Control": "private, no-store" },
+          headers: {
+            "Content-Type": "text/css",
+            "Cache-Control": "private, no-store",
+            "X-Veryfront-Asset-Protocol": "1",
+          },
         }),
       )) as typeof fetch,
   });
@@ -170,4 +180,22 @@ it("serves routed stylesheet responses", async () => {
   assertEquals(response?.headers.get("content-type"), "text/css");
   assertEquals(response?.headers.get("cache-control"), "private, no-store");
   assertEquals(await response?.text(), "body { color: blue; }");
+});
+
+it("requires the routed upstream protocol", async () => {
+  const response = await handleRoutedAssetRequest(new Request(url), url, {
+    apiBaseUrl: "https://api.example",
+    resolveContext: async () => context,
+    fetchImpl: (() =>
+      Promise.resolve(
+        new Response(bytes, {
+          headers: {
+            "Content-Type": "text/javascript",
+            "Cache-Control": "public, max-age=31536000, immutable",
+          },
+        }),
+      )) as typeof fetch,
+  });
+  assertEquals(response?.status, 502);
+  assertEquals(response?.headers.get("cache-control"), "no-store");
 });

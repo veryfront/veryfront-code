@@ -82,7 +82,7 @@ async function routedAssetResponse(
   extension: "js" | "css",
   signal: AbortSignal,
 ): Promise<Response> {
-  if (!response.ok) {
+  if (!response.ok || response.headers.get("x-veryfront-asset-protocol") !== "1") {
     await settleProxyResponseBody(response);
     return empty(
       response.status === 401 || response.status === 403 || response.status === 404 ? 404 : 502,
