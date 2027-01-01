@@ -72,6 +72,7 @@ import {
 import { applyCORSHeaders } from "#veryfront/security/http/cors/headers.ts";
 import { isCspReportRequest } from "#veryfront/security/http/csp-report-endpoint.ts";
 import { isPreflightRequest } from "#veryfront/security/http/cors/preflight.ts";
+import { ErrorPages } from "../utils/error-html.ts";
 import { getEffectiveRequestOrigin, requestAtOrigin } from "../utils/request-host.ts";
 
 // Re-export is at the bottom of the file
@@ -1291,6 +1292,16 @@ export function createVeryfrontHandler(
               resolvedProjectId: projectRes.projectId,
             });
             return refusal.response;
+          }
+          // Without a match, this server's own project must not answer for the address.
+          if (projectRes.isUnknownEnvironmentAddress) {
+            return new Response(ErrorPages.notFound(undefined, { branded: true }), {
+              status: 404,
+              headers: {
+                "content-type": "text/html; charset=utf-8",
+                "cache-control": "no-store",
+              },
+            });
           }
 
           setProjectAttributes(

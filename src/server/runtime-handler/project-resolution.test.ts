@@ -725,7 +725,11 @@ describe("server/runtime-handler/project-resolution", () => {
         environment: { id: "10000000-1000-4000-8000-100000000002", name: "Test Kitchen" },
         release_id: "rel-7",
       };
-      const resolveWith = async (label: string, result: DomainLookupResult) => {
+      const resolveWith = async (
+        label: string,
+        result: DomainLookupResult | null,
+        defaultProjectSlug: string | undefined = "my-project",
+      ) => {
         __injectDepsForTests({
           lookupProjectByDomain: () => Promise.resolve(result),
           getEnvironmentType: () => undefined,
@@ -737,16 +741,20 @@ describe("server/runtime-handler/project-resolution", () => {
         return await resolveProject(req, url, headers, {
           config: { fs: { veryfront: { apiToken: "test-token" } } } as unknown as VeryfrontConfig,
           reqCtx: { slug: "", mode: undefined, branch: null, token: undefined },
-          defaultProjectSlug: "my-project",
+          defaultProjectSlug,
           defaultProjectId: undefined,
           wsSlugOverride: undefined,
         });
       };
       const label = "vfe---0y3mdbdz8bvsyssyv792px9mp-0y3mdbdz8bvsyssyv792px9mq";
       try {
-        const served = await resolveWith(label, lookup);
-        assertEquals(served.releaseId, "rel-7");
-        assertEquals(served.environmentName, "Test Kitchen");
+        for (const defaultProjectSlug of ["my-project", ""]) {
+          const served = await resolveWith(label, lookup, defaultProjectSlug);
+          assertEquals(served.isUnknownEnvironmentAddress, false);
+          assertEquals(served.projectSlug, "my-project");
+          assertEquals(served.releaseId, "rel-7");
+          assertEquals(served.environmentName, "Test Kitchen");
+        }
         for (
           const [host, result] of [
             [`${label}0`, lookup],
@@ -754,9 +762,11 @@ describe("server/runtime-handler/project-resolution", () => {
             [label, { ...lookup, project_slug: "other" }],
             [label, { ...lookup, environment: { id: "other", name: "production" } }],
             [label, { ...lookup, environment: null }],
+            [label, null],
           ] as const
         ) {
           const refused = await resolveWith(host, result);
+          assertEquals(refused.isUnknownEnvironmentAddress, true);
           assertEquals(refused.releaseId, undefined);
           assertEquals(refused.projectId, undefined);
           assertEquals(refused.environmentName, undefined);
@@ -764,6 +774,30 @@ describe("server/runtime-handler/project-resolution", () => {
       } finally {
         __injectDepsForTests(null);
       }
+    });
+
+    it("uses the project slug the proxy resolved for an environment address", async () => {
+      const req = new Request(
+        "http://vfe---0y3mdbdz8bvsyssyv792px9mp-0y3mdbdz8bvsyssyv792px9mq.production.veryfront.com/",
+        {
+          headers: {
+            "x-project-slug": "my-project",
+            "x-project-id": "10000000-1000-4000-8000-100000000001",
+            "x-environment-id": "10000000-1000-4000-8000-100000000002",
+          },
+        },
+      );
+      const url = new URL(req.url);
+      const result = await resolveProject(req, url, extractRequestHeaders(req, url, true), {
+        config: undefined,
+        reqCtx: { slug: "my-project", mode: "production", branch: null, token: undefined },
+        defaultProjectSlug: undefined,
+        defaultProjectId: undefined,
+        wsSlugOverride: undefined,
+        proxyTrusted: true,
+      });
+      assertEquals(result.isUnknownEnvironmentAddress, false);
+      assertEquals(result.parsedDomain.slug, "my-project");
     });
 
     it("skips the release lookup for a draft veryfront domain", async () => {

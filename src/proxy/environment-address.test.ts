@@ -20,6 +20,7 @@ interface TestEnvironment {
   id: string;
   name: string;
   active_release_id: string | null;
+  active_framework_profile_digest?: string;
   protected: boolean;
 }
 
@@ -78,9 +79,10 @@ function projects(): TestProject[] {
 }
 
 const TOKENS: Record<string, TokenPayload> = {
-  "member.token.sig": { userId: "member" },
-  "stranger.token.sig": { userId: "stranger" },
+  "member.token.sig": { sub: "member", userId: "member" },
+  "stranger.token.sig": { sub: "stranger", userId: "stranger" },
   "staging-only.token.sig": {
+    sub: "member",
     userId: "member",
     tokenUse: "environment_access",
     aud: "environment-gate",
@@ -88,6 +90,7 @@ const TOKENS: Record<string, TokenPayload> = {
     environmentId: SHOP_STAGING,
   },
   "kitchen-only.token.sig": {
+    sub: "member",
     userId: "member",
     tokenUse: "environment_access",
     aud: "environment-gate",
@@ -109,6 +112,7 @@ async function withProxy(
     handler: ReturnType<typeof createProxyHandler>,
     references: string[],
   ) => Promise<void>,
+  localProjects?: Record<string, string>,
 ): Promise<void> {
   const references: string[] = [];
   const find = (reference: string) => {
@@ -124,6 +128,7 @@ async function withProxy(
       apiClientSecret: "secret",
       previewApiClientId: "client",
       previewApiClientSecret: "secret",
+      localProjects,
     },
     tokenFetch: (_url, init) => {
       const body = String(init?.body);
@@ -316,6 +321,10 @@ describe("environment addresses", () => {
           `${valid.replace("0y3", "zzz")}.production.veryfront.org`,
           `${valid}.staging.veryfront.org`,
           `${valid}.localhost`,
+          `${valid}.veryfront.org`,
+          `${valid}.development.veryfront.org`,
+          `${valid}..production.veryfront.org`,
+          "vfe---a_b.production.veryfront.org",
         ]
       ) {
         assertEquals(await answer(host), unknownProduction, host);
@@ -327,17 +336,37 @@ describe("environment addresses", () => {
     });
   });
 
-  it("stops serving a deleted environment while its routing is still cached", async () => {
-    const table = projects();
-    await withProxy(table, async (handler) => {
-      const host = address(SHOP, SHOP_KITCHEN);
-      assertEquals((await handler.processRequest(request(host))).error, undefined);
-      table[0]!.environments.splice(1, 1);
-      const ctx = await handler.processRequest(request(host));
-      assertEquals(ctx.error?.status, 404);
-      assertEquals(ctx.error?.slug, "project-not-found");
-      assertEquals(ctx.releaseId, undefined);
-    });
+  it("stops serving a deleted environment or project while its routing is still cached", async () => {
+    for (const digest of [undefined, `sha256:${"a".repeat(64)}`]) {
+      for (
+        const remove of [
+          (table: TestProject[]) => table[0]!.environments.splice(1, 1),
+          (table: TestProject[]) => table.splice(0, 1),
+        ]
+      ) {
+        const table = projects();
+        table[0]!.environments[1]!.active_framework_profile_digest = digest;
+        await withProxy(table, async (handler) => {
+          const host = address(SHOP, SHOP_KITCHEN);
+          // This proxy has no pool for the digest, but the lookup still caches its routing.
+          const before = await handler.processRequest(request(host));
+          assertEquals(before.error?.status, digest && 503);
+          remove(table);
+          const ctx = await handler.processRequest(request(host));
+          assertEquals(ctx.error?.status, 404);
+          assertEquals(ctx.error?.slug, "project-not-found");
+          assertEquals(ctx.releaseId, undefined);
+        });
+      }
+    }
+  });
+
+  it("does not look for a local project under the project ID", async () => {
+    await withProxy(projects(), async (handler) => {
+      const ctx = await handler.processRequest(request(address(SHOP, SHOP_KITCHEN)));
+      assertEquals(ctx.isLocalProject, false);
+      assertEquals(ctx.environmentId, SHOP_KITCHEN);
+    }, { [SHOP]: "/local/project" });
   });
 
   it("does not fall back to production for an environment without a release", async () => {

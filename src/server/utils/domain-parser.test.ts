@@ -522,6 +522,9 @@ describe("domain-parser", () => {
           `${label}.staging.veryfront.com`,
           `${label}.preview.veryfront.com`,
           `${label}.localhost`,
+          `${label}.veryfront.com`,
+          `${label}.development.VERYFRONT.com`,
+          "vfe---a_b.production.veryfront.com",
         ]
       ) {
         const parsed = parseProjectDomain(host);

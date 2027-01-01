@@ -174,6 +174,8 @@ interface ProjectResolutionResult {
   proxyEnv: ProxyEnvironment | undefined;
   /** Parsed domain information */
   parsedDomain: ParsedDomain;
+  /** The host names an environment by ID that this server could not match. */
+  isUnknownEnvironmentAddress?: boolean;
 }
 
 interface ProjectResolutionOptions {
@@ -204,12 +206,12 @@ interface ProjectResolutionOptions {
  */
 function servesEnvironmentAddress(
   { environmentAddress }: ParsedDomain,
-  projectSlug: string,
+  projectSlug: string | undefined,
   lookup: DomainLookupResult,
 ): boolean {
   if (environmentAddress === undefined) return true;
   return environmentAddress !== null &&
-    lookup.project_slug === projectSlug &&
+    (!projectSlug || lookup.project_slug === projectSlug) &&
     lookup.project_id === environmentAddress.projectId &&
     lookup.environment?.id === environmentAddress.environmentId;
 }
@@ -258,6 +260,12 @@ export async function resolveProject(
   let releaseId: string | undefined = headers.releaseId ?? opts.defaultReleaseId;
   let environmentName: string | undefined = headers.environmentName;
   let proxyEnv = parseProxyEnvironment(headers.environment ?? null);
+
+  const { environmentAddress } = parsedDomain;
+  let isUnknownEnvironmentAddress = environmentAddress !== undefined &&
+    (environmentAddress === null ||
+      headers.projectId !== environmentAddress.projectId ||
+      headers.environmentId !== environmentAddress.environmentId);
 
   const shouldSkipDomainLookup = isInternalHost(host);
 
@@ -313,7 +321,7 @@ export async function resolveProject(
   if (
     parsedDomain.isVeryfrontDomain &&
     parsedDomain.isDraft === false &&
-    projectSlug &&
+    (projectSlug || environmentAddress) &&
     !releaseId &&
     !proxyAlreadyResolvedRelease &&
     opts.config?.fs?.veryfront &&
@@ -330,17 +338,19 @@ export async function resolveProject(
             apiBaseUrl: baseUrl,
             apiToken: effectiveToken,
           }),
-        { "domain.host": host, "domain.project_slug": projectSlug },
+        { "domain.host": host, "domain.project_slug": projectSlug ?? "unknown" },
       );
 
       if (
         lookupResult?.release_id &&
         servesEnvironmentAddress(parsedDomain, projectSlug, lookupResult)
       ) {
+        projectSlug ||= lookupResult.project_slug;
         releaseId = lookupResult.release_id;
         projectId = lookupResult.project_id;
         environmentName = environmentName ?? lookupResult.environment?.name;
         proxyEnv = "production";
+        isUnknownEnvironmentAddress = false;
 
         logger.debug("Veryfront domain release lookup successful", {
           projectSlug,
@@ -358,6 +368,7 @@ export async function resolveProject(
     environmentName,
     proxyEnv,
     parsedDomain,
+    isUnknownEnvironmentAddress,
   });
 }
 

@@ -926,6 +926,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     verifySignedInternalControlPlaneBinding: VerifySignedInternalControlPlaneBinding,
     requireActiveRelease: boolean,
     refreshIdentity: RoutingRefreshIdentity | undefined,
+    addressedByEnvironmentId: boolean,
   ): Promise<ResolvedProjectMetadata> {
     return await profileProxyServerTimingPhase(
       timing ?? { enabled: false, startedAt: 0, phases: new Map() },
@@ -987,6 +988,8 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           routingEnv.name !== accessEnv.name
         ) {
           deleteCachedRoutingLookup(normalizeProjectLookupKey(lookupKey));
+          // The access lookup is never cached, so an ID it does not list is gone.
+          if (addressedByEnvironmentId && !accessEnv) return {};
           // The legacy project response cannot replace a known deployment profile.
           if (requireActiveRelease && routingEnv?.active_framework_profile_digest) {
             return { error: { status: 503, message: "Deployment routing unavailable" } };
@@ -1212,6 +1215,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           verifySignedInternalControlPlaneBinding,
           scope === "production",
           credential && { scope, ...tokenIdentity, credential },
+          !!environmentAddress,
         );
       };
 

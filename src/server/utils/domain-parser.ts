@@ -267,12 +267,19 @@ export function parseProjectDomain(host: string): ParsedDomain {
   const domain = stripPort(host);
   const parsed = parseDomain(domain);
   const [label = "", environment] = domain.split(".", 2);
-  if (!parsed.isVeryfrontDomain || !isEnvironmentAddressLabel(label)) return parsed;
+  if (!isEnvironmentAddressLabel(label)) return parsed;
+  const platformHost = domain.toLowerCase();
+  // A host that matches no project form stays reserved, so it never becomes a custom domain.
+  const isReserved = parsed.isVeryfrontDomain ||
+    [...PROD_DOMAINS, ...CONFIGURED_PLATFORM_ROOTS].some((root) =>
+      platformHost.endsWith(`.${root}`)
+    );
+  if (!isReserved) return parsed;
   return {
     ...parsed,
     slug: null,
     branch: null,
-    environmentAddress: environment?.toLowerCase() === "production"
+    environmentAddress: parsed.isVeryfrontDomain && environment?.toLowerCase() === "production"
       ? parseEnvironmentAddressLabel(label)
       : null,
   };

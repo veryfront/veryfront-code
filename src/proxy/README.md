@@ -28,8 +28,7 @@ If you omit the setting, the proxy retains its hosted sign-in behavior for
 
 `vfe---{project}-{environment}.production.<root>` serves the active release of one
 environment. Each ID is a UUID written as 25 lowercase base36 digits, padded with
-zeros. The address works for any environment name and does not change when you
-rename the project or the environment.
+zeros. The address does not change when you rename the project or the environment.
 
 The proxy looks up the project by its ID and selects the environment by its ID.
 The environment must belong to that project. A malformed label, an unknown ID and
@@ -38,7 +37,8 @@ protection and sign-in work as on the project's other addresses.
 
 The `vfe---` prefix is reserved on every platform root. The proxy never uses such a
 label as a project slug. The renderer accepts an environment address only when the
-identity headers from the trusted proxy carry the same IDs.
+identity headers from the trusted proxy carry the same IDs. A server without a proxy
+looks the address up in the API and answers 404 when the IDs do not match.
 
 ## Hosted framework pools in split mode
 
