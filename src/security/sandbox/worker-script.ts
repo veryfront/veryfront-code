@@ -187,11 +187,11 @@ import {
 import {
   copyUint8Array,
   MAX_SAFE_INTEGER,
+  MAX_WORKER_PATH_CHARS,
   MAX_WORKER_PROJECT_ENV_UTF8_BYTES,
   prevalidateWorkerRequestApplicationIdentity,
   snapshotDataContext,
   snapshotPagesContext,
-  MAX_WORKER_PATH_CHARS,
   snapshotPreparedWorkerModule,
   snapshotProjectEnv,
   snapshotSerializedRequest,
@@ -306,7 +306,6 @@ const functionHasInstance = Function.prototype[Symbol.hasInstance];
 const arraySort = Array.prototype.sort;
 const stringStartsWith = String.prototype.startsWith;
 const regexpExec = RegExp.prototype.exec;
-const defineProperty = Object.defineProperty;
 const objectFreeze = Object.freeze;
 const numberIsSafeInteger = Number.isSafeInteger;
 const denoReadDir = Deno.readDir.bind(Deno);

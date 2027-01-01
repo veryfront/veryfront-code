@@ -23,7 +23,11 @@ import {
   requireString,
 } from "./worker-request-validation.ts";
 import { snapshotSourceIntegrationPolicy } from "./worker-policy-catalog.ts";
-import { snapshotPreparedWorkerModule, snapshotProjectEnv } from "./worker-request-fields.ts";
+import {
+  MAX_WORKER_PATH_CHARS,
+  snapshotPreparedWorkerModule,
+  snapshotProjectEnv,
+} from "./worker-request-fields.ts";
 import {
   readNativeErrorStack,
   sanitizeWorkerDataModuleStack,
@@ -132,6 +136,27 @@ function appendIdentityField(identity: string, value: string): string {
   return `${identity}${value.length}:${value};`;
 }
 
+function appendToolIdentity(
+  identity: string,
+  allowedToolIds: readonly string[] | null,
+): string {
+  if (allowedToolIds === null) return `${identity}all;`;
+  const sortedToolIds = new NativeArray<string>(allowedToolIds.length);
+  for (let toolIndex = 0; toolIndex < allowedToolIds.length; toolIndex++) {
+    defineDataProperty(
+      sortedToolIds,
+      NativeString(toolIndex),
+      allowedToolIds[toolIndex],
+    );
+  }
+  apply(arraySort, sortedToolIds, [compareStrings]);
+  identity += "tools;";
+  for (let toolIndex = 0; toolIndex < sortedToolIds.length; toolIndex++) {
+    identity = appendIdentityField(identity, sortedToolIds[toolIndex]!);
+  }
+  return identity;
+}
+
 function buildModuleSemanticIdentity(
   policy: SourceIntegrationPolicyManifest,
   env: Record<string, string> | undefined,
@@ -144,24 +169,10 @@ function buildModuleSemanticIdentity(
     for (let index = 0; index < integrationNames.length; index++) {
       const integrationName = integrationNames[index]!;
       identity = appendIdentityField(identity, integrationName);
-      const allowedToolIds = policy.integrations[integrationName]!.allowedToolIds;
-      if (allowedToolIds === null) {
-        identity += "all;";
-        continue;
-      }
-      const sortedToolIds = new NativeArray<string>(allowedToolIds.length);
-      for (let toolIndex = 0; toolIndex < allowedToolIds.length; toolIndex++) {
-        defineDataProperty(
-          sortedToolIds,
-          NativeString(toolIndex),
-          allowedToolIds[toolIndex],
-        );
-      }
-      apply(arraySort, sortedToolIds, [compareStrings]);
-      identity += "tools;";
-      for (let toolIndex = 0; toolIndex < sortedToolIds.length; toolIndex++) {
-        identity = appendIdentityField(identity, sortedToolIds[toolIndex]!);
-      }
+      identity = appendToolIdentity(
+        identity,
+        policy.integrations[integrationName]!.allowedToolIds,
+      );
     }
   }
 
@@ -294,7 +305,7 @@ export async function loadPreparedModule(
   const cached = apply(mapGet, preparedModuleCache, [cacheKey]) as
     | Promise<Record<string, unknown>>
     | undefined;
-  if (cached) return await cached;
+  if (cached !== undefined) return await cached;
 
   reservePreparedModuleIdentity(cacheKey, sourceByteLength);
   const encodedSource = encodeSandboxBytesAsBase64(sourceBytes);

@@ -1,16 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
-import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   MAX_WORKER_MODULE_SOURCE_BYTES,
   MAX_WORKER_RETAINED_MODULE_SOURCE_BYTES,
   type PreparedWorkerModule,
 } from "./worker-types.ts";
-import {
-  getPreparedModuleRetentionStats,
-  loadModule,
-  loadPreparedModule,
-} from "./worker-module-loader.ts";
+import { getPreparedModuleRetentionStats, loadPreparedModule } from "./worker-module-loader.ts";
 import { serializeError } from "./worker-error-serialization.ts";
 import { encodeSandboxBytesAsHex } from "./worker-byte-encoding.ts";
 
@@ -31,59 +27,6 @@ async function prepareWorkerModule(
     sha256: encodeSandboxBytesAsHex(new Uint8Array(digest)),
   };
 }
-
-
-describe("worker module loader loadModule", () => {
-  const tempFiles: string[] = [];
-
-  afterEach(async () => {
-    for (const f of tempFiles.splice(0)) {
-      try {
-        await Deno.remove(f);
-      } catch {
-        // ignore
-      }
-    }
-  });
-
-  it("imports a module from an absolute path and exposes its exports", async () => {
-    const path = await Deno.makeTempFile({ suffix: ".mjs" });
-    tempFiles.push(path);
-    await Deno.writeTextFile(
-      path,
-      "export const value = 7;\nexport function GET() { return 'ok'; }\nexport default 'def';\n",
-    );
-
-    const mod = await loadModule(path);
-    assertEquals(mod.value, 7);
-    assertEquals(typeof mod.GET, "function");
-    assertEquals((mod.GET as () => string)(), "ok");
-    assertEquals(mod.default, "def");
-  });
-
-  it("caches the module so repeated loads return the same object", async () => {
-    const path = await Deno.makeTempFile({ suffix: ".mjs" });
-    tempFiles.push(path);
-    await Deno.writeTextFile(path, "export const n = 1;\n");
-
-    const first = await loadModule(path);
-    const second = await loadModule(path);
-    assert(first === second, "cached module should be referentially identical");
-  });
-
-  it("rejects when the module path does not exist", async () => {
-    const missing = `${await Deno.makeTempDir()}/does-not-exist-${crypto.randomUUID()}.mjs`;
-    await assertRejects(() => loadModule(missing));
-  });
-
-  it("rejects when the module has invalid syntax", async () => {
-    const path = await Deno.makeTempFile({ suffix: ".mjs" });
-    tempFiles.push(path);
-    await Deno.writeTextFile(path, "export const = ;;; this is not valid js");
-
-    await assertRejects(() => loadModule(path));
-  });
-});
 
 describe("worker module loader prepared modules", () => {
   it("requires an explicit source integration policy", async () => {

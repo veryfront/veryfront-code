@@ -6,11 +6,12 @@ import {
   assertRejects,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
+import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "node:path";
 import type { PreparedWorkerModule } from "./worker-types.ts";
 import {
   assertIsolatedSsrDependencySnapshotSupported,
+  loadModule,
   makeProjectPathGuard,
   serializeError,
   snapshotWorkerRequest,
@@ -996,6 +997,58 @@ describe("worker-script request snapshots", () => {
       Error,
       "Isolated SSR does not support enabled dependency snapshots",
     );
+  });
+});
+
+describe("worker-script loadModule", () => {
+  const tempFiles: string[] = [];
+
+  afterEach(async () => {
+    for (const f of tempFiles.splice(0)) {
+      try {
+        await Deno.remove(f);
+      } catch {
+        // ignore
+      }
+    }
+  });
+
+  it("imports a module from an absolute path and exposes its exports", async () => {
+    const path = await Deno.makeTempFile({ suffix: ".mjs" });
+    tempFiles.push(path);
+    await Deno.writeTextFile(
+      path,
+      "export const value = 7;\nexport function GET() { return 'ok'; }\nexport default 'def';\n",
+    );
+
+    const mod = await loadModule(path);
+    assertEquals(mod.value, 7);
+    assertEquals(typeof mod.GET, "function");
+    assertEquals((mod.GET as () => string)(), "ok");
+    assertEquals(mod.default, "def");
+  });
+
+  it("caches the module so repeated loads return the same object", async () => {
+    const path = await Deno.makeTempFile({ suffix: ".mjs" });
+    tempFiles.push(path);
+    await Deno.writeTextFile(path, "export const n = 1;\n");
+
+    const first = await loadModule(path);
+    const second = await loadModule(path);
+    assert(first === second, "cached module should be referentially identical");
+  });
+
+  it("rejects when the module path does not exist", async () => {
+    const missing = `${await Deno.makeTempDir()}/does-not-exist-${crypto.randomUUID()}.mjs`;
+    await assertRejects(() => loadModule(missing));
+  });
+
+  it("rejects when the module has invalid syntax", async () => {
+    const path = await Deno.makeTempFile({ suffix: ".mjs" });
+    tempFiles.push(path);
+    await Deno.writeTextFile(path, "export const = ;;; this is not valid js");
+
+    await assertRejects(() => loadModule(path));
   });
 });
 
