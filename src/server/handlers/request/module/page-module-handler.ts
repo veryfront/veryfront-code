@@ -6,6 +6,7 @@ import { ResponseBuilder } from "#veryfront/security/index.ts";
 import {
   getBrowserPageCode,
   hasBrowserPageCode,
+  isPageSentByAddress,
   isServerRenderedPage,
 } from "../../../shared/page-module-source.ts";
 import { getRendererForProject } from "../../../shared/renderer-factory.ts";
@@ -86,6 +87,15 @@ export function handlePageModule(
           await isServerRenderedPage(slug, ctx, req.signal) ||
           (ctx.isLocalProject !== true && !await hasBrowserPageCode(slug, ctx, req.signal))
         ) {
+          return respond(
+            ResponseBuilder.error(404, "Module not found", req, {
+              securityConfig: ctx.securityConfig,
+              corsConfig: ctx.securityConfig?.cors,
+            }),
+          );
+        }
+
+        if (!await isPageSentByAddress(slug, ctx, req.signal)) {
           return respond(
             ResponseBuilder.error(404, "Module not found", req, {
               securityConfig: ctx.securityConfig,

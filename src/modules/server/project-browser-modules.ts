@@ -5,7 +5,11 @@ import { registerLRUCache } from "#veryfront/cache";
 import { join } from "#veryfront/compat/path/index.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { getReadyManifestForRenderAsync } from "#veryfront/release-assets/manifest-cache.ts";
+import type { PageFileManifest } from "#veryfront/release-assets/client-module-map.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
+import { isPageFileListsEnabled } from "#veryfront/release-assets/page-file-lists-setting.ts";
+import { isVersionedProdHydrationModulePath } from "#veryfront/html/hydration-script-builder/prod-path.ts";
+import { ROOT_MIDDLEWARE_FILES } from "#veryfront/middleware/root-files.ts";
 import { serverLogger } from "#veryfront/utils";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
@@ -289,22 +293,63 @@ async function limitManifestToBrowserModules(
   return limited;
 }
 
+/** True when the release brings a browser runtime of its own, which may need the full list. */
+function hasOwnRuntime(sourcePaths: ReadonlySet<string>, config?: VeryfrontConfig): boolean {
+  const folder = `${config?.build?.outDir ?? "dist"}/_veryfront/`.replace(/^(?:\.?\/)+/, "");
+  return [...sourcePaths].some((path) =>
+    path.startsWith(folder) &&
+    isVersionedProdHydrationModulePath(`/_veryfront/${path.slice(folder.length)}`)
+  );
+}
+
+function hasRootMiddleware(sourcePaths: ReadonlySet<string>, config?: VeryfrontConfig): boolean {
+  return ROOT_MIDDLEWARE_FILES.some((file) => sourcePaths.has(file)) ||
+    Boolean(config?.middleware?.custom?.length);
+}
+
+const ownFileManifests = new WeakMap<ReleaseAssetManifest, PageFileManifest>();
+
+/** Lets each page list only its own files, in a project with root middleware and the setting. */
+async function withOwnFileLists(
+  manifest: ReleaseAssetManifest,
+  scope: BrowserModuleScope,
+): Promise<PageFileManifest> {
+  if (!isPageFileListsEnabled(scope.projectId)) return manifest;
+  // Pages that list nothing load every file by its address.
+  if (Object.keys(manifest.modules).length === 0) return manifest;
+  const known = ownFileManifests.get(manifest);
+  if (known) return known;
+  const collected = await getBrowserModules(scope);
+  if (!collected) return withoutModules(manifest);
+  if (
+    !hasRootMiddleware(collected.sourcePaths, scope.config) ||
+    hasOwnRuntime(collected.sourcePaths, scope.config)
+  ) return manifest;
+  const own = { ...manifest, links: collected.links };
+  ownFileManifests.set(manifest, own);
+  return own;
+}
+
+/** Studio's view loads files by their addresses, unless these answer only for named files. */
+export function forStudioEmbed(manifest: PageFileManifest | null): PageFileManifest | null {
+  return manifest?.links ? manifest : null;
+}
+
 /** Get the release manifest that a page may describe to the browser. */
 export async function getReleaseManifestForPage(
   releaseId: string | null | undefined,
   scope:
     & { [key in "adapter" | "projectDir" | "projectId"]: BrowserModuleScope[key] | undefined }
-    & Partial<Omit<BrowserModuleScope, "releaseId">>,
-): Promise<ReleaseAssetManifest | null> {
+    & Partial<Omit<BrowserModuleScope, "releaseId">>
+    & { studioEmbed?: boolean },
+): Promise<PageFileManifest | null> {
+  if (scope.studioEmbed && !isPageFileListsEnabled(scope.projectId)) return null;
   const manifest = await getReadyManifestForRenderAsync(releaseId);
   if (!manifest) return null;
-  const { adapter, projectDir, projectId } = scope;
-  if (!adapter || !projectDir || !projectId) return withoutModules(manifest);
-  return await limitManifestToBrowserModules(manifest, {
-    ...scope,
-    adapter,
-    projectDir,
-    projectId,
-    releaseId,
-  });
+  const { adapter, projectDir, projectId, studioEmbed, ...rest } = scope;
+  if (!adapter || !projectDir || !projectId) return studioEmbed ? null : withoutModules(manifest);
+  const files = { ...rest, adapter, projectDir, projectId, releaseId };
+  const limited = await limitManifestToBrowserModules(manifest, files);
+  const own = await withOwnFileLists(limited, files);
+  return studioEmbed ? forStudioEmbed(own) : own;
 }

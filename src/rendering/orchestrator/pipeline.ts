@@ -2415,7 +2415,10 @@ export class RenderPipeline {
       isolatedClientPage: pageIslandPlan ? true : undefined,
       requiresFullDocumentNavigation,
       releaseId: options?.releaseId,
-      releaseAssetModules: buildReleaseAssetModules(options?.releaseAssetManifest),
+      releaseAssetModules: buildReleaseAssetModules(options?.releaseAssetManifest, {
+        pageFiles: [pagePath, appPath, errorPath, ...layouts.map(({ path }) => path)]
+          .filter((path) => path !== undefined),
+      }),
       headings,
       css,
       cssAction,

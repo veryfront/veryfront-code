@@ -49,6 +49,7 @@ import {
 } from "#veryfront/errors";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { classifyBrowserModuleAbsoluteSourcePath } from "#veryfront/modules/server/browser-module-admission.ts";
+import { checkModuleAddress, findUnlistedFiles } from "#veryfront/modules/server/module-address.ts";
 import { isCanonicalDependencyPinningCacheKey } from "#veryfront/cache/keys/dependency-pinning.ts";
 
 const rscEndpointRouterLog = serverLogger.component("rsc-endpoint-router");
@@ -308,6 +309,14 @@ export async function handleRSCEndpoint(
       metrics.recordRSC("manifest");
       return await handler.handleManifest(
         req.headers.get(RSC_DEPENDENCY_PINNING_HEADER) ?? undefined,
+        await findUnlistedFiles({
+          adapter,
+          projectDir,
+          projectId: projectId ?? projectSlug ?? projectDir,
+          releaseId,
+          branch,
+          config,
+        }),
       );
     }
 
@@ -518,6 +527,22 @@ async function handleModuleEndpoint({
         status: HttpStatus.NOT_FOUND,
         headers: { "cache-control": "no-store" },
       });
+    }
+    if (entryPolicy.canonicalPath) {
+      const { access } = await checkModuleAddress({
+        adapter,
+        projectDir,
+        projectId: projectId ?? projectSlug ?? projectDir,
+        releaseId,
+        branch,
+        config,
+      }, entryPolicy.canonicalPath);
+      if (access !== "open") {
+        return new Response("Not Found", {
+          status: HttpStatus.NOT_FOUND,
+          headers: { "cache-control": "no-store" },
+        });
+      }
     }
 
     const adapterId = getBrowserModuleAdapterId(adapter);

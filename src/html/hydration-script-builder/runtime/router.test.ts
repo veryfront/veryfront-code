@@ -378,6 +378,8 @@ function createRouterHarness(options: HarnessOptions = {}): RouterHarness {
   const componentLoader = {
     loadComponent: () => Promise.resolve(() => null),
     pathToModuleUrl: (path: string) => "/_vf_modules/" + path,
+    isListed: (path: string, data?: { releaseAssetModules?: Record<string, string> }) =>
+      path in (data?.releaseAssetModules ?? {}),
     clearComponentCache: () => {},
     setStudioEmbed: () => {},
     setReleaseId: () => {},
@@ -1141,6 +1143,25 @@ describe("hydration-script-builder/runtime/router", () => {
       "/_veryfront/rsc/module?rel=app%2Fpage.tsx&pins=on%3Asnapshot-a",
     ]);
     assertEquals(harness.reloads(), 0);
+  });
+
+  it("loads a page in a server layout by its hash when its release lists it", async () => {
+    const imported: string[] = [];
+    const harness = createRouterHarness({
+      importModuleImpl: (url) => {
+        imported.push(url);
+        return Promise.resolve({ default: () => null });
+      },
+    });
+    const page = { pagePath: "app/page.tsx", params: {}, isolatedClientPage: true };
+    harness.setNextPageData({ ...page, releaseAssetModules: { "app/page.tsx": "/assets/a.js" } });
+    await harness.router.prefetch("/listed");
+    await flushUntil(() => harness.fetchCalls.length >= 1);
+    harness.setNextPageData({ ...page, releaseAssetModules: {} });
+    harness.router.prefetch("/left-out");
+    await flushUntil(() => imported.length >= 1);
+    // The component loader imports the listed page, so only the other one is asked for here.
+    assertEquals(imported, ["/_veryfront/rsc/module?rel=app%2Fpage.tsx"]);
   });
 
   it("allows a failed speculative prefetch to be requested again later", async () => {

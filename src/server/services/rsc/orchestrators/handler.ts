@@ -127,7 +127,10 @@ export class RSCDevServerHandler {
   private readonly fs?: RuntimeAdapter["fs"];
   private readonly config?: VeryfrontConfig;
 
-  async handleManifest(dependencyPinningCacheKey?: string): Promise<Response> {
+  async handleManifest(
+    dependencyPinningCacheKey?: string,
+    isNamed?: ((path: string) => boolean) | null,
+  ): Promise<Response> {
     if (
       dependencyPinningCacheKey &&
       !dependencyPinningCacheKey.startsWith("on:")
@@ -144,6 +147,7 @@ export class RSCDevServerHandler {
     return this.manifestHandler.handle(
       this.clientManifest,
       dependencySnapshot.cacheKey,
+      isNamed,
     );
   }
 

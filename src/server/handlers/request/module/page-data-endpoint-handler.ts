@@ -52,6 +52,7 @@ import {
 } from "#veryfront/server/handlers/utils/dependency-snapshot-protocol.ts";
 import { createApplicationRequestHeaders } from "#veryfront/security/http/application-request.ts";
 import { isLayoutDocumentsEnabled } from "#veryfront/rendering/layout-documents-setting.ts";
+import { isPageFileListsEnabled } from "#veryfront/release-assets/page-file-lists-setting.ts";
 
 const PAGE_DATA_TIMEOUT_MS = 25_000;
 const PAGE_DATA_CACHE_TTL_MS = readPositiveIntegerEnv("VERYFRONT_PAGE_DATA_CACHE_TTL_MS", 60_000);
@@ -71,6 +72,8 @@ interface PageDataCachePolicy {
   staleMs: number;
   maxAgeSeconds: number;
   staleSeconds: number;
+  /** Only keep page data that lists the files of its page. */
+  needsFileList?: boolean;
 }
 
 interface PageDataCacheEntry {
@@ -108,7 +111,11 @@ function readPositiveIntegerEnv(name: string, fallback: number): number {
 function getPageDataCachePolicy(ctx: HandlerContext): PageDataCachePolicy {
   const environment = ctx.resolvedEnvironment ?? ctx.requestContext?.mode ?? "preview";
   const isReleaseBackedProduction = environment === "production" && !!ctx.releaseId;
-  if (isReleaseBackedProduction) return RELEASE_PAGE_DATA_CACHE_POLICY;
+  if (isReleaseBackedProduction) {
+    return isPageFileListsEnabled(ctx.projectId ?? ctx.projectSlug)
+      ? { ...RELEASE_PAGE_DATA_CACHE_POLICY, needsFileList: true }
+      : RELEASE_PAGE_DATA_CACHE_POLICY;
+  }
 
   return {
     ...RELEASE_PAGE_DATA_CACHE_POLICY,
@@ -547,7 +554,8 @@ async function resolveUncachedPageData(
     etag,
     expiresAt: Date.now() + cachePolicy.ttlMs,
     staleUntil: Date.now() + cachePolicy.ttlMs + cachePolicy.staleMs,
-    cacheable: serverData !== true,
+    cacheable: serverData !== true &&
+      !(cachePolicy.needsFileList && pageData.releaseAssetModules === undefined),
     ignoresLeftOutParams: ignoresLeftOutParams === true,
   };
 }
@@ -674,6 +682,7 @@ function buildPageDataCacheKey(
     query,
     // Page data from a server with layout documents on asks for document navigations.
     ...(isLayoutDocumentsEnabled() ? ["ld"] : []),
+    ...(isPageFileListsEnabled(projectKey) ? ["pf"] : []),
   ].join("|");
   return dependencyPinningCacheKey.startsWith("on:")
     ? `${baseKey}|pins:${dependencyPinningCacheKey}`

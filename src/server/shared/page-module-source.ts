@@ -8,6 +8,7 @@ import { stripServerOnlyExportsWhereSupported } from "#veryfront/transforms/pipe
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { PageResolver } from "#veryfront/rendering/page-resolution/index.ts";
 import { getAppRouterRole, isPlainScript } from "#veryfront/modules/server/browser-modules.ts";
+import { checkModuleAddress } from "#veryfront/modules/server/module-address.ts";
 import {
   configuredRoutePath,
   isTestPageFile,
@@ -15,6 +16,7 @@ import {
   pathBelowRoot,
   routeForPage,
 } from "#veryfront/release-assets/route-path.ts";
+import { isPageFileListsEnabled } from "#veryfront/release-assets/page-file-lists-setting.ts";
 import type { EntityInfo, RenderResult } from "#veryfront/types";
 import { isRSCEnabled } from "#veryfront/utils";
 
@@ -55,6 +57,31 @@ function toProjectPath(path: string, projectDir: string): string | null {
   if (isAbsolute(path)) return pathBelowRoot(path, projectDir);
   const below = isAbsolute(projectDir) ? null : pathBelowRoot(path, projectDir);
   return below ?? normalizeLogicalPath(path);
+}
+
+/** Whether the release sends the code of a page for its address. Pages can list it by hash. */
+export async function isPageSentByAddress(
+  slug: string,
+  project: PageProject & {
+    releaseId?: string | null;
+    isLocalProject?: boolean;
+    resolvedEnvironment?: string;
+    requestContext?: { mode?: string };
+  },
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const { projectDir, projectId, config = {}, adapter, releaseId } = project;
+  const environment = project.resolvedEnvironment ?? project.requestContext?.mode;
+  if (!releaseId || !projectId || project.isLocalProject || environment !== "production") {
+    return true;
+  }
+  if (!isPageFileListsEnabled(projectId)) return true;
+  const resolver = new PageResolver({ projectDir, projectId, config, adapter });
+  const { entity } = await resolver.resolvePage(slug, { signal });
+  const path = toProjectPath(entity.path, projectDir);
+  if (path === null) return true;
+  const scope = { adapter, projectDir, projectId, releaseId, config };
+  return (await checkModuleAddress(scope, path)).access === "open";
 }
 
 /**

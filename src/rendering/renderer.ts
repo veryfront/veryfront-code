@@ -1,4 +1,5 @@
 import { isLayoutDocumentsEnabled } from "#veryfront/rendering/layout-documents-setting.ts";
+import { getPageFileListVariant } from "#veryfront/release-assets/page-file-lists-setting.ts";
 import { relative } from "#veryfront/compat/path/index.ts";
 import type { DocumentState } from "#veryfront/routing/page-data-address.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
@@ -682,8 +683,11 @@ export class Renderer {
     if (options?.releaseAssetManifest !== undefined) {
       return options.releaseAssetManifest;
     }
-    if (options?.studioEmbed || ctx.environment !== "production") return null;
-    return await getReleaseManifestForPage(ctx.releaseId, ctx);
+    if (ctx.environment !== "production") return null;
+    return await getReleaseManifestForPage(ctx.releaseId, {
+      ...ctx,
+      studioEmbed: options?.studioEmbed,
+    });
   }
 
   private withEnvironmentCachePrefix(ctx: RenderContext, suffix: string): RenderContext {
@@ -707,6 +711,7 @@ export class Renderer {
         ctx.mode,
         releaseManifest.manifestVersion,
         isLayoutDocumentsEnabled(),
+        getPageFileListVariant(ctx.projectId, releaseManifest),
       ),
     };
   }

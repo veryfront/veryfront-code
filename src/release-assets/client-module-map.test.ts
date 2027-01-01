@@ -142,4 +142,24 @@ describe("release asset client module map", () => {
       "components/Fallback.tsx": `/_vf/assets/${FALLBACK_HASH}.js`,
     });
   });
+
+  it("lists only what a page's own files load in the browser", () => {
+    const asset = { contentHash: PAGE_HASH, size: 1, contentType: "text/javascript" } as const;
+    const files = ["page.tsx", "Island.tsx", "Part.tsx", "Later.tsx", "Other.tsx"];
+    const links = {
+      // A server file is followed to its client files, also in a circle.
+      server: new Map([["page.tsx", ["helper.ts"]], ["helper.ts", ["page.tsx", "Island.tsx"]]]),
+      browser: new Map([["Island.tsx", ["Part.tsx"]], ["Part.tsx", ["Later.tsx", "Island.tsx"]]]),
+    };
+    const release = {
+      ...manifestWithModules(Object.fromEntries(files.map((file) => [file, asset]))),
+      links,
+    };
+    const list = (pageFiles: string[]) =>
+      Object.keys(buildReleaseAssetModules(release, { pageFiles }) ?? { none: "" }).toSorted();
+
+    assertEquals(list(["page.tsx"]), ["Island.tsx", "Later.tsx", "Part.tsx", "page.tsx"]);
+    assertEquals(list(["Other.tsx"]), ["Other.tsx"]);
+    assertEquals(list(["missing.tsx"]), []);
+  });
 });

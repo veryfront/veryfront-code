@@ -22,6 +22,7 @@ import {
   readReleaseProjectImportAliases,
   resolveProjectImportAlias,
 } from "#veryfront/release-assets/project-imports.ts";
+import type { ModuleLinks } from "#veryfront/release-assets/client-module-map.ts";
 import {
   configuredRoutePath,
   isPrivateRouteFolder,
@@ -221,6 +222,12 @@ export interface BrowserModules {
   paths: ReadonlySet<string>;
   /** The files in `paths` that are listed only because code can name any file. */
   loose: ReadonlySet<string>;
+  /** The files that project code names by a module address. */
+  addressed: ReadonlySet<string>;
+  /** What each file imports. */
+  links: ModuleLinks;
+  /** The file that the module server sends for an address. */
+  findFile: (address: string) => string | undefined;
   /** The files that the bundle of a loose file may contain. */
   bundleable: ReadonlySet<string>;
   /** False when a file could not be read, so files may be missing from `paths`. */
@@ -1338,6 +1345,8 @@ class BrowserModuleCollector {
   readonly #project: ProjectFiles;
   #aliases: ReadonlyMap<string, string> = new Map();
   readonly #sortedPaths: readonly string[];
+  readonly #addressed = new Set<string>();
+  readonly #links = { server: new Map<string, string[]>(), browser: new Map<string, string[]>() };
   readonly #addressPatterns = new Set<string>();
   readonly #computedStarts = new Set<string>();
   readonly #protected = new Map<string, boolean>();
@@ -1415,6 +1424,9 @@ class BrowserModuleCollector {
     return {
       paths: this.#browser,
       loose,
+      addressed: this.#addressed,
+      links: this.#links,
+      findFile: (address) => resolveAddress(address, this.#project, "browser").files[0],
       bundleable: server ? this.#listBundleable(server) : this.#browser,
       complete: this.#complete,
       provisional: this.#provisional,
@@ -1882,14 +1894,13 @@ class BrowserModuleCollector {
       // The module server also looks in other folders, which the code does not name.
       const names = [path, path.replace(LAST_EXTENSION, "")];
       const { files, folder } = resolveAddress(completed, this.#project, "browser");
-      this.#addNamed(
-        files.filter((file) => {
-          const name = file.replace(LAST_EXTENSION, "");
-          return isOpenFolder(file) &&
-            (names.includes(name) || names.includes(name.replace(/\/index$/, "")));
-        }),
-        folder,
-      );
+      const named = files.filter((file) => {
+        const name = file.replace(LAST_EXTENSION, "");
+        return isOpenFolder(file) &&
+          (names.includes(name) || names.includes(name.replace(/\/index$/, "")));
+      });
+      for (const file of named) this.#addressed.add(file);
+      this.#addNamed(named, folder);
     }
     for (const path of imports.importPaths) {
       if (!IMPORT_PATH.test(path) && !isAlias(path, this.#aliases)) continue;
@@ -1955,6 +1966,8 @@ class BrowserModuleCollector {
 
   #addImports(imports: FileImports, path: string, address: string, audience: Audience): void {
     const isBrowser = audience === "browser";
+    const linked = this.#links[audience].get(path) ?? [];
+    this.#links[audience].set(path, linked);
     for (const specifier of [...imports.specifiers, ...imports.named]) {
       let isFound = false;
       for (const lookup of this.#lookups(specifier)) {
@@ -1966,6 +1979,7 @@ class BrowserModuleCollector {
           audience,
         );
         isFound ||= files.length > 0;
+        linked.push(...files);
         for (const target of files) this.#add(target, audience, folder);
       }
       if (isBrowser && !isFound) this.#addUnresolved(path, specifier);
@@ -2025,7 +2039,7 @@ class BrowserModuleCollector {
     for (const address of new Set(addresses)) {
       const { files, folder } = resolveAddress(address, this.#project, "browser");
       for (const target of files) {
-        if (accepts?.(target) !== false) this.#add(target, "browser", folder);
+        if (accepts?.(target) !== false) this.#addAddressed(target, folder);
       }
     }
   }
@@ -2039,8 +2053,13 @@ class BrowserModuleCollector {
     if (this.#addressPatterns.has(key)) return;
     this.#addressPatterns.add(key);
     for (const target of resolveAddressPattern(split, this.#sortedPaths)) {
-      if (accepts?.(target) !== false) this.#add(target, "browser");
+      if (accepts?.(target) !== false) this.#addAddressed(target);
     }
+  }
+
+  #addAddressed(path: string, folder?: string): void {
+    this.#addressed.add(path);
+    this.#add(path, "browser", folder);
   }
 
   async #readImports(

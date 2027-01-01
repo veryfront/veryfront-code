@@ -1,11 +1,38 @@
 import { isValidContentHash, RELEASE_ASSET_CONTENT_TYPES, releaseAssetUrl } from "./constants.ts";
 import type { ReleaseAssetManifest } from "./manifest-schema.ts";
 
+/** What each file imports as server code and as browser code. */
+export interface ModuleLinks {
+  server: ReadonlyMap<string, readonly string[]>;
+  browser: ReadonlyMap<string, readonly string[]>;
+}
+
+/** A manifest whose pages list only their own files. */
+export type PageFileManifest = ReleaseAssetManifest & { links?: ModuleLinks };
+
 export interface BuildReleaseAssetModulesOptions {
+  /** The page with its layouts and wrappers, for a page that lists only its own files. */
+  pageFiles?: readonly string[];
   /** Prefer the manifest closure for this route, falling back to the full map when stale. */
   route?: string | null;
   /** Restrict non-route callers to an explicit set of logical module paths. */
   logicalPaths?: Iterable<string>;
+}
+
+/** What the browser loads for a page: below server code, only the client files it reaches. */
+function listOwnFiles(links: ModuleLinks, pageFiles: readonly string[]): Set<string> {
+  const own = new Set(pageFiles);
+  const reached = new Set(pageFiles);
+  // Both sets grow while they are read.
+  for (const path of reached) {
+    const imports = links.server.get(path);
+    if (!imports) own.add(path);
+    for (const target of imports ?? []) reached.add(target);
+  }
+  for (const path of own) {
+    for (const target of links.browser.get(path) ?? []) own.add(target);
+  }
+  return own;
 }
 
 function buildModuleMap(
@@ -39,10 +66,15 @@ function buildModuleMap(
 }
 
 export function buildReleaseAssetModules(
-  manifest?: ReleaseAssetManifest | null,
+  manifest?: PageFileManifest | null,
   options: BuildReleaseAssetModulesOptions = {},
 ): Record<string, string> | undefined {
   if (!manifest) return undefined;
+  if (manifest.links) {
+    // A page whose files are missing says so, instead of looking like one without a release.
+    return buildModuleMap(manifest, listOwnFiles(manifest.links, options.pageFiles ?? []), false) ??
+      {};
+  }
 
   if (options.route) {
     const routeEntry = Object.hasOwn(manifest.routes, options.route)

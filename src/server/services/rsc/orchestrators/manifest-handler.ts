@@ -69,6 +69,7 @@ export class ManifestHandler {
   async handle(
     clientManifest: Map<string, ClientComponentMeta> | null,
     dependencyPinningCacheKey?: string,
+    isNamed?: ((path: string) => boolean) | null,
   ): Promise<Response> {
     const pinKey = dependencyPinningCacheKey ??
       await getDependencyPinningCacheKey(this.projectDir);
@@ -79,12 +80,34 @@ export class ManifestHandler {
 
       const cachedData = await this.getCachedData(pinKey);
       if (generation !== this.generation) continue;
-      if (cachedData) return this.createResponse(cachedData);
+      if (cachedData) return this.createResponse(this.withNamedFiles(cachedData, isNamed));
 
       const data = await this.getOrStartBuild(clientManifest, generation, pinKey);
       if (generation !== this.generation) continue;
-      return this.createResponse(data);
+      return this.createResponse(this.withNamedFiles(data, isNamed));
     }
+  }
+
+  /** Leaves out the files that pages load by hash. */
+  private withNamedFiles(
+    data: ManifestData,
+    isNamed: ((path: string) => boolean) | null | undefined,
+  ): ManifestData {
+    if (!isNamed) return data;
+    const root = this.appDir.replace(/^\.?\/+|\/+$/g, "");
+    const client = data.graphIds.client.filter(({ rel }) => {
+      const path = rel.replace(/^\/+/, "");
+      return isNamed(path.startsWith(`${root}/`) ? path : `${root}/${path}`);
+    });
+    const ids = new Set(client.map(({ id }) => id));
+    return {
+      ...data,
+      components: Object.fromEntries(
+        Object.entries(data.components).filter(([id]) => ids.has(id)),
+      ),
+      modules: data.modules.filter(({ id }) => ids.has(id)),
+      graphIds: { ...data.graphIds, client },
+    };
   }
 
   private getOrStartBuild(
