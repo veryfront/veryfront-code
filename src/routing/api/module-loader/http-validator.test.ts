@@ -408,22 +408,27 @@ describe("rewriteImportMetaLocations", () => {
       const [source, expected] of [
         [
           `const mode = import.meta.env ? import.meta.env.MODE : void 0;`,
-          `const mode = undefined ? undefined.MODE : void 0;`,
+          `const mode = "".env ? "".env.MODE : void 0;`,
         ],
-        [`const mode = import.meta.env?.MODE;`, `const mode = undefined?.MODE;`],
-        [`const mode = import.meta?.env?.["MODE"];`, `const mode = undefined?.["MODE"];`],
-        [`const env = import.meta["env"];`, `const env = undefined;`],
-        [`const env = (import.meta as any).env;`, `const env = undefined;`],
-        [`const kind = typeof import.meta.env;`, `const kind = typeof undefined;`],
-        [`const { MODE } = import.meta.env ?? {};`, `const { MODE } = undefined ?? {};`],
+        [`const mode = import.meta.env?.MODE;`, `const mode = "".env?.MODE;`],
+        [`const mode = import.meta?.env?.["MODE"];`, `const mode = "".env?.["MODE"];`],
+        [`const env = import.meta["env"];`, `const env = "".env;`],
+        [`const env = (import.meta as any).env;`, `const env = "".env;`],
+        [`const kind = typeof import.meta.env;`, `const kind = typeof "".env;`],
+        [`const { MODE } = import.meta.env ?? {};`, `const { MODE } = "".env ?? {};`],
         [
           `const has = typeof import.meta !== "undefined" && import.meta.env;`,
-          `const has = "object" !== "undefined" && undefined;`,
+          `const has = "object" !== "undefined" && "".env;`,
         ],
         [
           `const has = import.meta && import.meta.env && import.meta.env.DEV;`,
-          `const has = true && undefined && undefined.DEV;`,
+          `const has = true && "".env && "".env.DEV;`,
         ],
+        [
+          `const read = (undefined) => import.meta.env;`,
+          `const read = (undefined) => "".env;`,
+        ],
+        [`first()\nimport.meta.env`, `first()\n"".env`],
         [`const has = import.meta ? 1 : 2;`, `const has = true ? 1 : 2;`],
         [`if (!import.meta) throw 1;`, `if (!true) throw 1;`],
         [
@@ -471,7 +476,7 @@ describe("rewriteImportMetaLocations", () => {
       () => "resolveLater",
     );
     assertStringIncludes(rewritten ?? "", "resolve: resolveLater }).env = {};");
-    assertStringIncludes(rewritten ?? "", "const mode = undefined?.MODE;");
+    assertStringIncludes(rewritten ?? "", 'const mode = "".env?.MODE;');
   });
 
   it("rebinds nested import.meta locations in computed resolve arguments", async () => {

@@ -585,6 +585,7 @@ describe("esm.sh dependency source", () => {
 export const optional = import.meta.env?.MODE ?? "none";
 export const typed = typeof import.meta !== "undefined" && import.meta.env ? "set" : "unset";
 export const names = Object.keys(import.meta.env ?? {});
+export const shadowed = ((undefined) => import.meta.env)(1);
 export const unguarded = () => import.meta.env.MODE;`,
       },
     });
@@ -594,8 +595,8 @@ export const unguarded = () => import.meta.env.MODE;`,
     assertEquals(code.includes("import.meta"), false);
     const built = await importBuilt(code);
     assertEquals(
-      [built.guarded, built.optional, built.typed, built.names],
-      [true, "none", "unset", []],
+      [built.guarded, built.optional, built.typed, built.names, built.shadowed],
+      [true, "none", "unset", [], undefined],
     );
     // It throws where it is read, as it does in a browser, not for the whole build.
     assertThrows(() => (built.unguarded as () => string)(), TypeError);

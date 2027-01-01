@@ -695,10 +695,12 @@ export interface ImportMetaSites {
  * branch on both sides. It must never be the server's environment, which is
  * what Bun puts there.
  *
- * Each value is a single token, so the source around it parses as before.
+ * The value of `env` is undefined, written so that a module's own binding named
+ * `undefined` cannot change it. Like the others it does not start with a
+ * parenthesis, which would call the line before it in code without semicolons.
  */
 const IMPORT_META_CONSTANTS = {
-  env: "undefined",
+  env: '"".env',
   present: "true",
   typeof: '"object"',
 } as const;
