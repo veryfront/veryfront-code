@@ -166,9 +166,6 @@ export class DataFetcher {
       { signal: context.signal },
     );
     throwIfAborted(context.signal);
-    if (options.skipsWithoutDataFunction && module.noDataFunction) {
-      return { result: { props: {} }, fetcher: "none" };
-    }
     const prepareModule = () => Promise.resolve(module);
     const kindKey = `${module.sha256}|${options.select}`;
     const remainingMs = () => Math.floor(deadlineAt - performance.now());
@@ -199,6 +196,9 @@ export class DataFetcher {
 
     const budget = remainingMs();
     if (budget <= 0) throw new TimeoutError(`data fetch for ${pathname}`, timeoutMs);
+    if (options.skipsWithoutDataFunction && module.noDataFunction) {
+      return { result: { props: {} }, fetcher: "none" };
+    }
     const isolated = await serverFetcher.fetchIsolatedModule(context, {
       ...options,
       prepareModule,
