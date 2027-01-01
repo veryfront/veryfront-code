@@ -500,8 +500,10 @@ function fetchManifest(releaseId: string): Promise<ReleaseAssetManifest | null> 
         error: error instanceof Error ? error.message : String(error),
       });
       markManifestDecision("fetch_failed");
-      const isMissing = isVeryfrontError(error) && error.status === 404;
-      cacheNonReadyManifest(releaseId, active.token, !isMissing);
+      // An answer that says there is none, or that this version can't read, is an answer.
+      const isAnswer = (isVeryfrontError(error) && error.status === 404) ||
+        (error instanceof Error && error.name === "ZodError");
+      cacheNonReadyManifest(releaseId, active.token, !isAnswer);
       return null;
     } finally {
       const current = inFlight.get(releaseId);

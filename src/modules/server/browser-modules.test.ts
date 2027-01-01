@@ -3704,6 +3704,47 @@ describe("browser modules", () => {
     }
   });
 
+  it("keeps what a file names when its check did not finish, and no other project waits", async () => {
+    const files = {
+      "pages/index.tsx": `import "../ui/Slow.tsx"; export default () => null;`,
+      "pages/other.tsx":
+        `import "../lib/chart.tsx"; import "../lib/plain.ts"; import "../maps/one.ts"; export default () => null;`,
+      "ui/Slow.tsx":
+        `export const load = (n) => [import("/_vf_modules/lib/chart.js"), import(\`/_vf_modules/maps/\${n}.js\`), "APART"];`,
+      "lib/chart.tsx": `export {};`,
+      "lib/plain.ts": `export {};`,
+      "maps/one.ts": `export {};`,
+    };
+    const bundler = resolve<Bundler>("Bundler");
+    let checks = 0;
+    register<Bundler>("Bundler", {
+      bundle: (options) => bundler.bundle(options),
+      transform: (options) => {
+        if (!options.code.includes("APART")) return bundler.transform(options);
+        checks++;
+        return Promise.reject(Object.assign(new Error("Too slow."), { name: "SourceCheckError" }));
+      },
+    });
+    try {
+      for (const projectId of ["first", "second", "first"]) {
+        const { addressed, links, provisional } = await collectBrowserModules({
+          sources: {
+            paths: new Set(Object.keys(files)),
+            read: (path) => Promise.resolve(files[path as keyof typeof files]),
+          },
+          rscEnabled: false,
+          projectId,
+        });
+        assertEquals(provisional, true);
+        assertEquals([...addressed].toSorted(), ["lib/chart.tsx", "maps/one.ts"]);
+        assertEquals([...links.open], ["ui/Slow.tsx"]);
+      }
+      assertEquals(checks, 2);
+    } finally {
+      register("Bundler", bundler);
+    }
+  });
+
   it("reports when a script text of another file cannot be read", async () => {
     const files = {
       "pages/index.tsx": `import { text } from "../lib/text";

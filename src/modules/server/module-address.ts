@@ -56,10 +56,10 @@ export async function checkModuleAddress(
       path,
     });
     // It imports listed files, and those answer only by hash.
-    return { access: "open", useHashes: createHashRewriter(manifest, collected) };
+    return { access: "open", useHashes: await createHashRewriter(manifest, collected, scope) };
   }
   if (!collected.addressed.has(path)) return refused;
-  return { access: "named", useHashes: createHashRewriter(manifest, collected) };
+  return { access: "named", useHashes: await createHashRewriter(manifest, collected, scope) };
 }
 
 /** True when the release has a list that could not be read, and its pages may need it. */
@@ -69,10 +69,15 @@ async function isUnavailable(scope: BrowserModuleScope): Promise<boolean> {
 }
 
 /** Lets code that is sent by its address import other files by hash. */
-function createHashRewriter(
+async function createHashRewriter(
   manifest: ReleaseAssetManifest,
-  modules: BrowserModules,
-): (code: string, address: URL) => Promise<string> {
+  collected: BrowserModules,
+  scope: BrowserModuleScope,
+): Promise<(code: string, address: URL) => Promise<string>> {
+  // A standalone server looks files up in another order than a hosted release.
+  const modules = scope.isStandalone
+    ? await getBrowserModules({ ...scope, releaseId: null }) ?? collected
+    : collected;
   return (code, address) =>
     replaceSpecifiers(code, (specifier) => {
       if (!/^(?:\.{0,2}\/|https?:)/.test(specifier)) return null;
@@ -93,7 +98,7 @@ export async function getHashRewriter(
   if (!scope.releaseId || !isPageFileListsEnabled(scope.projectId)) return null;
   const manifest = await getReleaseManifestForPage(scope.releaseId, scope);
   const modules = manifest?.links ? await getBrowserModules(scope) : null;
-  return manifest && modules ? createHashRewriter(manifest, modules) : null;
+  return manifest && modules ? await createHashRewriter(manifest, modules, scope) : null;
 }
 
 /**

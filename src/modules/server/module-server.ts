@@ -808,6 +808,7 @@ function serveModuleByAddress(
               releaseId: options.releaseId,
               branch: options.branch,
               config,
+              isStandalone: options.isProxyMode === false,
             }) ?? undefined;
           }
 

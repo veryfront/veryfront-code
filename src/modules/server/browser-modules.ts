@@ -214,6 +214,8 @@ export interface BrowserModuleInput {
   looseFilesFor?: "imports" | "addresses";
   /** True for a hosted release, which looks files up in its own folder order. */
   hostedRelease?: boolean;
+  /** Keeps checks that did not finish apart, so that no project waits for another. */
+  projectId?: string;
   /** The project's last list. Keeps its loose files while a server file does not compile. */
   previous?: BrowserModules;
 }
@@ -939,8 +941,9 @@ async function checkFile<T>(
   path: string,
   hash: string,
   check: () => Promise<T>,
+  projectId = "",
 ): Promise<T | null> {
-  const file = `${path}\0${hash}`;
+  const file = `${projectId}\0${path}\0${hash}`;
   if (Date.now() - (uncheckedFiles.get(file) ?? -Infinity) < UNCHECKED_FILE_RETRY_MS) {
     throw new UncheckedFileError();
   }
@@ -963,13 +966,15 @@ async function readFileImports(
   source: string,
   path: string,
   reading: Reading,
+  projectId?: string,
 ): Promise<FileImports> {
   const hash = await computeHash(source);
   const key = `${reading}\0${path}\0${hash}`;
   const cached = fileImportsCache.get(key);
   if (cached) return cached;
-  const imports = await checkFile(path, hash, () => analyzeFile(source, path, reading)) ??
-    UNREAD_IMPORTS;
+  const imports =
+    await checkFile(path, hash, () => analyzeFile(source, path, reading), projectId) ??
+      UNREAD_IMPORTS;
   fileImportsCache.set(key, imports);
   return imports;
 }
@@ -1382,6 +1387,8 @@ class BrowserModuleCollector {
   readonly #unresolved = new Map<string, Set<string>>();
   /** True when code completes an address without a fixed folder. */
   #hasOpenAddress = false;
+  /** True when such an address is in a file whose check did not finish. */
+  #namesAnyFile = false;
   /** Files that server code reaches. Null until loose files are added. */
   #serverFiles: ReadonlySet<string> | null = null;
 
@@ -1428,7 +1435,7 @@ class BrowserModuleCollector {
     return {
       paths: this.#browser,
       loose,
-      addressed: this.#computed.size > 0 || this.#hasOpenAddress
+      addressed: this.#computed.size > 0 || this.#hasOpenAddress || this.#namesAnyFile
         ? new Set([...this.#browser].filter(isOpenFolder))
         : this.#addressed,
       links: this.#links,
@@ -2040,16 +2047,20 @@ class BrowserModuleCollector {
       for (const path of findImportable(this.#sortedPaths, stem)) {
         if (!SCRIPT_FILE.test(path) || (stem === "" && path.includes("/"))) continue;
         this.#addressed.add(path);
-        if (!this.#input.looseFilesFor) continue;
         // The browser resolves the imports of the file from the address it asked for.
-        const folder = parentFolder(start + path.slice(stem.length));
-        const fileKey = `${path}\0${folder}`;
-        if (this.#otherFolderKeys.has(fileKey)) continue;
-        this.#otherFolderKeys.add(fileKey);
-        this.#otherFolders.push({ path, folder });
+        if (this.#input.looseFilesFor) {
+          this.#addOtherFolder(path, parentFolder(start + path.slice(stem.length)));
+        }
       }
     }
     return targets;
+  }
+
+  #addOtherFolder(path: string, folder: string): void {
+    const key = `${path}\0${folder}`;
+    if (this.#otherFolderKeys.has(key)) return;
+    this.#otherFolderKeys.add(key);
+    this.#otherFolders.push({ path, folder });
   }
 
   /** Add what strings and script elements name. */
@@ -2090,9 +2101,9 @@ class BrowserModuleCollector {
     reading: Reading,
   ): Promise<FileImports | null> {
     try {
-      return await readFileImports(source, path, reading);
+      return await readFileImports(source, path, reading, this.#input.projectId);
     } catch (error) {
-      this.#reportUnread(path, error);
+      this.#reportUnread(source, path, error);
       return null;
     }
   }
@@ -2103,14 +2114,29 @@ class BrowserModuleCollector {
         path,
         await computeHash(source),
         async () => CodeValues.parse(await compileForBrowser(source, path)),
+        this.#input.projectId,
       );
     } catch (error) {
-      this.#reportUnread(path, error);
+      this.#reportUnread(source, path, error);
       return null;
     }
   }
 
-  #reportUnread(path: string, error: unknown): void {
+  #reportUnread(source: string, path: string, error: unknown): void {
+    // Its text still shows the addresses that it names.
+    const { addresses, addressPatterns } = findModuleAddresses(source);
+    for (const address of addresses) {
+      for (const target of resolveAddress(address, this.#project, "browser").files) {
+        this.#addressed.add(target);
+      }
+    }
+    for (const pattern of addressPatterns) {
+      const split = splitAddressPattern(pattern);
+      if (split === null) this.#namesAnyFile = true;
+      else {for (const target of resolveAddressPattern(split, this.#sortedPaths)) {
+          this.#addressed.add(target);
+        }}
+    }
     if (error instanceof UncheckedFileError) {
       this.#provisional = true;
       this.#links.open.add(path);

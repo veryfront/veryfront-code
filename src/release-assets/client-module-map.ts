@@ -42,9 +42,19 @@ function listOwnFiles(links: ModuleLinks, files: readonly string[]): Set<string>
     for (const target of imports ?? []) reached.add(target);
   }
   for (const path of own) {
+    if (links.open.has(path)) return null;
     for (const target of links.browser.get(path) ?? []) own.add(target);
   }
   return own;
+}
+
+/** True when a page reaches a file that could not be read, so its list can still change. */
+export function isFileListPartial(
+  manifest: PageFileManifest | null | undefined,
+  pageFiles: readonly string[],
+): boolean {
+  return manifest?.isPartial === true && manifest.links !== undefined &&
+    listOwnFiles(manifest.links, pageFiles) === null;
 }
 
 function buildModuleMap(

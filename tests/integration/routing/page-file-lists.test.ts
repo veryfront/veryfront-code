@@ -507,15 +507,26 @@ describe("files that a published page lists", () => {
   });
 
   it("closes the same addresses on a standalone server", async () => {
+    // A hosted release finds the first of these for `lib/inner.js`, a standalone server the other.
+    const files = {
+      ...makeFiles("pages"),
+      "inner.ts": `export const inner = "TEXT_top";`,
+      "lib/inner/index.ts": `export const inner = "TEXT_folder";`,
+      "pages/both.tsx":
+        `import { inner } from "../inner.ts"; import { inner as folder } from "../lib/inner/index.ts"; export default () => <b>{inner}{folder}</b>;`,
+    };
+    Reflect.deleteProperty(files, "lib/inner.ts");
     await withSite(
       "pages",
-      makeFiles("pages"),
+      files,
       async ({ request, modules }) => {
         for (const [name, status] of [["components/Other", 404], ["lib/widgets/chart", 200]]) {
           const response = await request(`/_vf_modules/${name}.js`);
           assertEquals(response.status, status, String(name));
           await response.body?.cancel();
         }
+        const chart = await (await request("/_vf_modules/lib/widgets/chart.js")).text();
+        assertStringIncludes(chart, modules["lib/inner/index.ts"]!.contentHash);
         // The release has no asset for this page, and the page imports files that it has.
         const code = await (await request("/_vf_modules/pages/left.js")).text();
         assertStringIncludes(code, "TEXT_left");

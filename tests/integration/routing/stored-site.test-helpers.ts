@@ -129,12 +129,12 @@ async function serveStoredSite(
         updated_at: "2026-01-01T00:00:00Z",
       })),
     );
-  const read = (path: string) =>
-    unreadable.has(path)
-      ? Promise.reject(new Error("The storage did not answer"))
-      : files[path] === undefined
+  const read = (path: string) => {
+    if (unreadable.has(path)) return Promise.reject(new Error("The storage did not answer"));
+    return files[path] === undefined
       ? Promise.reject(new Error(`404 Not Found: ${path}`))
       : Promise.resolve(files[path]);
+  };
   const readBytes = async (path: string) => new TextEncoder().encode(await read(path));
   Object.assign(adapter.getClient(), {
     initialize: () => Promise.resolve(),
