@@ -1,9 +1,17 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { agentAsTool } from "#veryfront/agent/composition/composition.ts";
 import { agent } from "#veryfront/agent/factory.ts";
-import type { AgentConfig } from "#veryfront/agent/types.ts";
+import type { AgentConfig, Message } from "#veryfront/agent/types.ts";
+import type { Memory } from "#veryfront/agent/memory/memory-interface.ts";
+import { registerTurnMessageValidator } from "#veryfront/agent/middleware/turn-validation.ts";
+import { registerModelProvider } from "#veryfront/provider";
 import {
   __uninstallRouteConsoleCaptureForTests,
   ROUTE_CONSOLE_MESSAGE_LIMIT,
@@ -105,16 +113,30 @@ describe("console output of an agent run", () => {
 
   function run(
     runtime: AgentRuntime,
-    options: { lines?: Line[]; runId?: string; projectId?: string; logger?: Logger } = {},
+    options: {
+      lines?: Line[];
+      runId?: string;
+      projectId?: string;
+      logger?: Logger;
+      mode?: "generate" | "stream";
+    } = {},
   ): Promise<void> {
     const projectId = options.projectId ?? project;
     const logger = options.logger ??
       recordingLogger(options.lines ?? [], { project_id: projectId });
     return runWithRequestContext({ logger, requestId: "request-1", projectId }, async () => {
-      const stream = await runtime.stream(
-        [{ id: "user-1", role: "user", parts: [{ type: "text", text: "Go" }] }],
-        { runId: options.runId ?? "run-1" },
-      );
+      const messages: Message[] = [{
+        id: "user-1",
+        role: "user",
+        parts: [{ type: "text", text: "Go" }],
+      }];
+      const context = { runId: options.runId ?? "run-1" };
+      if (options.mode === "generate") {
+        const response = await runtime.generate(messages, context);
+        assertStringIncludes(response.text, "done");
+        return;
+      }
+      const stream = await runtime.stream(messages, context);
       const text = await new Response(stream).text();
       assertStringIncludes(text, "done");
     });
@@ -214,6 +236,186 @@ describe("console output of an agent run", () => {
       passedThrough.filter((line) => line.startsWith("platform")),
       ["platform model call", "platform tool"],
     );
+  });
+
+  it("captures registered model factories, but leaves model execution outside capture", async () => {
+    const lines: Line[] = [];
+    const unregister = registerModelProvider("console-test", (id) => {
+      console.log(`factory ${id}`);
+      return scriptedModel([() => {
+        console.log(`platform model ${id}`);
+        return { text: "done" };
+      }], { provider: "console-test", modelId: `console-test/${id}` });
+    });
+    try {
+      await Promise.all((["generate", "stream"] as const).map((mode) =>
+        run(
+          createRuntime([], {
+            model: `console-test/${mode}` as AgentConfig["model"],
+            resolveModelTransport: undefined,
+          }),
+          { mode, lines, runId: mode },
+        )
+      ));
+      assertEquals(places(lines).sort(), [
+        ["factory generate", project, "generate", undefined],
+        ["factory stream", project, "stream", undefined],
+      ]);
+      assertEquals(passedThrough.filter((line) => line.startsWith("platform model")).sort(), [
+        "platform model generate",
+        "platform model stream",
+      ]);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("attributes custom memory and output-schema callbacks to concurrent turns", async () => {
+    const lines: Line[] = [];
+    const start = (mode: "generate" | "stream") => {
+      const model = {
+        ...scriptedModel([{ text: '{"answer":"done"}' }]),
+        runtimeCapabilities: { structuredOutput: true },
+      };
+      const outputSchema = defineSchema((v) =>
+        v.object({ answer: v.string() }).transform((value) => {
+          console.log(`${mode} schema`, { password: "hunter2" });
+          return value;
+        })
+      )();
+      const runtime = createRuntime([], {
+        resolveModelTransport: () => ({ model }),
+        outputSchema,
+        middleware: [async (context, next) => {
+          registerTurnMessageValidator(context, () => Promise.resolve());
+          return await next();
+        }],
+      });
+      const memory: Memory<Message> = {
+        async getMessages() {
+          console.log(`${mode} memory read`);
+          await tick();
+          console.log(`${mode} memory read end`);
+          return [];
+        },
+        add: () => Promise.resolve(),
+        clear: () => Promise.resolve(),
+        getStats: () => Promise.resolve({ totalMessages: 0, estimatedTokens: 0, type: "custom" }),
+        beginTransaction() {
+          console.log(`${mode} begin`);
+          const staged: Message[] = [];
+          return Promise.resolve({
+            add(message) {
+              console.log(`${mode} add ${message.role}`);
+              staged.push(message);
+              return Promise.resolve();
+            },
+            getMessages() {
+              agentLogger.error("framework memory diagnostic");
+              console.log(`${mode} transaction read`);
+              return Promise.resolve(staged);
+            },
+            commit() {
+              console.log(`${mode} commit`);
+              return Promise.resolve();
+            },
+            rollback() {
+              console.log(`${mode} rollback`);
+              return Promise.resolve();
+            },
+          });
+        },
+      };
+      Reflect.set(runtime, "memory", memory);
+      return run(runtime, { mode, lines, runId: mode, projectId: `${project}-${mode}` });
+    };
+    await Promise.all([start("generate"), start("stream")]);
+    for (const [message, projectId, runId, toolName] of places(lines)) {
+      const mode = String(message).split(" ")[0];
+      assertEquals([projectId, runId, toolName], [`${project}-${mode}`, mode, undefined]);
+    }
+    for (const mode of ["stream", "generate"]) {
+      const messages = lines.filter(({ fields }) => fields.run_id === mode).map(({ message }) =>
+        message
+      );
+      assert(
+        messages.some((message) =>
+          message.startsWith(`${mode} schema`) && !message.includes("hunter2")
+        ),
+        `Missing redacted ${mode} schema output`,
+      );
+      for (const label of ["begin", "transaction read", "add user", "add assistant", "commit"]) {
+        assert(messages.includes(`${mode} ${label}`), `Missing ${mode} ${label}`);
+      }
+    }
+    assert(lines.some(({ message }) => message === "stream memory read end"));
+  });
+
+  it("captures transaction rollback while preserving the original memory error", async () => {
+    const lines: Line[] = [];
+    const model = scriptedModel([{ text: "done" }]);
+    const runtime = createRuntime([], {
+      resolveModelTransport: () => ({ model }),
+      middleware: [async (context, next) => {
+        registerTurnMessageValidator(context, () => Promise.resolve());
+        return await next();
+      }],
+    });
+    const memory = runtime.getMemory();
+    memory.beginTransaction = () =>
+      Promise.resolve({
+        add: () => Promise.reject(new Error("memory write failed")),
+        getMessages: () => Promise.resolve([]),
+        commit: () => Promise.resolve(),
+        rollback() {
+          console.log("memory rollback");
+          return Promise.resolve();
+        },
+      });
+    const logger = recordingLogger(lines, { project_id: project });
+    await runWithRequestContext(
+      { logger, requestId: "request-1", projectId: project },
+      () =>
+        assertRejects(
+          () => runtime.generate("Go", { runId: "run-1" }),
+          Error,
+          "memory write failed",
+        ),
+    );
+    assertEquals(places(lines), [["memory rollback", project, "run-1", undefined]]);
+    assertEquals(model.callCount, 0);
+  });
+
+  it("captures nontransactional memory callbacks and runs them when capture fails", async () => {
+    const lines: Line[] = [];
+    const makeRuntime = () => {
+      const model = scriptedModel([{ text: "done" }]);
+      const runtime = createRuntime([], { resolveModelTransport: () => ({ model }) });
+      const memory = runtime.getMemory();
+      memory.getMessages = () => {
+        console.log("memory read");
+        return Promise.resolve([]);
+      };
+      memory.add = (message) => {
+        console.log(`memory add ${message.role}`);
+        return Promise.resolve();
+      };
+      return runtime;
+    };
+    await run(makeRuntime(), { lines });
+    assertEquals(
+      places(lines),
+      ["memory read", "memory add user", "memory read", "memory add assistant"]
+        .map((message) => [message, project, "run-1", undefined]),
+    );
+    const logger: Logger = {
+      ...recordingLogger([], {}),
+      child: () => {
+        throw new Error("logger failed");
+      },
+    };
+    await run(makeRuntime(), { logger });
+    assert(passedThrough.includes("memory add assistant"));
   });
 
   it("writes what a prompt function and a child agent's tool print", async () => {
