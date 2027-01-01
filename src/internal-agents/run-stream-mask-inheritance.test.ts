@@ -43,7 +43,6 @@ async function completedBoundary(
   } satisfies RuntimeAgentStreamExecutionDeps;
   const response = await createRuntimeAgentStreamResponse(
     {
-      agentId: "caller",
       threadId: crypto.randomUUID(),
       runId: crypto.randomUUID(),
       messageId: crypto.randomUUID(),
