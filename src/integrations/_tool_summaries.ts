@@ -3975,6 +3975,21 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [],
     "omitted": "content placeholders and provider-specific payload fields",
   },
+  "paypal__list_disputes": {
+    "collectionKeys": ["items"],
+    "collectionName": "disputes",
+    "itemFields": [
+      { "name": "dispute_id" },
+      { "name": "reason" },
+      { "name": "status" },
+      { "name": "dispute_state" },
+      { "name": "dispute_amount", "kind": "object" },
+      { "name": "create_time" },
+      { "name": "update_time" },
+    ],
+    "outputFields": [{ "name": "links", "kind": "object-array" }],
+    "omitted": "disputed transactions, messages and evidence",
+  },
   "paypal__list_invoice_templates": {
     "collectionKeys": ["templates"],
     "collectionName": "templates",
@@ -4041,6 +4056,15 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
       "name": "status",
     }],
     "omitted": "resource versions",
+  },
+  "paypal__list_webhook_events": {
+    "collectionKeys": ["events"],
+    "collectionName": "events",
+    "itemFields": [{ "name": "id" }, { "name": "event_type" }, { "name": "summary" }, {
+      "name": "resource_type",
+    }, { "name": "create_time" }],
+    "outputFields": [{ "name": "count" }, { "name": "links", "kind": "object-array" }],
+    "omitted": "event resources",
   },
   "paypal__list_webhooks": {
     "collectionKeys": ["webhooks"],

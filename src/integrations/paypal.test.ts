@@ -268,5 +268,44 @@ describe("PayPal reads", () => {
       url: "https://example.com/hook",
       event_types: ["PAYMENT.CAPTURE.COMPLETED"],
     }]);
+
+    const next = {
+      href: "https://api-m.paypal.com/v1/customer/disputes?next_page_token=abc",
+      rel: "next",
+      method: "GET",
+    };
+    const disputes = compacted("paypal__list_disputes", {
+      items: [{
+        dispute_id: "PP-D-1",
+        reason: "MERCHANDISE_OR_SERVICE_NOT_RECEIVED",
+        status: "OPEN",
+        dispute_amount: money("10.00"),
+        disputed_transactions: [{ seller_transaction_id: "TX1" }],
+      }],
+      links: [next],
+    });
+    assertEquals(disputes.disputes, [{
+      dispute_id: "PP-D-1",
+      reason: "MERCHANDISE_OR_SERVICE_NOT_RECEIVED",
+      status: "OPEN",
+      dispute_amount: money("10.00"),
+    }]);
+    assertEquals(disputes.links, [next]);
+
+    const events = compacted("paypal__list_webhook_events", {
+      events: [{
+        id: "WH-1",
+        event_type: "PAYMENT.CAPTURE.COMPLETED",
+        resource: { id: "CAP1", amount: money("10.00") },
+      }],
+      count: 1,
+      links: [{
+        ...next,
+        href: "https://api-m.paypal.com/v1/notifications/webhooks-events?page=2",
+      }],
+    });
+    assertEquals(events.events, [{ id: "WH-1", event_type: "PAYMENT.CAPTURE.COMPLETED" }]);
+    assertEquals(events.count, 1);
+    assertEquals(events.links[0].rel, "next");
   });
 });

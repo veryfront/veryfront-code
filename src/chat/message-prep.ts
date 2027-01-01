@@ -1063,6 +1063,14 @@ function compactHistoricalObject(fieldValue: unknown): unknown {
   return Object.keys(compact).length > 0 ? compact : null;
 }
 
+function compactHistoricalObjectArray(fieldValue: unknown): unknown {
+  if (!Array.isArray(fieldValue)) return null;
+  const objects = fieldValue
+    .map((item) => compactHistoricalObject(item))
+    .filter((item) => item !== null);
+  return objects.length > 0 ? objects : null;
+}
+
 function compactHistoricalStringArray(fieldValue: unknown[]): unknown {
   const strings = filterPrivateArray(fieldValue, (item) => typeof item === "string");
   return strings.length > 0 ? strings : null;
@@ -1086,6 +1094,8 @@ function compactHistoricalField(
   if (field.kind === "named-array") return compactHistoricalNamedArray(fieldValue);
 
   if (field.kind === "object") return compactHistoricalObject(fieldValue);
+
+  if (field.kind === "object-array") return compactHistoricalObjectArray(fieldValue);
 
   if (typeof fieldValue === "string") {
     return field.maxLength ? truncate(fieldValue, field.maxLength) : fieldValue;

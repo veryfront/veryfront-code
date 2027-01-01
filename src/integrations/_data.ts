@@ -62537,19 +62537,19 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              "Only disputes created at or after this ISO 8601 time; do not combine with disputed_transaction_id or the update time filters",
+              "Only disputes created at or after this ISO 8601 time, within the last 180 days; do not combine with disputed_transaction_id",
           },
           "update_time_after": {
             "type": "string",
             "in": "query",
             "description":
-              "Only disputes updated after this ISO 8601 time; do not combine with start_time",
+              "Only disputes updated after this ISO 8601 time, within the last 180 days",
           },
           "update_time_before": {
             "type": "string",
             "in": "query",
             "description":
-              "Only disputes updated before this ISO 8601 time, within 180 days of update_time_after",
+              "Only disputes updated before this ISO 8601 time, within the last 180 days",
           },
           "page_size": {
             "type": "number",
@@ -62560,6 +62560,23 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description": "Token from the rel=next link href of the previous page",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["items"],
+            "collectionName": "disputes",
+            "itemFields": [
+              { "name": "dispute_id" },
+              { "name": "reason" },
+              { "name": "status" },
+              { "name": "dispute_state" },
+              { "name": "dispute_amount", "kind": "object" },
+              { "name": "create_time" },
+              { "name": "update_time" },
+            ],
+            "outputFields": [{ "name": "links", "kind": "object-array" }],
+            "omitted": "disputed transactions, messages and evidence",
           },
         },
       },
@@ -62841,6 +62858,17 @@ export const connectors: IntegrationConfig[] = [
             "type": "number",
             "in": "query",
             "description": "Events per page (default 10)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["events"],
+            "collectionName": "events",
+            "itemFields": [{ "name": "id" }, { "name": "event_type" }, { "name": "summary" }, {
+              "name": "resource_type",
+            }, { "name": "create_time" }],
+            "outputFields": [{ "name": "count" }, { "name": "links", "kind": "object-array" }],
+            "omitted": "event resources",
           },
         },
       },
