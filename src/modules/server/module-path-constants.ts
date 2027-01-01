@@ -26,6 +26,25 @@ export async function parseCode(code: string): Promise<ASTNode | null> {
   }
 }
 
+/** The code with a space for each comment. Null when it is too large or cannot be parsed. */
+export async function removeComments(code: string, filePath: string): Promise<string | null> {
+  const parser = tryResolve<CodeParser>("CodeParser");
+  if (!parser || code.length > MAX_CODE_LENGTH) return null;
+  try {
+    const { comments } = await parser.parse({ code, filePath }) as { comments?: unknown };
+    if (!Array.isArray(comments)) return null;
+    const parts: string[] = [];
+    let from = 0;
+    for (const { start, end } of comments as { start: number; end: number }[]) {
+      parts.push(code.slice(from, start));
+      from = end;
+    }
+    return [...parts, code.slice(from)].join(" ");
+  } catch {
+    return null;
+  }
+}
+
 /** Join `"a" + "b"` as the compiler does. */
 export function joinFixedTexts(code: string): string {
   return code.replace(

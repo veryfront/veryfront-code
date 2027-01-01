@@ -62,7 +62,7 @@ import { registerLRUCache } from "#veryfront/cache";
 import { isVeryfrontError, SERVER_ONLY_IN_CLIENT } from "#veryfront/errors";
 import { classifyBrowserModuleSourcePath } from "./browser-module-admission.ts";
 import { MAX_SERVABLE_MODULE_SOURCE_BYTES } from "./module-limits.ts";
-import { inlineConstants, parseCode } from "./module-path-constants.ts";
+import { inlineConstants, parseCode, removeComments } from "./module-path-constants.ts";
 import { CodeValues, readJsonTexts, type TextSource, toScript } from "./module-path-values.ts";
 import { UnservableModuleSourceError } from "./module-source-reader.ts";
 import {
@@ -390,7 +390,6 @@ async function compileForBrowser(
   source: string,
   path: string,
   keepNames = true,
-  output: { charset?: "utf8"; legalComments?: "none" } = {},
 ): Promise<string> {
   // The same options as the browser pipeline: they decide which unused imports remain.
   const result = await getEsbuild().transform(source, {
@@ -403,7 +402,6 @@ async function compileForBrowser(
     minify: true,
     treeShaking: true,
     keepNames,
-    ...output,
     logLevel: "silent",
   });
   return result.code;
@@ -413,26 +411,14 @@ async function compileForBrowser(
 const isAnyFile = (pattern: string) => pattern === MODULE_ROOT + COMPUTED_PART;
 
 /**
- * Find such addresses in a file. A comment that only names the folder opens nothing, so
- * that is read from compiled code, which has no comments but can join an address with other text.
+ * Find such addresses in a file. Only when one stands for any file it is worth the time to
+ * parse the code, because a comment that names the folder opens nothing.
  */
 async function readOtherAddresses(source: string, path: string): Promise<Addresses> {
   const found = findOtherAddresses(source);
   if (!found.addressPatterns.some(isAnyFile) || /\.(?:mdx?|json)$/.test(path)) return found;
-  try {
-    const code = await compileForBrowser(source, path, true, {
-      charset: "utf8",
-      legalComments: "none",
-    });
-    const addressPatterns = found.addressPatterns.filter((pattern) => !isAnyFile(pattern));
-    // The compiler can complete the address, or leave it open when code really does.
-    return joinAddresses(
-      { ...found, addressPatterns },
-      findOtherAddresses(code, COMPILED_ADDRESS_START),
-    );
-  } catch {
-    return found;
-  }
+  const code = await removeComments(source, path);
+  return code === null ? found : findOtherAddresses(code);
 }
 
 /** The MDX compiler encodes relative imports as absolute file paths. */
@@ -449,9 +435,6 @@ function decodeMdxImport(specifier: string): string {
 const MODULE_ROOT = "/_vf_modules/";
 /** What stands before a module address, with any folders that lead to it. */
 const ADDRESS_START = /(["'`=(])((?:\.{0,2}\/)*)(?=_vf_modules\/)/g;
-/** The same in compiled code, where joined texts can put anything before an address. */
-const COMPILED_ADDRESS_START =
-  /(["'`]|(?<![/"'`])(?=_vf_modules\/))((?:\.{0,2}\/)*)(?=_vf_modules\/)/g;
 const ADDRESS_TEXT: Record<string, RegExp> = {
   '"': /[^\s"$\\<>?#]*/y,
   "'": /[^\s'$\\<>?#]*/y,
@@ -471,10 +454,10 @@ const SHORT_TEXT_UP_TO_ANY_QUOTE = new RegExp(
  * Find the addresses that `findModuleAddresses` does not read whole: those without a leading
  * slash, as in `<script src="_vf_modules/a.js">`, and those with a quote in a file name.
  */
-function findOtherAddresses(text: string, addressStart = ADDRESS_START): Addresses {
+function findOtherAddresses(text: string): Addresses {
   if (!text.includes("_vf_modules/")) return NO_ADDRESSES;
   const found: [address: string, end: number][] = [];
-  for (const { 0: start, 1: quote, 2: folders, index } of text.matchAll(addressStart)) {
+  for (const { 0: start, 1: quote, 2: folders, index } of text.matchAll(ADDRESS_START)) {
     const from = index + start.length;
     const read = (pattern: RegExp) => {
       pattern.lastIndex = from;
@@ -486,7 +469,9 @@ function findOtherAddresses(text: string, addressStart = ADDRESS_START): Address
     const whole = read(quoted ?? SHORT_TEXT_UP_TO_ANY_QUOTE);
     const addresses = folders === "/" ? [] : [upToAnyQuote];
     const isCut = !quoted && whole.length === MAX_UNQUOTED_LENGTH;
-    if (whole !== upToAnyQuote && !isCut) addresses.push(whole);
+    if (!isCut && whole !== upToAnyQuote) addresses.push(whole);
+    // The rest isn't read, so it can be any file.
+    if (isCut && whole.length > upToAnyQuote.length) found.push([MODULE_ROOT, text.length]);
     for (const address of addresses) found.push([`/${address}`, from + address.length]);
   }
   return sortAddresses(text, found);
