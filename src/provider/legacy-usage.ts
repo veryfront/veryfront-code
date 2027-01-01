@@ -3,13 +3,13 @@ export function isLegacyCharge(key: string): boolean {
   return /^veryfront(?:(?:Input|Output)?Charge|Billed)Usd$/.test(key);
 }
 
-export function hasLegacyCharge(usage: object): boolean {
+export function hasLegacyCharge<T extends object>(usage: T): boolean {
   return Object.keys(usage).some((key) =>
     isLegacyCharge(key) && Reflect.get(usage, key) !== undefined
   );
 }
 
-export function removeLegacyCharges(usage: object): void {
+export function removeLegacyCharges<T extends object>(usage: T): void {
   for (const key of Object.keys(usage)) {
     if (isLegacyCharge(key)) Reflect.deleteProperty(usage, key);
   }
