@@ -120,6 +120,82 @@ function snapshotProjectRunObservationEvent(
   return { ...snapshot, type: snapshot.type };
 }
 
+type ProjectRunStepObservation = {
+  kind: "step_started" | "step_ended";
+  step_id: string;
+  event_index: number;
+};
+
+function encodeObservationJson(value: unknown): string | undefined {
+  return privateJsonStringify(
+    value,
+    null,
+    undefined,
+    MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES,
+  );
+}
+
+function projectRunRuntimeObservations(
+  executionEntryOccurrenceId: string | undefined,
+  stepObservation: ProjectRunStepObservation | undefined,
+): Record<string, unknown> {
+  if (!executionEntryOccurrenceId && !stepObservation) return {};
+  return {
+    runtime_observations: {
+      version: 1,
+      observations: stepObservation ? [stepObservation] : [{
+        kind: "execution_entry",
+        occurrence_id: executionEntryOccurrenceId,
+        event_index: 0,
+      }],
+    },
+  };
+}
+
+/**
+ * The logical payload keys the append; the sent body adds the cursor when the
+ * batch needs one (`expectedPreviousEventId` is set).
+ */
+function encodeProjectRunObservationAppend(
+  events: Record<string, unknown>[],
+  expectedPreviousEventId: number | undefined,
+  executionEntryOccurrenceId: string | undefined,
+  stepObservation: ProjectRunStepObservation | undefined,
+): { encodedLogicalPayload: string; encodedBody: string } {
+  const logicalPayload = {
+    events,
+    ...projectRunRuntimeObservations(executionEntryOccurrenceId, stepObservation),
+  };
+  const encodedLogicalPayload = encodeObservationJson(logicalPayload);
+  const encodedBody = expectedPreviousEventId === undefined
+    ? encodedLogicalPayload
+    : encodeObservationJson({
+      expected_previous_event_id: expectedPreviousEventId,
+      ...logicalPayload,
+    });
+  if (typeof encodedLogicalPayload !== "string" || typeof encodedBody !== "string") {
+    throw new DurableRunEventPersistenceError(
+      "Project run observation append body is invalid",
+    );
+  }
+  return { encodedLogicalPayload, encodedBody };
+}
+
+function withCallerSignal(signal: AbortSignal, callerSignal: AbortSignal | undefined): AbortSignal {
+  if (!callerSignal) return signal;
+  return ReflectApply(TaskAbortSignalAny, AbortSignal, [[signal, callerSignal]]) as AbortSignal;
+}
+
+function snapshotProjectRunObservationEvents(
+  events: readonly Record<string, unknown>[],
+): Record<string, unknown>[] {
+  const snapshots: Record<string, unknown>[] = [];
+  for (const event of primordialArrayValues(events)) {
+    primordialArrayPush(snapshots, snapshotProjectRunObservationEvent(event));
+  }
+  return snapshots;
+}
+
 export function createProjectRunObservationMirror(
   input: ProjectRunObservationMirrorInput,
 ): ProjectRunObservationMirror {
@@ -140,7 +216,7 @@ export function createProjectRunObservationMirror(
   const append = async (
     events: Record<string, unknown>[],
     executionEntryOccurrenceId?: string,
-    stepObservation?: { kind: "step_started" | "step_ended"; step_id: string; event_index: number },
+    stepObservation?: ProjectRunStepObservation,
     advisory?: { rejectedStatus?: number },
     callerSignal?: AbortSignal,
   ) => {
@@ -173,43 +249,12 @@ export function createProjectRunObservationMirror(
     let body: unknown;
     try {
       const endpoint = selectRunEventAppendEndpoint(events);
-      const logicalPayload = {
+      const { encodedLogicalPayload, encodedBody } = encodeProjectRunObservationAppend(
         events,
-        ...(executionEntryOccurrenceId || stepObservation
-          ? {
-            runtime_observations: {
-              version: 1,
-              observations: stepObservation ? [stepObservation] : [{
-                kind: "execution_entry",
-                occurrence_id: executionEntryOccurrenceId,
-                event_index: 0,
-              }],
-            },
-          }
-          : {}),
-      };
-      const encodedLogicalPayload = privateJsonStringify(
-        logicalPayload,
-        null,
-        undefined,
-        MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES,
+        requiresCursor ? latestEventId : undefined,
+        executionEntryOccurrenceId,
+        stepObservation,
       );
-      const encodedBody = requiresCursor
-        ? privateJsonStringify(
-          {
-            expected_previous_event_id: latestEventId,
-            ...logicalPayload,
-          },
-          null,
-          undefined,
-          MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES,
-        )
-        : encodedLogicalPayload;
-      if (typeof encodedLogicalPayload !== "string" || typeof encodedBody !== "string") {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation append body is invalid",
-        );
-      }
       // Hash the logical event payload, not the cursor wrapper; fresh model facts never reuse an old key.
       const scopeHash = await computeObservationHash(privateJsonStringify([
         "project-runtime-observation-v1",
@@ -222,12 +267,7 @@ export function createProjectRunObservationMirror(
       const digest = await computeObservationHash(`${scopeHash}:${payloadHash}`);
       body = await withProjectRunObservationDeadline({
         operationName: endpoint,
-        abortSignal: callerSignal
-          ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[
-            input.abortSignal,
-            callerSignal,
-          ]]) as AbortSignal
-          : input.abortSignal,
+        abortSignal: withCallerSignal(input.abortSignal, callerSignal),
         timeoutMs: input.timeoutMs ?? PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
         operation: async (signal, timing) => {
           let response: RunEgressReply | undefined;
@@ -367,6 +407,22 @@ export function createProjectRunObservationMirror(
     }
     if (!flushAll) startFlushTimer();
   };
+  const appendPrivateBatches = async (
+    snapshots: Record<string, unknown>[],
+    callerSignal: AbortSignal | undefined,
+  ) => {
+    // Reserve the private batch synchronously, before another producer can
+    // add public observations. It never shares the pending public buffer.
+    schedulePendingBatches(true);
+    for (
+      const batch of primordialArrayValues(buildConversationRunEventBatches({
+        events: snapshots,
+        maxEventsPerBatch: PROJECT_RUN_OBSERVATION_APPEND_BATCH_EVENT_COUNT,
+      }))
+    ) scheduleAppend(batch, callerSignal);
+    await appendQueue;
+    if (appendFailure !== undefined) throw appendFailure;
+  };
   return {
     appendEvents: async (events, options) => {
       if (options?.abortSignal && isAbortSignalAborted(options.abortSignal)) {
@@ -374,22 +430,9 @@ export function createProjectRunObservationMirror(
       }
       if (appendFailure !== undefined) throw appendFailure;
       if (disabled || events.length === 0) return;
-      const snapshots: Record<string, unknown>[] = [];
-      for (const event of primordialArrayValues(events)) {
-        primordialArrayPush(snapshots, snapshotProjectRunObservationEvent(event));
-      }
+      const snapshots = snapshotProjectRunObservationEvents(events);
       if (selectRunEventAppendEndpoint(snapshots) === "embedding-contexts") {
-        // Reserve the private batch synchronously, before another producer can
-        // add public observations. It never shares the pending public buffer.
-        schedulePendingBatches(true);
-        for (
-          const batch of primordialArrayValues(buildConversationRunEventBatches({
-            events: snapshots,
-            maxEventsPerBatch: PROJECT_RUN_OBSERVATION_APPEND_BATCH_EVENT_COUNT,
-          }))
-        ) scheduleAppend(batch, options?.abortSignal);
-        await appendQueue;
-        if (appendFailure !== undefined) throw appendFailure;
+        await appendPrivateBatches(snapshots, options?.abortSignal);
         return;
       }
       for (
