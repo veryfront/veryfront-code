@@ -6,6 +6,47 @@ versions are listed at
 
 ## Unreleased
 
+### Fixed: Prompt starters require an explicit choice to send content
+
+A prompt with a null description keeps sending its `suggestion`, including
+when its id matches that text. Set `suggestionSource: "content"` to send
+non-empty static content instead. Unmarked prompts and published snapshots
+keep their starter messages. The button label comes from `mcp.title`,
+`description`, or the prompt id.
+
+### Fixed: Pages can use packages that look up `import.meta.env`
+
+Pages and API routes that run in a project worker failed to build when a
+package read `import.meta.env`, as `jotai` and `zustand/middleware` do. They
+now build. `import.meta.env` is `undefined` there, as it is in the browser, so
+it never holds server variables. `typeof import.meta` and a test for
+`import.meta` work too. This also applies to your own modules in those builds.
+Use `getEnv()` to read a server variable.
+
+A package that uses `import.meta` in a way that cannot be bundled still fails
+to build. The error now names the package and what it does.
+
+### Fixed: Show what an agent's tools print in project logs
+
+What your tools print with `console` during an agent run now appears in the
+project's logs, with the run and the tool's name. This includes project tools
+that run in a dedicated executor. Output of the agent's own
+callbacks, such as `system`, `middleware` and `onToolResult`, appears with the
+run. The redaction, size and rate limits of captured console output apply.
+Remove any output from your tools that you do not want in the project's logs.
+
+### Changed: A threshold on an eval check decides pass or fail
+
+`.gate()`, `.soft()` and `.budget()` with a `min` or `max` now decide the result
+by the check's score alone. Before, a check that set its own `pass` (`contains`,
+`regex`, `exactMatch`, `jsonMatch`, `agent.*`, the judge metrics, and
+`ctx.expect` checks, which ignored thresholds) also had to pass on its own, so
+`metrics.answer.contains({ text: "x" }).gate({ max: 0 })` could never pass.
+That call now passes when "x" is absent. A check with no threshold behaves as
+before. If you gave one of these checks a threshold that its own verdict used
+to override, review it: a judge that returns `pass: false` with a score of 0.9
+now passes `.gate({ min: 0.8 })`.
+
 ### Breaking: OAuth configuration names identify their provider
 
 Update imports from `veryfront/oauth` to use these names. The old names have
@@ -42,39 +83,6 @@ Approved breaks:
 - `./oauth#sharePointConfig export-removed`
 - `./oauth#sheetsConfig export-removed`
 - `./oauth#teamsConfig export-removed`
-
-### Fixed: Pages can use packages that look up `import.meta.env`
-
-Pages and API routes that run in a project worker failed to build when a
-package read `import.meta.env`, as `jotai` and `zustand/middleware` do. They
-now build. `import.meta.env` is `undefined` there, as it is in the browser, so
-it never holds server variables. `typeof import.meta` and a test for
-`import.meta` work too. This also applies to your own modules in those builds.
-Use `getEnv()` to read a server variable.
-
-A package that uses `import.meta` in a way that cannot be bundled still fails
-to build. The error now names the package and what it does.
-
-### Fixed: Show what an agent's tools print in project logs
-
-What your tools print with `console` during an agent run now appears in the
-project's logs, with the run and the tool's name. This includes project tools
-that run in a dedicated executor. Output of the agent's own
-callbacks, such as `system`, `middleware` and `onToolResult`, appears with the
-run. The redaction, size and rate limits of captured console output apply.
-Remove any output from your tools that you do not want in the project's logs.
-
-### Changed: A threshold on an eval check decides pass or fail
-
-`.gate()`, `.soft()` and `.budget()` with a `min` or `max` now decide the result
-by the check's score alone. Before, a check that set its own `pass` (`contains`,
-`regex`, `exactMatch`, `jsonMatch`, `agent.*`, the judge metrics, and
-`ctx.expect` checks, which ignored thresholds) also had to pass on its own, so
-`metrics.answer.contains({ text: "x" }).gate({ max: 0 })` could never pass.
-That call now passes when "x" is absent. A check with no threshold behaves as
-before. If you gave one of these checks a threshold that its own verdict used
-to override, review it: a judge that returns `pass: false` with a score of 0.9
-now passes `.gate({ min: 0.8 })`.
 
 ### Changed: Isolated tool tests and evals run without network access
 
