@@ -90562,6 +90562,60 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "unzer__list_webhooks",
+      "name": "List Webhooks",
+      "description": "List webhooks",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.unzer.com/v1/webhooks" },
+    }, {
+      "id": "unzer__get_webhook",
+      "name": "Get Webhook",
+      "description": "Get webhook",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.unzer.com/v1/webhooks/{webhookId}",
+        "params": {
+          "webhookId": {
+            "type": "string",
+            "in": "path",
+            "description": "Webhook ID (e.g. s-whk-1)",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "unzer__get_metadata",
+      "name": "Get Metadata",
+      "description": "Get payment metadata",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.unzer.com/v1/metadata/{metadataId}",
+        "params": {
+          "metadataId": {
+            "type": "string",
+            "in": "path",
+            "description": "Metadata ID (e.g. s-mtd-1)",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "unzer__get_keypair_types",
+      "name": "Get Key Pair Types",
+      "description": "List enabled payment types",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.unzer.com/v1/keypair/types",
+        "response": { "transform": "paymentTypes" },
+      },
     }],
     "prompts": [{
       "id": "payment_status",
