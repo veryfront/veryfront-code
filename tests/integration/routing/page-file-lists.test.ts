@@ -389,6 +389,24 @@ describe("files that a published page lists", () => {
     }
   });
 
+  it("sends a file that is named with an alias", async () => {
+    const files = {
+      ...makeFiles("pages"),
+      "pages/echo.tsx":
+        `export default () => <script type="module" src="/_vf_modules/@/components/Other.js" />;`,
+    };
+    await withSite("pages", files, async ({ request }) => {
+      for (const alias of ["", "@/"]) {
+        const address = `/_vf_modules/${alias}components/Other.js`;
+        const response = await request(address);
+        const code = await response.text();
+        assertEquals(response.status, 200, code);
+        assertStringIncludes(code, "TEXT_");
+        assertEquals(await findBroken(request, address), []);
+      }
+    });
+  });
+
   it("keeps a page's frontmatter out of answers for its code", async () => {
     const files = {
       ...makeFiles("pages"),

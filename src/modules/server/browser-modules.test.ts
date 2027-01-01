@@ -3740,13 +3740,41 @@ describe("browser modules", () => {
     }
   });
 
+  it("notes files that are named with `@/`, and lists nothing for it", async () => {
+    const names = {
+      "lib/literal.ts": `export const a = "/_vf_modules/@/lib/a.js";`,
+      "lib/pattern.ts": "export const a = (n) => `/_vf_modules/@/lib/${n}.js`;",
+      "pages/script.tsx":
+        `export default () => <script type="module" src="/_vf_modules/@/lib/a.js" />;`,
+      "pages/data.tsx":
+        "export const getServerData = ({ params }) => ({ props: { src: `/_vf_modules/@/lib/${params.n}.js` } }); export default () => null;",
+      "lib/joined.ts": `const paths = { a: "../lib/a.js" };
+        export const load = (name) => fetch("/_vf_modules/@/ui/" + paths[name]);`,
+      "pages/note.mdx": `---\nscripts:\n  - src: /_vf_modules/@/lib/a.js\n---\n`,
+    };
+    for (const [path, source] of Object.entries(names)) {
+      const files: Record<string, string> = {
+        "pages/index.tsx":
+          `import "../lib/other.ts"; import "../${path}"; export default () => null;`,
+        "lib/other.ts": `export {};`,
+        "lib/a.ts": `export {};`,
+        [path]: source,
+      };
+      const { addressed, paths, findFile } = await collect(files);
+      assertEquals([addressed.has("lib/a.ts"), paths.has("lib/a.ts")], [true, false], path);
+      assertEquals(findFile("/_vf_modules/@/lib/a.js"), "lib/a.ts");
+      const plain = await collect(files, undefined, false, undefined, false);
+      assertEquals([plain.addressed.size, plain.paths], [0, paths], path);
+    }
+  });
+
   it("keeps what a file names when its check did not finish, and no other project waits", async () => {
     const files = {
       "pages/index.tsx": `import "../ui/Slow.tsx"; export default () => null;`,
       "pages/other.tsx":
         `import "../lib/chart.tsx"; import "../lib/plain.ts"; import "../maps/one.ts"; export default () => null;`,
       "ui/Slow.tsx":
-        `export const load = (n) => [import("/_vf_modules/lib/chart.js"), import(\`/_vf_modules/maps/\${n}.js\`), "APART"];`,
+        `export const load = (n) => [import("/_vf_modules/@/lib/chart.js"), import(\`/_vf_modules/maps/\${n}.js\`), "APART"];`,
       "lib/chart.tsx": `export {};`,
       "lib/plain.ts": `export {};`,
       "maps/one.ts": `export {};`,

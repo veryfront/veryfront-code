@@ -417,6 +417,9 @@ function decodeMdxImport(specifier: string): string {
 }
 
 const MODULE_ROOT = "/_vf_modules/";
+/** An address such as `/_vf_modules/@/lib/a.js`. The module server leaves out the `@/`. */
+const ALIASED_ADDRESS = /^\/_vf_modules\/+@\//;
+const withoutAlias = (address: string) => address.replace(ALIASED_ADDRESS, MODULE_ROOT);
 const LAST_EXTENSION = /\.[^./]+$/;
 /** A path that `import()` reads as a project file. */
 const IMPORT_PATH = /^(?:\.{1,2}|@|\/_vf_modules)\//;
@@ -1344,7 +1347,7 @@ type ServerUse = "server" | "component" | "page" | "script";
 
 function createFileFinder(project: ProjectFiles): BrowserModules["findFile"] {
   return (address) => {
-    const { files } = resolveAddress(address, project, "browser");
+    const { files } = resolveAddress(withoutAlias(address), project, "browser");
     // The module server reads `a.js` as `a`, and finds `a.ts` before `a.js`.
     return address.endsWith(".js") ? files.at(-1) : files[0];
   };
@@ -1373,7 +1376,7 @@ class BrowserModuleCollector {
   };
   readonly #addressPatterns = new Set<string>();
   /** Patterns in files that could not be read. */
-  readonly #unreadPatterns = new Set<string>();
+  readonly #markedPatterns = new Set<string>();
   readonly #computedStarts = new Set<string>();
   readonly #protected = new Map<string, boolean>();
   #queue: Array<
@@ -1920,6 +1923,7 @@ class BrowserModuleCollector {
     for (const completed of new Set(imports.completed)) {
       const path = normalizeLogicalPath(completed.slice(MODULE_ROOT.length));
       if (path === null || ++this.#completed > MAX_COMPLETED_ADDRESSES) continue;
+      this.#markAliased({ addresses: [completed], addressPatterns: [] }, isOpenFolder);
       // The module server also looks in other folders, which the code does not name.
       const names = [path, path.replace(LAST_EXTENSION, "")];
       const { files, folder } = resolveAddress(completed, this.#project, "browser");
@@ -2040,6 +2044,7 @@ class BrowserModuleCollector {
   #addPageAddresses({ passed, ...written }: DataAddresses): void {
     for (const [found, accepts] of [[written], [passed, isOpenFolder]] as const) {
       this.#addAddresses({ ...found, addressPatterns: [] }, accepts);
+      this.#markAliased(found, accepts);
       for (const pattern of new Set(found.addressPatterns)) this.#addPatternFiles(pattern, accepts);
     }
   }
@@ -2091,6 +2096,18 @@ class BrowserModuleCollector {
         if (accepts?.(target) !== false) this.#addAddressed(target, folder);
       }
     }
+    this.#markAliased({ addresses, addressPatterns }, accepts);
+  }
+
+  /** Files named with `@/` keep their address, but naming them that way lists nothing. */
+  #markAliased({ addresses, addressPatterns }: Addresses, accepts?: PathFilter): void {
+    if (!this.#input.withPageFiles) return;
+    const select = (named: Iterable<string>) =>
+      [...named].filter((address) => ALIASED_ADDRESS.test(address));
+    this.#markNamed({
+      addresses: select(addresses),
+      addressPatterns: select(addressPatterns),
+    }, accepts);
   }
 
   #addPatternFiles(pattern: string, accepts?: PathFilter): void {
@@ -2161,26 +2178,30 @@ class BrowserModuleCollector {
   }
 
   #reportUnread(source: string, path: string, error: unknown): void {
-    if (this.#input.withPageFiles) this.#addUnreadAddresses(source);
+    // The text still shows the addresses that it names.
+    if (this.#input.withPageFiles) this.#markNamed(findModuleAddresses(source));
     if (error instanceof UncheckedFileError) {
       this.#provisional = true;
       this.#markOpen(path);
     } else this.#reportFailure("Imports could not be read", path, error);
   }
 
-  /** The text of a file that could not be read still shows the addresses that it names. */
-  #addUnreadAddresses(source: string): void {
-    const { addresses, addressPatterns } = findModuleAddresses(source);
+  /** Note the files that addresses name, without listing them. */
+  #markNamed({ addresses, addressPatterns }: Addresses, accepts?: PathFilter): void {
+    const targets: string[] = [];
     for (const address of new Set(addresses)) {
-      for (const target of resolveAddress(address, this.#project, "browser").files) {
-        this.#markAddressed(target);
+      targets.push(...resolveAddress(withoutAlias(address), this.#project, "browser").files);
+    }
+    const kind = accepts ? "\0passed" : "";
+    for (const pattern of new Set(addressPatterns)) {
+      const plain = withoutAlias(pattern);
+      if (splitAddressPattern(plain) === null) this.#namesAnyFile = true;
+      for (const target of this.#matchOnce(plain, this.#markedPatterns, kind)) {
+        targets.push(target);
       }
     }
-    for (const pattern of new Set(addressPatterns)) {
-      if (splitAddressPattern(pattern) === null) this.#namesAnyFile = true;
-      for (const target of this.#matchOnce(pattern, this.#unreadPatterns)) {
-        this.#markAddressed(target);
-      }
+    for (const target of targets) {
+      if (accepts?.(target) !== false) this.#markAddressed(target);
     }
   }
 }

@@ -114,8 +114,8 @@ function getPageDataCachePolicy(ctx: HandlerContext): PageDataCachePolicy {
   const isReleaseBackedProduction = environment === "production" && !!ctx.releaseId;
   if (isReleaseBackedProduction) {
     const { adapter, projectDir, releaseId, config } = ctx;
-    const projectId = ctx.projectId ?? ctx.projectSlug;
-    if (!projectId || !isPageFileListsEnabled(projectId)) return RELEASE_PAGE_DATA_CACHE_POLICY;
+    const projectId = ctx.projectId ?? ctx.projectSlug ?? projectDir;
+    if (!isPageFileListsEnabled(projectId)) return RELEASE_PAGE_DATA_CACHE_POLICY;
     // Without its list, this page data names addresses that close once the list is there.
     return {
       ...RELEASE_PAGE_DATA_CACHE_POLICY,
