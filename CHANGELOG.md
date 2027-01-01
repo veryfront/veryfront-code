@@ -6,6 +6,14 @@ versions are listed at
 
 ## Unreleased
 
+### Fixed: Prompt starters require an explicit choice to send content
+
+A prompt with a null description keeps sending its `suggestion`, including
+when its id matches that text. Set `suggestionSource: "content"` to send
+non-empty static content instead. Unmarked prompts and published snapshots
+keep their starter messages. The button label comes from `mcp.title`,
+`description`, or the prompt id.
+
 ### Fixed: Pages can use packages that look up `import.meta.env`
 
 Pages and API routes that run in a project worker failed to build when a
