@@ -20035,7 +20035,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Customer.io",
     "icon": "customer-io.svg",
     "description":
-      "Search Customer.io people, inspect campaigns, segments, and metrics, and send transactional email",
+      "Search Customer.io people, review activity, deliveries and broadcasts, inspect campaigns and segments, and send transactional email",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -20059,6 +20059,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Customers",
       "description": "Search customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://api.customer.io/v1/customers",
@@ -20090,6 +20091,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Campaigns",
       "description": "List campaigns",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.customer.io/v1/campaigns",
@@ -20100,6 +20102,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Campaign Metrics",
       "description": "Get campaign metrics",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.customer.io/v1/campaigns/{campaignId}/metrics",
@@ -20144,6 +20147,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Person Attributes",
       "description": "Get person attributes",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.customer.io/v1/customers/{customerId}/attributes",
@@ -20168,6 +20172,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Transactional Messages",
       "description": "List transactional messages",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.customer.io/v1/transactional",
@@ -20178,6 +20183,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Trigger Broadcast",
       "description": "Trigger broadcast",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.customer.io/v1/campaigns/{broadcastId}/triggers",
@@ -20226,6 +20232,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Segments",
       "description": "List segments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.customer.io/v1/segments",
@@ -20236,6 +20243,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send Transactional Email",
       "description": "Send transactional email",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.customer.io/v1/send/email",
@@ -20266,6 +20274,334 @@ export const connectors: IntegrationConfig[] = [
           "from": { "type": "string", "description": "Optional from address override" },
         },
       },
+    }, {
+      "id": "customer-io__list_customer_messages",
+      "name": "List Customer Messages",
+      "description":
+        "List deliveries to one person over a window of up to six months. Use next as start for the next page.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.customer.io/v1/customers/{customerId}/messages",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Person identifier matching id_type",
+            "required": true,
+          },
+          "id_type": {
+            "type": "string",
+            "in": "query",
+            "description": "Identifier used in customerId (id, email, phone, cio_id)",
+            "pattern": "^(id|email|phone|cio_id)$",
+          },
+          "start": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination token from the previous response's next field",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (up to 1000)",
+          },
+          "start_ts": {
+            "type": "number",
+            "in": "query",
+            "description": "Earliest delivery creation time in Unix seconds",
+          },
+          "end_ts": {
+            "type": "number",
+            "in": "query",
+            "description": "Latest delivery creation time in Unix seconds",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["messages"],
+            "collectionName": "messages",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "type" },
+              { "name": "created" },
+              { "name": "campaign_id" },
+              { "name": "broadcast_id" },
+              { "name": "newsletter_id" },
+              { "name": "action_id" },
+            ],
+            "outputFields": [{ "name": "next" }],
+            "omitted": "recipient, subject and delivery details",
+          },
+        },
+      },
+    }, {
+      "id": "customer-io__list_customer_activities",
+      "name": "List Customer Activities",
+      "description":
+        "List recent events, attribute changes and sends for one person. Use next as start for the next page.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.customer.io/v1/customers/{customerId}/activities",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Person identifier matching id_type",
+            "required": true,
+          },
+          "id_type": {
+            "type": "string",
+            "in": "query",
+            "description": "Identifier used in customerId (id, email, phone, cio_id)",
+            "pattern": "^(id|email|phone|cio_id)$",
+          },
+          "start": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination token from the previous response's next field",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (up to 100)",
+          },
+          "type": {
+            "type": "string",
+            "in": "query",
+            "description": "Activity type, such as event or attribute_update",
+          },
+          "name": {
+            "type": "string",
+            "in": "query",
+            "description": "Event or attribute name to match for the selected activity type",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["activities"],
+            "collectionName": "activities",
+            "itemFields": [{ "name": "id" }, { "name": "type" }, { "name": "name" }, {
+              "name": "timestamp",
+            }, { "name": "delivery_id" }],
+            "outputFields": [{ "name": "next" }],
+            "omitted": "customer identifiers and activity payloads",
+          },
+        },
+      },
+    }, {
+      "id": "customer-io__list_messages",
+      "name": "List Messages",
+      "description":
+        "Filter workspace deliveries by creation time, channel or metric over up to six months. Use next as start for the next page.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.customer.io/v1/messages",
+        "params": {
+          "start": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination token from the previous response's next field",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (up to 1000)",
+          },
+          "type": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Message channel (email, webhook, twilio, whatsapp, slack, push, web_push, in_app, live_notification)",
+            "pattern":
+              "^(email|webhook|twilio|whatsapp|slack|push|web_push|in_app|live_notification)$",
+          },
+          "metric": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Delivery metric to filter by (attempted, sent, delivered, opened, clicked, converted, bounced, spammed, unsubscribed, dropped, failed, undeliverable)",
+            "pattern":
+              "^(attempted|sent|delivered|opened|clicked|converted|bounced|spammed|unsubscribed|dropped|failed|undeliverable)$",
+          },
+          "drafts": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Return drafts instead of sent messages",
+          },
+          "campaign_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Filter by campaign ID",
+          },
+          "newsletter_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Filter by newsletter ID",
+          },
+          "action_id": { "type": "number", "in": "query", "description": "Filter by action ID" },
+          "start_ts": {
+            "type": "number",
+            "in": "query",
+            "description": "Earliest delivery creation time in Unix seconds",
+          },
+          "end_ts": {
+            "type": "number",
+            "in": "query",
+            "description": "Latest delivery creation time in Unix seconds",
+          },
+          "get_tracked_responses": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include tracked responses for each delivery",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["messages"],
+            "collectionName": "messages",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "type" },
+              { "name": "created" },
+              { "name": "campaign_id" },
+              { "name": "broadcast_id" },
+              { "name": "newsletter_id" },
+              { "name": "action_id" },
+            ],
+            "outputFields": [{ "name": "next" }],
+            "omitted": "recipient, subject and delivery details",
+          },
+        },
+      },
+    }, {
+      "id": "customer-io__get_message",
+      "name": "Get Message",
+      "description": "Get delivery details and metrics for a single message.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.customer.io/v1/messages/{messageId}",
+        "params": {
+          "messageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Delivery ID from List Messages or List Customer Messages",
+            "required": true,
+          },
+          "get_tracked_responses": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include tracked responses for each delivery",
+          },
+        },
+      },
+    }, {
+      "id": "customer-io__list_broadcasts",
+      "name": "List Broadcasts",
+      "description": "List API-triggered broadcasts and their IDs.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.customer.io/v1/broadcasts",
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["broadcasts"],
+            "collectionName": "broadcasts",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "state" }, {
+              "name": "active",
+            }],
+            "omitted": "broadcast actions and templates",
+          },
+        },
+      },
+    }, {
+      "id": "customer-io__get_broadcast",
+      "name": "Get Broadcast",
+      "description": "Inspect an API-triggered broadcast and its actions.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.customer.io/v1/broadcasts/{broadcastId}",
+        "params": {
+          "broadcastId": {
+            "type": "number",
+            "in": "path",
+            "description": "API-triggered broadcast ID from List Broadcasts",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "customer-io__get_broadcast_metrics",
+      "name": "Get Broadcast Metrics",
+      "description": "Get delivery metrics for a broadcast by time interval, oldest first.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.customer.io/v1/broadcasts/{broadcastId}/metrics",
+        "params": {
+          "broadcastId": {
+            "type": "number",
+            "in": "path",
+            "description": "API-triggered broadcast ID from List Broadcasts",
+            "required": true,
+          },
+          "period": {
+            "type": "string",
+            "in": "query",
+            "description": "Time unit for each reporting interval (hours, days, weeks, months)",
+            "pattern": "^(hours|days|weeks|months)$",
+          },
+          "steps": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of reporting intervals to return",
+          },
+          "type": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Message channel (email, webhook, twilio, whatsapp, slack, push, web_push, in_app, live_notification)",
+            "pattern":
+              "^(email|webhook|twilio|whatsapp|slack|push|web_push|in_app|live_notification)$",
+          },
+        },
+      },
+    }, {
+      "id": "customer-io__get_broadcast_trigger",
+      "name": "Get Broadcast Trigger",
+      "description":
+        "Check the status of a specific broadcast trigger without starting a new send.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.customer.io/v1/campaigns/{broadcastId}/triggers/{triggerId}",
+        "params": {
+          "broadcastId": {
+            "type": "number",
+            "in": "path",
+            "description": "API-triggered broadcast ID from List Broadcasts",
+            "required": true,
+          },
+          "triggerId": {
+            "type": "number",
+            "in": "path",
+            "description": "Trigger ID returned when starting the broadcast",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "campaign_report",
@@ -20280,6 +20616,13 @@ export const connectors: IntegrationConfig[] = [
       "prompt": "Search Customer.io for a person by email and show their identifiers.",
       "category": "marketing",
       "icon": "user",
+    }, {
+      "id": "delivery_history",
+      "title": "Check delivery history",
+      "prompt":
+        "Show the most recent Customer.io deliveries for a person I specify and check whether any failed.",
+      "category": "marketing",
+      "icon": "mail",
     }, {
       "id": "send_transactional",
       "title": "Send a transactional email",
