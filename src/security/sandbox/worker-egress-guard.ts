@@ -2404,9 +2404,9 @@ export async function guardedWorkerConnect(
   options: WorkerEgressGuardOptions = {},
   runtimeOverride?: Partial<PinnedEgressRuntime>,
 ): Promise<Deno.TcpConn> {
-  const runtime = getPinnedEgressRuntime(runtimeOverride);
   const hostname = connectOptions.hostname ?? "127.0.0.1";
   assertDeclaredHost(hostname, options);
+  const runtime = getPinnedEgressRuntime(runtimeOverride);
   if (options.socksProxy) {
     return await connectThroughWorkerEgressProxy(
       hostname,
@@ -2445,9 +2445,9 @@ export async function guardedWorkerConnectTls(
     );
   }
 
-  const runtime = getPinnedEgressRuntime(runtimeOverride);
   const hostname = connectOptions.hostname ?? "127.0.0.1";
   assertDeclaredHost(hostname, options);
+  const runtime = getPinnedEgressRuntime(runtimeOverride);
   let connection: Deno.TcpConn;
   if (options.socksProxy) {
     connection = await connectThroughWorkerEgressProxy(

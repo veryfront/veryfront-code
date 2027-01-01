@@ -88,6 +88,19 @@ describe("worker egress declared domains", () => {
     assertEquals(calls, 0);
   });
 
+  it("checks raw destinations before discovering runtime transports", async () => {
+    for (const connect of [guardedWorkerConnect, guardedWorkerConnectTls]) {
+      await assertRejects(
+        () =>
+          connect({ hostname: "other.example.test", port: 443 }, {
+            allowedExternalHosts: [],
+          }),
+        WorkerEgressBlockedError,
+        "undeclared host",
+      );
+    }
+  });
+
   it("checks raw proxy destinations before opening sockets", async () => {
     const options = {
       allowedExternalHosts: [],
