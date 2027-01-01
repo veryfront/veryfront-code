@@ -6,6 +6,15 @@ versions are listed at
 
 ## Unreleased
 
+### Added: Select a release environment in a schedule file
+
+Set `runtimeTargetEnvironmentId` to a project environment UUID to select the
+release that runs your schedule. Existing schedule files need no changes.
+
+Affected exports
+
+- `./schedule#ScheduleDefinition changed`
+
 ### Added: Branch a workflow on an agent's answer
 
 Give an agent `answers`, and a workflow step that runs it gets one of them as

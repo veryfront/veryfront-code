@@ -734,5 +734,16 @@
     "digests": {
       "./agent#Agent changed": "1c4c7838f98d"
     }
+  },
+  {
+    "reason": "A schedule file can name the release environment with the optional runtimeTargetEnvironmentId field.",
+    "migration": "No application change is required. Set runtimeTargetEnvironmentId to the project environment UUID to select its deployed release.",
+    "compatible": true,
+    "breaks": [
+      "./schedule#ScheduleDefinition changed"
+    ],
+    "digests": {
+      "./schedule#ScheduleDefinition changed": "cd6836f1ca6b"
+    }
   }
 ]
