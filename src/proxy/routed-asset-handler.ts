@@ -60,33 +60,50 @@ export async function handleRoutedAssetRequest(
       signal,
       redirect: "error",
     });
-    if (!response.ok) {
-      await settleProxyResponseBody(response);
-      return empty(
-        response.status === 401 || response.status === 403 || response.status === 404 ? 404 : 502,
-      );
-    }
-    const expectedType = contentTypeForExtension(match[2] as "js" | "css");
-    if (response.headers.get("content-type")?.split(";")[0]?.trim() !== expectedType) {
-      await settleProxyResponseBody(response);
-      return empty(502);
-    }
-    const bytes = await readProxyResponseBytes(response, RELEASE_ASSET_MAX_SIZE_BYTES, signal);
-    if (await computeHashBytes(bytes) !== match[1]) return empty(502);
-    return new Response(req.method === "HEAD" ? null : bytes, {
-      headers: {
-        "Content-Type": expectedType!,
-        "Content-Length": String(bytes.byteLength),
-        "Cache-Control":
-          response.headers.get("cache-control") === "public, max-age=31536000, immutable"
-            ? "public, max-age=31536000, immutable"
-            : "private, no-store",
-        "X-Content-Type-Options": "nosniff",
-      },
-    });
+    return await routedAssetResponse(
+      response,
+      req.method,
+      match[1]!,
+      match[2] as "js" | "css",
+      signal,
+    );
   } catch {
-    return empty(req.signal.aborted ? 499 : signal.aborted ? 504 : 502);
+    if (req.signal.aborted) return empty(499);
+    return empty(signal.aborted ? 504 : 502);
   } finally {
     if (admitted) loadAdmission.release();
   }
+}
+
+async function routedAssetResponse(
+  response: Response,
+  method: string,
+  hash: string,
+  extension: "js" | "css",
+  signal: AbortSignal,
+): Promise<Response> {
+  if (!response.ok) {
+    await settleProxyResponseBody(response);
+    return empty(
+      response.status === 401 || response.status === 403 || response.status === 404 ? 404 : 502,
+    );
+  }
+  const expectedType = contentTypeForExtension(extension);
+  if (response.headers.get("content-type")?.split(";")[0]?.trim() !== expectedType) {
+    await settleProxyResponseBody(response);
+    return empty(502);
+  }
+  const bytes = await readProxyResponseBytes(response, RELEASE_ASSET_MAX_SIZE_BYTES, signal);
+  if (await computeHashBytes(bytes) !== hash) return empty(502);
+  return new Response(method === "HEAD" ? null : bytes, {
+    headers: {
+      "Content-Type": expectedType!,
+      "Content-Length": String(bytes.byteLength),
+      "Cache-Control":
+        response.headers.get("cache-control") === "public, max-age=31536000, immutable"
+          ? "public, max-age=31536000, immutable"
+          : "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
 }
