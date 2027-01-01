@@ -18,9 +18,9 @@ type RegisteredResource = Resource<any, any>;
 const resourceRegistryManager = new ProjectScopedRegistryManager<RegisteredResource>("resource");
 
 export const resourcePaths = Symbol("resourcePaths");
-type DiscoveredResource = RegisteredResource & {
+interface DiscoveredResource extends RegisteredResource {
   [resourcePaths]?: { declared: string | undefined; file: string };
-};
+}
 
 function findMatch(
   resources: DiscoveredResource[],
