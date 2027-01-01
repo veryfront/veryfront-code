@@ -549,6 +549,17 @@ describe("cache-key-builder", () => {
       );
       assertEquals(
         extractCacheKeyContext(
+          handlerContext({
+            projectSlug: "p-slug",
+            resolvedEnvironment: "preview",
+            requestContext: { branch: "" },
+          }),
+        ),
+        { projectId: "p-slug", mode: "preview", versionId: "main" },
+        "an empty branch name must default to main",
+      );
+      assertEquals(
+        extractCacheKeyContext(
           handlerContext({ projectSlug: "p-slug", resolvedEnvironment: "preview" }),
         ),
         { projectId: "p-slug", mode: "preview", versionId: "main" },
