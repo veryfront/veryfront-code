@@ -110,6 +110,141 @@ describe("native executor source coverage", () => {
     }
   });
 
+  it("keeps truncated group output away from the native reporter", async () => {
+    await Deno.mkdir(`${root}/coverage`, { recursive: true });
+    const directory = await makeTempDirWithOptions({
+      dir: `${root}/coverage`,
+      prefix: "node-truncated-",
+    });
+    const collector = `${directory}/collector`;
+    const rawFile = "coverage-1-1234567890123-0.json";
+    const child = `${directory}/owned.test.mjs`;
+    const wrapper = `${directory}/wrapper.mjs`;
+    try {
+      await Deno.mkdir(collector);
+      await Deno.writeTextFile(
+        child,
+        `import { test } from "node:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+test("owned", () => writeFileSync(join(process.env.NODE_V8_COVERAGE, ${
+          JSON.stringify(rawFile)
+        }), '{"result":['));`,
+      );
+      await Deno.writeTextFile(
+        wrapper,
+        `import { runNativeCoverageGroups } from "../../scripts/test/coverage-node-executor.mjs";
+await runNativeCoverageGroups(${JSON.stringify(root)}, [{ testFiles: [${
+          JSON.stringify(child)
+        }], pattern: "", expectedTests: 1 }]);`,
+      );
+      const output = await new Deno.Command("node", {
+        args: [wrapper],
+        cwd: root,
+        env: { NODE_V8_COVERAGE: collector },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      const files = Array.from(
+        Deno.readDirSync(collector),
+        (entry) => entry.name,
+      );
+      assert(
+        !files.includes(rawFile),
+        "The reporter received an incomplete coverage file",
+      );
+      assertEquals(output.code, 1);
+      assert(
+        new TextDecoder().decode(output.stderr).includes(
+          "Invalid native coverage file",
+        ),
+      );
+    } finally {
+      await Deno.remove(directory, { recursive: true });
+    }
+  });
+
+  it("publishes a descendant's coverage after the owned runner exits", async () => {
+    await Deno.mkdir(`${root}/coverage`, { recursive: true });
+    const directory = await makeTempDirWithOptions({
+      dir: `${root}/coverage`,
+      prefix: "node-late-coverage-",
+    });
+    const collector = `${directory}/collector`;
+    const rawFile = "coverage-1-1234567890123-0.json";
+    const writer = `${directory}/writer.mjs`;
+    const child = `${directory}/owned.test.mjs`;
+    const wrapper = `${directory}/wrapper.mjs`;
+    try {
+      await Deno.mkdir(collector);
+      await Deno.writeTextFile(
+        writer,
+        `import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+const file = join(process.env.NODE_V8_COVERAGE, ${JSON.stringify(rawFile)});
+writeFileSync(file, '{"result":[');
+process.stdout.write("ready");
+// Model a writer that outlives the runner and completes its write later.
+if (process.platform !== "win32") {
+  const runner = Number(process.argv[2]);
+  const deadline = Date.now() + 5000;
+  while (true) {
+    try { process.kill(runner, 0); } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+      break;
+    }
+    if (Date.now() >= deadline) throw new Error("Runner did not exit");
+    await wait(10);
+  }
+}
+await wait(250);
+writeFileSync(file, '{"result":[]}');`,
+      );
+      await Deno.writeTextFile(
+        child,
+        `import { test } from "node:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+test("owned", async () => {
+  const writer = spawn(process.execPath, [${
+          JSON.stringify(writer)
+        }, String(process.ppid)], { stdio: ["ignore", "pipe", "ignore"] });
+  const exited = once(writer, "close");
+  await once(writer.stdout, "data");
+  if (process.platform === "win32") {
+    const [code] = await exited;
+    if (code !== 0) throw new Error("Writer failed");
+  } else {
+    writer.stdout.destroy();
+    writer.unref();
+  }
+});`,
+      );
+      await Deno.writeTextFile(
+        wrapper,
+        `import { runNativeCoverageGroups } from "../../scripts/test/coverage-node-executor.mjs";
+await runNativeCoverageGroups(${JSON.stringify(root)}, [{ testFiles: [${
+          JSON.stringify(child)
+        }], pattern: "", expectedTests: 1 }]);`,
+      );
+      const output = await new Deno.Command("node", {
+        args: [wrapper],
+        cwd: root,
+        env: { NODE_V8_COVERAGE: collector },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assertEquals(output.code, 0, new TextDecoder().decode(output.stderr));
+      assertEquals(
+        JSON.parse(await Deno.readTextFile(`${collector}/${rawFile}`)),
+        { result: [] },
+      );
+    } finally {
+      await Deno.remove(directory, { recursive: true });
+    }
+  });
+
   it("retains original source coverage from an owned child process", async () => {
     await Deno.mkdir(`${root}/coverage`, { recursive: true });
     const directory = await makeTempDirWithOptions({
