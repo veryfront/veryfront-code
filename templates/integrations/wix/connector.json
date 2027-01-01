@@ -41,6 +41,7 @@
       "name": "Query Products",
       "description": "Query products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/stores/v1/products/query",
@@ -64,6 +65,7 @@
       "name": "Search Orders",
       "description": "Search orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/ecom/v1/orders/search",
@@ -83,6 +85,7 @@
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://www.wixapis.com/ecom/v1/orders/{orderId}",
@@ -104,6 +107,7 @@
       "name": "Query Contacts",
       "description": "Query contacts (1000 maximum per request)",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/contacts/v4/contacts/query",
@@ -123,6 +127,7 @@
       "name": "Create Fulfillment",
       "description": "Mark order items as fulfilled",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/ecom/v1/fulfillments/orders/{orderId}/create-fulfillment",
@@ -148,6 +153,7 @@
       "name": "Create Contact",
       "description": "Create contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/contacts/v4/contacts",
@@ -172,6 +178,7 @@
       "name": "Create Product",
       "description": "Create product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/stores/v1/products",

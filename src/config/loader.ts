@@ -1,4 +1,3 @@
-import { recordDefaultImports } from "./import-map-provenance.ts";
 import type { VeryfrontConfig } from "./schemas/index.ts";
 import { validateVeryfrontConfig } from "./schemas/index.ts";
 import {
@@ -21,14 +20,10 @@ import {
 } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { isBun, isDenoCompiled, isNode } from "#veryfront/platform/compat/runtime.ts";
 import { isProxyWithoutHooks } from "#veryfront/platform/compat/error-introspection.ts";
-import { ESBUILD_WASM_URL } from "#veryfront/platform/compat/esbuild-shared.ts";
 import { serverLogger } from "#veryfront/utils/logger/logger.ts";
 import { sanitizeUrlCredentials } from "#veryfront/utils/logger/redact.ts";
 import { isValidServerExternalPackageName } from "./server-external-packages.ts";
-import { getReactImportMap, REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
-import { DEFAULT_CACHE_DIR } from "#veryfront/utils/constants/server.ts";
 import { buildConfigCacheKey, type VirtualConfigSourceContext } from "#veryfront/cache/keys.ts";
-import { DEFAULT_PORT, DEFAULT_RENDER_CACHE_MAX_ENTRIES } from "./defaults.ts";
 import { createFileSystem, isNotFoundError, realPath } from "#veryfront/platform/compat/fs.ts";
 import {
   CACHE_INVARIANT_VIOLATION,
@@ -43,7 +38,7 @@ import { SpanNames } from "#veryfront/observability/tracing/span-names.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process/env.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { registerLRUCache } from "#veryfront/cache/registry.ts";
-import { getDefaultFsConfig, mergeFilesystemConfig } from "./loader-filesystem.ts";
+import { createFreshDefaults, mergeConfigWithDefaults } from "./loader-config-merge.ts";
 import { VERYFRONT_CONFIG_FILES } from "./config-files.ts";
 import {
   currentRequestContext,
@@ -552,73 +547,6 @@ export function __getBunProjectConfigModuleTrackingCapacityForTests(): number {
 }
 
 export type { VeryfrontConfig } from "./schemas/index.ts";
-
-/**
- * Give each request its own import map so project mutations stay local.
- *
- * @see plans/architecture-audit/007.3-default-config-shared-reference.md
- */
-function getDefaultImportMapForConfig(): { imports: ReturnType<typeof getReactImportMap> } {
-  const imports = getReactImportMap(REACT_DEFAULT_VERSION);
-  recordDefaultImports(imports, imports);
-  return { imports };
-}
-
-/**
- * Create fresh defaults for each merge. Shallow copies share nested objects
- * and can leak one project's changes into another project's config.
- *
- * @see plans/architecture-audit/007.3-default-config-shared-reference.md
- */
-function createFreshDefaults(): Partial<VeryfrontConfig> {
-  return {
-    title: "Veryfront App",
-    description: "Built with Veryfront",
-    fs: getDefaultFsConfig(logger),
-    experimental: {
-      esmLayouts: true,
-    },
-    router: undefined,
-    theme: {
-      colors: {
-        primary: "#3B82F6",
-      },
-    },
-    build: {
-      outDir: "dist",
-      trailingSlash: false,
-      esbuild: {
-        wasmURL: ESBUILD_WASM_URL,
-        worker: false,
-      },
-    },
-    cache: {
-      dir: DEFAULT_CACHE_DIR,
-      render: {
-        type: "memory",
-        ttl: undefined,
-        maxEntries: DEFAULT_RENDER_CACHE_MAX_ENTRIES,
-        kvPath: undefined,
-      },
-    },
-    dev: {
-      port: DEFAULT_PORT,
-      host: "localhost",
-      open: false,
-      hmr: true,
-    },
-    resolve: {
-      importMap: getDefaultImportMapForConfig(),
-    },
-    client: {
-      moduleResolution: "cdn",
-      cdn: {
-        provider: "esm.sh",
-        versions: "auto",
-      },
-    },
-  };
-}
 
 export type ConfigLoadProvenance =
   | Readonly<{ kind: "file"; configFile: DeclarativeConfigFileName }>
@@ -1716,83 +1644,7 @@ function validateConfigShape(userConfig: unknown): VeryfrontConfig {
 
 /** @internal Exported for tests: merges user config over fresh defaults (deep for nested objects). */
 export function mergeConfigs(userConfig: Partial<VeryfrontConfig>): VeryfrontConfig {
-  const defaults = createFreshDefaults();
-  const mergedFs = mergeFilesystemConfig(defaults.fs, userConfig.fs);
-
-  const merged = {
-    ...defaults,
-    ...userConfig,
-    fs: mergedFs,
-    dev: {
-      ...defaults.dev,
-      ...userConfig.dev,
-    },
-    theme: {
-      ...defaults.theme,
-      ...userConfig.theme,
-      // Deep-merge colors so a user setting one color keeps the default palette.
-      colors: {
-        ...defaults.theme?.colors,
-        ...userConfig.theme?.colors,
-      },
-    },
-    build: {
-      ...defaults.build,
-      ...userConfig.build,
-      // Deep-merge esbuild so a partial override keeps default wasmURL/worker.
-      esbuild: {
-        ...defaults.build?.esbuild,
-        ...userConfig.build?.esbuild,
-      },
-    },
-    cache: {
-      ...defaults.cache,
-      ...userConfig.cache,
-      // Deep-merge render so `cache: { dir: "/custom" }` doesn't drop the default
-      // render sub-object (whose absence crashed callers reading cache.render.type).
-      render: {
-        ...defaults.cache?.render,
-        ...userConfig.cache?.render,
-      },
-    },
-    resolve: {
-      ...defaults.resolve,
-      ...userConfig.resolve,
-    },
-    client: {
-      ...defaults.client,
-      ...userConfig.client,
-      cdn: {
-        ...defaults.client?.cdn,
-        ...userConfig.client?.cdn,
-      },
-    },
-  } as VeryfrontConfig;
-
-  const defaultMap = defaults.resolve?.importMap;
-  const userMap = userConfig.resolve?.importMap;
-
-  if (merged.resolve && (defaultMap || userMap)) {
-    merged.resolve.importMap = {
-      imports: {
-        ...defaultMap?.imports,
-        ...userMap?.imports,
-      },
-      scopes: {
-        ...defaultMap?.scopes,
-        ...userMap?.scopes,
-      },
-    };
-  }
-
-  if (merged.resolve?.importMap?.imports) {
-    recordDefaultImports(
-      merged.resolve.importMap.imports,
-      defaultMap?.imports ?? {},
-      userMap?.imports,
-    );
-  }
-  return merged;
+  return mergeConfigWithDefaults(userConfig, logger);
 }
 
 function validateAndMergeConfig(userConfig: unknown): VeryfrontConfig {
@@ -6315,7 +6167,7 @@ function getConfigInternal(
               return createConfigLoadResult(sharedDefaults, defaultConfigProvenance());
             }
             const config = deepFreezeHostedConfig(
-              createFreshDefaults() as VeryfrontConfig,
+              createFreshDefaults(logger) as VeryfrontConfig,
             );
             if (usePersistentCache && cacheRevision === revisionAtStart) {
               hostedDefaultConfigByProject.set(effectiveCacheKey, config);
@@ -6402,7 +6254,7 @@ function getConfigInternal(
           duration: `${(performance.now() - getConfigStartTime).toFixed(2)}ms`,
         });
 
-        const config = createFreshDefaults() as VeryfrontConfig;
+        const config = createFreshDefaults(logger) as VeryfrontConfig;
         const provenance = defaultConfigProvenance();
         if (usePersistentCache && cacheRevision === revisionAtStart) {
           setConfigCacheEntry(effectiveCacheKey, {

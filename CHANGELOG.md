@@ -6,24 +6,11 @@ versions are listed at
 
 ## Unreleased
 
-### Fixed: MCP resources use their declared addresses
+## 0.1.1300 - 2027-01-01
 
-MCP lists resources and resource templates at the `pattern` you declare in
-`resource()`. A resource with no declared pattern keeps its file path address.
-Clients can still read resources at their previous file path addresses unless
-another resource declares a matching pattern. Nested resource names now include
-the folder path, such as `menus::list` instead of `list`. Update clients that
-use the names or addresses from resource and template listings.
+### Breaking
 
-### Changed: Bound the names of inbound server spans
-
-Names of inbound HTTP server spans no longer contain ids or unmatched paths. An
-id in a path becomes `:id`, framework assets share `/_vf_modules/*` and
-`/_veryfront/*`, and every 404 response is named `<METHOD> (not found)`. If a
-trace query or dashboard selects such a request by span name, select it by the
-`http.target` attribute instead. The proxy now sets that attribute too.
-
-### Breaking: Errors exports contain only promised names
+#### Errors exports contain only promised names
 
 `veryfront/errors` exports the names listed as stable in its API reference.
 Framework registry entries, CLI boundaries, catalogs and diagnostic helpers move
@@ -31,6 +18,27 @@ to `veryfront/internal/errors` for first-party packages. Application code can
 use `defineError` for its own errors, `VeryfrontError` and `isVeryfrontError`
 to inspect failures, and `getErrorMessage` to read their messages. The promised
 error definitions and response helpers keep their behavior, codes and messages.
+
+### Changed
+
+#### Bound the names of inbound server spans
+
+Names of inbound HTTP server spans no longer contain ids or unmatched paths. An
+id in a path becomes `:id`, framework assets share `/_vf_modules/*` and
+`/_veryfront/*`, and every 404 response is named `<METHOD> (not found)`. If a
+trace query or dashboard selects such a request by span name, select it by the
+`http.target` attribute instead. The proxy now sets that attribute too.
+
+### Fixed
+
+#### MCP resources use their declared addresses
+
+MCP lists resources and resource templates at the `pattern` you declare in
+`resource()`. A resource with no declared pattern keeps its file path address.
+Clients can still read resources at their previous file path addresses unless
+another resource declares a matching pattern. Nested resource names now include
+the folder path, such as `menus::list` instead of `list`. Update clients that
+use the names or addresses from resource and template listings.
 
 ## 0.1.1299 - 2027-01-01
 
