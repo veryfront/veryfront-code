@@ -1,5 +1,5 @@
 /**
- * Define tools with schema-backed inputs for agents and MCP. `toolRegistry` is
+ * Define tools with schema-backed inputs for agents and MCP. `getTool` reads
  * the local registry. To manage the tool files of a hosted project, use the
  * tools operations of the Veryfront API.
  *
