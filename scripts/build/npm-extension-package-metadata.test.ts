@@ -232,8 +232,8 @@ describe("createExtensionPackageSpec", () => {
         .map((mapping) => mapping.subPath)
         .toSorted(),
       [
-        "errors",
         "extensions",
+        "internal/errors",
         "internal/extensions/distributed",
         "internal/extensions/distributed/agent-memory-support",
         "internal/extensions/distributed/cache-support",

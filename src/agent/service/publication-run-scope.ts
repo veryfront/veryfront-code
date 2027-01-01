@@ -50,6 +50,7 @@ export function resolveManagedBrokerRunScope(
   if (!accountAgentPublications || !publicationShaped || binding === undefined) throw denied();
   const agentSource = executor.agentSource;
   if (
+    run.requestedByUserId === null ||
     agentSource.type !== "release" ||
     binding.releaseId !== agentSource.releaseId ||
     binding.agentId !== run.agentId ||

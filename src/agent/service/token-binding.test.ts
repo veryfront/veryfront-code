@@ -171,6 +171,20 @@ describe("agent/service/auth request token admission", () => {
     assertEquals(result.error.message, "Invalid token: not accepted by this service");
   });
 
+  it("marks only a bearer whose actor is its own service account", async () => {
+    const serviceAccount = { ...runClaims, aud: "veryfront-api", actorType: "service_account" };
+    const verify = async (claims: Record<string, unknown>) => {
+      const result = await authReturning(claims as unknown as TokenPayload)
+        .verifyJwt(tokenWithType("vf-run+jwt"));
+      if (!result.success) throw new Error("Expected admission");
+      return result.serviceAccount;
+    };
+    assertEquals(await verify({ ...serviceAccount, serviceAccountId: "service-account" }), true);
+    assertEquals(await verify({ ...serviceAccount, serviceAccountId: "other" }), undefined);
+    assertEquals(await verify({ ...serviceAccount, actorType: "user" }), undefined);
+    assertEquals(await verify({ ...runClaims, aud: "veryfront-api" }), undefined);
+  });
+
   it("refuses a run token signed for another audience", async () => {
     const result = await authReturning({
       ...runClaims,

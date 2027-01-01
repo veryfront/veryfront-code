@@ -12,6 +12,7 @@ import {
   arrayElement,
   byteLengthOf,
   consumeStringBudget,
+  type DataRecord,
   defineDataProperty,
   encodeUtf8,
   invalidWorkerRequest,
@@ -309,4 +310,16 @@ export function snapshotProjectEnv(
     }
   }
   return env;
+}
+
+export function snapshotConsoleLevelMask(request: DataRecord): number | undefined {
+  const mask = readOptionalDataProperty(request, "consoleLevelMask");
+  if (!mask.present || mask.value === undefined) return undefined;
+  if (
+    typeof mask.value !== "number" || mask.value < 0 || mask.value > 15 ||
+    (mask.value | 0) !== mask.value
+  ) {
+    return invalidWorkerRequest("consoleLevelMask");
+  }
+  return mask.value;
 }

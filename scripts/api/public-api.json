@@ -900,6 +900,9 @@
     },
     "./internal/server/http-host": {
       "status": "internal"
+    },
+    "./internal/errors": {
+      "status": "internal"
     }
   }
 }

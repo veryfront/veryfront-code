@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { cliErrorBoundary, VeryfrontError } from "veryfront/errors";
+import { cliErrorBoundary, VeryfrontError } from "veryfront/internal/errors";
 import { classifyCliError, safeJsonErrorContext } from "../../../../cli/router.ts";
 import {
   createErrorEnvelope,

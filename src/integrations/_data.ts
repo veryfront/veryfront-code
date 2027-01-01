@@ -11787,6 +11787,351 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "billbee__get_customer",
+      "name": "Get Customer",
+      "description": "Get customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "number",
+            "in": "path",
+            "description": "Internal Billbee ID of the customer",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "billbee__list_customer_orders",
+      "name": "List Customer Orders",
+      "description": "List a customer's orders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/customers/{customerId}/orders",
+        "params": {
+          "customerId": {
+            "type": "number",
+            "in": "path",
+            "description": "Internal Billbee ID of the customer",
+            "required": true,
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number to request (1-based)",
+            "default": 1,
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Orders per page (max 250)",
+            "default": 50,
+          },
+        },
+      },
+    }, {
+      "id": "billbee__list_customer_addresses",
+      "name": "List Customer Addresses",
+      "description": "List a customer's addresses",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/customers/{customerId}/addresses",
+        "params": {
+          "customerId": {
+            "type": "number",
+            "in": "path",
+            "description": "Internal Billbee ID of the customer",
+            "required": true,
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number to request (1-based)",
+            "default": 1,
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Addresses per page (max 250)",
+            "default": 50,
+          },
+        },
+      },
+    }, {
+      "id": "billbee__get_customer_address",
+      "name": "Get Customer Address",
+      "description": "Get customer address",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/customer-addresses/{addressId}",
+        "params": {
+          "addressId": {
+            "type": "number",
+            "in": "path",
+            "description": "Internal Billbee ID of the customer address",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "billbee__find_order_by_external_ref",
+      "name": "Find Order By External Reference",
+      "description": "Find order by external order number",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/orders/findbyextref/{extRef}",
+        "params": {
+          "extRef": {
+            "type": "string",
+            "in": "path",
+            "description": "External order number from the shop or marketplace, e.g. 100023",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "billbee__get_product",
+      "name": "Get Product",
+      "description": "Get product",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/products/{productId}",
+        "params": {
+          "productId": {
+            "type": "string",
+            "in": "path",
+            "description": "Billbee product ID, SKU or EAN, as set by lookupBy",
+            "required": true,
+          },
+          "lookupBy": {
+            "type": "string",
+            "in": "query",
+            "description": "What the ID means: id (default), sku or ean",
+          },
+        },
+      },
+    }, {
+      "id": "billbee__get_reserved_amount",
+      "name": "Get Reserved Amount",
+      "description": "Get a product's reserved stock",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/products/reservedamount",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "query",
+            "description": "Billbee product ID or SKU, as set by lookupBy",
+            "required": true,
+          },
+          "lookupBy": {
+            "type": "string",
+            "in": "query",
+            "description": "What the ID means: id (default) or sku",
+          },
+          "stockId": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Stock location ID when several stock locations are enabled (from List Stock Locations)",
+          },
+        },
+      },
+    }, {
+      "id": "billbee__list_stock_locations",
+      "name": "List Stock Locations",
+      "description": "List stock locations",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.billbee.io/api/v1/products/stocks" },
+    }, {
+      "id": "billbee__list_product_categories",
+      "name": "List Product Categories",
+      "description": "List product categories",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.billbee.io/api/v1/products/category" },
+    }, {
+      "id": "billbee__list_product_custom_fields",
+      "name": "List Product Custom Fields",
+      "description": "List product custom field definitions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/products/custom-fields",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number to request (1-based)",
+            "default": 1,
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Custom fields per page (max 250)",
+            "default": 50,
+          },
+        },
+      },
+    }, {
+      "id": "billbee__list_product_images",
+      "name": "List Product Images",
+      "description": "List product images",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/products/{productId}/images",
+        "params": {
+          "productId": {
+            "type": "number",
+            "in": "path",
+            "description": "Internal Billbee ID of the product",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "billbee__list_shipments",
+      "name": "List Shipments",
+      "description": "List shipments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/shipment/shipments",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number to request (1-based)",
+            "default": 1,
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Shipments per page (max 250)",
+            "default": 50,
+          },
+          "createdAtMin": {
+            "type": "string",
+            "in": "query",
+            "description": "Only shipments created at or after this date, ISO 8601",
+          },
+          "createdAtMax": {
+            "type": "string",
+            "in": "query",
+            "description": "Only shipments created before this date, ISO 8601",
+          },
+          "orderId": {
+            "type": "number",
+            "in": "query",
+            "description": "Only shipments of this internal Billbee order ID",
+          },
+          "shippingProviderId": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Only shipments of this shipping provider (from List Shipping Providers)",
+          },
+        },
+      },
+    }, {
+      "id": "billbee__list_shipping_providers",
+      "name": "List Shipping Providers",
+      "description": "List shipping providers and their products",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/shipment/shippingproviders",
+      },
+    }, {
+      "id": "billbee__list_events",
+      "name": "List Events",
+      "description": "List account events",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/events",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number to request (1-based)",
+            "default": 1,
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Events per page (max 250)",
+            "default": 50,
+          },
+          "minDate": {
+            "type": "string",
+            "in": "query",
+            "description": "Oldest event date to include, ISO 8601",
+          },
+          "maxDate": {
+            "type": "string",
+            "in": "query",
+            "description": "Newest event date to include, ISO 8601",
+          },
+          "typeId": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Only events of these numeric event type IDs",
+          },
+          "orderId": {
+            "type": "number",
+            "in": "query",
+            "description": "Only events of this internal Billbee order ID",
+          },
+        },
+      },
+    }, {
+      "id": "billbee__list_shop_accounts",
+      "name": "List Shop Accounts",
+      "description": "List connected shop and marketplace accounts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/shopaccounts",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number to request (1-based)",
+            "default": 1,
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Shop accounts per page (max 250)",
+            "default": 50,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "open_orders",
@@ -80817,6 +81162,505 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "sevdesk__get_contact",
+      "name": "Get Contact",
+      "description": "Get contact",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Contact/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the contact to return",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__list_orders",
+      "name": "List Orders",
+      "description": "List orders, quotes and delivery notes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Order",
+        "params": {
+          "status": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Order status code: 100 draft, 200 delivered, 300 rejected, 500 accepted, 750 partially calculated, 1000 calculated",
+          },
+          "orderNumber": {
+            "type": "string",
+            "in": "query",
+            "description": "Only orders with this order number",
+          },
+          "startDate": {
+            "type": "number",
+            "in": "query",
+            "description": "Only orders with a date equal or higher (Unix timestamp)",
+          },
+          "endDate": {
+            "type": "number",
+            "in": "query",
+            "description": "Only orders with a date equal or lower (Unix timestamp)",
+          },
+          "contact[id]": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Only orders for this contact id; must be combined with contact[objectName]",
+          },
+          "contact[objectName]": {
+            "type": "string",
+            "in": "query",
+            "description": "Required when contact[id] is set; use the value 'Contact'",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum entries to return",
+            "default": 100,
+          },
+          "offset": { "type": "number", "in": "query", "description": "Offset for pagination" },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_order",
+      "name": "Get Order",
+      "description": "Get order",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Order/{orderId}",
+        "params": {
+          "orderId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the order to return",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__list_order_positions",
+      "name": "List Order Positions",
+      "description": "List an order's positions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Order/{orderId}/getPositions",
+        "params": {
+          "orderId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the order",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum entries to return",
+            "default": 100,
+          },
+          "offset": { "type": "number", "in": "query", "description": "Offset for pagination" },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__list_invoice_positions",
+      "name": "List Invoice Positions",
+      "description": "List an invoice's positions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Invoice/{invoiceId}/getPositions",
+        "params": {
+          "invoiceId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the invoice",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum entries to return",
+            "default": 100,
+          },
+          "offset": { "type": "number", "in": "query", "description": "Offset for pagination" },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_invoice_partial_payment",
+      "name": "Check Invoice Partial Payment",
+      "description": "Check invoice partial payment",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Invoice/{invoiceId}/getIsPartiallyPaid",
+        "params": {
+          "invoiceId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the invoice",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__list_credit_notes",
+      "name": "List Credit Notes",
+      "description": "List credit notes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/CreditNote",
+        "params": {
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Credit note status code: 100 draft, 200 delivered, 300 rejected, 500 accepted, 750 partially paid, 1000 paid",
+          },
+          "creditNoteNumber": {
+            "type": "string",
+            "in": "query",
+            "description": "Only credit notes with this number",
+          },
+          "startDate": {
+            "type": "number",
+            "in": "query",
+            "description": "Only credit notes with a date equal or higher (Unix timestamp)",
+          },
+          "endDate": {
+            "type": "number",
+            "in": "query",
+            "description": "Only credit notes with a date equal or lower (Unix timestamp)",
+          },
+          "contact[id]": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Only credit notes for this contact id; must be combined with contact[objectName]",
+          },
+          "contact[objectName]": {
+            "type": "string",
+            "in": "query",
+            "description": "Required when contact[id] is set; use the value 'Contact'",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum entries to return",
+            "default": 100,
+          },
+          "offset": { "type": "number", "in": "query", "description": "Offset for pagination" },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_credit_note",
+      "name": "Get Credit Note",
+      "description": "Get credit note",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/CreditNote/{creditNoteId}",
+        "params": {
+          "creditNoteId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the credit note to return",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_voucher",
+      "name": "Get Voucher",
+      "description": "Get voucher",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Voucher/{voucherId}",
+        "params": {
+          "voucherId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the voucher to return",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__list_voucher_positions",
+      "name": "List Voucher Positions",
+      "description": "List a voucher's positions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/VoucherPos",
+        "params": {
+          "voucherId": {
+            "type": "number",
+            "in": "query",
+            "description": "ID of the voucher",
+            "required": true,
+            "queryName": "voucher[id]",
+          },
+          "voucherObjectName": {
+            "type": "string",
+            "in": "query",
+            "description": "Object name sent with the voucher ID",
+            "default": "Voucher",
+            "fixed": true,
+            "queryName": "voucher[objectName]",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum entries to return",
+            "default": 100,
+          },
+          "offset": { "type": "number", "in": "query", "description": "Offset for pagination" },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__list_parts",
+      "name": "List Parts",
+      "description": "List parts (products)",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Part",
+        "params": {
+          "partNumber": {
+            "type": "string",
+            "in": "query",
+            "description": "Only the part with this part number",
+          },
+          "name": { "type": "string", "in": "query", "description": "Only parts with this name" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum entries to return",
+            "default": 100,
+          },
+          "offset": { "type": "number", "in": "query", "description": "Offset for pagination" },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_part",
+      "name": "Get Part",
+      "description": "Get part",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Part/{partId}",
+        "params": {
+          "partId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the part to return",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_part_stock",
+      "name": "Get Part Stock",
+      "description": "Get a part's stock",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Part/{partId}/getStock",
+        "params": {
+          "partId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the part",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__list_check_accounts",
+      "name": "List Check Accounts",
+      "description": "List bank and cash accounts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/CheckAccount",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum entries to return",
+            "default": 100,
+          },
+          "offset": { "type": "number", "in": "query", "description": "Offset for pagination" },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_check_account",
+      "name": "Get Check Account",
+      "description": "Get check account",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/CheckAccount/{checkAccountId}",
+        "params": {
+          "checkAccountId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the check account to return",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_check_account_balance",
+      "name": "Get Check Account Balance",
+      "description": "Get check account balance",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/CheckAccount/{checkAccountId}/getBalanceAtDate",
+        "params": {
+          "checkAccountId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the check account",
+            "required": true,
+          },
+          "date": {
+            "type": "string",
+            "in": "query",
+            "description": "Date to report the balance for, YYYY-MM-DD",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__list_check_account_transactions",
+      "name": "List Check Account Transactions",
+      "description": "List bank transactions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/CheckAccountTransaction",
+        "params": {
+          "checkAccount[id]": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Only transactions of this check account id; must be combined with checkAccount[objectName]",
+          },
+          "checkAccount[objectName]": {
+            "type": "string",
+            "in": "query",
+            "description": "Required when checkAccount[id] is set; use the value 'CheckAccount'",
+          },
+          "isBooked": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only booked (true) or unbooked (false) transactions",
+          },
+          "paymtPurpose": {
+            "type": "string",
+            "in": "query",
+            "description": "Only transactions whose payment purpose contains this text",
+          },
+          "payeePayerName": {
+            "type": "string",
+            "in": "query",
+            "description": "Only transactions with this payee or payer name",
+          },
+          "startDate": {
+            "type": "string",
+            "in": "query",
+            "description": "Only transactions on or after this date, ISO 8601",
+          },
+          "endDate": {
+            "type": "string",
+            "in": "query",
+            "description": "Only transactions on or before this date, ISO 8601",
+          },
+          "onlyCredit": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only incoming (credit) transactions",
+          },
+          "onlyDebit": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only outgoing (debit) transactions",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum entries to return",
+            "default": 100,
+          },
+          "offset": { "type": "number", "in": "query", "description": "Offset for pagination" },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_check_account_transaction",
+      "name": "Get Check Account Transaction",
+      "description": "Get bank transaction",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/CheckAccountTransaction/{checkAccountTransactionId}",
+        "params": {
+          "checkAccountTransactionId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the check account transaction to return",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
     }],
     "prompts": [{
       "id": "open_invoices",
@@ -83356,7 +84200,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Shopware",
     "icon": "shopware.svg",
     "description":
-      "Manage Shopware 6 shop data - search products and orders, create products, and transition order states via the Admin API",
+      "Manage Shopware 6 shop data - search products, orders, customers, categories, manufacturers, media, deliveries, documents and reviews, create products, and transition order states via the Admin API",
     "auth": {
       "type": "oauth2",
       "provider": "shopware",
@@ -83516,6 +84360,314 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__get_customer",
+      "name": "Get Customer",
+      "description": "Get customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/customer/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Customer UUID (32-char hex)",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_categories",
+      "name": "Search Categories",
+      "description": "Search categories",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/category",
+        "body": {
+          "term": {
+            "type": "string",
+            "description": "Free-text search term matched against category names",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"parentId","value":null}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"level","order":"ASC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of categories to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"children":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__get_category",
+      "name": "Get Category",
+      "description": "Get category",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/category/{categoryId}",
+        "params": {
+          "categoryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Category UUID (32-char hex)",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_manufacturers",
+      "name": "Search Manufacturers",
+      "description": "Search manufacturers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/product-manufacturer",
+        "body": {
+          "term": {
+            "type": "string",
+            "description": "Free-text search term matched against manufacturer names",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"contains","field":"name","value":"Acme"}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"name","order":"ASC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of manufacturers to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"media":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_media",
+      "name": "Search Media",
+      "description": "Search media files",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/media",
+        "body": {
+          "term": {
+            "type": "string",
+            "description": "Free-text search term matched against file names, titles and alt texts",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"mimeType","value":"image/png"}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"uploadedAt","order":"DESC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of media files to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"mediaFolder":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__get_media",
+      "name": "Get Media",
+      "description": "Get media file",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/media/{mediaId}",
+        "params": {
+          "mediaId": {
+            "type": "string",
+            "in": "path",
+            "description": "Media file UUID (32-char hex)",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_order_deliveries",
+      "name": "Search Order Deliveries",
+      "description": "Search order deliveries",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/order-delivery",
+        "body": {
+          "term": {
+            "type": "string",
+            "description":
+              "Free-text search term matched against the delivery's ranked search fields; use filter for an exact order",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"orderId","value":"<order uuid>"}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"shippingDateEarliest","order":"DESC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of order deliveries to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description":
+              'Associations to load, e.g. {"stateMachineState":{},"shippingMethod":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_order_documents",
+      "name": "Search Order Documents",
+      "description": "Search order documents",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/document",
+        "body": {
+          "term": {
+            "type": "string",
+            "description":
+              "Free-text search term matched against the document's ranked search fields; use filter for an exact document number",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"documentNumber","value":"10001"}] or [{"type":"equals","field":"orderId","value":"<order uuid>"}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"createdAt","order":"DESC"}]',
+          },
+          "limit": {
+            "type": "number",
+            "description":
+              "Number of order documents (invoices, delivery notes, credit notes, cancellations) to return",
+          },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"documentType":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_product_reviews",
+      "name": "Search Product Reviews",
+      "description": "Search product reviews",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/product-review",
+        "body": {
+          "term": {
+            "type": "string",
+            "description": "Free-text search term matched against review titles and content",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"status","value":false}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"createdAt","order":"DESC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of product reviews to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"product":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__search_sales_channels",
+      "name": "Search Sales Channels",
+      "description": "Search sales channels",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/sales-channel",
+        "body": {
+          "term": {
+            "type": "string",
+            "description": "Free-text search term matched against sales channel names",
+          },
+          "filter": {
+            "type": "array",
+            "description":
+              'Search criteria filters, e.g. [{"type":"equals","field":"active","value":true}]',
+          },
+          "sort": {
+            "type": "array",
+            "description": 'Sorting, e.g. [{"field":"name","order":"ASC"}]',
+          },
+          "limit": { "type": "number", "description": "Number of sales channels to return" },
+          "page": { "type": "number", "description": "Page number for pagination (1-based)" },
+          "associations": {
+            "type": "object",
+            "description": 'Associations to load, e.g. {"domains":{}}',
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "shopware__get_order_transitions",
+      "name": "Get Order Transitions",
+      "description": "Get order state transitions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/_action/state-machine/order/{orderId}/state",
+        "params": {
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Order UUID (32-char hex). The response's transitions array lists each transition available from the order's current state with its actionName, fromStateName and toStateName; actionName is what Transition Order State accepts",
+            "required": true,
+          },
+        },
       },
     }, {
       "id": "shopware__create_product",
@@ -89220,6 +90372,239 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "trusted-shops__list_channel_invites",
+      "name": "List Channel Invites",
+      "description": "List a channel's review invites",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/channels/{channelId}/invites",
+        "params": {
+          "channelId": {
+            "type": "string",
+            "in": "path",
+            "description": "Channel ID, e.g. chl-xxxxxxxx-yyyy-xxxx-yyyy-xxxxxxxxxxxx",
+            "required": true,
+          },
+          "count": { "type": "number", "in": "query", "description": "Invites per page" },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Invite ID; return only invites sent before it (next page)",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Invite ID; return only invites sent after it (previous page)",
+          },
+          "query": {
+            "type": "string",
+            "in": "query",
+            "description": "Match against the transaction reference or customer email",
+          },
+        },
+      },
+    }, {
+      "id": "trusted-shops__get_review_veto",
+      "name": "Get Review Veto",
+      "description": "Get a review's veto",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/reviews/{reviewId}/vetos",
+        "params": {
+          "reviewId": {
+            "type": "string",
+            "in": "path",
+            "description": "Review ID, e.g. rev-xxxxxxxx-yyyy-xxxx-yyyy-xxxxxxxxxxxx",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "trusted-shops__list_event_types",
+      "name": "List Event Types",
+      "description": "List event types",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/event-types",
+        "params": {
+          "name": {
+            "type": "string",
+            "in": "query",
+            "description": "Only the event type with this name, e.g. checkout",
+          },
+        },
+      },
+    }, {
+      "id": "trusted-shops__get_event_type",
+      "name": "Get Event Type",
+      "description": "Get event type",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/event-types/{eventTypeId}",
+        "params": {
+          "eventTypeId": {
+            "type": "string",
+            "in": "path",
+            "description": "Event type ID, e.g. ety-xxxxxxxx-yyyy-xxxx-yyyy-xxxxxxxxxxxx",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "trusted-shops__get_event",
+      "name": "Get Event",
+      "description": "Get event",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/events/{eventRef}",
+        "params": {
+          "eventRef": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Event reference returned when the event was created, e.g. evt-xxxxxxxx-yyyy-xxxx-yyyy-xxxxxxxxxxxx",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "trusted-shops__list_invite_settings",
+      "name": "List Invite Settings",
+      "description": "List invite settings",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/invite-settings",
+        "params": {
+          "channelId": {
+            "type": "string",
+            "in": "query",
+            "description": "Only settings of this channel ID (chl-...)",
+            "queryName": "channel-id",
+          },
+          "eventTypeId": {
+            "type": "string",
+            "in": "query",
+            "description": "Only settings of this event type ID (ety-...)",
+            "queryName": "event-type-id",
+          },
+        },
+      },
+    }, {
+      "id": "trusted-shops__get_invite_settings",
+      "name": "Get Invite Settings",
+      "description": "Get invite settings",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/invite-settings/{inviteSettingsId}",
+        "params": {
+          "inviteSettingsId": {
+            "type": "string",
+            "in": "path",
+            "description": "Invite settings ID from List Invite Settings",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "trusted-shops__list_invite_reminder_settings",
+      "name": "List Invite Reminder Settings",
+      "description": "List invite reminder settings",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/invite-reminder-settings",
+        "params": {
+          "channelId": {
+            "type": "string",
+            "in": "query",
+            "description": "Only reminder settings of this channel ID (chl-...)",
+            "queryName": "channel-id",
+          },
+          "eventTypeId": {
+            "type": "string",
+            "in": "query",
+            "description": "Only reminder settings of this event type ID (ety-...)",
+            "queryName": "event-type-id",
+          },
+        },
+      },
+    }, {
+      "id": "trusted-shops__get_invite_reminder_settings",
+      "name": "Get Invite Reminder Settings",
+      "description": "Get invite reminder settings",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/invite-reminder-settings/{reminderSettingsId}",
+        "params": {
+          "reminderSettingsId": {
+            "type": "string",
+            "in": "path",
+            "description": "Invite reminder settings ID from List Invite Reminder Settings",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "trusted-shops__list_templates",
+      "name": "List Templates",
+      "description": "List email and SMS templates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.etrusted.com/templates",
+        "params": {
+          "type": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only this template type: QUESTIONNAIRE, INVITE, REMINDER, DOUBLE_OPT_IN_REVIEW or REVIEW_REPLY",
+          },
+          "transport": {
+            "type": "string",
+            "in": "query",
+            "description": "Only this transport: EMAIL or SMS",
+          },
+          "version": {
+            "type": "string",
+            "in": "query",
+            "description": "Only this template version, e.g. 2.1",
+          },
+          "isGlobal": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only global (true) or account-specific (false) templates",
+          },
+          "isDefault": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only default (true) or non-default (false) templates",
+          },
+          "hasTranslations": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only templates with (true) or without (false) translations",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "recent_reviews",
@@ -90253,6 +91638,60 @@ export const connectors: IntegrationConfig[] = [
             "description": "Reference text for the reversal",
           },
         },
+      },
+    }, {
+      "id": "unzer__list_webhooks",
+      "name": "List Webhooks",
+      "description": "List webhooks",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.unzer.com/v1/webhooks" },
+    }, {
+      "id": "unzer__get_webhook",
+      "name": "Get Webhook",
+      "description": "Get webhook",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.unzer.com/v1/webhooks/{webhookId}",
+        "params": {
+          "webhookId": {
+            "type": "string",
+            "in": "path",
+            "description": "Webhook ID (e.g. s-whk-1)",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "unzer__get_metadata",
+      "name": "Get Metadata",
+      "description": "Get payment metadata",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.unzer.com/v1/metadata/{metadataId}",
+        "params": {
+          "metadataId": {
+            "type": "string",
+            "in": "path",
+            "description": "Metadata ID (e.g. s-mtd-1)",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "unzer__get_keypair_types",
+      "name": "Get Key Pair Types",
+      "description": "List enabled payment types",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.unzer.com/v1/keypair/types",
+        "response": { "transform": "paymentTypes" },
       },
     }],
     "prompts": [{
@@ -92114,6 +93553,166 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "response": { "transform": "product" },
+      },
+    }, {
+      "id": "wix__list_order_fulfillments",
+      "name": "List Order Fulfillments",
+      "description": "List order fulfillments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://www.wixapis.com/ecom/v1/fulfillments/orders/{orderId}",
+        "params": {
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "orderWithFulfillments" },
+      },
+    }, {
+      "id": "wix__list_order_transactions",
+      "name": "List Order Transactions",
+      "description": "List order payments and refunds",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://www.wixapis.com/ecom/v1/payments/orders/{orderId}",
+        "params": {
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "orderTransactions" },
+      },
+    }, {
+      "id": "wix__list_order_invoices",
+      "name": "List Order Invoices",
+      "description": "List invoices for orders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://www.wixapis.com/ecom/v1/invoices/list-by-ids",
+        "body": {
+          "orderIds": {
+            "type": "array",
+            "description": "Order IDs to list invoices for (up to 100)",
+            "required": true,
+          },
+        },
+        "response": { "transform": "invoicesForOrder" },
+      },
+    }, {
+      "id": "wix__get_contact",
+      "name": "Get Contact",
+      "description": "Get contact",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://www.wixapis.com/contacts/v4/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Contact ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "contact" },
+      },
+    }, {
+      "id": "wix__get_product",
+      "name": "Get Product",
+      "description": "Get product",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://www.wixapis.com/stores-reader/v1/products/{productId}",
+        "params": {
+          "productId": {
+            "type": "string",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "product" },
+      },
+    }, {
+      "id": "wix__get_collection",
+      "name": "Get Collection",
+      "description": "Get product collection",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://www.wixapis.com/stores-reader/v1/collections/{collectionId}",
+        "params": {
+          "collectionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Collection ID",
+            "required": true,
+          },
+          "includeNumberOfProducts": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Whether to return the collection's product count",
+          },
+        },
+        "response": { "transform": "collection" },
+      },
+    }, {
+      "id": "wix__query_collections",
+      "name": "Query Collections",
+      "description": "Query product collections",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://www.wixapis.com/stores-reader/v1/collections/query",
+        "body": {
+          "query": {
+            "type": "object",
+            "description":
+              'Query options, e.g. {"filter":"{\\"name\\":{\\"$startsWith\\":\\"Summer\\"}}","paging":{"limit":25,"offset":0}} (filter is a stringified JSON object)',
+          },
+          "includeNumberOfProducts": {
+            "type": "boolean",
+            "description": "Whether to return each collection's product count",
+          },
+          "includeDescription": {
+            "type": "boolean",
+            "description": "Whether to return each collection's description",
+          },
+        },
+      },
+    }, {
+      "id": "wix__query_inventory",
+      "name": "Query Inventory",
+      "description": "Query inventory items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://www.wixapis.com/stores-reader/v2/inventoryItems/query",
+        "body": {
+          "query": {
+            "type": "object",
+            "description":
+              'Query options, e.g. {"filter":"{\\"productId\\":{\\"$eq\\":\\"<product id>\\"}}","paging":{"limit":25,"offset":0}} (filter is a stringified JSON object)',
+          },
+        },
       },
     }],
     "prompts": [{

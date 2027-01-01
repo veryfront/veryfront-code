@@ -1,24 +1,34 @@
 // Deno's parallel reporter can print results from a file before its worker
 // finishes, or print nothing if the worker hangs during module evaluation.
-// Record an unload marker per worker, outside coverage profiles and stdout.
+// Track each worker from preload to unload independently of reporter output.
 const progressDir = Deno.env.get("VERYFRONT_COVERAGE_PROGRESS_DIR");
 if (progressDir) {
   trackAnalysisWorkers(progressDir);
   const testModule = Deno.mainModule;
-  // This file has twice stalled before the reporter printed a test name.
+  recordProgress(progressDir, testModule, "started");
   // Limit promise tracing to its isolate, including the framework preload.
   if (testModule.endsWith("/chat-composer.shared-context.test.tsx")) {
     watchComposer(testModule, progressDir);
   }
-  addEventListener("unload", () => {
-    try {
-      // Separate marker files avoid competing appends from parallel workers.
-      const marker = Deno.makeTempFileSync({ dir: progressDir });
-      Deno.writeTextFileSync(marker, testModule);
-    } catch {
-      console.warn("Coverage shard: unable to record worker unload.");
-    }
-  });
+  addEventListener(
+    "unload",
+    () => recordProgress(progressDir, testModule, "unloaded"),
+  );
+}
+
+function recordProgress(
+  dir: string,
+  file: string,
+  phase: "started" | "unloaded",
+) {
+  try {
+    const marker = Deno.makeTempFileSync({ dir, suffix: `.${phase}` });
+    Deno.writeTextFileSync(marker, file);
+  } catch {
+    console.warn(
+      `Coverage shard: unable to record worker progress (${phase}).`,
+    );
+  }
 }
 
 // A small route build leaves its analysis worker idle in the shared pool.

@@ -273,6 +273,370 @@
           }
         }
       }
+    },
+    {
+      "id": "billbee__get_customer",
+      "name": "Get Customer",
+      "description": "Get customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "number",
+            "in": "path",
+            "description": "Internal Billbee ID of the customer",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "billbee__list_customer_orders",
+      "name": "List Customer Orders",
+      "description": "List a customer's orders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/customers/{customerId}/orders",
+        "params": {
+          "customerId": {
+            "type": "number",
+            "in": "path",
+            "description": "Internal Billbee ID of the customer",
+            "required": true
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number to request (1-based)",
+            "default": 1
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Orders per page (max 250)",
+            "default": 50
+          }
+        }
+      }
+    },
+    {
+      "id": "billbee__list_customer_addresses",
+      "name": "List Customer Addresses",
+      "description": "List a customer's addresses",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/customers/{customerId}/addresses",
+        "params": {
+          "customerId": {
+            "type": "number",
+            "in": "path",
+            "description": "Internal Billbee ID of the customer",
+            "required": true
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number to request (1-based)",
+            "default": 1
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Addresses per page (max 250)",
+            "default": 50
+          }
+        }
+      }
+    },
+    {
+      "id": "billbee__get_customer_address",
+      "name": "Get Customer Address",
+      "description": "Get customer address",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/customer-addresses/{addressId}",
+        "params": {
+          "addressId": {
+            "type": "number",
+            "in": "path",
+            "description": "Internal Billbee ID of the customer address",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "billbee__find_order_by_external_ref",
+      "name": "Find Order By External Reference",
+      "description": "Find order by external order number",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/orders/findbyextref/{extRef}",
+        "params": {
+          "extRef": {
+            "type": "string",
+            "in": "path",
+            "description": "External order number from the shop or marketplace, e.g. 100023",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "billbee__get_product",
+      "name": "Get Product",
+      "description": "Get product",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/products/{productId}",
+        "params": {
+          "productId": {
+            "type": "string",
+            "in": "path",
+            "description": "Billbee product ID, SKU or EAN, as set by lookupBy",
+            "required": true
+          },
+          "lookupBy": {
+            "type": "string",
+            "in": "query",
+            "description": "What the ID means: id (default), sku or ean"
+          }
+        }
+      }
+    },
+    {
+      "id": "billbee__get_reserved_amount",
+      "name": "Get Reserved Amount",
+      "description": "Get a product's reserved stock",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/products/reservedamount",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "query",
+            "description": "Billbee product ID or SKU, as set by lookupBy",
+            "required": true
+          },
+          "lookupBy": {
+            "type": "string",
+            "in": "query",
+            "description": "What the ID means: id (default) or sku"
+          },
+          "stockId": {
+            "type": "number",
+            "in": "query",
+            "description": "Stock location ID when several stock locations are enabled (from List Stock Locations)"
+          }
+        }
+      }
+    },
+    {
+      "id": "billbee__list_stock_locations",
+      "name": "List Stock Locations",
+      "description": "List stock locations",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/products/stocks"
+      }
+    },
+    {
+      "id": "billbee__list_product_categories",
+      "name": "List Product Categories",
+      "description": "List product categories",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/products/category"
+      }
+    },
+    {
+      "id": "billbee__list_product_custom_fields",
+      "name": "List Product Custom Fields",
+      "description": "List product custom field definitions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/products/custom-fields",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number to request (1-based)",
+            "default": 1
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Custom fields per page (max 250)",
+            "default": 50
+          }
+        }
+      }
+    },
+    {
+      "id": "billbee__list_product_images",
+      "name": "List Product Images",
+      "description": "List product images",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/products/{productId}/images",
+        "params": {
+          "productId": {
+            "type": "number",
+            "in": "path",
+            "description": "Internal Billbee ID of the product",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "billbee__list_shipments",
+      "name": "List Shipments",
+      "description": "List shipments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/shipment/shipments",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number to request (1-based)",
+            "default": 1
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Shipments per page (max 250)",
+            "default": 50
+          },
+          "createdAtMin": {
+            "type": "string",
+            "in": "query",
+            "description": "Only shipments created at or after this date, ISO 8601"
+          },
+          "createdAtMax": {
+            "type": "string",
+            "in": "query",
+            "description": "Only shipments created before this date, ISO 8601"
+          },
+          "orderId": {
+            "type": "number",
+            "in": "query",
+            "description": "Only shipments of this internal Billbee order ID"
+          },
+          "shippingProviderId": {
+            "type": "number",
+            "in": "query",
+            "description": "Only shipments of this shipping provider (from List Shipping Providers)"
+          }
+        }
+      }
+    },
+    {
+      "id": "billbee__list_shipping_providers",
+      "name": "List Shipping Providers",
+      "description": "List shipping providers and their products",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/shipment/shippingproviders"
+      }
+    },
+    {
+      "id": "billbee__list_events",
+      "name": "List Events",
+      "description": "List account events",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/events",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number to request (1-based)",
+            "default": 1
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Events per page (max 250)",
+            "default": 50
+          },
+          "minDate": {
+            "type": "string",
+            "in": "query",
+            "description": "Oldest event date to include, ISO 8601"
+          },
+          "maxDate": {
+            "type": "string",
+            "in": "query",
+            "description": "Newest event date to include, ISO 8601"
+          },
+          "typeId": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Only events of these numeric event type IDs"
+          },
+          "orderId": {
+            "type": "number",
+            "in": "query",
+            "description": "Only events of this internal Billbee order ID"
+          }
+        }
+      }
+    },
+    {
+      "id": "billbee__list_shop_accounts",
+      "name": "List Shop Accounts",
+      "description": "List connected shop and marketplace accounts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.billbee.io/api/v1/shopaccounts",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number to request (1-based)",
+            "default": 1
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Shop accounts per page (max 250)",
+            "default": 50
+          }
+        }
+      }
     }
   ],
   "prompts": [

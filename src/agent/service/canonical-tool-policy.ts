@@ -61,7 +61,7 @@ export async function prepareCanonicalBrokerTools(input: {
     agentId: run.agentId,
     runId: run.runId,
     projectId: run.project.projectId,
-    userId: run.requestedByUserId,
+    userId: run.requestedByUserId ?? undefined,
     runIdBindsToolAuthorization: true,
   });
   for (

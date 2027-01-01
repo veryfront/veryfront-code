@@ -16,7 +16,7 @@ import {
   DEPLOYMENT_VERIFICATION_TIMEOUT,
   INVALID_ARGUMENT,
   RESOURCE_NOT_FOUND,
-} from "veryfront/errors";
+} from "veryfront/internal/errors";
 import type { InferSchema } from "veryfront/extensions/schema";
 import {
   type ActivatedSourceSchedule,

@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createCanonicalBrokerAuthorizer } from "./canonical-broker-authorization.ts";
-import { parseBrokerRuntimeAgentIngress } from "./broker-ingress.ts";
+import { type BrokerIngressScopeInput, parseBrokerRuntimeAgentIngress } from "./broker-ingress.ts";
 import { invocation, options, projectId, signedRequest } from "./broker-ingress.test-helpers.ts";
 
 async function fixture(rejection?: "jwt" | "writer" | "terminal" | "throw") {
@@ -61,7 +61,54 @@ async function fixture(rejection?: "jwt" | "writer" | "terminal" | "throw") {
   };
 }
 
+function requesterFreeScope(): BrokerIngressScopeInput {
+  const base = invocation();
+  return {
+    run: { ...base.run, requestedByUserId: null },
+    authorization: "Bearer broker-token",
+    terminalAuthToken: "terminal-token",
+    runEventToken: "run-event-token",
+  } as unknown as BrokerIngressScopeInput;
+}
+
+function requesterFreeAuthorizer(serviceAccount: boolean) {
+  const calls: string[] = [];
+  const authorize = createCanonicalBrokerAuthorizer({
+    verifyJwt(token) {
+      calls.push("jwt");
+      return Promise.resolve({
+        success: true as const,
+        userId: "30000000-3000-4000-8000-300000000009",
+        email: "",
+        token,
+        ...(serviceAccount ? { serviceAccount: true as const } : {}),
+      });
+    },
+    verifyRunEventAppendToken() {
+      calls.push("writer");
+      return Promise.resolve({ verified: true });
+    },
+    verifyRunTerminalToken() {
+      calls.push("terminal");
+      return Promise.resolve(true);
+    },
+  });
+  return { authorize, calls };
+}
+
 describe("canonical broker credential authorization", () => {
+  it("refuses a personal bearer for a run without a requester", async () => {
+    const { authorize, calls } = requesterFreeAuthorizer(false);
+    assertEquals(await authorize(requesterFreeScope()), undefined);
+    assertEquals(calls, ["jwt"]);
+  });
+  it("admits a service-account bearer for a run without a requester", async () => {
+    const { authorize, calls } = requesterFreeAuthorizer(true);
+    const admitted = await authorize(requesterFreeScope());
+    assertEquals(admitted?.principal.userId, "30000000-3000-4000-8000-300000000009");
+    assertEquals(calls, ["jwt", "writer", "terminal"]);
+  });
+
   it("verifies independent credentials against the consuming run and retains writer provenance", async () => {
     const f = await fixture();
     const admitted = await f.parse();

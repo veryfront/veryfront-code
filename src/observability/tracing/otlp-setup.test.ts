@@ -717,6 +717,36 @@ describe("observability/tracing/otlp-setup", () => {
     ]);
   });
 
+  it("gives not-found requests one name and keeps the name of answered ones", async () => {
+    const { endServerSpan, startServerSpan } = await import("./otlp-setup.ts");
+    const names: string[] = [];
+    setGlobalTracerProvider({
+      getTracer: () => ({
+        startSpan(name) {
+          const index = names.push(name) - 1;
+          return createTestSpan({
+            updateName(updated) {
+              names[index] = updated;
+            },
+          });
+        },
+        startActiveSpan: (() => undefined) as never,
+      }),
+    });
+
+    for (
+      const [path, status] of [
+        ["/wp-admin/setup.php", 404],
+        ["/.env", 404],
+        ["/pricing", 200],
+      ] as const
+    ) {
+      endServerSpan(startServerSpan("GET", path)?.span, status);
+    }
+
+    assertEquals(names, ["GET (not found)", "GET (not found)", "GET /pricing"]);
+  });
+
   it("startServerSpan returns null when tracer setup fails", async () => {
     const { startServerSpan } = await import("./otlp-setup.ts");
     setGlobalTracerProvider({

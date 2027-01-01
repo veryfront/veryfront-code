@@ -13,7 +13,7 @@
  */
 
 import { LOCALHOST } from "veryfront/config";
-import { PORT_IN_USE } from "veryfront/errors";
+import { PORT_IN_USE } from "veryfront/internal/errors";
 import { getDenoRuntime } from "#cli/platform-runtime";
 
 /** How many consecutive ports to try before giving up. */

@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { VeryfrontError } from "#veryfront/errors/index.ts";
+import { VeryfrontError } from "#veryfront/errors/internal.ts";
 import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";

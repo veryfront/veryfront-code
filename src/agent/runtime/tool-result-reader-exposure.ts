@@ -87,8 +87,9 @@ export function getRequiredRuntimeToolNames(
   exposeReader: boolean,
   bootstrapToolNames: readonly string[],
 ): readonly string[] | undefined {
-  if (exposeReader) return [GET_TOOL_RESULT_TOOL_NAME, ...bootstrapToolNames];
-  return bootstrapToolNames.length === 0 ? undefined : bootstrapToolNames;
+  const reader = exposeReader ? [GET_TOOL_RESULT_TOOL_NAME] : undefined;
+  if (bootstrapToolNames.length === 0) return reader;
+  return reader === undefined ? bootstrapToolNames : [...reader, ...bootstrapToolNames];
 }
 
 export function shouldHandleToolResultRead(input: {

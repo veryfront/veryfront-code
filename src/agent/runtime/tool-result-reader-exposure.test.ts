@@ -92,6 +92,16 @@ describe("tool result reader exposure", () => {
     assertEquals(getRequiredRuntimeToolNames(true, ["boot"]), [GET_TOOL_RESULT_TOOL_NAME, "boot"]);
   });
 
+  it("keeps the reader without iterating an empty startup list", () => {
+    const names: string[] = [];
+    Object.defineProperty(names, Symbol.iterator, {
+      get() {
+        throw new Error("unexpected startup tool iteration");
+      },
+    });
+    assertEquals(getRequiredRuntimeToolNames(true, names), [GET_TOOL_RESULT_TOOL_NAME]);
+  });
+
   it("handles a reader call only while results exist and the name is free", () => {
     const call = { toolName: GET_TOOL_RESULT_TOOL_NAME };
     assertEquals(shouldHandleToolResultRead({ ...call, plan: plan(), context: filled }), true);

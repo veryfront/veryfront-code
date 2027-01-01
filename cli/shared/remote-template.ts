@@ -17,7 +17,7 @@ import {
   NETWORK_ERROR,
   TEMPLATE_NOT_FOUND,
   VeryfrontError,
-} from "veryfront/errors";
+} from "veryfront/internal/errors";
 import {
   createVeryfrontApiOriginBoundOutboundFetch,
   guardedOutboundFetch,

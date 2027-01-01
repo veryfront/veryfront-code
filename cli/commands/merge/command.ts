@@ -20,7 +20,7 @@ import { CommonArgs, createArgParser } from "#cli/shared/args";
 import type { ParsedArgs } from "#cli/shared/types";
 import { confirmPrompt, logInfo, logSuccess } from "#cli/utils";
 import { createSpinner } from "#cli/ui";
-import { BRANCH_NOT_FOUND } from "veryfront/errors";
+import { BRANCH_NOT_FOUND } from "veryfront/internal/errors";
 import {
   computeSourceDigest,
   normalizeControlPlane,

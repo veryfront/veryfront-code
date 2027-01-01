@@ -1734,6 +1734,40 @@ describe("agent/hosted-chat-request", () => {
     assertEquals(request.allowDelegation, false);
   });
 
+  it("refuses a requester-free invocation before personal project access is resolved", async () => {
+    const invocation = createRuntimeInvocation();
+    const parsed = await parseRuntimeAgentRunInvocationHostedChatRequestFromRequest(
+      new Request("https://agent.example.com/api/control-plane/runs/run_root_1/stream", {
+        method: "POST",
+        body: JSON.stringify({
+          ...invocation,
+          run: {
+            ...invocation.run,
+            requestedByUserId: null,
+            parentConversationId: null,
+            parentRunId: null,
+            spawnedFromToolCallId: null,
+            eventCursor: {
+              canonicalRunId: "30000000-3000-4000-8000-300000000001",
+              latestEventId: 0,
+              latestExternalEventSequence: 0,
+            },
+          },
+          allowDelegation: false,
+        }),
+      }),
+      {
+        authenticate: () => Promise.resolve({ userId, authToken: "token_1" }),
+        verifyProjectAccess: () => {
+          throw new Error("Unexpected access check");
+        },
+        runtimeSource,
+      },
+    );
+    if (!(parsed instanceof Response)) throw new Error("Expected refusal");
+    assertEquals(parsed.status, 403);
+  });
+
   it("accepts an exact resume tool call only through the verified runtime envelope", async () => {
     const invocation = getRuntimeAgentRunInvocationSchema().parse({
       ...createRuntimeInvocation(),

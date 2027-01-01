@@ -1,4 +1,4 @@
-import { DEPENDENCY_MISSING, INITIALIZATION_ERROR } from "veryfront/errors";
+import { DEPENDENCY_MISSING, INITIALIZATION_ERROR } from "veryfront/internal/errors";
 import type { RedisClient, RedisClientOptions } from "veryfront/internal/extensions/distributed";
 export type { RedisClient, RedisClientOptions } from "veryfront/internal/extensions/distributed";
 import { getEnv } from "veryfront/platform/env";

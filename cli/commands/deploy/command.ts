@@ -25,7 +25,7 @@ import {
   type InferredProjectPolicy,
   inferredProjectQuestion,
 } from "../../shared/project-resolution.ts";
-import { DEPLOYMENT_ERROR, UNKNOWN_ERROR, VeryfrontError } from "veryfront/errors";
+import { DEPLOYMENT_ERROR, UNKNOWN_ERROR, VeryfrontError } from "veryfront/internal/errors";
 import { brand, createNoopSpinner, createSpinner, dim, formatDuration } from "#cli/ui";
 import { createStreamErrorResult, isJsonMode, streamJsonLine } from "../../shared/json-output.ts";
 import {

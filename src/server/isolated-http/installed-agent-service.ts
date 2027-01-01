@@ -374,7 +374,7 @@ export function createInstalledCanonicalAgentService(options: {
             ...(run.project.runtimeTargetBranchId
               ? { branch: run.project.runtimeTargetBranchId }
               : {}),
-            userId: run.requestedByUserId,
+            userId: run.requestedByUserId ?? undefined,
             runId: run.runId,
           },
           allowedToolNames: projectToolNames,
@@ -468,7 +468,7 @@ export function createInstalledCanonicalAgentService(options: {
                 ...(run.project.runtimeTargetBranchId
                   ? { branchId: run.project.runtimeTargetBranchId }
                   : {}),
-                userId: run.requestedByUserId,
+                userId: run.requestedByUserId ?? undefined,
                 conversationId: run.conversationId,
                 runId: run.runId,
                 messageId: run.messageId,

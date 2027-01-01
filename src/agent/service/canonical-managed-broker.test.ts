@@ -34,6 +34,35 @@ describe("canonical managed broker preparation", () => {
     );
   });
 
+  it("executes a requester-free project run after canonical admission without a user identity", async () => {
+    const result = await fixture({ sameProject: true, requesterFree: true, stream: true });
+    try {
+      assertEquals(result.response.status, 200);
+      const parsed = await parseAgUiSseResponse(result.response);
+      assert(parsed.events.some((event) => event.type === agUiSseEventTypes.runFinished));
+      assert(result.started);
+      assertEquals(result.started.installation.grant.execution.userId, undefined);
+      assertEquals(result.runScope, { scopeKind: "project", projectId: sourceId });
+      assertEquals(
+        result.calls.some(({ url }) => url.pathname.endsWith("/runtime/admission")),
+        true,
+      );
+    } finally {
+      await result.close();
+    }
+  });
+
+  it("refuses a requester-free dispatch whose source belongs to a different project", async () => {
+    const result = await fixture({ requesterFree: true, stream: true });
+    try {
+      assertEquals(result.response.status, 400);
+      assertEquals(result.prepared, 0);
+      assertEquals(result.calls, []);
+    } finally {
+      await result.close();
+    }
+  });
+
   it("acknowledges the signed API writer snapshot and leaves terminal ownership with the API", async () => {
     const result = await fixture({ stream: true, projectWriter: "valid" });
     try {

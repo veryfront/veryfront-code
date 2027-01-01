@@ -55,7 +55,7 @@ import {
   PROJECT_SLUG_TAKEN,
   PROJECT_SOURCE_EMPTY,
   VeryfrontError,
-} from "veryfront/errors";
+} from "veryfront/internal/errors";
 
 export const getUpArgsSchema = defineSchema((v) =>
   v.object({

@@ -14,6 +14,7 @@ import {
   partitionDenoSuiteFiles,
   shouldRunDenoBatchInParallel,
   UNIT_DENO_TEST_ENV,
+  UNIT_FILES_PER_PROCESS,
 } from "./suites.ts";
 
 export { LOOPBACK_ALLOW_NET } from "./suites.ts";
@@ -574,7 +575,11 @@ async function runShard(args: string[]): Promise<void> {
   const { planSuiteFiles } = await import("./run-suite.ts");
   const { files } = await planSuiteFiles({ suite: "coverage:unit", shard });
 
-  await runShardBatches(coverageDir, partitionDenoSuiteFiles(files, null));
+  await runShardBatches(coverageDir, partitionCoverageFiles(files));
+}
+
+export function partitionCoverageFiles(files: readonly string[]): string[][] {
+  return partitionDenoSuiteFiles(files, UNIT_FILES_PER_PROCESS);
 }
 
 export async function runShardBatches(
@@ -622,6 +627,24 @@ interface CoverageProgressOptions {
   warn?: (message: string) => void;
 }
 
+function describePendingWorkers(
+  pending: readonly { file: string; url: string }[],
+  started: ReadonlySet<string>,
+): string {
+  const active: string[] = [];
+  const unmarked: string[] = [];
+  for (const { file, url } of pending) {
+    (started.has(url) ? active : unmarked).push(`  ${file}`);
+  }
+  return [
+    "Coverage shard: no additional test files reached unload in the last progress interval.",
+    `Started but not unloaded (${active.length}):`,
+    ...active,
+    `No start marker (${unmarked.length}):`,
+    ...unmarked,
+  ].join("\n");
+}
+
 /** Track worker unload independently of Deno's interleaved test result output. */
 async function withCoverageProgress(
   files: readonly string[],
@@ -639,6 +662,7 @@ async function withCoverageProgress(
   const controller = new AbortController();
   let previousPending = planned.length;
   const timer = setInterval(() => {
+    const started = new Set<string>();
     const unloaded = new Set<string>();
     let checkpoint: string | undefined;
     try {
@@ -646,6 +670,7 @@ async function withCoverageProgress(
         if (!entry.isFile) continue;
         const contents = Deno.readTextFileSync(join(progressDir, entry.name));
         if (entry.name === "composer.watch") checkpoint = contents;
+        else if (entry.name.endsWith(".started")) started.add(contents);
         else unloaded.add(contents);
       }
     } catch (error) {
@@ -678,10 +703,7 @@ async function withCoverageProgress(
       warn(
         pending.length === 0
           ? "Coverage shard: all test files reached unload; waiting for Deno test to exit."
-          : `Coverage shard: no additional test files reached unload in the last progress interval. ` +
-            `Outstanding files (${pending.length}):\n${
-              pending.map(({ file }) => `  ${file}`).join("\n")
-            }`,
+          : describePendingWorkers(pending, started),
       );
     }
     previousPending = pending.length;

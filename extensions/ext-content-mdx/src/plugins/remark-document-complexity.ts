@@ -1,4 +1,4 @@
-import { MDX_DOCUMENT_LIMIT } from "veryfront/errors";
+import { MDX_DOCUMENT_LIMIT } from "veryfront/internal/errors";
 import type { Root } from "mdast";
 import type { Node, Parent } from "unist";
 

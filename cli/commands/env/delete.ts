@@ -5,7 +5,7 @@ import { isInteractive } from "../../shared/interactive.ts";
 import { cliLogger, confirmPrompt } from "#cli/utils";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
-import { API_CLIENT_ERROR, INVALID_ARGUMENT, RESOURCE_NOT_FOUND } from "veryfront/errors";
+import { API_CLIENT_ERROR, INVALID_ARGUMENT, RESOURCE_NOT_FOUND } from "veryfront/internal/errors";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
 import { resolveEnvironmentTarget, resolveNamedEnvironment } from "./command.ts";
 

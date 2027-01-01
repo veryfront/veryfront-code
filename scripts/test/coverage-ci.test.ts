@@ -16,6 +16,7 @@ import {
   mergeLcovReports,
   normalizeLcovArtifacts,
   normalizeLcovSourcePaths,
+  partitionCoverageFiles,
 } from "./coverage-ci.ts";
 
 /**
@@ -32,6 +33,16 @@ const providerDenyNet =
   "--deny-net=api.veryfront.com,api.veryfront.org,api.openai.com,api.anthropic.com,generativelanguage.googleapis.com,api.mistral.ai,api.groq.com,api.deepseek.com,openrouter.ai,mcp.context7.com";
 
 describe("coverage CI command", () => {
+  it("bounds parallel coverage processes without losing or repeating files", () => {
+    const files = Array.from(
+      { length: 216 },
+      (_, i) => `src/file-${i}.test.ts`,
+    );
+    const batches = partitionCoverageFiles(files);
+    assertEquals(batches.map((batch) => batch.length), [100, 100, 16]);
+    assertEquals(batches.flat(), files);
+  });
+
   it("runs coverage shards with loopback-only network permission", () => {
     const args = buildDenoTestCommandArgs({
       coverageDir: "coverage-shard-1",

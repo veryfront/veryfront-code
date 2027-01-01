@@ -3,7 +3,7 @@ import {
   prepareInnerRemoteToolCall,
   registerRemoteCallPreparation,
 } from "#veryfront/tool/prepared-remote-call.ts";
-import { PERMISSION_DENIED } from "#veryfront/errors/index.ts";
+import { PERMISSION_DENIED } from "#veryfront/errors/internal.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import {

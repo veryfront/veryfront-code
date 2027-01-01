@@ -15,6 +15,23 @@ another resource declares a matching pattern. Nested resource names now include
 the folder path, such as `menus::list` instead of `list`. Update clients that
 use the names or addresses from resource and template listings.
 
+### Changed: Bound the names of inbound server spans
+
+Names of inbound HTTP server spans no longer contain ids or unmatched paths. An
+id in a path becomes `:id`, framework assets share `/_vf_modules/*` and
+`/_veryfront/*`, and every 404 response is named `<METHOD> (not found)`. If a
+trace query or dashboard selects such a request by span name, select it by the
+`http.target` attribute instead. The proxy now sets that attribute too.
+
+### Breaking: Errors exports contain only promised names
+
+`veryfront/errors` exports the names listed as stable in its API reference.
+Framework registry entries, CLI boundaries, catalogs and diagnostic helpers move
+to `veryfront/internal/errors` for first-party packages. Application code can
+use `defineError` for its own errors, `VeryfrontError` and `isVeryfrontError`
+to inspect failures, and `getErrorMessage` to read their messages. The promised
+error definitions and response helpers keep their behavior, codes and messages.
+
 ## 0.1.1299 - 2027-01-01
 
 ### Breaking

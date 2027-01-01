@@ -10,7 +10,7 @@ import {
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { exists, makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
 import { join } from "veryfront/internal/platform/path";
-import { formatCLIError, VeryfrontError } from "veryfront/errors";
+import { formatCLIError, VeryfrontError } from "veryfront/internal/errors";
 import { findHostedConfigIncompatibility, getConfig } from "veryfront/config";
 import { runtime } from "#veryfront/platform/adapters/registry.ts";
 import { STARTER_TEMPLATE_NAMES } from "../../templates/types.ts";

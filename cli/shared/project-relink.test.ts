@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { DEPLOYMENT_ERROR, VeryfrontError } from "veryfront/errors";
+import { DEPLOYMENT_ERROR, VeryfrontError } from "veryfront/internal/errors";
 import type { ProjectLink } from "./project-link.ts";
 import {
   describeRelinkNextStep,

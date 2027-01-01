@@ -3,7 +3,7 @@
  */
 
 import { compileAllMDX, watchMDX } from "veryfront/build";
-import { CONFIG_NOT_FOUND, PORT_IN_USE } from "veryfront/errors";
+import { CONFIG_NOT_FOUND, PORT_IN_USE } from "veryfront/internal/errors";
 import { join } from "veryfront/internal/platform/path";
 import { runtime } from "#cli/runtime-adapter";
 import { privateTextTrim } from "#cli/private-text";
