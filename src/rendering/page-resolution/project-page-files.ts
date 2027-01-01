@@ -91,13 +91,14 @@ async function hasLinkedFolder(
 }
 
 /**
- * The entry that {@link listProjectPageFiles} has for the file at `path`, without
- * reading any folder. Empty when the file is not in that list.
+ * What {@link listProjectPageFiles} lists for the file at `path`, which has to
+ * exist, without reading any folder. Empty when the listing leaves the file out.
  */
 export async function findProjectPageFile(
   input: ProjectPageFilesInput,
   path: string,
 ): Promise<ProjectPageFile[]> {
+  const pages: ProjectPageFile[] = [];
   for (const { root, isRouteFolder, slugOf } of routeFolders(input)) {
     const file = fileBelow(root, path);
     const folders = file.split("/");
@@ -107,9 +108,9 @@ export async function findProjectPageFile(
     if (slug === undefined) continue;
     const { adapter, projectDir } = input;
     await assertInProject(adapter, projectDir, root);
-    if (!await hasLinkedFolder(adapter, root, folders)) return [{ path, slug }];
+    if (!await hasLinkedFolder(adapter, root, folders)) pages.push({ path, slug });
   }
-  return [];
+  return pages;
 }
 
 /**

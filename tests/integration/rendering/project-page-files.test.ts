@@ -137,6 +137,15 @@ describe("rendering/page-resolution/project-page-files", () => {
     });
   });
 
+  it("finds a page once for each route folder that it is in", async () => {
+    await withProject(["app/page.tsx"], async (projectDir, adapter) => {
+      const input = { projectDir, adapter, config: { directories: { pages: "app" } } };
+      const listed = await listProjectPageFiles(input);
+      assertEquals(listed.map(({ slug }) => slug), ["", "page"]);
+      assertEquals(await findProjectPageFile(input, join(projectDir, "app/page.tsx")), listed);
+    });
+  });
+
   it("finds a page when real paths have backslashes", async () => {
     await withProject(["pages/a/index.tsx"], async (projectDir, adapter) => {
       const fs = Object.create(adapter.fs, {
