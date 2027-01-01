@@ -7,13 +7,11 @@ import {
   AppendConversationRunEventsError,
   ConversationRunProjectionSchema,
   ConversationRunTerminalStateError,
-  createConversationAgentRun,
   createConversationRunEventQueueController,
   finalizeConversationAgentRun,
   flushConversationRunEventBatches,
   flushConversationRunEventQueue,
   getCanonicalRunStatus,
-  getConversationRun,
   isActiveConversationRunStatus,
   isAppendableConversationRunProjection,
   isCursorMismatchConversationRunAppendError,
@@ -25,7 +23,6 @@ import {
   recoverConversationRunAppendFailure,
   recoverConversationRunCursorMismatch,
   resolveConversationRunTargets,
-  resyncConversationRunAppendCursor,
 } from "./durable.ts";
 import { DurableRunEventPersistenceError } from "./private-run-event.ts";
 import { TIMEOUT_ERROR } from "#veryfront/errors";
@@ -222,119 +219,6 @@ describe("agent/durable", () => {
       targetEnvironmentId: null,
       targetBranchId: null,
     });
-  });
-
-  it("rejects legacy self-admission: creates a conversation-owned durable run without target metadata for non-project runs", async () => {
-    const calls = stubFetchSequence();
-    await assertRejects(
-      () =>
-        createConversationAgentRun({
-          authToken: AUTH_TOKEN,
-          apiUrl: API_URL,
-          conversationId: CONVERSATION_ID,
-          runId: "run_root_1",
-          agentId: "default-chat",
-          projectId: null,
-          branchId: null,
-        }),
-      Error,
-      "Standalone durable self-admission was removed",
-    );
-    assertEquals(calls, []);
-  });
-
-  it("rejects legacy self-admission: preserves preview target metadata for project-backed runs", async () => {
-    const calls = stubFetchSequence();
-    await assertRejects(
-      () =>
-        createConversationAgentRun({
-          authToken: AUTH_TOKEN,
-          apiUrl: API_URL,
-          conversationId: CONVERSATION_ID,
-          runId: "run_child_1",
-          agentId: "invoke-agent-child",
-          projectId: PROJECT_ID,
-          branchId: BRANCH_ID,
-        }),
-      Error,
-      "Standalone durable self-admission was removed",
-    );
-    assertEquals(calls, []);
-  });
-
-  it("rejects legacy self-admission: preserves environment target metadata for project-backed runs", async () => {
-    const calls = stubFetchSequence();
-    await assertRejects(
-      () =>
-        createConversationAgentRun({
-          authToken: AUTH_TOKEN,
-          apiUrl: API_URL,
-          conversationId: CONVERSATION_ID,
-          runId: "run_child_env_1",
-          agentId: "invoke-agent-child",
-          projectId: PROJECT_ID,
-          runtimeTargetKind: "environment",
-          runtimeTargetEnvironmentId: ENVIRONMENT_ID,
-          branchId: null,
-        }),
-      Error,
-      "Standalone durable self-admission was removed",
-    );
-    assertEquals(calls, []);
-  });
-
-  it("rejects legacy self-admission: creates queued generic agent runs when implementationKind is provided", async () => {
-    const calls = stubFetchSequence();
-    await assertRejects(
-      () =>
-        createConversationAgentRun({
-          authToken: AUTH_TOKEN,
-          apiUrl: API_URL,
-          conversationId: CONVERSATION_ID,
-          runId: "run_codex_1",
-          agentId: "codex",
-          implementationKind: "codex",
-          projectId: null,
-          branchId: null,
-        }),
-      Error,
-      "Standalone durable self-admission was removed",
-    );
-    assertEquals(calls, []);
-  });
-
-  it("rejects legacy self-admission: accepts camelCase durable run responses for backward compatibility", async () => {
-    const calls = stubFetchSequence();
-    await assertRejects(
-      () =>
-        createConversationAgentRun({
-          authToken: AUTH_TOKEN,
-          apiUrl: API_URL,
-          conversationId: CONVERSATION_ID,
-          runId: "run_child_2",
-          agentId: "invoke-agent-child",
-        }),
-      Error,
-      "Standalone durable self-admission was removed",
-    );
-    assertEquals(calls, []);
-  });
-
-  it("rejects legacy admission before accepting an incomplete projection", async () => {
-    const calls = stubFetchSequence();
-    await assertRejects(
-      () =>
-        createConversationAgentRun({
-          authToken: AUTH_TOKEN,
-          apiUrl: API_URL,
-          conversationId: CONVERSATION_ID,
-          runId: "run_child_3",
-          agentId: "invoke-agent-child",
-        }),
-      Error,
-      "Standalone durable self-admission was removed",
-    );
-    assertEquals(calls, []);
   });
 
   it("finalizes with the exact terminal capability and preserves business output", async () => {
@@ -1749,36 +1633,6 @@ describe("agent/durable", () => {
       ),
       false,
     );
-  });
-
-  it("rejects legacy cursor projection reads without issuing a request", async () => {
-    const calls = stubFetchSequence();
-    for (const previousLatestExternalEventSequence of [0, 4, 6]) {
-      await assertRejects(
-        () =>
-          resyncConversationRunAppendCursor({
-            authToken: AUTH_TOKEN,
-            apiUrl: API_URL,
-            conversationId: CONVERSATION_ID,
-            runId: "run_resync",
-            previousLatestExternalEventSequence,
-          }),
-        Error,
-        "Legacy durable projection reads were removed",
-      );
-    }
-    await assertRejects(
-      () =>
-        getConversationRun({
-          authToken: AUTH_TOKEN,
-          apiUrl: API_URL,
-          conversationId: CONVERSATION_ID,
-          runId: "run_legacy",
-        }),
-      Error,
-      "Legacy durable projection reads were removed",
-    );
-    assertEquals(calls, []);
   });
 
   it("recovers authenticated cursor hints with retry-limit and ambiguity gating", async () => {

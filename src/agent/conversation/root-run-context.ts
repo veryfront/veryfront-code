@@ -1,4 +1,4 @@
-import { type ConversationRunProjection, createConversationAgentRun } from "./durable.ts";
+import type { ConversationRunProjection } from "./durable.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 
 /** Public API contract for conversation root run descriptor. */
@@ -86,16 +86,9 @@ export async function startConversationRootRun(input: {
     return null;
   }
 
-  return createConversationAgentRun({
-    authToken: input.authToken,
-    apiUrl: input.apiUrl,
-    conversationId: input.conversationId,
-    projectId: input.projectId ?? null,
-    branchId: input.branchId,
-    agentId: input.agentId,
-    implementationKind: input.implementationKind,
-    abortSignal: input.abortSignal,
-  });
+  throw new Error(
+    "Standalone durable self-admission was removed. Create a canonical run through POST /runs and execute only the API-issued durable_root_run descriptor; local inherited children require the bound admission capability.",
+  );
 }
 
 /** Create conversation root run start adapter. */

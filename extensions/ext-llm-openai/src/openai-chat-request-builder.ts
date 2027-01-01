@@ -38,9 +38,6 @@ export type OpenAIChatRequestCapabilities = {
   readonly defaultReasoning?: boolean;
 };
 
-/** @deprecated Import `ModelRuntimeToolDefinition` from `veryfront/provider` instead. */
-export type RuntimeToolDefinition = ModelRuntimeToolDefinition;
-
 type WarningCollector = {
   push(warning: {
     type: "unsupported-setting" | "other";

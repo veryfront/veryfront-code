@@ -2,7 +2,7 @@ import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { isUuid, toConversationPartsFromUiMessage } from "#veryfront/chat/conversation.ts";
 import type { ChatUiMessage } from "#veryfront/chat/types.ts";
-import type { ConversationRunProjection, createConversationAgentRun } from "./durable.ts";
+import type { ConversationRunProjection, CreateConversationAgentRunInput } from "./durable.ts";
 import {
   INPUT_VALIDATION_FAILED,
   INVALID_ARGUMENT,
@@ -143,19 +143,6 @@ async function requestConversationRecord(input: {
   });
 }
 
-/**
- * Deprecated. Use `Conversation.get` from `veryfront/conversations`. Fetches a conversation
- * record.
- * @deprecated Use `Conversation.get` from `veryfront/conversations`.
- */
-export async function fetchConversationRecord(input: {
-  authToken: string;
-  apiUrl: string;
-  conversationId: string;
-}): Promise<ConversationRecord> {
-  return requestConversationRecord(input);
-}
-
 /** Ensure conversation project link helper. */
 export async function ensureConversationProjectLink(input: {
   authToken: string;
@@ -203,19 +190,6 @@ async function requestCreateConversationRecord(input: {
 }
 
 /**
- * Deprecated. Use `Conversation.create` from `veryfront/conversations`. Creates a
- * conversation record from an untyped request body.
- * @deprecated Use `Conversation.create` from `veryfront/conversations`.
- */
-export async function createConversationRecord(input: {
-  authToken: string;
-  apiUrl: string;
-  body: unknown;
-}): Promise<ConversationRecord> {
-  return requestCreateConversationRecord(input);
-}
-
-/**
  * Forwards the caller's body unchanged to `POST /conversations/{conversation_id}/messages`,
  * the route of `conversation.createMessage`.
  */
@@ -236,22 +210,6 @@ async function requestCreateConversationMessage(input: {
     operation: input.operation ?? "Create conversation message",
     onResponseError: input.onResponseError,
   });
-}
-
-/**
- * Deprecated. Use `conversation.createMessage` from `veryfront/conversations`. Creates a
- * conversation message from an untyped request body.
- * @deprecated Use `conversation.createMessage` from `veryfront/conversations`.
- */
-export async function createConversationMessage(input: {
-  authToken: string;
-  apiUrl: string;
-  conversationId: string;
-  body: unknown;
-  operation?: string;
-  onResponseError?: (error: ConversationControlPlaneResponseError) => void;
-}): Promise<ConversationMessageRecord> {
-  return requestCreateConversationMessage(input);
 }
 
 /** Message shape for persist conversation user. */
@@ -364,7 +322,7 @@ export interface BootstrapConversationAgentRunResult {
 
 /** Bootstrap conversation agent run helper. */
 export async function bootstrapConversationAgentRun(input: {
-  admitRun?: typeof createConversationAgentRun;
+  admitRun?: (input: CreateConversationAgentRunInput) => Promise<ConversationRunProjection>;
   authToken: string;
   apiUrl: string;
   parentConversationId?: string;

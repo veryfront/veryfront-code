@@ -129,9 +129,6 @@ export interface OpenAICompatibleLanguageOptions extends ModelRuntimeCallOptions
   mcpServers?: readonly Record<string, unknown>[];
 }
 
-/** @deprecated Import `ModelRuntimeToolDefinition` from `veryfront/internal/provider/shared` instead. */
-export type RuntimeToolDefinition = ModelRuntimeToolDefinition;
-
 type WarningCollector = {
   push(warning: {
     type: "unsupported-setting" | "other";

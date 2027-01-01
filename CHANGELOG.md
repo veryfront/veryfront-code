@@ -6,6 +6,13 @@ versions are listed at
 
 ## Unreleased
 
+### Removed deprecated worker client methods
+
+If you use the beta worker client from `veryfront/agent/service`, replace
+`registerWorker` with `createWorker`, `heartbeatWorker` with `heartbeat`,
+`recordSession` with `updateRunSession` and `renewLease` with `renewRunLease`.
+The arguments and results are unchanged.
+
 ### Fixed: Pages can use packages that look up `import.meta.env`
 
 Pages and API routes that run in a project worker failed to build when a

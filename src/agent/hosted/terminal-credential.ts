@@ -54,7 +54,7 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import type {
   BoundConversationAgentRunFinalizer,
   ConversationRunProjection,
-  createConversationAgentRun,
+  CreateConversationAgentRunInput,
 } from "../conversation/durable.ts";
 import { terminalRoute, terminalRoutingRunId } from "../conversation/terminal-route.ts";
 import {
@@ -434,7 +434,7 @@ export function hostedTerminalToolSourceFactory(
 }
 
 type HostedInheritedRunAdmitter<Result> = (toolCallId: string, prompt: string) => (
-  input: Omit<Parameters<typeof createConversationAgentRun>[0], "conversationId"> & {
+  input: Omit<CreateConversationAgentRunInput, "conversationId"> & {
     conversationId?: string;
     acceptedTaskInputReceipt?: HostedAcceptedTaskInputReceipt;
     projectChild?: ProjectChildSelection;
