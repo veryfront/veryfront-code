@@ -3,10 +3,7 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import {
   bootstrapConversationAgentRun,
-  createConversationMessage,
-  createConversationRecord,
   ensureConversationProjectLink,
-  fetchConversationRecord,
   findLatestUserConversationMessageContext,
   persistConversationUserMessage,
   persistLatestConversationUserMessage,
@@ -52,16 +49,6 @@ describe("agent/conversation-bootstrap", () => {
     globalThis.fetch = originalFetch;
   });
 
-  it("fetches a conversation record", async () => {
-    stubFetchSequence(jsonResponse({ id: CONVERSATION_ID, project_id: PROJECT_ID }, 200));
-    const result = await fetchConversationRecord({
-      authToken: AUTH_TOKEN,
-      apiUrl: API_URL,
-      conversationId: CONVERSATION_ID,
-    });
-    assertEquals(result, { id: CONVERSATION_ID, projectId: PROJECT_ID });
-  });
-
   it("links an unowned conversation to a project", async () => {
     const calls: { url: string; method?: string; body?: BodyInit | null }[] = [];
     stubFetchWithRecorder((input, init) => {
@@ -104,45 +91,6 @@ describe("agent/conversation-bootstrap", () => {
         }),
       Error,
       "already linked to a different project",
-    );
-  });
-
-  it("creates a conversation and a handoff message", async () => {
-    const calls: { url: string; init?: RequestInit }[] = [];
-    stubFetchWithRecorder((input, init) => {
-      calls.push({ url: String(input), init });
-      return calls.length === 1
-        ? jsonResponse({ id: CHILD_CONVERSATION_ID, project_id: PROJECT_ID }, 200)
-        : jsonResponse({ id: MESSAGE_ID }, 200);
-    });
-    const conversation = await createConversationRecord({
-      authToken: AUTH_TOKEN,
-      apiUrl: API_URL,
-      body: { project_id: PROJECT_ID, title: "Child task" },
-    });
-    const message = await createConversationMessage({
-      authToken: AUTH_TOKEN,
-      apiUrl: API_URL,
-      conversationId: CHILD_CONVERSATION_ID,
-      body: { role: "user", parts: [{ type: "text", text: "Do the task" }] },
-    });
-    assertEquals(conversation, { id: CHILD_CONVERSATION_ID, projectId: PROJECT_ID });
-    assertEquals(message, { id: MESSAGE_ID });
-    assertEquals(
-      calls[0]?.url,
-      `${API_URL}/conversations`,
-      "createConversationRecord must POST to the conversations collection",
-    );
-    assertEquals(calls[0]?.init?.method, "POST", "createConversationRecord must use POST");
-    assertEquals(
-      JSON.parse(String(calls[0]?.init?.body)),
-      { project_id: PROJECT_ID, title: "Child task" },
-      "the conversation body must be forwarded verbatim",
-    );
-    assertEquals(
-      (calls[0]?.init?.headers as Record<string, string> | undefined)?.Authorization,
-      `Bearer ${AUTH_TOKEN}`,
-      "the create call must carry the bearer token",
     );
   });
 
@@ -415,11 +363,16 @@ describe("agent/conversation-bootstrap", () => {
       streamProtocolVersion: 1 as const,
       status: "running" as const,
     };
-    stubFetchSequence(
-      jsonResponse({ id: CONVERSATION_ID, project_id: PROJECT_ID }, 200),
-      jsonResponse({ id: CHILD_CONVERSATION_ID, project_id: PROJECT_ID }, 201),
-      jsonResponse({ id: MESSAGE_ID }, 201),
-    );
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const responses = [
+      { id: CONVERSATION_ID, project_id: PROJECT_ID },
+      { id: CHILD_CONVERSATION_ID, project_id: PROJECT_ID },
+      { id: MESSAGE_ID },
+    ];
+    stubFetchWithRecorder((input, init) => {
+      calls.push({ url: String(input), init });
+      return jsonResponse(responses.shift(), calls.length === 1 ? 200 : 201);
+    });
     const result = await bootstrapConversationAgentRun({
       admitRun: async (input) => {
         requests.push(input);
@@ -437,8 +390,25 @@ describe("agent/conversation-bootstrap", () => {
       projectId: PROJECT_ID,
       branchId: BRANCH_ID,
     });
+    assertEquals(calls.length, 3);
     assertEquals(result.conversation, { id: CHILD_CONVERSATION_ID, projectId: PROJECT_ID });
     assertEquals(result.message, { id: MESSAGE_ID });
+    assertEquals(
+      calls[1]?.url,
+      `${API_URL}/conversations`,
+      "bootstrap must POST to the conversations collection",
+    );
+    assertEquals(calls[1]?.init?.method, "POST", "bootstrap must use POST");
+    assertEquals(
+      JSON.parse(String(calls[1]?.init?.body)),
+      { project_id: PROJECT_ID, title: "Child task" },
+      "the conversation body must be forwarded verbatim",
+    );
+    assertEquals(
+      (calls[1]?.init?.headers as Record<string, string> | undefined)?.Authorization,
+      `Bearer ${AUTH_TOKEN}`,
+      "the create call must carry the bearer token",
+    );
     assertEquals(result.run, projection);
     assertEquals(requests, [{
       authToken: AUTH_TOKEN,

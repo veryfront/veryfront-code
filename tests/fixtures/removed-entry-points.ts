@@ -6,7 +6,7 @@ export { REMOVED_ENTRY_POINTS };
 export const REMOVED_NAMES = {
   "veryfront": "sanitizeData",
   "veryfront/index.client": "sanitizeData",
-  "veryfront/agent": "createConversationRecord",
+  "veryfront/agent": "bootstrapConversationAgentRun",
   "veryfront/integrations": "executeRemoteIntegrationTool",
   "veryfront/security": "validatePathSync",
   "veryfront/task": "deriveTaskId",

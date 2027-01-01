@@ -12,7 +12,10 @@ import { scriptedModel } from "../runtime/model-runtime.test-helpers.ts";
 import { isToolResultPart } from "../runtime/tool-result-part.ts";
 import { markTrustedPlatformPolicyToolResultPart } from "../runtime/skill-policy-enforcement.ts";
 import { getMessageSchema } from "../schemas/index.ts";
-import { runFrameworkForkStep, startAgentRuntimeForkWithHostTools } from "./fork-runtime-stream.ts";
+import {
+  runAgentRuntimeForkStep,
+  startAgentRuntimeForkWithHostTools,
+} from "./fork-runtime-stream.ts";
 
 Deno.test("a hosted child loads its configured canonical skill before the first model call", async (t) => {
   const skillId = "ingestion-agent--ingest-message";
@@ -151,19 +154,19 @@ Deno.test("a hosted child loads its configured canonical skill before the first 
     assertEquals(resolverCalls, 1);
     assertEquals(loads, 1);
   });
-  await t.step("the compatibility wrapper applies startup or fails before inference", async () => {
+  await t.step("a runtime fork step applies startup or fails before inference", async () => {
     for (const enabled of [true, false]) {
       let prompt = "";
-      const wrapperModel = scriptedModel([(options) => {
+      const stepModel = scriptedModel([(options) => {
         prompt = JSON.stringify(options.prompt);
         return { text: "Done" };
       }], { only: "stream" });
-      const result = await runFrameworkForkStep({
+      const result = await runAgentRuntimeForkStep({
         apiUrl: input.apiUrl,
         authToken: input.authToken,
         projectId: input.projectId,
-        model: wrapperModel.modelId ?? "test/child-bootstrap",
-        resolveModelRuntime: () => wrapperModel,
+        model: stepModel.modelId ?? "test/child-bootstrap",
+        resolveModelRuntime: () => stepModel,
         bootstrapSkill: skillId,
         messages: [{
           id: "fixture-user",
@@ -172,7 +175,7 @@ Deno.test("a hosted child loads its configured canonical skill before the first 
         }],
         system: "Follow the child skill.",
         forkToolNames: enabled ? ["veryfront__load_skill"] : [],
-        frameworkTools: createToolsFromHostDefinitions(
+        runtimeTools: createToolsFromHostDefinitions(
           enabled ? { veryfront__load_skill: loader } : {},
         ),
       });
@@ -194,10 +197,10 @@ Deno.test("a hosted child loads its configured canonical skill before the first 
       if (enabled) {
         assertEquals(failure, undefined);
         assertStringIncludes(prompt, "Canonical child ingestion instructions");
-        assertEquals(wrapperModel.callCount, 1);
+        assertEquals(stepModel.callCount, 1);
       } else {
         assertStringIncludes(streamText, '"type":"error"');
-        assertEquals(wrapperModel.callCount, 0);
+        assertEquals(stepModel.callCount, 0);
       }
     }
   });

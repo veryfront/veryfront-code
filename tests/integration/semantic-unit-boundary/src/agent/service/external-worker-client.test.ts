@@ -269,7 +269,7 @@ describe("external agent worker client", () => {
     await assertRejects(() => client.deleteWorker(WORKER_ID));
   });
 
-  it("keeps the deprecated worker method names on the same endpoints", async () => {
+  it("routes worker management calls to the worker and run endpoints", async () => {
     const { calls, fetchImpl } = fetchSequence(
       jsonResponse({ worker: worker(), token: WORKER_TOKEN }, 201),
       jsonResponse({ worker: worker() }),
@@ -291,38 +291,20 @@ describe("external agent worker client", () => {
       fetch: fetchImpl,
     });
 
-    // The method names deployed workers still call, typed here without their deprecation so the calls read as the
-    // compatibility check they are.
-    const deployed: {
-      registerWorker(input: {
-        projectReference: string;
-        implementationKind: string;
-        implementationDisplayName: string;
-        workerKey: string;
-      }): Promise<{ id: string }>;
-      heartbeatWorker(workerId: string): Promise<unknown>;
-      recordSession(
-        input: { workerId: string; runId: string; sessionKey: string },
-      ): Promise<unknown>;
-      renewLease(
-        input: { workerId: string; runId: string; leaseDurationSeconds: number },
-      ): Promise<unknown>;
-    } = client;
-
-    const registered = await deployed.registerWorker({
+    const registered = await client.createWorker({
       projectReference: PROJECT_REFERENCE,
       implementationKind: "veryfront-codex",
       implementationDisplayName: "Veryfront Codex",
       workerKey: "local-codex",
     });
-    await deployed.heartbeatWorker(registered.id);
-    await deployed.recordSession({
+    await client.heartbeat(registered.id);
+    await client.updateRunSession({
       workerId: WORKER_ID,
       runId: RUN_ID,
       sessionKey: "codex-session-1",
     });
     assertEquals(
-      await deployed.renewLease({ workerId: WORKER_ID, runId: RUN_ID, leaseDurationSeconds: 30 }),
+      await client.renewRunLease({ workerId: WORKER_ID, runId: RUN_ID, leaseDurationSeconds: 30 }),
       null,
     );
 
