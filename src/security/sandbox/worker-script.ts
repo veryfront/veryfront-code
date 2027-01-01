@@ -783,6 +783,7 @@ function snapshotProjectEnv(
     value,
     "projectEnv",
     false,
+    MAX_WORKER_PROJECT_ENV_UTF8_BYTES,
   );
   const keys = objectKeys(env);
   for (let index = 0; index < keys.length; index++) {
