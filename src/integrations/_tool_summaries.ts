@@ -1218,6 +1218,21 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "cursor" }],
     "omitted": "contact details and provider-specific payload fields",
   },
+  "dialpad__search_contacts": {
+    "collectionKeys": ["items"],
+    "collectionName": "contacts",
+    "itemFields": [
+      { "name": "id" },
+      { "name": "display_name" },
+      { "name": "first_name" },
+      { "name": "last_name" },
+      { "name": "emails", "kind": "string-array" },
+      { "name": "phones", "kind": "string-array" },
+      { "name": "company_name" },
+    ],
+    "outputFields": [{ "name": "cursor" }],
+    "omitted": "contact details and provider-specific payload fields",
+  },
   "digitalocean__list_databases": {
     "collectionKeys": ["databases"],
     "collectionName": "databases",

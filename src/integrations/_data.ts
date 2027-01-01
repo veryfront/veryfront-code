@@ -22323,6 +22323,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Contacts",
       "description": "List contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://dialpad.com/api/v2/contacts",
@@ -22363,10 +22364,87 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "dialpad__search_contacts",
+      "name": "Search Contacts",
+      "description": "Search contacts matching all filters",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://dialpad.com/api/v2/contacts/search",
+        "params": {
+          "phone": {
+            "type": "string",
+            "in": "query",
+            "description": "Full E.164 phone number including the leading +",
+          },
+          "email": {
+            "type": "string",
+            "in": "query",
+            "description": "Full email address, case insensitive",
+          },
+          "name": {
+            "type": "string",
+            "in": "query",
+            "description": "Partial name matching the start of each name word",
+          },
+          "group_key": {
+            "type": "string",
+            "in": "query",
+            "description": "Group affinity key such as Office:123 or CallCenter:456",
+          },
+          "external_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Case-sensitive contact ID in another integration. Supply external_service too.",
+          },
+          "external_service": {
+            "type": "string",
+            "in": "query",
+            "description": "Integration provider name, required with external_id",
+          },
+          "external_scope": {
+            "type": "string",
+            "in": "query",
+            "description": "Integration instance such as a Salesforce organization ID",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Contacts per page, an integer from 1 to 100 (default 25)",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Continue with unchanged filters within 15 minutes, even after an empty page. Omit for a new search.",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["items"],
+            "collectionName": "contacts",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "display_name" },
+              { "name": "first_name" },
+              { "name": "last_name" },
+              { "name": "emails", "kind": "string-array" },
+              { "name": "phones", "kind": "string-array" },
+              { "name": "company_name" },
+            ],
+            "outputFields": [{ "name": "cursor" }],
+            "omitted": "contact details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
       "id": "dialpad__get_contact",
       "name": "Get Contact",
       "description": "Get contact",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://dialpad.com/api/v2/contacts/{contactId}",
@@ -22384,6 +22462,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Contact",
       "description": "Create contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://dialpad.com/api/v2/contacts",
@@ -22401,6 +22480,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Contact",
       "description": "Update contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PATCH",
         "url": "https://dialpad.com/api/v2/contacts/{contactId}",
@@ -22426,6 +22506,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Users",
       "description": "List users",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://dialpad.com/api/v2/users",
@@ -22452,6 +22533,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send SMS",
       "description": "Send SMS",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://dialpad.com/api/v2/sms",
