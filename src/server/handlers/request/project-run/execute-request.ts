@@ -4,7 +4,7 @@ import { ControlPlaneRequestError } from "#veryfront/internal-agents/control-pla
 import { MAX_TOOL_APPROVERS } from "#veryfront/tool/approval.ts";
 import { parseDispatchUuid, parseProjectRunConfiguration } from "../project-run-configuration.ts";
 import type { ProjectRunExecuteRequest, WorkflowResumeSignal } from "./contract.ts";
-import { getOwnDataProperty } from "./own-config.ts";
+import { getOwnDataProperty, readOwnRecordProperty } from "./own-config.ts";
 
 const TaskDate = Date;
 const TaskDateParse = Date.parse;
@@ -197,6 +197,24 @@ function validateExecutionTarget(
   }
 }
 
+function parseEvalTarget(
+  value: unknown,
+  kind: ProjectRunExecuteRequest["kind"],
+  target: string,
+): ProjectRunExecuteRequest["evalTarget"] {
+  if (value === undefined) return undefined;
+  const targetKind = readOwnRecordProperty(value, "kind");
+  const id = readOwnRecordProperty(value, "id");
+  if (
+    kind !== "task" || target !== "task:eval" ||
+    (targetKind !== "agent" && targetKind !== "tool") ||
+    typeof id !== "string" || !id || id.length > 128 || id.trim() !== id
+  ) {
+    throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid evalTarget" });
+  }
+  return { kind: targetKind, id };
+}
+
 export function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecuteRequest & {
   runtimeTargetReleaseId?: string;
 } {
@@ -223,6 +241,7 @@ export function parseExecuteRequest(value: unknown, pathRunId: string): ProjectR
   }
   validateExecutionTarget(kind, target, value.schema_snapshot_protocol);
 
+  const evalTarget = parseEvalTarget(getOwnDataProperty(value, "evalTarget"), kind, target);
   const deadlineAt = parseProjectRunDeadline(value.deadlineAt);
 
   const attempt = parseProjectRunAttempt(value.attempt);
@@ -255,6 +274,7 @@ export function parseExecuteRequest(value: unknown, pathRunId: string): ProjectR
     ...(runtimeConfiguration ? { runtimeConfiguration } : {}),
     ...source,
     runId,
+    ...(evalTarget ? { evalTarget } : {}),
     runCreatedByUserId: parseDispatchUuid(
       getOwnDataProperty(value, "runCreatedByUserId"),
       "runCreatedByUserId",
