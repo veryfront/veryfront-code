@@ -22,6 +22,10 @@
  * only Deno exposes (the proxy binary is compiled with `--unstable-net`); its
  * loopback renderer lives in a Node-API fixture, so the file mentions no `Deno.`.
  *
+ * The release artifact build test drives a build that allocates its working
+ * directory with `Deno.makeTempDir` inside the module under test, so the file
+ * itself mentions no `Deno.`.
+ *
  * Kept here rather than duplicated in each runner so the two cannot drift, and
  * so it can be tested -- see ./runtime-test-filters.test.ts.
  *
@@ -32,6 +36,7 @@
 export const DENO_ONLY_TESTS = [
   "src/proxy/websocket-client.test.ts",
   "src/server/dev-server/handler-only.integration.test.ts",
+  "src/server/handlers/request/project-run/release-artifact-builds.test.ts",
   "src/testing/cwd-exclusion-*.test.ts",
   "src/testing/offline-react-transport.test.ts",
   "tests/integration/rendering/react-runtime-prefetch.test.ts",
