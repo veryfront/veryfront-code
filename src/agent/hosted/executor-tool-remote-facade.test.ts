@@ -60,6 +60,23 @@ describe("executor remote tool facade", () => {
       createExecutorRemoteToolSources({ ...f, limits: { maxMetadataBytes: 10 } })
     );
   });
+  it("ignores console delivery failures without losing the terminal result", async () => {
+    const f = scriptedChannel(async function* (): AsyncGenerator<JsonValue> {
+      yield { type: "console", level: "info", message: "line" };
+      yield { type: "result", result: "done" };
+    });
+    const seen: string[] = [];
+    const [source] = await createExecutorRemoteToolSources({
+      ...f,
+      onConsole(name) {
+        seen.push(name);
+        throw new Error("logger unavailable");
+      },
+    });
+    assertEquals(await source!.executeTool("lookup", {}), "done");
+    assertEquals(seen, ["lookup"]);
+  });
+
   it("returns a result only after normal stream completion and local publication", async () => {
     const finished = Promise.withResolvers<void>();
     const published = Promise.withResolvers<void>();

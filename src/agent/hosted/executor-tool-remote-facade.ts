@@ -1,4 +1,6 @@
 import { definedSignals, readSignal } from "#veryfront/utils/legacy-signal.ts";
+import { readOwnDataProperty } from "#veryfront/security/project-locality.ts";
+import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
 import { registeredToolCall } from "#veryfront/tool/registered-mcp-server.ts";
 import { EXECUTOR_PROJECT_TOOL_SOURCE_ID } from "./executor-runtime-install-schema.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
@@ -52,10 +54,12 @@ export async function createExecutorRemoteToolSources(options: {
   channel: ExecutorChannel;
   signal?: AbortSignal;
   limits?: Partial<ExecutorToolLimits>;
+  onConsole?: (toolName: string, frame: JsonValue) => void;
   /** Only these trusted source slots may receive dynamic project skill context. */
   projectContextSources?: ReadonlySet<string>;
 }): Promise<RemoteToolSource[]> {
   const channel = options.channel;
+  const onConsole = readOwnProperty(options, "onConsole");
   const lifetime = options.signal ?? channel.signal;
   const limits = executorToolLimits(options.limits);
   const projectContextSources = options.projectContextSources
@@ -75,6 +79,7 @@ export async function createExecutorRemoteToolSources(options: {
     input: JsonValue,
     onFrame: (frame: ExecutorToolFrame) => void,
     context?: ToolExecutionContext,
+    toolName?: string,
   ): Promise<JsonValue | undefined> {
     let iterator: AsyncIterableIterator<JsonValue> | undefined;
     let complete = false;
@@ -115,6 +120,15 @@ export async function createExecutorRemoteToolSources(options: {
           return finishStream();
         }
         assertNoTerminalFrame();
+        const value = next.value;
+        if (toolName && onConsole && readOwnDataProperty(value, "type") === "console") {
+          try {
+            onConsole(toolName, value);
+          } catch {
+            // Console delivery cannot change the tool result.
+          }
+          continue;
+        }
         const frame = parseExecutorToolData(getExecutorToolFrameSchema(), next.value);
         if (frame.type === "failure") {
           failure = frame;
@@ -214,9 +228,15 @@ export async function createExecutorRemoteToolSources(options: {
             ? { personActions: 1 }
             : {}),
         });
-        return await consume("tool.execute", request, () => {
-          throw new TypeError("Invalid executor tool execution frame");
-        }, context);
+        return await consume(
+          "tool.execute",
+          request,
+          () => {
+            throw new TypeError("Invalid executor tool execution frame");
+          },
+          context,
+          toolName,
+        );
       },
     })
   );

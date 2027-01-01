@@ -8,6 +8,7 @@ import {
   PROJECT_PERSON_ACTION_REQUEST,
   PROJECT_PERSON_ACTION_RESULT,
 } from "./project-person-action.ts";
+import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { PersonActionError } from "#veryfront/tool/as-person.ts";
 import {
   type AdmitExecutorToolCall,
@@ -149,6 +150,104 @@ function recordingAdmissionWriter(
 }
 
 describe("executor project tools", () => {
+  it("isolates console lines from overlapping runs across the executor channel", async () => {
+    const lines: LogEntry[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((line) => {
+      if (line.event_kind === "route_console") lines.push(line);
+    });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const other: ExecutorProjectToolContext = {
+      ...projectContext,
+      projectId: "other-project",
+      execution: { kind: "canonical", runId: "other-run" },
+    };
+    const first = fixture(async () => {
+      console.warn("first start");
+      entered.resolve();
+      await release.promise;
+      console.error("first end");
+      return 1;
+    });
+    const lookup = tool({
+      id: "lookup",
+      description: "Look up a query",
+      inputSchema,
+      execute() {
+        console.error("second");
+        return 2;
+      },
+    });
+    const allowedToolNames = new Set(["lookup"]);
+    const second = fixture(undefined, {
+      tools: new Map([["lookup", lookup]]),
+      allowedToolNames,
+      context: other,
+    });
+    try {
+      const a = await first.source();
+      const b = await second.source({ context: other, allowedToolNames });
+      const pending = a.executeTool("inspect", { query: "private input" }, correlation);
+      await entered.promise;
+      assertEquals(await b.executeTool("lookup", { query: "other input" }, correlation), 2);
+      release.resolve();
+      assertEquals(await pending, 1);
+      assertEquals(
+        lines.map((line) => [
+          line.message,
+          line.project_id,
+          line.run_id,
+          line.tool_name,
+          line.level,
+          line.user_visible,
+        ]).sort(),
+        [
+          ["first end", fixed.projectId, fixed.runId, "inspect", "error", "true"],
+          ["first start", fixed.projectId, fixed.runId, "inspect", "warn", "true"],
+          ["second", "other-project", "other-run", "lookup", "error", "true"],
+        ],
+      );
+      assert(!JSON.stringify(lines).includes("input"));
+      assert(first.wire.join("").includes("first end"));
+      assert(!second.wire.join("").includes("first end"));
+    } finally {
+      release.resolve();
+      unsubscribe();
+      await Promise.all([first.close(), second.close()]);
+    }
+  });
+
+  it("delivers a throwing tool's last line without spending its progress budget", async () => {
+    const lines: string[] = [];
+    const progress: unknown[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((line) => {
+      if (line.event_kind === "route_console") lines.push(line.message);
+    });
+    const f = fixture(async (_args, context) => {
+      console.info("starting");
+      await context!.publishDataEvent!({ type: "step", data: { step: 1 } });
+      console.error("failed", { password: "private-value" });
+      throw new Error("tool error");
+    }, { limits: { maxProgressEvents: 1 } });
+    try {
+      const source = await f.source({ limits: { maxProgressEvents: 1 } });
+      await assertRejects(() =>
+        source.executeTool("inspect", { query: "input" }, {
+          ...correlation,
+          publishDataEvent: (event) => {
+            progress.push(event);
+          },
+        })
+      );
+      assertEquals(progress, [{ type: "step", data: { step: 1 } }]);
+      assertEquals(lines, ["starting", 'failed {"password":[REDACTED]}']);
+      assert(!f.wire.join("").includes("private-value"));
+    } finally {
+      unsubscribe();
+      await f.close();
+    }
+  });
+
   it("shares host admission while project work is active and after cancellation until retirement", async () => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -337,6 +436,7 @@ describe("executor project tools", () => {
         "tool.execute",
         "project.tool-aliases",
         PROJECT_PERSON_ACTION_DECLARATIONS,
+        "project.tool-console",
         PROJECT_TOOL_APPROVAL_DECISION,
         PROJECT_TOOL_APPROVAL_REQUEST,
         PROJECT_PERSON_ACTION_REQUEST,
