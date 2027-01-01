@@ -1,4 +1,5 @@
 import { definedSignals, readSignal } from "#veryfront/utils/legacy-signal.ts";
+import { WORKER_CONSOLE_LIMIT } from "#veryfront/security/sandbox/worker-console.ts";
 import { readOwnDataProperty } from "#veryfront/security/project-locality.ts";
 import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
 import { registeredToolCall } from "#veryfront/tool/registered-mcp-server.ts";
@@ -113,6 +114,7 @@ export async function createExecutorRemoteToolSources(options: {
           terminal = true;
         } else onFrame(frame);
       };
+      let consoleCount = 0;
       while (true) {
         const next = await iterator.next();
         signal.throwIfAborted();
@@ -122,6 +124,7 @@ export async function createExecutorRemoteToolSources(options: {
         assertNoTerminalFrame();
         const value = next.value;
         if (toolName && onConsole && readOwnDataProperty(value, "type") === "console") {
+          if (++consoleCount > WORKER_CONSOLE_LIMIT + 1) continue;
           try {
             onConsole(toolName, value);
           } catch {

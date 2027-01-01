@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { WORKER_CONSOLE_LIMIT } from "#veryfront/security/sandbox/worker-console.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
@@ -75,6 +76,24 @@ describe("executor remote tool facade", () => {
     });
     assertEquals(await source!.executeTool("lookup", {}), "done");
     assertEquals(seen, ["lookup"]);
+  });
+
+  it("stops delivering console frames past the per-call limit", async () => {
+    const f = scriptedChannel(async function* (): AsyncGenerator<JsonValue> {
+      for (let i = 0; i < WORKER_CONSOLE_LIMIT + 5; i++) {
+        yield { type: "console", level: "info", message: `line ${i}` };
+      }
+      yield { type: "result", result: "done" };
+    });
+    let seen = 0;
+    const [source] = await createExecutorRemoteToolSources({
+      ...f,
+      onConsole() {
+        seen++;
+      },
+    });
+    assertEquals(await source!.executeTool("lookup", {}), "done");
+    assertEquals(seen, WORKER_CONSOLE_LIMIT + 1);
   });
 
   it("returns a result only after normal stream completion and local publication", async () => {
