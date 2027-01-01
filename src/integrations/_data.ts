@@ -91536,6 +91536,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send Text Message",
       "description": "Send text within 24-hour window",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://graph.facebook.com/v25.0/{phoneNumberId}/messages",
@@ -91577,6 +91578,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send Template Message",
       "description": "Send template to start conversation",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://graph.facebook.com/v25.0/{phoneNumberId}/messages",
@@ -91613,6 +91615,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send Media Message",
       "description": "Send media within 24-hour window",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://graph.facebook.com/v25.0/{phoneNumberId}/messages",
@@ -91668,6 +91671,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Media URL",
       "description": "Get temporary media download URL",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.facebook.com/v25.0/{mediaId}",
@@ -91691,6 +91695,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Business Profile",
       "description": "Update business profile",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://graph.facebook.com/v25.0/{phoneNumberId}/whatsapp_business_profile",
@@ -91734,6 +91739,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Mark Message as Read",
       "description": "Mark message as read",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://graph.facebook.com/v25.0/{phoneNumberId}/messages",
@@ -91765,6 +91771,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Business Profile",
       "description": "Get business profile",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.facebook.com/v25.0/{phoneNumberId}/whatsapp_business_profile",
@@ -91789,6 +91796,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Message Templates",
       "description": "List message templates",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.facebook.com/v25.0/{wabaId}/message_templates",
@@ -91823,6 +91831,64 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "response": { "transform": "data" },
+      },
+    }, {
+      "id": "whatsapp__list_phone_numbers",
+      "name": "List Phone Numbers",
+      "description": "List business phone numbers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.facebook.com/v25.0/{wabaId}/phone_numbers",
+        "params": {
+          "wabaId": {
+            "type": "string",
+            "in": "path",
+            "description": "WhatsApp Business Account ID (the WHATSAPP_BUSINESS_ACCOUNT_ID value)",
+            "required": true,
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated phone number fields, e.g. id,display_phone_number,verified_name,quality_rating",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum phone numbers to return",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from paging.cursors.after of the previous page",
+          },
+        },
+      },
+    }, {
+      "id": "whatsapp__get_phone_number",
+      "name": "Get Phone Number",
+      "description": "Get business phone number",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.facebook.com/v25.0/{phoneNumberId}",
+        "params": {
+          "phoneNumberId": {
+            "type": "string",
+            "in": "path",
+            "description": "Business phone number ID (the WHATSAPP_PHONE_NUMBER_ID value)",
+            "required": true,
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated phone number fields, e.g. display_phone_number,verified_name,quality_rating",
+          },
+        },
       },
     }],
     "prompts": [{
