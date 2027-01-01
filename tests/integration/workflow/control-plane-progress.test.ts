@@ -339,3 +339,17 @@ describe("a workflow run whose progress the control plane keeps", () => {
     assertEquals(refused.status, 400);
   });
 });
+
+describe("runtime workflow storage selection", () => {
+  it("uses ephemeral storage without a progress backend or Redis", async () => {
+    await withEnv({ REDIS_URL: "" }, async () => {
+      const client = await createRuntimeWorkflowClient(undefined, { projectId: "project" });
+      try {
+        assertEquals(client.statePersistence, "ephemeral");
+        assertEquals(client.staysAttached, undefined);
+      } finally {
+        await client.destroy();
+      }
+    });
+  });
+});

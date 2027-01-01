@@ -38,7 +38,7 @@ import {
   readRunStopObserverExpiry,
   snapshotRunEgressReply,
 } from "./project-run-cancellation-observer.ts";
-import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
+import type { JsonSchema } from "#veryfront/extensions/schema/index.ts";
 import { isInterruptedProjectCall } from "#veryfront/workflow/executor/project-callback.ts";
 import { captureWorkflowDefinition } from "#veryfront/workflow/executor/workflow-definition-snapshot.ts";
 import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
@@ -69,17 +69,6 @@ import {
   workflowStepFinishedEvent,
   type WorkflowStepOutcome,
 } from "./workflow-agent-child.ts";
-import {
-  projectWorkflowRedisConfig,
-  type ProjectWorkflowRedisTargetScope,
-  projectWorkflowRedisUrl,
-  projectWorkflowRetentionPrefix,
-} from "./project-run/workflow-redis.ts";
-import {
-  redisWorkflowRetentionStores,
-  sweepExpiredWorkflowRunsWhenDue,
-  workflowRetentionSweepKey,
-} from "./workflow-run-retention.ts";
 import { RunStopRegistry } from "#veryfront/internal-agents/run-stop-registry.ts";
 import { agentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
 import {
@@ -88,7 +77,6 @@ import {
   type TaskDeadlineClock,
 } from "#veryfront/server/handlers/request/task-deadline-clock.ts";
 import {
-  INPUT_VALIDATION_FAILED,
   ORCHESTRATION_ERROR,
   RESOURCE_NOT_FOUND,
   TIMEOUT_ERROR,
@@ -177,11 +165,15 @@ import type {
   RunEvalOptions,
 } from "#veryfront/eval/types.ts";
 import { computeHash, computeHash as computeObservationHash } from "#veryfront/utils/hash-utils.ts";
-import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { type DiscoveredWorkflow, findWorkflowById } from "#veryfront/workflow/discovery";
-import { createWorkflowClient, hasEventWaitSupport, RedisBackend } from "#veryfront/workflow";
-import { ControlPlaneWorkflowBackend } from "#veryfront/workflow/backends/control-plane/index.ts";
-import { createWorkflowProgressStore } from "./project-run/workflow-progress-store.ts";
+import {
+  createProgressBackendOpener,
+  createRuntimeWorkflowClient,
+  type RuntimeWorkflowClientOptions,
+  withRuntimeStepRegistries,
+  type WorkflowClientView,
+} from "./project-run/workflow-client.ts";
+import type { ControlPlaneWorkflowBackend } from "#veryfront/workflow/backends/control-plane/index.ts";
 import {
   CONTROL_PLANE_DECISION,
   CONTROL_PLANE_OWNED_START,
@@ -195,7 +187,6 @@ import {
   approvalDataMismatchReason,
   publishedApprovalResponseSchema,
 } from "#veryfront/workflow/runtime/approval-manager.ts";
-import { toolRegistry } from "#veryfront/tool/registry.ts";
 import {
   createProjectRunInferenceEmbeddingModel,
   PROJECT_RUN_INFERENCE_TOKEN_HEADER,
@@ -252,7 +243,6 @@ import {
   sameKeys,
   WAIT_ID_PREFIX,
   waitKeys,
-  type WorkflowEventWaitView,
   type WorkflowRunView,
   type WorkflowWaitResumeSignal,
 } from "./project-run/workflow-wait.ts";
@@ -297,7 +287,7 @@ import { executeKnowledgeIngestRun } from "./project-run/knowledge-ingest.ts";
 
 const cacheSpaces = claimCacheSpaces();
 
-export { createKnowledgeEventLogger };
+export { createKnowledgeEventLogger, createRuntimeWorkflowClient };
 
 export {
   projectWorkflowRedisConfig,
@@ -418,73 +408,6 @@ const ObjectFreeze = Object.freeze;
 const ObjectValues = Object.values;
 const ArraySome = Array.prototype.some;
 const NativeRequest = Request;
-
-interface WorkflowStartHandle {
-  runId: string;
-  settled?(): Promise<void>;
-}
-
-interface WorkflowClientView {
-  readonly statePersistence?: "durable" | "ephemeral";
-  /** False when the durable backend cannot save event and delay waits. */
-  readonly persistsEventWaits?: boolean;
-  /**
-   * No other dispatch can observe this run, so the one that executes it waits until it settles or
-   * stops between two steps. The control plane ends the request, or the workflow its own timeout.
-   */
-  readonly staysAttached?: boolean;
-  register(workflow: unknown): void;
-  start(
-    workflowId: string,
-    input: unknown,
-    options?: { runId?: string; [CONTROL_PLANE_OWNED_START]?: true },
-  ): Promise<WorkflowStartHandle>;
-  getRun(runId: string): Promise<WorkflowRunView | null>;
-  getBackend?(): { isLocked?(runId: string): Promise<boolean> };
-  /** Continue a durable run that paused at a safe boundary. */
-  resume?(runId: string): Promise<void>;
-  getPendingEventWaits?(runId: string): Promise<WorkflowEventWaitView[]>;
-  resumeChildRuns?(
-    runId: string,
-    expectedBoundary: ReadonlyArray<{ nodeId: string; runIds: string[]; waitInstanceId: string }>,
-  ): Promise<boolean>;
-  approve?(
-    runId: string,
-    approvalId: string,
-    approver: string,
-    comment?: string,
-    data?: unknown,
-  ): Promise<unknown>;
-  reject?(
-    runId: string,
-    approvalId: string,
-    approver: string,
-    comment?: string,
-    data?: unknown,
-  ): Promise<unknown>;
-  /** Resolves with the workflow client's `PublishEventOutcome`. */
-  publishEvent?(runId: string, eventName: string, payload?: unknown): Promise<string>;
-  retryEventDelivery?(runId: string, eventName: string): Promise<boolean>;
-  getApprovalManager?(): {
-    [CONTROL_PLANE_DECISION]?(
-      runId: string,
-      approvalId: string,
-      decision: { approved: boolean; approver: string; comment?: string; data?: unknown },
-      targets: readonly string[],
-    ): Promise<void>;
-    checkExpiredApprovals(runId?: string): Promise<void>;
-    /** The `responseSchema` a decision's `data` must satisfy, or undefined when none is declared. */
-    getResponseSchema?(runId: string, approvalId: string): Promise<Schema<unknown> | undefined>;
-  };
-  getEventWaitManager?(): { checkExpiredEventWaits(runId?: string): Promise<void> };
-  cancel(runId: string): Promise<void>;
-  /**
-   * Positive only for locally owned execution whose underlying operation has stopped.
-   * Settled runs keep this evidence only with `executor.retainExecutionStopEvidence`.
-   */
-  waitForExecutionStopped?(runId: string): Promise<boolean>;
-  destroy(): Promise<void>;
-}
 
 export interface ProjectRunExecuteHandlerDeps {
   /** Host-owned clock; defaults to intrinsics captured before project code runs. */
@@ -667,104 +590,6 @@ function hasSettledWorkflowWait(
 
 function getRunId(pathname: string): string | null {
   return CONTROL_PLANE_RUN_EXECUTE_PATH.exec(pathname)?.[1] ?? null;
-}
-
-type RuntimeWorkflowClientOptions = {
-  projectId: string;
-  /** Set when the control plane keeps this run's progress. */
-  openProgressBackend?: () => Promise<ControlPlaneWorkflowBackend>;
-} & ProjectWorkflowRedisTargetScope;
-
-/** The backend of a run whose progress the control plane keeps. */
-function createProgressBackendOpener(input: {
-  request: ProjectRunExecuteRequest;
-  apiUrl: string;
-  authToken: string;
-  eventToken: string | undefined;
-  deps: Pick<ProjectRunExecuteHandlerDeps, "sleep">;
-}): () => Promise<ControlPlaneWorkflowBackend> {
-  const { request, authToken, eventToken, deps } = input;
-  return async () => {
-    const { canonicalRunId } = request;
-    if (!eventToken || !canonicalRunId) {
-      throw INPUT_VALIDATION_FAILED.create({
-        detail:
-          "Workflow progress in the control plane requires a run identity and its event token",
-      });
-    }
-    const apiUrl = requireHostPrivateApiHttps(input.apiUrl);
-    return await ControlPlaneWorkflowBackend.open({
-      runId: request.runId,
-      token: authToken,
-      store: createWorkflowProgressStore({
-        apiUrl,
-        runId: canonicalRunId,
-        eventToken,
-        fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
-        sleep: deps.sleep,
-      }),
-    });
-  };
-}
-
-/** Exported for tests that run a workflow through its real store. */
-export async function createRuntimeWorkflowClient(
-  config: WorkflowClientConfig | undefined,
-  options: RuntimeWorkflowClientOptions,
-): Promise<WorkflowClientView> {
-  const clientConfig = withRuntimeStepRegistries(config);
-  // The control plane chose where this run keeps its progress. Never fall back to another store:
-  // a run that is already there would start from nothing.
-  if (options.openProgressBackend) {
-    const backend = await options.openProgressBackend();
-    return Object.assign(createWorkflowClient({ ...clientConfig, backend, debug: config?.debug }), {
-      statePersistence: "durable" as const,
-      persistsEventWaits: hasEventWaitSupport(backend),
-      staysAttached: true,
-    });
-  }
-  const redisUrl = projectWorkflowRedisUrl(options.projectId, options);
-  if (!redisUrl) {
-    return Object.assign(createWorkflowClient(clientConfig), {
-      statePersistence: "ephemeral" as const,
-    });
-  }
-
-  const backend = new RedisBackend({
-    url: redisUrl,
-    ...projectWorkflowRedisConfig(options.projectId, options),
-    debug: config?.debug,
-  });
-  if (backend.initialize) {
-    await backend.initialize();
-  }
-  // Run state has no TTL; at most one sweep an hour per Redis server and scope deletes finished
-  // runs. The sweep runs in the background and never throws.
-  const retentionScope = projectWorkflowRetentionPrefix(options.projectId, options);
-  void sweepExpiredWorkflowRunsWhenDue(
-    workflowRetentionSweepKey(redisUrl, retentionScope),
-    redisWorkflowRetentionStores(redisUrl, retentionScope),
-    Date.now(),
-  );
-
-  return Object.assign(createWorkflowClient({ ...clientConfig, backend, debug: config?.debug }), {
-    statePersistence: "durable" as const,
-    persistsEventWaits: hasEventWaitSupport(backend),
-  });
-}
-
-function withRuntimeStepRegistries(config?: WorkflowClientConfig): WorkflowClientConfig {
-  return {
-    ...config,
-    executor: {
-      ...config?.executor,
-      stepExecutor: {
-        ...config?.executor?.stepExecutor,
-        agentRegistry: config?.executor?.stepExecutor?.agentRegistry ?? agentRegistry,
-        toolRegistry: config?.executor?.stepExecutor?.toolRegistry ?? toolRegistry,
-      },
-    },
-  };
 }
 
 interface WorkflowWaitControls {
