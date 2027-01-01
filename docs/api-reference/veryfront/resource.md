@@ -1,6 +1,6 @@
 ---
 title: "veryfront/resource"
-description: "Declare and register schema-backed URI resources exposable over MCP. URI templates support hierarchical, rootless, embedded, and query parameters; opaque identifiers remain literal. Captures are percent-decoded exactly once, malformed escapes do not match, and `mcp.enabled: false` hides list and read. `resourceRegistry` is the local registry. To manage the resource definitions of a hosted project, use the project resources operations of the Veryfront API."
+description: "Declare and register schema-backed URI resources exposable over MCP. URI templates support hierarchical, rootless, embedded, and query parameters; opaque identifiers remain literal. Captures are percent-decoded exactly once, malformed escapes do not match, and `mcp.enabled: false` hides list and read. `getResource` reads the local registry. To manage the resource definitions of a hosted project, use the project resources operations of the Veryfront API."
 order: 30
 status: stable
 ---
@@ -8,7 +8,7 @@ status: stable
 ## Import
 
 ```ts
-import { resource, resourceRegistry } from "veryfront/resource";
+import { getAllResources, getResource, registerResource, resource } from "veryfront/resource";
 ```
 
 ## Examples
@@ -56,9 +56,12 @@ Create a typed resource definition with unique URI-template parameter names.
 
 ### Functions
 
-| Name       | Description                                                                  | Source                                                                                  |
-| ---------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `resource` | Create a typed resource definition with unique URI-template parameter names. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/resource/factory.ts) |
+| Name               | Description                                                                  | Source                                                                                   |
+| ------------------ | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `getAllResources`  | Return the visible resources as an ID-keyed snapshot.                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/resource/registry.ts) |
+| `getResource`      | Return a resource from the current project scope.                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/resource/registry.ts) |
+| `registerResource` | Register a resource in the current project scope.                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/resource/registry.ts) |
+| `resource`         | Create a typed resource definition with unique URI-template parameter names. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/resource/factory.ts)  |
 
 ### Types
 
@@ -66,9 +69,3 @@ Create a typed resource definition with unique URI-template parameter names.
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | `Resource`       | Public API contract for resource.                                                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/resource/types.ts) |
 | `ResourceConfig` | Configuration used by resource. URI captures are decoded exactly once before schema validation; malformed percent escapes do not match a resource. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/resource/types.ts) |
-
-### Constants
-
-| Name               | Description                     | Source                                                                                   |
-| ------------------ | ------------------------------- | ---------------------------------------------------------------------------------------- |
-| `resourceRegistry` | Shared resource registry value. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/resource/registry.ts) |
