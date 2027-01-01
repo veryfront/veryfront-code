@@ -11,12 +11,22 @@ import { createError, toError } from "#veryfront/errors";
 import { validateResourcePatternParameters } from "./pattern.ts";
 
 let generatedResourcePatternCounter = 0;
+const generatedPattern = Symbol.for("veryfront.resource.generatedPattern");
+
+/** Compare the generated value so a pattern supplied by object spread still wins. */
+export function declaredResourcePattern(resource: Resource): string | undefined {
+  if (generatedPattern in resource && resource[generatedPattern] === resource.pattern) {
+    return undefined;
+  }
+  return resource.pattern;
+}
 
 /** Create a typed resource definition with unique URI-template parameter names. */
 export function resource<TParams = unknown, TData = unknown>(
   config: ResourceConfig<TParams, TData>,
 ): Resource<TParams, TData> {
-  const pattern = config.pattern ?? generateFallbackPattern();
+  const declared = config.pattern;
+  const pattern = declared ?? generateFallbackPattern();
   assertUniqueParameterNames(pattern);
   const id = resourcePatternToId(pattern);
   const paramsSchema = config.paramsSchema;
@@ -35,6 +45,7 @@ export function resource<TParams = unknown, TData = unknown>(
   return {
     id,
     pattern,
+    ...(declared == null ? { [generatedPattern]: pattern } : {}),
     description: config.description,
     title: config.title,
     paramsSchema,
