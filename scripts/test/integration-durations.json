@@ -607,6 +607,7 @@
   "tests/integration/provider/veryfront-cloud-policy-refusals.test.ts": 0.05,
   "tests/integration/proxy/client-abort.test.ts": 0.01,
   "tests/integration/proxy/dedicated-routing.test.ts": 11,
+  "tests/integration/proxy/main.test.ts": 11,
   "tests/integration/proxy/owned-socket-teardown.test.ts": 0.01,
   "tests/integration/proxy/public-origin.test.ts": 0.44,
   "tests/integration/proxy/request-drain-promise-intrinsics.test.ts": 0.05,
