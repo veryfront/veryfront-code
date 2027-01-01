@@ -3790,6 +3790,11 @@ describe("browser modules", () => {
       ["ui/a.json", script('"/_vf_modules/ui/a.js"')],
       ["lib/a.ts", script("{`/_vf_modules/@/lib/${n}.js`}")],
       ["ui/a.ts", `/* note */ ${script('"_vf_modules/ui/a.js"')}`],
+      ["ui/a.ts", `/*\n */ ${script('"_vf_modules/ui/a.js"')}`],
+      ["ui/a.ts", `const site = "https://a.test"; ${script('"_vf_modules/ui/a.js"')}`],
+      ["ui/it's.ts", script('"/_vf_modules/ui/it\'s.js"')],
+      ["ui/it's.ts", script("{`/_vf_modules/ui/it's${n}.js`}")],
+      ["ui/a.ts", `const a = 1; // "_vf_modules/"\n${script('"/_vf_modules/ui/a.js"')}`],
       ["ui/a.ts", `// "_vf_modules/"\n${script('"/_vf_modules/ui/a.js"')}`],
     ];
     for (const [target, source, root] of cases) {

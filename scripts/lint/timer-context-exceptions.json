@@ -1455,6 +1455,11 @@
     "reason": "Project-owned transformed-module lease renewal retains native context inheritance; scheduling after lease acquisition must not consult mutable logger context methods."
   },
   {
+    "file": "src/modules/server/browser-modules.ts",
+    "source": "setTimeout(resolve, 0)",
+    "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
+  },
+  {
     "file": "src/platform/adapters/fs/veryfront/websocket-manager.ts",
     "source": "setTimeout(() => this.connect(projectId), delay)",
     "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
