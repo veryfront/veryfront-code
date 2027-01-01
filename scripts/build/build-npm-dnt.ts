@@ -497,6 +497,8 @@ for (const [specifier, name] of [
   ["veryfront/agent", "bootstrapConversationAgentRun"],
   ["veryfront/integrations", "executeRemoteIntegrationTool"],
   ["veryfront/mcp", "getMCPRegistry"],
+  ["veryfront/skill", "parseSkillFrontmatter"],
+  ["veryfront/tool", "isToolVisibleTo"],
   ["veryfront/oauth", "OAuthTokensSchema"],
   ["veryfront/schedule", "discoverSchedules"],
   ["veryfront/security", "validatePathSync"],

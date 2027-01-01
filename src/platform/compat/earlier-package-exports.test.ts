@@ -35,7 +35,7 @@ describe("resolveEarlierFrameworkImport", () => {
   });
 
   it("leaves every other import to the package exports", () => {
-    assertEquals(resolveEarlierFrameworkImport("veryfront/tool", installed), null);
+    assertEquals(resolveEarlierFrameworkImport("veryfront/prompt", installed), null);
     assertEquals(resolveEarlierFrameworkImport("veryfront/not-there", installed), null);
   });
 });

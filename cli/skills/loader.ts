@@ -1,6 +1,6 @@
 import { createFileSystem, cwd } from "veryfront/internal/platform";
 import { basename } from "veryfront/internal/platform/path";
-import { parseSkillFrontmatter, validateSkillMetadata } from "veryfront/skill";
+import { parseSkillFrontmatter, validateSkillMetadata } from "../../src/skill/parser.ts";
 import type { LoadedSkill } from "./types.ts";
 
 function getCoreSkillsDir(): string {

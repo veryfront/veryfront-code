@@ -69,7 +69,9 @@ const REDUCED_ENTRY_POINTS = [
   "veryfront/mcp",
   "veryfront/schedule",
   "veryfront/security",
+  "veryfront/skill",
   "veryfront/task",
+  "veryfront/tool",
   "veryfront/webhook",
   // Last, because the secret scanner reads a path after "oauth" as a key.
   "veryfront/oauth",

@@ -207,7 +207,10 @@ export function getToolResultError(result: unknown): string | undefined {
   return "Tool execution failed";
 }
 
-/** Result returned from is errored tool execution. */
+/**
+ * Check whether a tool result reports a failure, such as `{ error: "…" }` or
+ * `{ isError: true }`, directly or in its `output`.
+ */
 export function isErroredToolExecutionResult(result: unknown): boolean {
   if (hasToolExecutionErrorMarker(result)) {
     return true;

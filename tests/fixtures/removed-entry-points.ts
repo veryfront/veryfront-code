@@ -12,7 +12,9 @@ export const REMOVED_NAMES = {
   "veryfront/oauth": "OAuthTokensSchema",
   "veryfront/schedule": "discoverSchedules",
   "veryfront/security": "validatePathSync",
+  "veryfront/skill": "parseSkillFrontmatter",
   "veryfront/task": "deriveTaskId",
+  "veryfront/tool": "isToolVisibleTo",
   "veryfront/webhook": "discoverWebhooks",
 } as const;
 
