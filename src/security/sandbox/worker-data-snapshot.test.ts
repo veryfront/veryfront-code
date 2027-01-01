@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import {
   type DataSnapshotBudget,
   snapshotDataResultForBoundary,
@@ -60,6 +61,39 @@ describe("worker data snapshot", () => {
       }),
       { redirect: { destination: "/next", permanent: true } },
     );
+  });
+
+  it("accepts the results redirect() and notFound() return", () => {
+    const metadata = {
+      headers: { "x-route": "moved" },
+      cookies: [{ name: "seen", value: "1", path: "/" }],
+    };
+    for (
+      const [result, expected] of [
+        [redirect("/next"), { redirect: { destination: "/next", permanent: false } }],
+        [
+          redirect("/next", true, metadata),
+          { redirect: { destination: "/next", permanent: true }, ...metadata },
+        ],
+        [notFound(), { notFound: true }],
+        [notFound(metadata), { notFound: true, ...metadata }],
+      ] as const
+    ) {
+      const snapshot = snapshotDataResultForBoundary(result);
+      assertEquals(snapshot, expected);
+      assertEquals(Object.getOwnPropertySymbols(snapshot), []);
+    }
+  });
+
+  it("still rejects a result carrying any other hidden key", () => {
+    for (const key of [Symbol("other"), "hidden"]) {
+      assertThrows(
+        () =>
+          snapshotDataResultForBoundary(Object.defineProperty({ props: {} }, key, { value: 1 })),
+        TypeError,
+        "Invalid isolated data result",
+      );
+    }
   });
 
   it("keeps props, revalidate, headers and cookies of a content result", () => {
