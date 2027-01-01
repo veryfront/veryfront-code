@@ -846,6 +846,14 @@ function scoreResult(
   };
 }
 
+/** Add what a check found, only when it held. A miss never builds the text. */
+function withFoundReason<T extends Pick<EvalMetricResult, "pass">>(
+  result: T,
+  describeFound: () => MetricReason,
+): T & Pick<EvaluatedMetricResult, "foundReason"> {
+  return result.pass ? { ...result, foundReason: describeFound() } : result;
+}
+
 function describeExactMatchMiss(expected: string | undefined): MetricReason {
   return expected === undefined
     ? plainReason("The case has no reference to compare the answer with.")
@@ -1128,11 +1136,10 @@ export const metrics = {
           name: "agent.calledTool",
           family: "agent",
           severity: "gate",
-          ...evaluateCalledTool(record, tool, matchOptions),
-          foundReason: describeCalledToolFound(
-            tool,
-            matchOptions,
-            findEvalToolCalls(record, tool).length,
+          ...withFoundReason(
+            evaluateCalledTool(record, tool, matchOptions),
+            () =>
+              describeCalledToolFound(tool, matchOptions, findEvalToolCalls(record, tool).length),
           ),
         }),
         { tool, ...matchOptions },
@@ -1148,8 +1155,10 @@ export const metrics = {
           name: "agent.notCalledTool",
           family: "agent",
           severity: "gate",
-          ...evaluateNotCalledTool(record, tool),
-          foundReason: describeNotCalledToolFound(tool),
+          ...withFoundReason(
+            evaluateNotCalledTool(record, tool),
+            () => describeNotCalledToolFound(tool),
+          ),
         }),
         { tool },
       );
@@ -1165,11 +1174,9 @@ export const metrics = {
           name: "agent.toolCallCount",
           family: "agent",
           severity: "gate",
-          ...evaluateToolCallCount(record, tool, options),
-          foundReason: describeToolCallCountFound(
-            tool,
-            options,
-            findEvalToolCalls(record, tool).length,
+          ...withFoundReason(
+            evaluateToolCallCount(record, tool, options),
+            () => describeToolCallCountFound(tool, options, findEvalToolCalls(record, tool).length),
           ),
         }),
         { tool, ...options },

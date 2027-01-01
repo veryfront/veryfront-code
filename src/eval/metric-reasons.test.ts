@@ -362,6 +362,18 @@ describe("eval/metric-reasons", () => {
     );
   });
 
+  it("fails a call check on an uncalled tool without reading its expected input", async () => {
+    // JSON cannot hold a bigint, so building text from this input would throw.
+    const result = await metrics.agent.calledTool("calculator", { input: { total: 1n } })
+      .evaluate(createRecord());
+    assertEquals(result.pass, false);
+    assertEquals(result.score, 0);
+    assertEquals(
+      result.explanation,
+      'Expected a call to tool "calculator", but it was not called.',
+    );
+  });
+
   it("explains a missed threshold that does not negate the check", async () => {
     const contains = await metrics.answer.contains({ text: "£16" }).gate({ min: 2 })
       .evaluate(createRecord());
