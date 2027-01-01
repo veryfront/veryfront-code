@@ -15,11 +15,7 @@ import { previewBranchIds } from "#veryfront/utils/preview-branch.ts";
 import { getBaseLogger } from "#veryfront/utils";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { type ParsedDomain, parseProjectDomain } from "../utils/domain-parser.ts";
-import {
-  type DomainLookupResult,
-  getEnvironmentType,
-  lookupProjectByDomain,
-} from "../utils/domain-lookup.ts";
+import { getEnvironmentType, lookupProjectByDomain } from "../utils/domain-lookup.ts";
 import { parseProxyEnvironment, type ProxyEnvironment } from "./proxy-environment.ts";
 import { SpanNames, withSpan } from "./tracing.ts";
 import { isInternalHost } from "./request-utils.ts";
@@ -174,7 +170,7 @@ interface ProjectResolutionResult {
   proxyEnv: ProxyEnvironment | undefined;
   /** Parsed domain information */
   parsedDomain: ParsedDomain;
-  /** The host names an environment by ID that this server could not match. */
+  /** The host names an environment by ID, but no trusted proxy has checked the IDs and access. */
   isUnknownEnvironmentAddress?: boolean;
 }
 
@@ -198,22 +194,6 @@ interface ProjectResolutionOptions {
   wsSlugOverride: string | undefined;
   /** Whether the request has already passed the proxy trust check. */
   proxyTrusted?: boolean;
-}
-
-/**
- * Whether a domain lookup may answer for the host. An address that names an
- * environment by ID accepts only that environment of the project being served.
- */
-function servesEnvironmentAddress(
-  { environmentAddress }: ParsedDomain,
-  projectSlug: string | undefined,
-  lookup: DomainLookupResult,
-): boolean {
-  if (environmentAddress === undefined) return true;
-  return environmentAddress !== null &&
-    (!projectSlug || lookup.project_slug === projectSlug) &&
-    lookup.project_id === environmentAddress.projectId &&
-    lookup.environment?.id === environmentAddress.environmentId;
 }
 
 /**
@@ -261,17 +241,13 @@ export async function resolveProject(
   let environmentName: string | undefined = headers.environmentName;
   let proxyEnv = parseProxyEnvironment(headers.environment ?? null);
 
-  const { environmentAddress } = parsedDomain;
-  let isUnknownEnvironmentAddress = environmentAddress !== undefined &&
-    (environmentAddress === null ||
-      headers.projectId !== environmentAddress.projectId ||
-      headers.environmentId !== environmentAddress.environmentId);
-
+  const isEnvironmentAddress = parsedDomain.environmentAddress !== undefined;
   const shouldSkipDomainLookup = isInternalHost(host);
 
   // Custom domain lookup
   if (
     !projectSlug &&
+    !isEnvironmentAddress &&
     !parsedDomain.isVeryfrontDomain &&
     opts.config?.fs?.veryfront &&
     !shouldSkipDomainLookup
@@ -321,7 +297,8 @@ export async function resolveProject(
   if (
     parsedDomain.isVeryfrontDomain &&
     parsedDomain.isDraft === false &&
-    (projectSlug || environmentAddress) &&
+    projectSlug &&
+    !isEnvironmentAddress &&
     !releaseId &&
     !proxyAlreadyResolvedRelease &&
     opts.config?.fs?.veryfront &&
@@ -338,19 +315,14 @@ export async function resolveProject(
             apiBaseUrl: baseUrl,
             apiToken: effectiveToken,
           }),
-        { "domain.host": host, "domain.project_slug": projectSlug ?? "unknown" },
+        { "domain.host": host, "domain.project_slug": projectSlug },
       );
 
-      if (
-        lookupResult?.release_id &&
-        servesEnvironmentAddress(parsedDomain, projectSlug, lookupResult)
-      ) {
-        projectSlug ||= lookupResult.project_slug;
+      if (lookupResult?.release_id) {
         releaseId = lookupResult.release_id;
         projectId = lookupResult.project_id;
         environmentName = environmentName ?? lookupResult.environment?.name;
         proxyEnv = "production";
-        isUnknownEnvironmentAddress = false;
 
         logger.debug("Veryfront domain release lookup successful", {
           projectSlug,
@@ -368,7 +340,7 @@ export async function resolveProject(
     environmentName,
     proxyEnv,
     parsedDomain,
-    isUnknownEnvironmentAddress,
+    isUnknownEnvironmentAddress: isEnvironmentAddress && !opts.proxyTrusted,
   });
 }
 

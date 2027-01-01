@@ -676,7 +676,7 @@ describe("server/runtime-handler/index", () => {
     }
   });
 
-  it("does not answer an unmatched environment address with its own project", async () => {
+  it("does not answer an environment address with its own project", async () => {
     const handler = createVeryfrontHandler("/standalone", createMockAdapter(), {
       projectDir: "/standalone",
       config: {} as any,

@@ -62,6 +62,9 @@ describe("domain-parser operator configuration", () => {
         projectId: "10000000-1000-4000-8000-100000000001",
         environmentId: "10000000-1000-4000-8000-100000000002",
       });
+      for (const host of [`vfe---app.${root}`, `vfe---app.development.${root}`]) {
+        assertEquals(configured.parseProjectDomain(host).environmentAddress, null, host);
+      }
     });
 
     it("does not claim unconfigured public wildcard DNS or adjacent labels", async () => {

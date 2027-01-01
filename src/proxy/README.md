@@ -38,7 +38,8 @@ protection and sign-in work as on the project's other addresses.
 The `vfe---` prefix is reserved on every platform root. The proxy never uses such a
 label as a project slug. The renderer accepts an environment address only when the
 identity headers from the trusted proxy carry the same IDs. A server without a proxy
-looks the address up in the API and answers 404 when the IDs do not match.
+cannot check access to the environment, so it answers 404. A server with an installed
+project ignores the host and serves that project.
 
 ## Hosted framework pools in split mode
 

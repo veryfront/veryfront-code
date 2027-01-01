@@ -268,7 +268,7 @@ export function parseProjectDomain(host: string): ParsedDomain {
   const parsed = parseDomain(domain);
   const [label = "", environment] = domain.split(".", 2);
   if (!isEnvironmentAddressLabel(label)) return parsed;
-  const platformHost = domain.toLowerCase();
+  const platformHost = domain.toLowerCase().replace(/[.:]+$/, "");
   // A host that matches no project form stays reserved, so it never becomes a custom domain.
   const isReserved = parsed.isVeryfrontDomain ||
     [...PROD_DOMAINS, ...CONFIGURED_PLATFORM_ROOTS].some((root) =>

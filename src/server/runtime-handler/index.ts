@@ -1293,7 +1293,7 @@ export function createVeryfrontHandler(
             });
             return refusal.response;
           }
-          // Without a match, this server's own project must not answer for the address.
+          // Only the proxy checks the IDs and access, so no project may answer without it.
           if (projectRes.isUnknownEnvironmentAddress) {
             return new Response(ErrorPages.notFound(undefined, { branded: true }), {
               status: 404,
