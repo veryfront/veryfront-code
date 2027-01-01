@@ -21,6 +21,7 @@ import {
  * - CACHE_TYPE: "memory" (default) or "extension"
  * - VERYFRONT_PROXY_EXPECTED_REPLICAS: Minimum proxy replicas required to acknowledge routing changes
  * - VERYFRONT_PROXY_ROUTING_INVALIDATION_SECRET: HMAC secret for Redis routing events and acknowledgements
+ * - VERYFRONT_PROXY_ROUTED_ASSETS: Exact boolean routed asset handling switch (default false)
  * - VERYFRONT_PROXY_DENY_LEGACY_MANAGED_AGENT_ROUTES: Exact boolean cutover switch (default false)
  * - VERYFRONT_REQUIRE_DEDICATED_ROUTING: "assigned" serves a project that has a dedicated server
  *   from that server or answers 503; "true" also looks up the assignment on every request.
