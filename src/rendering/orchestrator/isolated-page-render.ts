@@ -306,7 +306,6 @@ export async function prepareIsolatedPageModules(
   input: IsolatedPageModulesInput,
   within: <T>(work: Promise<T>) => Promise<T> = (work) => work,
 ) {
-  const signal = input.options.abortSignal;
   const prepare = input.prepareModule ?? ((modulePath, layoutPaths) =>
     prepareRenderModule({
       projectDir: input.projectDir,
