@@ -3669,6 +3669,24 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "adyen__get_payment_link",
+      "name": "Get Payment Link",
+      "description": "Get payment link",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/paymentLinks/{linkId}",
+        "params": {
+          "linkId": {
+            "type": "string",
+            "in": "path",
+            "description": "Payment link ID returned when the link was created",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "start_payment",
