@@ -654,6 +654,7 @@ describe("agent/hosted-form-input-tool", () => {
 
   it("keeps a form answerable for 30 minutes and accepts a late answer", async () => {
     using time = new FakeTime(new Date(CREATED_AT));
+    const polling = Promise.withResolvers<void>();
     let expiresAt: unknown;
     await withMockFetch((_input, init) => {
       if (init?.method === "POST") {
@@ -661,6 +662,7 @@ describe("agent/hosted-form-input-tool", () => {
         return Promise.resolve(jsonResponse(createInputRequestRecord(), 201));
       }
       const submitted = Date.now() >= Date.parse(EXPIRES_AT) - 500;
+      polling.resolve();
       return Promise.resolve(
         jsonResponse(
           createInputRequestRecord(
@@ -682,6 +684,13 @@ describe("agent/hosted-form-input-tool", () => {
         { toolCallId: TOOL_CALL_ID },
       );
       const outcome = execution.then((value) => ({ value }), (error) => ({ error }));
+      // Request creation awaits native hashing before the fake-clock polling loop starts.
+      await Promise.race([
+        polling.promise,
+        outcome.then(() => {
+          throw new Error("Form execution ended before polling started");
+        }),
+      ]);
       await time.tickAsync(30 * 60_000 - 500);
       assertEquals(expiresAt, EXPIRES_AT);
       const result = await outcome;
@@ -696,10 +705,12 @@ describe("agent/hosted-form-input-tool", () => {
 
   it("publishes an expired updated lifecycle event when the local poll times out", async () => {
     using time = new FakeTime(new Date(CREATED_AT));
+    const polling = Promise.withResolvers<void>();
     const publishedEvents: Array<Record<string, unknown>> = [];
     let fetchCalls = 0;
     const mockFetch = () => {
       fetchCalls++;
+      if (fetchCalls > 1) polling.resolve();
       return Promise.resolve(
         jsonResponse(createInputRequestRecord(), fetchCalls === 1 ? 201 : 200),
       );
@@ -724,6 +735,12 @@ describe("agent/hosted-form-input-tool", () => {
         Error,
         "Timed out while waiting for durable human input resolution",
       );
+      await Promise.race([
+        polling.promise,
+        execution.then(() => {
+          throw new Error("Form execution ended before polling started");
+        }),
+      ]);
       await time.tickAsync(30 * 60_000 + 4_999);
       assertEquals(settled, false);
       await time.tickAsync(501);
