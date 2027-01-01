@@ -62,7 +62,7 @@ import { registerLRUCache } from "#veryfront/cache";
 import { isVeryfrontError, SERVER_ONLY_IN_CLIENT } from "#veryfront/errors";
 import { classifyBrowserModuleSourcePath } from "./browser-module-admission.ts";
 import { MAX_SERVABLE_MODULE_SOURCE_BYTES } from "./module-limits.ts";
-import { inlineConstants, parseCode } from "./module-path-constants.ts";
+import { inlineConstants, parseCode, removeComments } from "./module-path-constants.ts";
 import { CodeValues, readJsonTexts, type TextSource, toScript } from "./module-path-values.ts";
 import { UnservableModuleSourceError } from "./module-source-reader.ts";
 import {
@@ -407,6 +407,20 @@ async function compileForBrowser(
   return result.code;
 }
 
+/** Stands for any file, when code completes an address in a way that is not read. */
+const isAnyFile = (pattern: string) => pattern === MODULE_ROOT + COMPUTED_PART;
+
+/**
+ * Find such addresses in a file. Only when one stands for any file it is worth the time to
+ * parse the code, because a comment that names the folder opens nothing.
+ */
+async function readOtherAddresses(source: string, path: string): Promise<Addresses> {
+  const found = findOtherAddresses(source);
+  if (!found.addressPatterns.some(isAnyFile) || /\.(?:mdx?|json)$/.test(path)) return found;
+  const code = await removeComments(source, path);
+  return code === null ? found : findOtherAddresses(code);
+}
+
 /** The MDX compiler encodes relative imports as absolute file paths. */
 function decodeMdxImport(specifier: string): string {
   const encoded = /^\/_veryfront\/fs\/([\w-]+)\.js$/.exec(specifier)?.[1];
@@ -419,10 +433,27 @@ function decodeMdxImport(specifier: string): string {
 }
 
 const MODULE_ROOT = "/_vf_modules/";
-/** A line that holds only a comment, or a part of one. */
-const COMMENT_LINE = /^[ \t]*(?:\/\/.*|\/?\*(?:(?!\*\/).)*(?:\*\/[ \t]*)?)$/gm;
 /** The start of an address without a leading slash, as in `<script src="_vf_modules/a.js">`. */
 const RELATIVE_ADDRESS = /(["'`=(])(?:\.{1,2}\/)*(?=_vf_modules\/)/g;
+/** An address in quotes, up to the same quote. Another one can be part of a file name. */
+const QUOTED_ADDRESS =
+  /"(\/_vf_modules\/[^\s"$\\<>?#]*)|'(\/_vf_modules\/[^\s'$\\<>?#]*)|`(\/_vf_modules\/[^\s`$\\<>?#]*)/g;
+
+/**
+ * Find the addresses that `findModuleAddresses` does not read in the text as it is: those
+ * without a leading slash, and those with a quote in a file name.
+ */
+function findOtherAddresses(text: string): Addresses {
+  if (!text.includes("_vf_modules/")) return NO_ADDRESSES;
+  const absolute = text.replaceAll(RELATIVE_ADDRESS, "$1/");
+  const named: [address: string, end: number][] = [];
+  for (const match of absolute.matchAll(QUOTED_ADDRESS)) {
+    const address = match[1] ?? match[2] ?? match[3]!;
+    if (/["'`]/.test(address)) named.push([address, match.index + match[0].length]);
+  }
+  const quoted = sortAddresses(absolute, named);
+  return absolute === text ? quoted : joinAddresses(findModuleAddresses(absolute), quoted);
+}
 
 /** Write an address as the module server reads it, which leaves out `@/` and a repeated root. */
 function plainAddress(address: string): { address: string; isAliased: boolean } {
@@ -438,6 +469,8 @@ function plainAddress(address: string): { address: string; isAliased: boolean } 
     isAliased: /^(?:_vf_modules\/)?@\//.test(path),
   };
 }
+/** How many named addresses are looked up before other work gets its turn. */
+const NAMED_PER_TURN = 1_000;
 const LAST_EXTENSION = /\.[^./]+$/;
 /** A path that `import()` reads as a project file. */
 const IMPORT_PATH = /^(?:\.{1,2}|@|\/_vf_modules)\//;
@@ -1141,8 +1174,8 @@ function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : 1;
 }
 
-/** Find the paths that start with a text. The paths must be sorted. */
-function findByStart(sorted: readonly string[], start: string): string[] {
+/** Where the paths that start with a text begin, if there are any. The paths must be sorted. */
+function findFirst(sorted: readonly string[], start: string): number {
   let low = 0;
   let high = sorted.length;
   while (low < high) {
@@ -1150,9 +1183,15 @@ function findByStart(sorted: readonly string[], start: string): string[] {
     if (sorted[middle]! < start) low = middle + 1;
     else high = middle;
   }
-  let end = low;
+  return low;
+}
+
+/** Find the paths that start with a text. The paths must be sorted. */
+function findByStart(sorted: readonly string[], start: string): string[] {
+  const first = findFirst(sorted, start);
+  let end = first;
   while (end < sorted.length && sorted[end]!.startsWith(start)) end++;
-  return sorted.slice(low, end);
+  return sorted.slice(first, end);
 }
 
 /** Files that an address can name when code completes it. */
@@ -1399,7 +1438,8 @@ class BrowserModuleCollector {
   /** Patterns in files that could not be read. */
   readonly #markedPatterns = new Set<string>();
   readonly #rootPaths: readonly string[];
-  readonly #lookupFolders = new Map<string, readonly string[]>();
+  /** Notes the files of each address and pattern that code names, once per kind. */
+  readonly #named = new Map<string, () => void>();
   /** A standalone server looks files up in another order than a hosted release. */
   readonly #lookupOrders: readonly ProjectFiles[];
   readonly #computedStarts = new Set<string>();
@@ -1483,6 +1523,7 @@ class BrowserModuleCollector {
         });
       }
     }
+    await this.#markAllNamed();
     return {
       paths: this.#browser,
       loose,
@@ -1987,11 +2028,7 @@ class BrowserModuleCollector {
     const source = await this.#read(path);
     if (source === null) return;
     // These only keep their address, and list nothing.
-    if (this.#input.withPageFiles && source.search(RELATIVE_ADDRESS) >= 0) {
-      const code = !/\.mdx?$/.test(path) ? source.replace(COMMENT_LINE, "") : source;
-      const absolute = code.replaceAll(RELATIVE_ADDRESS, "$1/");
-      if (absolute !== code) this.#markNamed(findModuleAddresses(absolute));
-    }
+    if (this.#input.withPageFiles) this.#markNamed(await readOtherAddresses(source, path));
     if (/\.mdx?$/.test(path)) this.#addAddresses(findFrontmatterScripts(source, path));
     if (path.endsWith(".md")) return;
     if (path.endsWith(".json")) {
@@ -2220,20 +2257,36 @@ class BrowserModuleCollector {
   /** Note the files that addresses name for the module server, without listing them. */
   #markNamed({ addresses, addressPatterns }: Addresses, accepts?: PathFilter): void {
     if (!this.#input.withPageFiles) return;
-    for (const named of new Set(addresses)) {
-      const { address } = plainAddress(named);
-      for (const project of this.#lookupOrders) {
-        this.#markFiles(resolveAddress(address, project, "browser").files, accepts);
-      }
-      this.#markFiles(this.#findJson(address), accepts);
-      // Other code can add a file to a folder that is stored without its last slash.
-      if (!LAST_EXTENSION.test(address)) this.#markPattern(`${address}/${UNREAD_REST}`, accepts);
+    const kind = accepts ? "passed" : "written";
+    for (const address of addresses) {
+      this.#named.set(`${kind}\0${address}`, () => this.#markNamedAddress(address, accepts));
     }
-    for (const pattern of new Set(addressPatterns)) {
-      const { address, isAliased } = plainAddress(pattern);
-      // An import also finds files in folders below, and reads `@/` only here.
-      this.#markPattern(isAliased ? fixedStart(address) + UNREAD_REST : address, accepts);
+    for (const pattern of addressPatterns) {
+      this.#named.set(`${kind} pattern\0${pattern}`, () => {
+        const { address, isAliased } = plainAddress(pattern);
+        // An import also finds files in folders below, and reads `@/` only here.
+        this.#markPattern(isAliased ? fixedStart(address) + UNREAD_REST : address, accepts);
+      });
     }
+  }
+
+  /** Look up what was named. Other work of the server gets its turn in between. */
+  async #markAllNamed(): Promise<void> {
+    let count = 0;
+    for (const mark of this.#named.values()) {
+      mark();
+      if (++count % NAMED_PER_TURN === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  #markNamedAddress(named: string, accepts?: PathFilter): void {
+    const { address } = plainAddress(named);
+    for (const project of this.#lookupOrders) {
+      this.#markFiles(resolveAddress(address, project, "browser").files, accepts);
+    }
+    this.#markFiles(this.#findJson(address), accepts);
+    // Other code can add a file to a folder that is stored without its last slash.
+    if (!LAST_EXTENSION.test(address)) this.#markPattern(`${address}/${UNREAD_REST}`, accepts);
   }
 
   #markPattern(pattern: string, accepts?: PathFilter): void {
@@ -2259,12 +2312,10 @@ class BrowserModuleCollector {
 
   /** The folders with files in which the module server looks for a file of this folder. */
   #listLookupFolders(folder: string): readonly string[] {
-    const known = this.#lookupFolders.get(folder);
-    if (known) return known;
-    const folders = listModuleSourceStems(folder)
-      .filter((next) => findByStart(this.#sortedPaths, next).length > 0);
-    this.#lookupFolders.set(folder, folders);
-    return folders;
+    const paths = this.#sortedPaths;
+    return listModuleSourceStems(folder).filter((next) =>
+      paths[findFirst(paths, next)]?.startsWith(next)
+    );
   }
 
   /** The module server also finds `lib/a.json` for `lib/a`. */

@@ -53,6 +53,7 @@ import {
 import { createApplicationRequestHeaders } from "#veryfront/security/http/application-request.ts";
 import { isLayoutDocumentsEnabled } from "#veryfront/rendering/layout-documents-setting.ts";
 import { isPageFileListsEnabled } from "#veryfront/release-assets/page-file-lists-setting.ts";
+import { getReadyManifestForRenderAsync } from "#veryfront/release-assets/manifest-cache.ts";
 import { needsOwnFileLists } from "#veryfront/modules/server/project-browser-modules.ts";
 
 const PAGE_DATA_TIMEOUT_MS = 25_000;
@@ -73,8 +74,10 @@ interface PageDataCachePolicy {
   staleMs: number;
   maxAgeSeconds: number;
   staleSeconds: number;
-  /** Whether only page data that lists the files of its page is kept. */
+  /** Whether page data has to list the files of its page. */
   needsFileList?: () => Promise<boolean>;
+  /** Page data without such a list is kept in the server until the release has a manifest. */
+  isAwaitingFileList?: boolean;
 }
 
 interface PageDataCacheEntry {
@@ -84,6 +87,8 @@ interface PageDataCacheEntry {
   staleUntil: number;
   /** False when the payload came from `getServerData`: it must not be reused. */
   cacheable: boolean;
+  /** Browsers and proxies don't keep it: its list can follow at any time. */
+  isMissingFileList: boolean;
   /** The payload is the same whatever the params are that the key leaves out. */
   ignoresLeftOutParams: boolean;
 }
@@ -109,16 +114,32 @@ function readPositiveIntegerEnv(name: string, fallback: number): number {
   return Math.floor(value);
 }
 
-function getPageDataCachePolicy(ctx: HandlerContext): PageDataCachePolicy {
+function isPublishedRelease(ctx: HandlerContext): boolean {
   const environment = ctx.resolvedEnvironment ?? ctx.requestContext?.mode ?? "preview";
-  const isReleaseBackedProduction = environment === "production" && !!ctx.releaseId;
-  if (isReleaseBackedProduction) {
+  return environment === "production" && !!ctx.releaseId;
+}
+
+/** Whether a release has no manifest now, for a project whose pages list their own files. */
+async function isMissingManifest(ctx: HandlerContext): Promise<boolean> {
+  const projectId = ctx.projectId ?? ctx.projectSlug ?? ctx.projectDir;
+  if (!isPublishedRelease(ctx) || !isPageFileListsEnabled(projectId)) return false;
+  // Asks as often as module requests do, which refuse addresses once there is a manifest.
+  return await getReadyManifestForRenderAsync(ctx.releaseId, { refreshCachedNull: true }) === null;
+}
+
+/** With `isAwaitingFileList`, the key holds only until the release has a manifest. */
+function getPageDataCachePolicy(
+  ctx: HandlerContext,
+  isAwaitingFileList: boolean,
+): PageDataCachePolicy {
+  if (isPublishedRelease(ctx)) {
     const { adapter, projectDir, releaseId, config } = ctx;
     const projectId = ctx.projectId ?? ctx.projectSlug ?? projectDir;
     if (!isPageFileListsEnabled(projectId)) return RELEASE_PAGE_DATA_CACHE_POLICY;
     // Without its list, this page data names addresses that close once the list is there.
     return {
       ...RELEASE_PAGE_DATA_CACHE_POLICY,
+      isAwaitingFileList,
       needsFileList: () => needsOwnFileLists({ adapter, projectDir, projectId, releaseId, config }),
     };
   }
@@ -246,22 +267,24 @@ export function handlePageDataEndpoint(
         const environmentSuffix = canUsePageDataCache
           ? await environmentCacheSuffix(pageRenderTargetOf(ctx))
           : "";
+        const isAwaitingFileList = canUsePageDataCache && await isMissingManifest(ctx);
+        const keySuffix = environmentSuffix + (isAwaitingFileList ? "\0no-list" : "");
         const entryKey = canUsePageDataCache
           ? buildPageDataCacheKey(
             ctx,
             slug,
             sharedAddress?.url ?? url,
             resolvedDependencySnapshot.cacheKey,
-          ) + environmentSuffix
+          ) + keySuffix
           : null;
         const ownPageKey = sharedAddress
-          ? buildPageDataCacheKey(ctx, slug, new URL(url.pathname, url.origin)) + environmentSuffix
+          ? buildPageDataCacheKey(ctx, slug, new URL(url.pathname, url.origin)) + keySuffix
           : null;
         const isOwnPage = entryKey !== null && ownPageKey !== null &&
           !(getCachedPageData(entryKey)?.entry.ignoresLeftOutParams ??
             !ownDataPages.has(ownPageKey));
         const cacheKey = isOwnPage ? null : entryKey;
-        const cachePolicy = cacheKey ? getPageDataCachePolicy(ctx) : null;
+        const cachePolicy = cacheKey ? getPageDataCachePolicy(ctx, isAwaitingFileList) : null;
         const resolveFor = (
           request: Request,
           address: URL,
@@ -314,7 +337,7 @@ export function handlePageDataEndpoint(
           shared = null;
         }
         const payload = shared ?? await resolveOwn();
-        const cacheStrategy = shared?.cacheable &&
+        const cacheStrategy = shared?.cacheable && !shared.isMissingFileList &&
             resolvedDependencySnapshot.cacheKey === "off"
           ? {
             maxAge: cachePolicy!.maxAgeSeconds,
@@ -562,7 +585,9 @@ async function resolveUncachedPageData(
     etag,
     expiresAt: Date.now() + cachePolicy.ttlMs,
     staleUntil: Date.now() + cachePolicy.ttlMs + cachePolicy.staleMs,
-    cacheable: serverData !== true && hasPartialFileList !== true && !isMissingFileList,
+    cacheable: serverData !== true && hasPartialFileList !== true &&
+      (!isMissingFileList || cachePolicy.isAwaitingFileList === true),
+    isMissingFileList,
     ignoresLeftOutParams: ignoresLeftOutParams === true,
   };
 }

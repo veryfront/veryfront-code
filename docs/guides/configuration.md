@@ -179,6 +179,8 @@ off by default and applies to published projects with a root middleware file:
 - Releases whose pages do not list files by hash work as before. Publish the
   project again to change that.
 
+This setting is new. Its name, its values, and what it does can still change.
+
 ### App wrapper
 
 ```ts
