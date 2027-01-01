@@ -2033,7 +2033,7 @@ export class RenderPipeline {
     const { projectDir, adapter, config } = this.config;
     const signal = options.abortSignal ?? new AbortController().signal;
     const files = await runInSpareTime(
-      async () => {
+      async (giveWay) => {
         // Import rewriting and dependency pinning may open these outside the module graph.
         for (const name of ["deno.json", "package.json"]) {
           signal.throwIfAborted();
@@ -2043,7 +2043,13 @@ export class RenderPipeline {
             if (!isCanonicalNotFoundError(error)) throw error;
           }
         }
-        return await listProjectPageFiles({ projectDir, adapter, config, signal });
+        return await listProjectPageFiles({
+          projectDir,
+          adapter,
+          config,
+          signal,
+          giveWay: () => giveWay(signal),
+        });
       },
       signal,
       whileWaiting,

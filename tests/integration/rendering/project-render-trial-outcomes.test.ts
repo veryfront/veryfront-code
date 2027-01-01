@@ -212,6 +212,23 @@ describe("rendering/project-render-trial", () => {
       assert(startRenderTrial(page));
     });
 
+    it("sends nothing of an outdated render whose visitor has left", async () => {
+      for (const [later, state] of [[1, "accepted"], [2, "discarded"]] as const) {
+        const page = onBranch("preview-main", 1, later);
+        recordCheckedPreviewPage(page, page.path, true);
+        const visitor = new AbortController();
+        let given: TrialRenderOptions | undefined;
+        const running = startRenderTrial(page)!.run((options) => {
+          given = options;
+          return new Promise<never>(() => {});
+        }, visitor.signal);
+        visitor.abort(new Error("left"));
+        await assertRejects(() => running, Error, "left");
+        assertEquals(given?.provisional.state, state);
+      }
+      assertEquals(logged, []);
+    });
+
     it("logs every visit, and those that edits keep from being checked apart", async () => {
       const page = { ...onBranch("preview-main", 1), embedded: true };
       startRenderTrial(page);

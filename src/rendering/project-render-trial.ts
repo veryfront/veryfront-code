@@ -332,6 +332,10 @@ export class RenderTrial {
     const provisional = new ProvisionalRender({ needsStartedWorker: true });
     const cancel = new AbortController();
     const signal = abortSignal ? AbortSignal.any([abortSignal, cancel.signal]) : cancel.signal;
+    const discard = () => {
+      provisional.discard();
+      cancel.abort(new DOMException("The render was thrown away", "AbortError"));
+    };
     try {
       // The limit also holds when something below does not follow its own.
       const value = await withTimeoutThrow(
@@ -356,7 +360,8 @@ export class RenderTrial {
     } catch (error) {
       // Nobody renders the page again for a visitor who has left.
       if (abortSignal?.aborted) {
-        provisional.accept();
+        if (await this.#isCurrent()) provisional.accept();
+        else discard();
         throw error;
       }
       const isChanged = error instanceof SourceChangedError || !await this.#isCurrent();
@@ -370,8 +375,7 @@ export class RenderTrial {
         this.#fail("interrupted", "source-changed", provisional.begun ? "page-code" : "waiting");
       } else if (!this.#lacksBuild(error, provisional, build)) this.#classify(error, provisional);
     }
-    provisional.discard();
-    cancel.abort(new DOMException("The render was thrown away", "AbortError"));
+    discard();
     return undefined;
   }
 
