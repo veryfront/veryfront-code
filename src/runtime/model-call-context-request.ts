@@ -37,6 +37,7 @@ import {
   slicePrivateArray,
   somePrivateArray,
 } from "#veryfront/security/private-array.ts";
+import { withoutProbeStackTraces } from "#veryfront/platform/compat/native-brand-checks.ts";
 import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
 import {
   canIdentifyNonPlainBuiltinsWithoutHooks,
@@ -1180,12 +1181,11 @@ function snapshotModelCallInputValue(
     throw new TypeError(`Model call ${label} exceeded the snapshot depth limit`);
   }
   if (value === null || typeof value !== "object") return value;
-  const date = cloneDate(value);
-  if (date) return date;
-  const urlHref = readUrlHref(value);
-  if (urlHref !== undefined) {
-    return state.urlRepresentation === "href" ? urlHref : new NativeURL(urlHref);
+  const native = withoutProbeStackTraces(() => cloneDate(value) ?? readUrlHref(value));
+  if (typeof native === "string") {
+    return state.urlRepresentation === "href" ? native : new NativeURL(native);
   }
+  if (native !== undefined) return native;
   assertInspectableModelCallInput(label, value, state.valuesAreOwned);
   const container = value as SnapshotContainer;
   assertSupportedModelCallInputPrototype(label, container);

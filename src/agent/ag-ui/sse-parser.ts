@@ -217,6 +217,18 @@ function normalizeParsedEvent(
   payload: Record<string, unknown>,
   eventName: string | null,
 ): Record<string, unknown> | null {
+  // An app route describes a native run event to AG-UI clients as `CUSTOM`. The
+  // SSE event name still identifies it, so undo that and report the native type.
+  const nativeType = eventName ? getNativeRunEventStoredType(eventName) : null;
+  if (nativeType && payload.type === agUiSseEventTypes.custom) {
+    const { name: _name, value, ...event } = payload;
+    return {
+      ...event,
+      type: nativeType,
+      ...(nativeType === nativeRunEventTypes.runtimeEventRecorded ? { value } : {}),
+    };
+  }
+
   if (typeof payload.type === "string") {
     return payload;
   }

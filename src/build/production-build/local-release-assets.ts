@@ -8,6 +8,7 @@ import { dirname, join } from "#veryfront/compat/path/index.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import {
+  LOCAL_RELEASE_ASSET_MANIFEST_PATH,
   RELEASE_ASSET_BASE_PATH,
   RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG,
   RELEASE_ASSET_MANIFEST_SCHEMA_VERSION,
@@ -34,7 +35,7 @@ import { VERSION } from "#veryfront/utils/version.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 
-export const LOCAL_RELEASE_ASSET_MANIFEST_PATH = "_veryfront/release-asset-manifest.json";
+export { LOCAL_RELEASE_ASSET_MANIFEST_PATH };
 
 export interface LocalReleaseAssetOptions {
   reactPeers?: LocalReactPeerSnapshot;

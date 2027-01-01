@@ -400,6 +400,8 @@ function snapshotMemberPosition(
   keys: PropertyKey[],
   key: number,
 ): number {
+  // An unpatched target lists its members in the order they were captured in.
+  if (key < snapshot.keys.length && snapshot.keys[key] === keys[key]) return key;
   for (let known = 0; known < snapshot.keys.length; known++) {
     if (snapshot.keys[known] === keys[key]) return known;
   }

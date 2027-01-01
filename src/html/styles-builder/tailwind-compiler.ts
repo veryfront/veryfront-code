@@ -148,9 +148,10 @@ export function acquireCSSGenerationSession(minify: boolean): CSSGenerationSessi
     // Re-arm: an engine that disappears later is a new regression to report.
     reportedMissingOptimizationEngine = false;
   } else if (minify && !reportedMissingOptimizationEngine) {
-    // Warn, not debug: this is a silent quality regression for a project that
-    // did select an optimizer and whose registration failed. It must not be
-    // indistinguishable from a project that never wanted one.
+    // Info, not warn: every new project starts without an optimizer, and its
+    // CSS is complete. A project that did select one never gets here when the
+    // registration fails, because `orchestrateExtensions` rejects and the
+    // server or build does not start. Not debug either, so the remedy is seen.
     //
     // Once per process, not once per acquisition: regenerateCSSByHash acquires
     // a session on every cold-cache request, which made this the single most
@@ -176,7 +177,7 @@ export function acquireCSSGenerationSession(minify: boolean): CSSGenerationSessi
     // named a file that did not exist and never said what to put in it.
     reportedMissingOptimizationEngine = true;
     const recommendation = getRecommendation(CSSOptimizationEngineName);
-    logger.warn(
+    logger.info(
       recommendation === undefined
         ? "Veryfront emits unminified CSS because no CSS optimizer is active"
         : `Veryfront emits unminified CSS because no CSS optimizer is active. ${

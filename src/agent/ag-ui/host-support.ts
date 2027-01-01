@@ -1,6 +1,7 @@
 import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import { formatAgUiEvent } from "#veryfront/internal-agents/ag-ui-sse.ts";
+import { lookup as lookupMimeType } from "#veryfront/utils/mime-types.ts";
 import type { Message } from "../types.ts";
 import {
   conversationMessages,
@@ -15,6 +16,7 @@ import {
 const RUN_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 /** Matches the agent id contract on the wire elsewhere (`worker-model-host`). */
 const MAX_AGENT_ID_LENGTH = 256;
+const MAX_THREAD_ID_LENGTH = 256;
 const MAX_TOOL_PARAMETERS_BYTES = 16_384;
 const MAX_CONTEXT_ITEM_BYTES = 16_384;
 const MAX_CONTEXT_TOTAL_BYTES = 65_536;
@@ -92,22 +94,162 @@ const getAgUiMessagePartSchema = defineSchema((v) =>
   )
 );
 
+const AG_UI_MEDIA_BLOCK_TYPES = ["image", "audio", "video", "document"] as const;
+
+/** One block of an AG-UI `content` array: text, or media by URL or base64 data. */
+const getAgUiContentBlockSchema = defineSchema((v) =>
+  v.union([
+    v.object({ type: v.literal("text"), text: v.string().max(MAX_TEXT_PART_LENGTH) }),
+    v.object({
+      type: v.enum(AG_UI_MEDIA_BLOCK_TYPES),
+      source: v.discriminatedUnion("type", [
+        v.object({
+          type: v.literal("url"),
+          value: v.string().min(1),
+          mimeType: v.string().min(1).optional(),
+        }),
+        v.object({
+          type: v.literal("data"),
+          value: v.string().min(1),
+          mimeType: v.string().min(1),
+        }),
+      ]),
+    }),
+  ])
+);
+
+type AgUiContentBlock = InferSchema<ReturnType<typeof getAgUiContentBlockSchema>>;
+type AgUiMessagePart = { type: string; [key: string]: unknown };
+
+/** The message fields AG-UI defines, which Veryfront clients send as `parts` instead. */
+interface AgUiProtocolMessageFields {
+  content?: string | AgUiContentBlock[];
+  toolCalls?: Array<{ id: string; function: { name: string; arguments: string } }>;
+  toolCallId?: string;
+  error?: string;
+}
+
+/**
+ * The media type of a URL that the client sent without one, which AG-UI allows.
+ * The runtime drops an attachment that has no media type.
+ */
+function inferUrlMediaType(
+  blockType: (typeof AG_UI_MEDIA_BLOCK_TYPES)[number],
+  url: string,
+): string {
+  const declared = /^data:([^;,]+)/i.exec(url)?.[1];
+  const path = URL.canParse(url) ? new URL(url).pathname : "";
+  const mediaType = declared ?? (lookupMimeType(path) || undefined);
+  if (blockType === "document") return mediaType ?? "application/octet-stream";
+  return mediaType?.startsWith(`${blockType}/`) ? mediaType : `${blockType}/*`;
+}
+
+function contentBlockToPart(block: AgUiContentBlock): AgUiMessagePart {
+  if (block.type === "text") return { type: "text", text: block.text };
+  const { source } = block;
+  const type = block.type === "image" ? "image" : "file";
+  if (source.type === "data") {
+    const url = `data:${source.mimeType};base64,${source.value}`;
+    return { type, url, mediaType: source.mimeType };
+  }
+  const mediaType = source.mimeType ?? inferUrlMediaType(block.type, source.value);
+  return { type, url: source.value, mediaType };
+}
+
+function parseToolCallArguments(value: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Read a message that an AG-UI client sent without `parts`. */
+function protocolMessageToParts(
+  role: string,
+  { content, toolCalls, toolCallId, error }: AgUiProtocolMessageFields,
+): AgUiMessagePart[] {
+  if (role === "tool") {
+    if (!toolCallId) return [];
+    return [{ type: "tool-result", toolCallId, result: error ? { error } : content ?? "" }];
+  }
+  const parts: AgUiMessagePart[] = [];
+  if (typeof content === "string") {
+    if (content) parts.push({ type: "text", text: content });
+  } else {
+    parts.push(...(content ?? []).map(contentBlockToPart));
+  }
+  for (const call of role === "assistant" ? toolCalls ?? [] : []) {
+    parts.push({
+      type: "tool-call",
+      toolCallId: call.id,
+      toolName: call.function.name,
+      args: parseToolCallArguments(call.function.arguments),
+    });
+  }
+  return parts;
+}
+
 const getAgUiMessageSchema = defineSchema((v) =>
   v.object({
     id: v.string().min(1),
     role: v.enum(["user", "assistant", "system", "tool"]),
     parts: v.array(getAgUiMessagePartSchema()).default([]),
-    // The AG-UI protocol sends a message's text as a `content` string. Without
-    // this field it was dropped, and the model was called with no prompt.
-    content: v.string().max(MAX_TEXT_PART_LENGTH).optional(),
+    // AG-UI clients send `content`, `toolCalls` and `toolCallId` instead of
+    // `parts`. Without them a tool round trip is lost from the history.
+    content: v.union([v.string(), v.array(getAgUiContentBlockSchema())]).optional(),
+    toolCalls: v.array(v.object({
+      id: v.string().min(1),
+      function: v.object({ name: v.string().min(1), arguments: v.string() }),
+    })).optional(),
+    toolCallId: v.string().min(1).optional(),
+    error: v.string().optional(),
     metadata: v.record(v.string(), v.unknown()).optional(),
     createdAt: v.string().optional(),
-  }).transform(({ content, ...message }) =>
-    // `parts` win when both are sent. A tool result is not text: it keeps its parts.
-    content && message.parts.length === 0 && message.role !== "tool"
-      ? { ...message, parts: [{ type: "text", text: content }] }
-      : message
+  }).refine(
+    ({ role, content }) =>
+      role === "tool" || typeof content !== "string" || content.length <= MAX_TEXT_PART_LENGTH,
+    { message: `Message content must be at most ${MAX_TEXT_PART_LENGTH} characters` },
+  ).transform(({ content, toolCalls, toolCallId, error, ...message }) =>
+    // `parts` win when both are sent.
+    message.parts.length > 0 ? message : {
+      ...message,
+      parts: protocolMessageToParts(message.role, { content, toolCalls, toolCallId, error }),
+    }
   )
+);
+
+/**
+ * AG-UI roles that never reach the model. A client keeps reasoning and activity
+ * messages from earlier runs in its history and sends them back. `developer`
+ * messages are instructions, which Veryfront ignores in history like `system`.
+ */
+const IGNORED_MESSAGE_ROLES: ReadonlySet<unknown> = new Set([
+  "reasoning",
+  "activity",
+  "developer",
+]);
+
+function withoutIgnoredMessages(messages: unknown): unknown {
+  return Array.isArray(messages)
+    ? messages.filter((message) => !isRecord(message) || !IGNORED_MESSAGE_ROLES.has(message.role))
+    : messages;
+}
+
+const getAgUiRequestContextItemSchema = defineSchema((v) =>
+  v.union([
+    getAgUiContextItemSchema(),
+    // The context item the AG-UI protocol defines.
+    v.object({
+      description: v.string().max(1024),
+      value: v.string().max(MAX_CONTEXT_ITEM_BYTES),
+    }).transform(({ description, value }) => ({
+      type: "text" as const,
+      title: description.slice(0, 256),
+      text: value,
+    })),
+  ])
 );
 
 export const getAgUiRequestSchema = defineSchema((v) =>
@@ -123,14 +265,15 @@ export const getAgUiRequestSchema = defineSchema((v) =>
      * explicitly bound to them.
      */
     agentId: v.string().min(1).max(MAX_AGENT_ID_LENGTH).optional(),
-    threadId: v.string().uuid().optional(),
+    /** Any id the client chose: AG-UI does not require a UUID. */
+    threadId: v.string().min(1).max(MAX_THREAD_ID_LENGTH).optional(),
     runId: getAgUiRunIdSchema().optional(),
     messages: v.array(getAgUiMessageSchema()).min(1).max(MAX_MESSAGES_PER_REQUEST).refine(
       hasConversationInput,
       { message: "Invalid request message role" },
     ).transform((messages) => conversationMessages(messages)),
     tools: v.array(getAgUiInjectedToolSchema()).max(50).default([]),
-    context: v.array(getAgUiContextItemSchema()).max(10).default([]).refine(
+    context: v.array(getAgUiRequestContextItemSchema()).max(10).default([]).refine(
       (value) => isWithinJsonSizeLimit(value, MAX_CONTEXT_TOTAL_BYTES),
       { message: "context must be less than 64 KB total" },
     ),
@@ -400,7 +543,10 @@ function normalizeAssistantMessage(
 
 /** Request payload for parse AG-UI. */
 export async function parseAgUiRequest(request: Request): Promise<AgUiRequest> {
-  return getAgUiRequestSchema().parse(await parseAgUiJsonBody(request));
+  const body = await parseAgUiJsonBody(request);
+  return getAgUiRequestSchema().parse(
+    isRecord(body) ? { ...body, messages: withoutIgnoredMessages(body.messages) } : body,
+  );
 }
 
 /** Error shape for parse AG-UI request or. */

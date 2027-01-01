@@ -1,5 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import {
+  assert,
   assertEquals,
   assertExists,
   assertRejects,
@@ -19,6 +20,7 @@ import {
   ensureConfirmPromptAvailable,
   exitProcessAfterOutput,
   formatBytes,
+  ignoreClosedOutputPipes,
   isTTY,
   isVerbose,
   logError,
@@ -349,6 +351,36 @@ describe("confirmPrompt", () => {
     } finally {
       resetInteractiveMode();
     }
+  });
+});
+
+describe("ignoreClosedOutputPipes", () => {
+  function captureErrorListener(): (error: Error) => void {
+    let listener: ((error: Error) => void) | undefined;
+    ignoreClosedOutputPipes([
+      undefined,
+      { write() {} },
+      {
+        on(_event: string, added: (error: Error) => void) {
+          listener = added;
+        },
+      },
+    ]);
+    assert(listener);
+    return listener;
+  }
+
+  it("keeps the command running when the reader closes the pipe", () => {
+    captureErrorListener()(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+  });
+
+  it("still fails on any other output error", () => {
+    const listener = captureErrorListener();
+    assertThrows(
+      () => listener(Object.assign(new Error("disk full"), { code: "ENOSPC" })),
+      Error,
+      "disk full",
+    );
   });
 });
 

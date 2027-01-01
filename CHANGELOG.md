@@ -105,6 +105,14 @@ Affected exports
 - `./webhook#WebhookDiscoveryOptions export-removed`
 - `./webhook#WebhookDiscoveryResult export-removed`
 
+### Changed: `createAgUiHandler` streams frames that AG-UI clients can read
+
+Each frame now carries the AG-UI `type` and the fields the protocol requires.
+SSE `event:` names stay the same, and Veryfront chat hooks need no change. Check
+code that parses the raw stream: in `ToolCallResult`, `content` is now always a
+string, with JSON for a structured result. `RuntimeEventRecorded` now has the
+`type` value `CUSTOM` and its earlier type as `name`.
+
 ## 0.1.1301 - 2027-01-01
 
 ### Breaking
@@ -459,20 +467,20 @@ Approved breaks:
 Update imports from `veryfront/oauth` to use these names. The old names have
 no aliases. Service IDs, scopes, routes and token storage are unchanged.
 
-| Old name | New name |
-| --- | --- |
-| `calendarConfig` | `googleCalendarConfig` |
-| `driveConfig` | `googleDriveConfig` |
-| `sheetsConfig` | `googleSheetsConfig` |
-| `docsGoogleConfig` | `googleDocsConfig` |
-| `gmailConfig` | `googleGmailConfig` |
-| `outlookConfig` | `microsoftOutlookConfig` |
-| `teamsConfig` | `microsoftTeamsConfig` |
-| `oneDriveConfig` | `microsoftOneDriveConfig` |
+| Old name           | New name                    |
+| ------------------ | --------------------------- |
+| `calendarConfig`   | `googleCalendarConfig`      |
+| `driveConfig`      | `googleDriveConfig`         |
+| `sheetsConfig`     | `googleSheetsConfig`        |
+| `docsGoogleConfig` | `googleDocsConfig`          |
+| `gmailConfig`      | `googleGmailConfig`         |
+| `outlookConfig`    | `microsoftOutlookConfig`    |
+| `teamsConfig`      | `microsoftTeamsConfig`      |
+| `oneDriveConfig`   | `microsoftOneDriveConfig`   |
 | `sharePointConfig` | `microsoftSharePointConfig` |
-| `jiraConfig` | `atlassianJiraConfig` |
+| `jiraConfig`       | `atlassianJiraConfig`       |
 | `confluenceConfig` | `atlassianConfluenceConfig` |
-| `bitbucketConfig` | `atlassianBitbucketConfig` |
+| `bitbucketConfig`  | `atlassianBitbucketConfig`  |
 
 `veryfront/index.client` remains available for browser and SSR consumers.
 
