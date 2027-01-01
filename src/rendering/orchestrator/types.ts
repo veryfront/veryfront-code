@@ -157,6 +157,8 @@ export interface PageDataResponse {
   releaseId?: string;
   /** Production release asset URLs keyed by logical source path. */
   releaseAssetModules?: Record<string, string>;
+  /** The list names only this page's own files, which load by hash everywhere. */
+  listsOwnFiles?: boolean;
   /** Headings extracted from MDX for sidebar/TOC navigation */
   headings?: Array<{ id: string; text: string; level: number }>;
   /** JIT-compiled Tailwind CSS for this page (for SPA navigation in prod mode) */

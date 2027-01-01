@@ -216,6 +216,8 @@ export interface BrowserModuleInput {
   hostedRelease?: boolean;
   /** Keeps checks that did not finish apart, so that no project waits for another. */
   projectId?: string;
+  /** Also collect `addressed`, `links` and `findFile`, for pages that list only their own files. */
+  withPageFiles?: boolean;
   /** The project's last list. Keeps its loose files while a server file does not compile. */
   previous?: BrowserModules;
 }
@@ -224,9 +226,9 @@ export interface BrowserModules {
   paths: ReadonlySet<string>;
   /** The files in `paths` that are listed only because code can name any file. */
   loose: ReadonlySet<string>;
-  /** The files that project code names by a module address. */
+  /** The files that project code names by a module address. Complete only with `withPageFiles`. */
   addressed: ReadonlySet<string>;
-  /** What each file imports. */
+  /** What each file imports. Empty without `withPageFiles`. */
   links: ModuleLinks;
   /** The file that the module server sends for an address. */
   findFile: (address: string) => string | undefined;
@@ -1340,6 +1342,16 @@ interface LooseFile {
  */
 type ServerUse = "server" | "component" | "page" | "script";
 
+function createFileFinder(project: ProjectFiles): BrowserModules["findFile"] {
+  return (address) => {
+    const { files } = resolveAddress(address, project, "browser");
+    // The module server reads `a.js` as `a`, and finds `a.ts` before `a.js`.
+    return address.endsWith(".js") ? files.at(-1) : files[0];
+  };
+}
+
+const findNoFile = () => undefined;
+
 class BrowserModuleCollector {
   readonly #browser = new Set<string>();
   /** Files with `use server` or `import "server-only"`, which the browser never loads. */
@@ -1441,11 +1453,7 @@ class BrowserModuleCollector {
         ? new Set([...this.#browser].filter(isOpenFolder))
         : this.#addressed,
       links: this.#links,
-      findFile: (address) => {
-        const { files } = resolveAddress(address, this.#project, "browser");
-        // The module server reads `a.js` as `a`, and finds `a.ts` before `a.js`.
-        return address.endsWith(".js") ? files.at(-1) : files[0];
-      },
+      findFile: this.#input.withPageFiles ? createFileFinder(this.#project) : findNoFile,
       bundleable: server ? this.#listBundleable(server) : this.#browser,
       complete: this.#complete,
       provisional: this.#provisional,
@@ -1986,7 +1994,7 @@ class BrowserModuleCollector {
   #addImports(imports: FileImports, path: string, address: string, audience: Audience): void {
     const isBrowser = audience === "browser";
     const linked = this.#links[audience].get(path) ?? [];
-    this.#links[audience].set(path, linked);
+    if (this.#input.withPageFiles) this.#links[audience].set(path, linked);
     for (const specifier of [...imports.specifiers, ...imports.named]) {
       let isFound = false;
       for (const lookup of this.#lookups(specifier)) {
@@ -2043,14 +2051,15 @@ class BrowserModuleCollector {
     const targets = findImportable(this.#sortedPaths, start);
     this.#computedStarts.set(key, targets);
     for (const target of targets) this.#add(target, audience);
-    if (audience === "server") return targets;
+    const { looseFilesFor, withPageFiles } = this.#input;
+    if (audience === "server" || !(looseFilesFor || withPageFiles)) return targets;
     // A lookup finds a name that is missing in this folder in some other folders.
     for (const stem of listModuleSourceStems(start, this.#input.hostedRelease).slice(1)) {
       for (const path of findImportable(this.#sortedPaths, stem)) {
         if (!SCRIPT_FILE.test(path) || (stem === "" && path.includes("/"))) continue;
         this.#addressed.add(path);
         // The browser resolves the imports of the file from the address it asked for.
-        if (this.#input.looseFilesFor) {
+        if (looseFilesFor) {
           this.#addOtherFolder(path, parentFolder(start + path.slice(stem.length)));
         }
       }
@@ -2131,7 +2140,15 @@ class BrowserModuleCollector {
   }
 
   #reportUnread(source: string, path: string, error: unknown): void {
-    // Its text still shows the addresses that it names.
+    if (this.#input.withPageFiles) this.#addUnreadAddresses(source);
+    if (error instanceof UncheckedFileError) {
+      this.#provisional = true;
+      this.#links.open.add(path);
+    } else this.#reportFailure("Imports could not be read", path, error);
+  }
+
+  /** The text of a file that could not be read still shows the addresses that it names. */
+  #addUnreadAddresses(source: string): void {
     const { addresses, addressPatterns } = findModuleAddresses(source);
     for (const address of new Set(addresses)) {
       for (const target of resolveAddress(address, this.#project, "browser").files) {
@@ -2144,10 +2161,6 @@ class BrowserModuleCollector {
         this.#addressed.add(target);
       }
     }
-    if (error instanceof UncheckedFileError) {
-      this.#provisional = true;
-      this.#links.open.add(path);
-    } else this.#reportFailure("Imports could not be read", path, error);
   }
 }
 

@@ -506,12 +506,12 @@ interface ModuleDependencyState {
   reactPeers?: LocalReactPeerSnapshot;
 }
 
-/** Serve transformed module at /_vf_modules/* path */
 /** Collects how the code of an answer has to name other files. */
 interface SentModule {
   useHashes?: (code: string, address: URL) => Promise<string>;
 }
 
+/** Serve transformed module at /_vf_modules/* path */
 export async function serveModule(req: Request, options: ModuleServerOptions): Promise<Response> {
   const sent: SentModule = {};
   const response = await serveModuleByAddress(req, options, sent);

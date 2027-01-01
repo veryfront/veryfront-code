@@ -22,6 +22,7 @@ function collect(
   config: VeryfrontConfig = {} as VeryfrontConfig,
   rscEnabled = false,
   looseFilesFor?: BrowserModuleInput["looseFilesFor"],
+  withPageFiles = true,
 ): Promise<BrowserModules> {
   return collectBrowserModules({
     sources: {
@@ -34,6 +35,7 @@ function collect(
     config,
     rscEnabled,
     looseFilesFor,
+    withPageFiles,
   });
 }
 
@@ -2572,6 +2574,23 @@ describe("browser modules", () => {
     ) assertEquals(findFile(`/_vf_modules/${address}`), file, address);
   });
 
+  it("collects the same files without what lists of single pages need", async () => {
+    const files = {
+      "pages/index.tsx": `import { load } from "../lib/load.ts";
+        export default () => <script type="module" src="/_vf_modules/lib/named.js" onLoad={load} />;`,
+      "lib/load.ts": `export const load = (name) => import("../views/" + name);`,
+      "lib/named.ts": `export {};`,
+      "lib/other.ts": `export {};`,
+      "views/first.tsx": `export default () => null;`,
+    };
+    const full = await collect(files);
+    const plain = await collect(files, undefined, false, undefined, false);
+    assertEquals(plain.paths, full.paths);
+    assertEquals([plain.loose, plain.complete], [full.loose, full.complete]);
+    assertEquals([plain.links.server.size, plain.links.browser.size], [0, 0]);
+    assertEquals(plain.findFile("/_vf_modules/lib/named.js"), undefined);
+  });
+
   it("links server code to what its computed imports can load", async () => {
     const island = `"use client"; export default () => null;`;
     const page = (name: string) =>
@@ -3734,6 +3753,7 @@ describe("browser modules", () => {
           },
           rscEnabled: false,
           projectId,
+          withPageFiles: true,
         });
         assertEquals(provisional, true);
         assertEquals([...addressed].toSorted(), ["lib/chart.tsx", "maps/one.ts"]);

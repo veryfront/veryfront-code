@@ -1157,14 +1157,21 @@ describe("hydration-script-builder/runtime/router", () => {
       isolatedClientPage: true,
       layouts: [{ path: "app/layout.tsx", kind: "tsx" }],
       releaseAssetModules: { "app/page.tsx": "/assets/a.js", "app/layout.tsx": "/assets/b.js" },
+      listsOwnFiles: true,
     });
     await harness.runtime.navigateSPA("/target");
     assertEquals(harness.window.location.href, "https://veryfront.test/target");
     assertEquals(harness.renderedRouterParams(), null);
   });
 
-  it("loads a page in a server layout by its hash when its release lists it", async () => {
-    for (const isListed of [true, false]) {
+  it("loads a page in a server layout by hash only when pages list their own files", async () => {
+    const list = { "app/page.tsx": "/assets/a.js" };
+    for (
+      const [releaseAssetModules, listsOwnFiles] of [[list, true], [list, undefined], [
+        {},
+        true,
+      ]] as const
+    ) {
       const loaded: string[] = [];
       const harness = createRouterHarness({
         importModuleImpl: (url) => {
@@ -1180,12 +1187,15 @@ describe("hydration-script-builder/runtime/router", () => {
         pagePath: "app/page.tsx",
         params: {},
         isolatedClientPage: true,
-        releaseAssetModules: isListed ? { "app/page.tsx": "/assets/a.js" } : {},
+        releaseAssetModules,
+        listsOwnFiles,
       });
       harness.router.prefetch("/target");
       await flushUntil(() => loaded.length >= 1);
       assertEquals(loaded, [
-        isListed ? "app/page.tsx" : "/_veryfront/rsc/module?rel=app%2Fpage.tsx",
+        releaseAssetModules === list && listsOwnFiles
+          ? "app/page.tsx"
+          : "/_veryfront/rsc/module?rel=app%2Fpage.tsx",
       ]);
     }
   });

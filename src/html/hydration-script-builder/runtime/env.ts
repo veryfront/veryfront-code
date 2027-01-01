@@ -24,6 +24,8 @@ export interface PageDataPayload extends Partial<HydrationDataStructure> {
   /** Set when a server-owned layout means the route cannot render client-side. */
   requiresFullDocumentNavigation?: boolean;
   dependencyPinningCacheKey?: string;
+  /** Set when the release's files answer only by hash, so every listed file loads that way. */
+  listsOwnFiles?: boolean;
 }
 
 export interface RouteTimingEntry {

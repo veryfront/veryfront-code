@@ -845,7 +845,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     options: { allowDocumentReload?: AllowDocumentReload } = {},
   ): Promise<unknown> {
     if (!pageData.isolatedClientPage) return loadComponent(path, pageData, options);
-    if (isListed(path, pageData)) {
+    if (pageData.listsOwnFiles && isListed(path, pageData)) {
       const component = await loadComponent(path, pageData, options);
       // The page would show without this file. Opening its document instead tries again.
       if (!component) throw new Error("Failed to load page module: " + path);

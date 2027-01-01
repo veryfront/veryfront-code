@@ -2421,6 +2421,7 @@ export class RenderPipeline {
       requiresFullDocumentNavigation,
       releaseId: options?.releaseId,
       releaseAssetModules: buildReleaseAssetModules(options?.releaseAssetManifest, { pageFiles }),
+      ...(options?.releaseAssetManifest?.links ? { listsOwnFiles: true } : {}),
       ...(isFileListPartial(options?.releaseAssetManifest, pageFiles)
         ? { hasPartialFileList: true }
         : {}),

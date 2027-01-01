@@ -163,6 +163,7 @@ async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
       rscEnabled: isRSCEnabled(scope.config),
       hostedRelease: Boolean(scope.releaseId),
       projectId: scope.projectId,
+      withPageFiles: isPageFileListsEnabled(scope.projectId),
       ...(latestKey === null ? {} : {
         looseFilesFor: scope.isStandalone ? "addresses" : "imports",
         previous: latest.get(latestKey),
@@ -202,6 +203,8 @@ function buildKey(scope: BrowserModuleScope, version: number | null): string {
     scope.releaseId ? null : scope.branch ?? null,
     version,
     scope.isStandalone === true,
+    isPageFileListsEnabled(scope.projectId),
+    config?.build?.outDir ?? null,
     config?.router ?? null,
     config?.directories ?? null,
     config?.app ?? null,
