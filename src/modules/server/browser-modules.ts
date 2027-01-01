@@ -1357,6 +1357,8 @@ class BrowserModuleCollector {
     open: new Set<string>(),
   };
   readonly #addressPatterns = new Set<string>();
+  /** Patterns in files that could not be read. */
+  readonly #unreadPatterns = new Set<string>();
   readonly #computedStarts = new Map<string, readonly string[]>();
   readonly #protected = new Map<string, boolean>();
   #queue: Array<
@@ -2078,16 +2080,22 @@ class BrowserModuleCollector {
   }
 
   #addPatternFiles(pattern: string, accepts?: PathFilter): void {
-    let split = splitAddressPattern(pattern);
-    if (split === null) return;
-    // Matching is slow, so a project with very many patterns gets whole folders.
-    if (this.#addressPatterns.size >= MAX_ADDRESS_PATTERNS) split = { ...split, name: UNREAD_REST };
-    const key = split.folder + split.name + (accepts ? "\0passed" : "");
-    if (this.#addressPatterns.has(key)) return;
-    this.#addressPatterns.add(key);
-    for (const target of resolveAddressPattern(split, this.#sortedPaths)) {
+    const kind = accepts ? "\0passed" : "";
+    for (const target of this.#matchOnce(pattern, this.#addressPatterns, kind)) {
       if (accepts?.(target) !== false) this.#addAddressed(target);
     }
+  }
+
+  /** The files that a pattern can name, or none when `seen` has the pattern. */
+  #matchOnce(pattern: string, seen: Set<string>, kind = ""): readonly string[] {
+    let split = splitAddressPattern(pattern);
+    if (split === null) return [];
+    // Matching is slow, so a project with very many patterns gets whole folders.
+    if (seen.size >= MAX_ADDRESS_PATTERNS) split = { ...split, name: UNREAD_REST };
+    const key = split.folder + split.name + kind;
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return resolveAddressPattern(split, this.#sortedPaths);
   }
 
   #addAddressed(path: string, folder?: string): void {
@@ -2125,17 +2133,16 @@ class BrowserModuleCollector {
   #reportUnread(source: string, path: string, error: unknown): void {
     // Its text still shows the addresses that it names.
     const { addresses, addressPatterns } = findModuleAddresses(source);
-    for (const address of addresses) {
+    for (const address of new Set(addresses)) {
       for (const target of resolveAddress(address, this.#project, "browser").files) {
         this.#addressed.add(target);
       }
     }
-    for (const pattern of addressPatterns) {
-      const split = splitAddressPattern(pattern);
-      if (split === null) this.#namesAnyFile = true;
-      else {for (const target of resolveAddressPattern(split, this.#sortedPaths)) {
-          this.#addressed.add(target);
-        }}
+    for (const pattern of new Set(addressPatterns)) {
+      if (splitAddressPattern(pattern) === null) this.#namesAnyFile = true;
+      for (const target of this.#matchOnce(pattern, this.#unreadPatterns)) {
+        this.#addressed.add(target);
+      }
     }
     if (error instanceof UncheckedFileError) {
       this.#provisional = true;

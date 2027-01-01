@@ -19,6 +19,10 @@ import {
   __resetLogRecordEmitterForTests,
 } from "#veryfront/utils/logger/logger.ts";
 import { RESOURCE_NOT_FOUND } from "#veryfront/errors";
+import { dirname, join } from "#veryfront/compat/path/index.ts";
+import { withTempDir } from "#veryfront/testing/deno-compat.ts";
+import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
+import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import { buildRenderCachePrefix } from "#veryfront/cache/keys/builders/render.ts";
 import type { PageFileManifest } from "#veryfront/release-assets/client-module-map.ts";
@@ -581,6 +585,45 @@ describe("files that a published page lists", () => {
         "*",
         { outDir },
       );
+    }
+  });
+
+  it("finds a release's own browser runtime on disk, also in a hidden folder", async () => {
+    Deno.env.set(PAGE_FILE_LISTS_ENV, "*");
+    const files = makeFiles("pages");
+    const release = await buildRelease({ config: { router: "pages" }, files });
+    try {
+      for (const hasRuntime of [true, false]) {
+        await withTempDir(async (projectDir) => {
+          const all = hasRuntime
+            ? { ...files, ".output/_veryfront/hydration-runtime.0123abcd.js": "export {};" }
+            : files;
+          for (const [path, content] of Object.entries(all)) {
+            await Deno.mkdir(dirname(join(projectDir, path)), { recursive: true });
+            await Deno.writeTextFile(join(projectDir, path), content);
+          }
+          const releaseId = `on-disk-${hasRuntime}`;
+          const manifest = { ...release.manifest, releaseId };
+          const remove = registerManifestFetcherForRelease(
+            releaseId,
+            () => Promise.resolve({ state: "ready", manifest_version: 1, manifest }),
+          );
+          try {
+            const page = await getReleaseManifestForPage(releaseId, {
+              adapter: denoAdapter,
+              projectDir,
+              projectId: release.projectId,
+              config: { router: "pages", build: { outDir: ".output" } },
+            });
+            assert(page && Object.keys(page.modules).length > 0);
+            assertEquals(page.links === undefined, hasRuntime);
+          } finally {
+            remove?.();
+          }
+        });
+      }
+    } finally {
+      await release.dispose();
     }
   });
 

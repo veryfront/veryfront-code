@@ -3745,6 +3745,34 @@ describe("browser modules", () => {
     }
   });
 
+  it("matches whole folders for an unchecked file with very many computed addresses", async () => {
+    const addresses = Array.from(
+      { length: 201 },
+      (_, index) => `\`/_vf_modules/maps/\${n}-${index}.js\``,
+    );
+    const files: Record<string, string> = {
+      "pages/index.tsx":
+        `import "../ui/Many.tsx"; import "../maps/one-0.ts"; import "../maps/plain.ts"; export default () => null;`,
+      "ui/Many.tsx": `export const load = (n) => ["MANY", ${addresses.join()}];`,
+      "maps/one-0.ts": `export {};`,
+      "maps/plain.ts": `export {};`,
+    };
+    const bundler = resolve<Bundler>("Bundler");
+    register<Bundler>("Bundler", {
+      bundle: (options) => bundler.bundle(options),
+      transform: (options) =>
+        options.code.includes("MANY")
+          ? Promise.reject(Object.assign(new Error("Too slow."), { name: "SourceCheckError" }))
+          : bundler.transform(options),
+    });
+    try {
+      const { addressed } = await collect(files);
+      assertEquals([...addressed].toSorted(), ["maps/one-0.ts", "maps/plain.ts"]);
+    } finally {
+      register("Bundler", bundler);
+    }
+  });
+
   it("reports when a script text of another file cannot be read", async () => {
     const files = {
       "pages/index.tsx": `import { text } from "../lib/text";

@@ -2,17 +2,20 @@
 
 import type { VeryfrontConfig } from "#veryfront/config";
 import { registerLRUCache } from "#veryfront/cache";
-import { join, resolve } from "#veryfront/compat/path/index.ts";
+import { join } from "#veryfront/compat/path/index.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { isNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 import {
   getReadyManifestForRenderAsync,
   isManifestUnread,
 } from "#veryfront/release-assets/manifest-cache.ts";
-import { pathBelowRoot } from "#veryfront/release-assets/route-path.ts";
 import type { PageFileManifest } from "#veryfront/release-assets/client-module-map.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import { isPageFileListsEnabled } from "#veryfront/release-assets/page-file-lists-setting.ts";
-import { isVersionedProdHydrationModulePath } from "#veryfront/html/hydration-script-builder/prod-path.ts";
+import {
+  hasImmutableReleaseHydrationRuntime,
+  listReleaseRuntimes,
+} from "#veryfront/html/hydration-script-builder/prod-runtime-selection.ts";
 import { ROOT_MIDDLEWARE_FILES } from "#veryfront/middleware/root-files.ts";
 import { serverLogger } from "#veryfront/utils";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
@@ -62,6 +65,8 @@ export interface BrowserModuleScope {
 interface ProjectBrowserModules extends BrowserModules {
   /** All names for lookup order. Only files in paths can be sent to a browser. */
   sourcePaths: ReadonlySet<string>;
+  /** Looked up only for projects with the setting for page file lists. */
+  hasOwnRuntime: boolean;
 }
 
 interface CacheEntry {
@@ -116,6 +121,25 @@ async function listProjectFiles(
   return paths;
 }
 
+/** True when the release brings a browser runtime of its own, which may need the full list. */
+async function findOwnRuntime(
+  { adapter, projectDir, projectId, releaseId, config }: BrowserModuleScope,
+): Promise<boolean> {
+  if (!isPageFileListsEnabled(projectId)) return false;
+  if (!hasImmutableReleaseHydrationRuntime(releaseId ?? undefined)) return false;
+  try {
+    const runtimes = listReleaseRuntimes({
+      fs: adapter.fs,
+      projectDir,
+      buildOutDir: config?.build?.outDir,
+    });
+    return !(await runtimes.next()).done;
+  } catch (error) {
+    if (isNotFoundError(error)) return false;
+    throw error;
+  }
+}
+
 async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
   const startedAt = Date.now();
   const latestKey = scope.releaseId ? null : buildKey(scope, null);
@@ -154,7 +178,11 @@ async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
       modules: modules.paths.size,
       durationMs: Date.now() - startedAt,
     });
-    return { modules: { ...modules, sourcePaths: sources.paths }, collectedAt: Date.now() };
+    const hasOwnRuntime = await findOwnRuntime(scope);
+    return {
+      modules: { ...modules, sourcePaths: sources.paths, hasOwnRuntime },
+      collectedAt: Date.now(),
+    };
   } catch (error) {
     logger.error("Browser modules could not be collected", {
       projectId: scope.projectId,
@@ -301,19 +329,6 @@ function limitManifestToBrowserModules(
   return limited;
 }
 
-/** True when the release brings a browser runtime of its own, which may need the full list. */
-function hasOwnRuntime(
-  sourcePaths: ReadonlySet<string>,
-  { projectDir, config }: Pick<BrowserModuleScope, "projectDir" | "config">,
-): boolean {
-  const folder = resolve(projectDir, config?.build?.outDir || "dist", "_veryfront");
-  return [...sourcePaths].some((path) => {
-    if (!path.includes("_veryfront/")) return false;
-    const file = pathBelowRoot(resolve(projectDir, path), folder);
-    return file !== null && isVersionedProdHydrationModulePath(`/_veryfront/${file}`);
-  });
-}
-
 function hasRootMiddleware(sourcePaths: ReadonlySet<string>, config?: VeryfrontConfig): boolean {
   return ROOT_MIDDLEWARE_FILES.some((file) => sourcePaths.has(file)) ||
     Boolean(config?.middleware?.custom?.length);
@@ -322,7 +337,7 @@ function hasRootMiddleware(sourcePaths: ReadonlySet<string>, config?: VeryfrontC
 function canListOwnFiles(collected: ProjectBrowserModules, scope: BrowserModuleScope): boolean {
   return isPageFileListsEnabled(scope.projectId) &&
     hasRootMiddleware(collected.sourcePaths, scope.config) &&
-    !hasOwnRuntime(collected.sourcePaths, scope);
+    !collected.hasOwnRuntime;
 }
 
 /** Whether pages of a release can list only their own files. Unknown counts as true. */
@@ -367,7 +382,7 @@ function withOwnFileLists(
     return withoutModules(manifest);
   }
   if (!hasRootMiddleware(collected.sourcePaths, scope.config)) return manifest;
-  if (hasOwnRuntime(collected.sourcePaths, scope)) {
+  if (collected.hasOwnRuntime) {
     reportListProblem(scope, "runtime");
     return manifest;
   }
