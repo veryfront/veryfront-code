@@ -259,6 +259,7 @@ describe("eval/studio", () => {
             name: "answer.contains",
             family: "answer",
             severity: "gate",
+            label: 'Answer contains "Paris"',
             explanation: "Expected Paris.",
             evidence: { expected: "Paris" },
           },

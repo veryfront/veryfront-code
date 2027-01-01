@@ -67,10 +67,10 @@ type EvalSummaryArtifact = {
   exports?: EvalReport["exports"];
   baseline?: EvalReportComparison;
   /** Judge metrics that did not pass, with the judge's explanation. Absent when none failed. */
-  judgeFailures?: EvalJudgeFailure[];
+  judgeFailures?: EvalFailedResult[];
 };
 
-type EvalJudgeFailure = {
+type EvalFailedResult = {
   recordId: string;
   exampleId: string;
   repetition: number;
@@ -393,11 +393,23 @@ function sortEvals(evals: DiscoveredEval[]): DiscoveredEval[] {
  * Collect judge metrics that did not pass. `summary.gateFailures` covers gate and budget failures
  * only, so a soft judge verdict and its explanation would otherwise stay in `results.jsonl`.
  */
-function collectJudgeFailures(report: EvalReport): EvalJudgeFailure[] {
-  const failures: EvalJudgeFailure[] = [];
+function collectJudgeFailures(report: EvalReport): EvalFailedResult[] {
+  return collectFailedResults(report, (result) => result.family === "judge");
+}
+
+/** Collect every other metric and check that did not pass. */
+function collectCheckFailures(report: EvalReport): EvalFailedResult[] {
+  return collectFailedResults(report, (result) => result.family !== "judge");
+}
+
+function collectFailedResults(
+  report: EvalReport,
+  include: (result: EvalMetricResult) => boolean,
+): EvalFailedResult[] {
+  const failures: EvalFailedResult[] = [];
   for (const record of report.records) {
     for (const result of [...(record.metrics ?? []), ...(record.checks ?? [])]) {
-      if (result.family !== "judge" || result.skipped || result.pass !== false) continue;
+      if (!include(result) || result.skipped || result.pass !== false) continue;
       failures.push({
         recordId: record.id,
         exampleId: record.exampleId,
@@ -446,11 +458,11 @@ function markdownCell(value: string): string {
   return value.replaceAll("|", "\\|").replaceAll("\n", " ");
 }
 
-/** Longest judge explanation rendered in report.md. The full text stays in summary.json. */
+/** Longest explanation rendered in report.md. The full text stays in results.jsonl. */
 const MAX_EXPLANATION_LENGTH = 500;
 
 /**
- * Render model-written text as one inert table cell: a single line of bounded length, with HTML
+ * Render untrusted text as one inert table cell: a single line of bounded length, with HTML
  * and Markdown syntax escaped so it cannot add cells, markup, links, or images to the report.
  */
 function untrustedTextCell(value: string): string {
@@ -509,6 +521,28 @@ function usageRows(usage: EvalUsage | undefined): Array<[string, string]> {
   return rows.filter(([, value]) => value !== "-");
 }
 
+/** Add failed results as a titled table, or nothing when there are none. */
+function pushFailedResults(lines: string[], title: string, failures: EvalFailedResult[]): void {
+  if (failures.length === 0) return;
+  lines.push(
+    "",
+    `## ${title}`,
+    "",
+    "| Example | Metric | Severity | Result | Score | Explanation |",
+    "| --- | --- | --- | --- | ---: | --- |",
+  );
+  for (const failure of failures) {
+    const name = `\`${markdownCell(failure.name)}\``;
+    const metric = failure.label ? `${untrustedTextCell(failure.label)} (${name})` : name;
+    const score = failure.score === undefined ? "-" : failure.score.toFixed(2);
+    const explanation = failure.explanation ? untrustedTextCell(failure.explanation) : "-";
+    const recordId = markdownCell(failure.recordId);
+    lines.push(
+      `| \`${recordId}\` | ${metric} | ${failure.severity} | ${failure.status} | ${score} | ${explanation} |`,
+    );
+  }
+}
+
 function createEvalMarkdownReport(
   report: EvalReport,
   baseline?: EvalReportComparison,
@@ -563,26 +597,8 @@ function createEvalMarkdownReport(
     );
   }
 
-  const judgeFailures = collectJudgeFailures(report);
-  if (judgeFailures.length > 0) {
-    lines.push(
-      "",
-      "## Failed judge metrics",
-      "",
-      "| Example | Metric | Severity | Result | Score | Explanation |",
-      "| --- | --- | --- | --- | ---: | --- |",
-    );
-    for (const failure of judgeFailures) {
-      const name = `\`${markdownCell(failure.name)}\``;
-      lines.push(
-        `| \`${markdownCell(failure.recordId)}\` | ${
-          failure.label ? `${untrustedTextCell(failure.label)} (${name})` : name
-        } | ${failure.severity} | ${failure.status} | ${
-          failure.score === undefined ? "-" : failure.score.toFixed(2)
-        } | ${failure.explanation ? untrustedTextCell(failure.explanation) : "-"} |`,
-      );
-    }
-  }
+  pushFailedResults(lines, "Failed checks", collectCheckFailures(report));
+  pushFailedResults(lines, "Failed judge metrics", collectJudgeFailures(report));
 
   if (baseline) {
     const direction = baseline.passRateDelta >= 0 ? "+" : "";

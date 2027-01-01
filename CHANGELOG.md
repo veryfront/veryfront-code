@@ -110,6 +110,30 @@ provider keep the same markup. Explicit page `components` still take precedence.
 Releases built before this version apply the provider in the browser too, without
 a new deployment.
 
+### Changed: Eval reports say why a check failed
+
+Labels of built-in metrics name the check instead of an outcome, such as
+`Answer contains "15.21"` in place of `Answer contained "15.21"`. If you match
+on label text, match on the metric `name` instead. Names stay the same.
+
+A failed built-in metric or `ctx.expect` check has a one-line `explanation`,
+such as `Expected "15.21" in the answer.` Entries in `summary.gateFailures`
+include the `label`, and `report.md` lists failed checks. In JUnit reports, the
+explanation replaces the evidence JSON as the failure text. The evidence stays
+in `results.jsonl`.
+
+To export these explanations, set `includeMetricExplanations` and
+`includeMetricEvidence`. Explanations from `answer.exactMatch` and
+`answer.jsonMatch` also need `includeReferences`, because they can quote the
+reference. Judge and custom metric explanations need only
+`includeMetricExplanations`.
+
+The new `label` on gate failures is optional, so application code needs no change.
+
+Affected exports
+
+- `./eval#EvalGateFailureSummary changed`
+
 ### Changed: Set eval budgets in credits
 
 Use `costCredits` for model comparison policies and recalculate your limits

@@ -775,5 +775,16 @@
     "digests": {
       "./knowledge#OkfDocumentInspection changed": "7ba00f9f07df"
     }
+  },
+  {
+    "reason": "Gate failures carry the label of the failed check, so a report names it in plain words.",
+    "migration": "None. The new label property is optional.",
+    "compatible": true,
+    "breaks": [
+      "./eval#EvalGateFailureSummary changed"
+    ],
+    "digests": {
+      "./eval#EvalGateFailureSummary changed": "e122f8355902"
+    }
   }
 ]

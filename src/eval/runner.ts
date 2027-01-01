@@ -1,5 +1,6 @@
 import { createEvalCheckContext } from "./expect.ts";
 import { isEvalDefinition } from "./factory.ts";
+import { formatEvalMetricLabel } from "./metric-labels.ts";
 import { createEvalDatasetMetadata, createEvalReport, evalRecordPassed } from "./report.ts";
 import { createEvalRunId } from "./run-id.ts";
 import {
@@ -384,11 +385,13 @@ function metricEvaluationFailure(
   metric: EvalDefinition["metrics"][number],
   explanation: string,
 ): EvalMetricResult {
+  const label = formatEvalMetricLabel(metric.name, metric.config);
   return {
     name: metric.name,
     family: metric.family,
     severity: metric.severity,
     pass: false,
+    ...(label !== undefined ? { label } : {}),
     explanation,
   };
 }

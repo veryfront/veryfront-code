@@ -6,6 +6,9 @@
  * the config its factory captured, so the parameter that makes the assertion specific travels with
  * the result into reports and CLI output.
  *
+ * A label also travels on failed results, so it names the check and never its outcome: "Answer
+ * contains", not "Answer contained".
+ *
  * @module
  */
 
@@ -15,15 +18,13 @@ const MAX_PARAM_LENGTH = 40;
 // Null-prototype: a metric named `toString` or `constructor` must miss the table, not inherit a
 // function off `Object.prototype` and hand it back as a label.
 const STATIC_LABELS: Record<string, string> = Object.assign(Object.create(null), {
-  "answer.exactMatch": "Answer matched the reference exactly",
-  "answer.jsonMatch": "Answer matched the expected JSON",
-  "answer.groundedness": "Answer was grounded in its sources",
-  "agent.noFailedTools": "Agent had no failed tool calls",
-  "knowledge.citationPrecision": "Knowledge citations were precise",
-  "knowledge.citationRecall": "Knowledge citations were complete",
-  "ops.tokens": "Token usage stayed within budget",
-  // Names the judge without an outcome: this label also travels on each failed result, where
-  // "passed" contradicted `pass: false`.
+  "answer.exactMatch": "Answer matches the reference exactly",
+  "answer.jsonMatch": "Answer matches the expected JSON",
+  "answer.groundedness": "Answer is grounded in its sources",
+  "agent.noFailedTools": "No failed tool calls",
+  "knowledge.citationPrecision": "Knowledge citation precision",
+  "knowledge.citationRecall": "Knowledge citation recall",
+  "ops.tokens": "Token usage within budget",
   "judge.rubric": "LLM as a judge",
 });
 
@@ -52,27 +53,29 @@ export function formatEvalMetricLabel(
   switch (name) {
     case "answer.contains": {
       const text = readString(config, "text");
-      return text ? `Answer contained "${elide(text)}"` : "Answer contained the expected text";
+      return text ? `Answer contains "${elide(text)}"` : "Answer contains the expected text";
     }
     case "answer.regex": {
       const pattern = readString(config, "pattern");
       return pattern
-        ? `Answer matched pattern ${elide(pattern)}`
-        : "Answer matched the expected pattern";
+        ? `Answer matches pattern ${elide(pattern)}`
+        : "Answer matches the expected pattern";
     }
     case "agent.calledTool": {
       const tool = readString(config, "tool");
-      return tool ? `Agent called tool "${elide(tool)}"` : "Agent called the expected tool";
+      return tool ? `Agent calls tool "${elide(tool)}"` : "Agent calls the expected tool";
     }
     case "agent.notCalledTool": {
       const tool = readString(config, "tool");
-      return tool ? `Agent did not call tool "${elide(tool)}"` : "Agent avoided the excluded tool";
+      return tool
+        ? `Agent does not call tool "${elide(tool)}"`
+        : "Agent does not call the excluded tool";
     }
     case "agent.toolCallCount": {
       const tool = readString(config, "tool");
       return tool
-        ? `Agent call count for tool "${elide(tool)}" was in range`
-        : "Agent tool call count was in range";
+        ? `Agent call count for tool "${elide(tool)}" within range`
+        : "Agent tool call count within range";
     }
     case "knowledge.recallAtK": {
       const k = readNumber(config, "k");
@@ -89,14 +92,12 @@ export function formatEvalMetricLabel(
     case "ops.latency": {
       const maxMs = readNumber(config, "maxMs");
       return maxMs === undefined
-        ? "Latency stayed within budget"
-        : `Latency stayed under ${maxMs}ms`;
+        ? "Answers within the latency budget"
+        : `Answers within ${maxMs}ms`;
     }
     case "ops.cost": {
       const maxCredits = readNumber(config, "maxCredits");
-      return maxCredits === undefined
-        ? "Cost stayed within budget"
-        : `Cost stayed under ${maxCredits} credits`;
+      return maxCredits === undefined ? "Cost within budget" : `Cost within ${maxCredits} credits`;
     }
     default:
       return STATIC_LABELS[name];
