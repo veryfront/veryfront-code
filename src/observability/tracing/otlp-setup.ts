@@ -12,7 +12,6 @@
  * - OTEL_EXPORTER_OTLP_HEADERS: Auth headers
  **************************/
 
-import { controlPlaneRunRouteTemplate } from "#veryfront/channels/control-plane-routes.ts";
 import { isTruthyEnvValue } from "#veryfront/utils/constants/env.ts";
 import { MAX_SPAN_NAME_LENGTH } from "#veryfront/utils/constants/index.ts";
 import { __registerTraceContextGetter, serverLogger } from "#veryfront/utils/logger/logger.ts";
@@ -39,6 +38,7 @@ import {
   unwrapPublicContext,
   unwrapPublicSpan,
 } from "./api-shim.ts";
+import { nameServerSpanByStatus, serverSpanName, trackServerSpanName } from "./server-span-name.ts";
 import { formatTraceparent, parseTraceparent } from "./traceparent.ts";
 import { getHostTelemetryEnv } from "./telemetry-env.ts";
 import {
@@ -502,11 +502,11 @@ export function startServerSpan(
   try {
     ctx = unwrapPublicContext((parentContext ?? getActiveContextSafely()) as Context);
     spanPath = sanitizeUrlForSpan(path);
-    // The name carries the route template, so one series covers every run. The
-    // resolved path stays on `http.target` below, where it costs no cardinality.
+    // The name stays bounded, because it becomes a metric label. The resolved
+    // path stays on `http.target` below, where it costs no cardinality.
     const candidate = getTracingRuntime().tracer.startSpan(
       sanitizeTelemetryText(
-        `${method} ${controlPlaneRunRouteTemplate(spanPath)}`,
+        serverSpanName(method, spanPath),
         MAX_SPAN_NAME_LENGTH,
       ),
       { kind: SpanKind.SERVER },
@@ -514,6 +514,7 @@ export function startServerSpan(
     );
     if (!isUsableSpan(candidate)) throw new TypeError("Tracer returned an invalid server span");
     span = candidate;
+    trackServerSpanName(span, method, spanPath);
   } catch (error) {
     reportTelemetryFailure("Failed to start server span", error);
     return null;
@@ -552,6 +553,10 @@ export function endServerSpan(span: unknown, statusCode: number, error?: Error):
   runTelemetryOperation(
     () => otelSpan.setAttribute("http.status_code", statusCode),
     "Failed to set server span status code",
+  );
+  runTelemetryOperation(
+    () => nameServerSpanByStatus(otelSpan, statusCode),
+    "Failed to name server span",
   );
 
   if (error) {
