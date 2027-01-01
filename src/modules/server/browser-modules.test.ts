@@ -3839,6 +3839,12 @@ describe("browser modules", () => {
       ["ui/it's.ts", script("{`/_vf_modules/ui/it's${n}.js`}")],
       ["ui/a.ts", `const a = 1; // "_vf_modules/"\n${script('"/_vf_modules/ui/a.js"')}`],
       ["ui/a.ts", `/*! "_vf_modules/" */\n${script('"/_vf_modules/ui/a.js"')}`],
+      // The time to parse the code grows with the square of its comments, so it is read as it is.
+      [
+        "ui/a.ts",
+        `/* "_vf_modules/" */ ${script('"/_vf_modules/ui/a.js"')}${"/**/".repeat(10_001)}`,
+        "/@",
+      ],
       ["ui/a.ts", `// "_vf_modules/"\n${script('"/_vf_modules/ui/a.js"')}`],
     ];
     for (const [target, source, root] of cases) {
