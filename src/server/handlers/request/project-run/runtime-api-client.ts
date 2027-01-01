@@ -115,8 +115,11 @@ interface RuntimeApiRequest {
   raw?: { bytes: Uint8Array; headers: Record<string, string> };
 }
 
-function ownOption(record: object, key: string): unknown {
-  return getOwnDataProperty(record as Record<string, unknown>, key);
+function ownOption<
+  T extends RuntimeApiClientAuthority | RuntimeApiRequest,
+  K extends keyof T & string,
+>(record: T, key: K): T[K] | undefined {
+  return getOwnDataProperty(record as Record<string, unknown>, key) as T[K] | undefined;
 }
 
 export function createRuntimeApiClient(
@@ -128,13 +131,11 @@ export function createRuntimeApiClient(
   // Project code shares this process and can define these names on
   // Object.prototype, so only the caller's own data properties count.
   const canonicalWriterAuthority = ownOption(authority, "canonicalWriterAuthority") === true;
-  const retainedWriterToken = ownOption(authority, "retainedWriterToken") as string | undefined;
-  const retainedBearerToken = ownOption(authority, "retainedBearerToken") as string | undefined;
+  const retainedWriterToken = ownOption(authority, "retainedWriterToken");
+  const retainedBearerToken = ownOption(authority, "retainedBearerToken");
   const retainedChildWriterAuthority =
     ownOption(authority, "retainedChildWriterAuthority") === true;
-  const authoritySurface = (ownOption(authority, "authoritySurface") as
-    | RuntimeOwnershipProbeAuthoritySurface
-    | undefined) ??
+  const authoritySurface = ownOption(authority, "authoritySurface") ??
     "current-generation";
   // Every client uses the host-owned API origin; project env files cannot
   // select it. A client that may carry the current-attempt writer credential
@@ -156,8 +157,8 @@ export function createRuntimeApiClient(
 
   function requestBody(request: RuntimeApiRequest): BodyInit | undefined {
     const body = ownOption(request, "body");
-    const retainedWireBody = ownOption(request, "retainedWireBody") as string | undefined;
-    const raw = ownOption(request, "raw") as RuntimeApiRequest["raw"];
+    const retainedWireBody = ownOption(request, "retainedWireBody");
+    const raw = ownOption(request, "raw");
     if (raw) return new Uint8Array(raw.bytes);
     if (retainedWireBody !== undefined) return retainedWireBody;
     return body === undefined ? undefined : capturedArtifactJsonStringify(body);
@@ -168,12 +169,10 @@ export function createRuntimeApiClient(
     path: string,
     request: RuntimeApiRequest = {},
   ): Promise<T> {
-    const params = ownOption(request, "params") as Record<string, string> | undefined;
-    const retainedIdempotencyKey = ownOption(request, "retainedIdempotencyKey") as
-      | string
-      | undefined;
-    const raw = ownOption(request, "raw") as RuntimeApiRequest["raw"];
-    const signal = (ownOption(request, "signal") as AbortSignal | undefined) ?? defaultSignal;
+    const params = ownOption(request, "params");
+    const retainedIdempotencyKey = ownOption(request, "retainedIdempotencyKey");
+    const raw = ownOption(request, "raw");
+    const signal = ownOption(request, "signal") ?? defaultSignal;
     const url = new URL(`${apiUrl}${path}`);
     for (const [key, value] of Object.entries(params ?? {})) {
       url.searchParams.set(key, value);
