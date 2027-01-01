@@ -5439,7 +5439,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "apollo",
     "displayName": "Apollo.io",
     "icon": "apollo.svg",
-    "description": "Search and enrich people, companies, and contacts in Apollo.io",
+    "description":
+      "Search and enrich people and companies, and manage contacts, accounts, deals and tasks in Apollo.io",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -5462,6 +5463,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search People",
       "description": "Search people",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://api.apollo.io/api/v1/mixed_people/search",
@@ -5511,6 +5513,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Organizations",
       "description": "Search organizations (consumes credits)",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.apollo.io/api/v1/mixed_companies/search",
@@ -5537,6 +5540,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Enrich Person",
       "description": "Enrich person (consumes credits)",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.apollo.io/api/v1/people/match",
@@ -5563,6 +5567,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Enrich Organization",
       "description": "Enrich organization (consumes credits)",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "GET",
         "url": "https://api.apollo.io/api/v1/organizations/enrich",
@@ -5581,6 +5586,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Contacts",
       "description": "Search contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://api.apollo.io/api/v1/contacts/search",
@@ -5606,6 +5612,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Contact",
       "description": "Create contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.apollo.io/api/v1/contacts",
@@ -5627,6 +5634,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Contact",
       "description": "Update contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.apollo.io/api/v1/contacts/{contactId}",
@@ -5646,6 +5654,514 @@ export const connectors: IntegrationConfig[] = [
           "organization_name": { "type": "string", "description": "Company name" },
         },
         "response": { "transform": "contact" },
+      },
+    }, {
+      "id": "apollo__get_contact",
+      "name": "Get Contact",
+      "description": "Get contact",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.apollo.io/api/v1/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Apollo contact ID (from Search Contacts)",
+            "required": true,
+            "pattern": "^[A-Za-z0-9]+$",
+          },
+        },
+        "response": { "transform": "contact" },
+      },
+    }, {
+      "id": "apollo__search_accounts",
+      "name": "Search Accounts",
+      "description": "Search accounts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/accounts/search",
+        "body": {
+          "q_organization_name": {
+            "type": "string",
+            "description": "Keywords that match part of an account name",
+          },
+          "account_stage_ids": {
+            "type": "array",
+            "description": "Account stage IDs to include (from List Account Stages)",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Account stage IDs to include (from List Account Stages)",
+            },
+          },
+          "sort_by_field": {
+            "type": "string",
+            "description": "Sort field",
+            "inputSchema": {
+              "type": "string",
+              "enum": ["account_last_activity_date", "account_created_at", "account_updated_at"],
+              "description": "Sort field",
+            },
+          },
+          "sort_ascending": {
+            "type": "boolean",
+            "description": "Sort ascending (only with sort_by_field)",
+          },
+          "page": {
+            "type": "number",
+            "description": "Page number (1-based)",
+            "inputSchema": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Page number (1-based)",
+            },
+          },
+          "per_page": {
+            "type": "number",
+            "description": "Results per page (1 to 100, default 25)",
+            "inputSchema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "description": "Results per page (1 to 100, default 25)",
+            },
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["accounts"],
+            "collectionName": "accounts",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "domain" }, {
+              "name": "account_stage_id",
+            }, { "name": "owner_id" }],
+            "outputFields": [{ "name": "pagination", "kind": "object" }],
+            "omitted": "organization details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "apollo__create_account",
+      "name": "Create Account",
+      "description": "Create account",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/accounts",
+        "body": {
+          "name": {
+            "type": "string",
+            "description":
+              "Account name. Provide a name or domain. Search Accounts first because Apollo creates duplicates.",
+          },
+          "domain": {
+            "type": "string",
+            "description": "Account domain without www., e.g. apollo.io. Provide a domain or name.",
+          },
+          "owner_id": {
+            "type": "string",
+            "description": "Apollo user ID of the account owner (from List Users)",
+          },
+          "account_stage_id": {
+            "type": "string",
+            "description": "Account stage ID (from List Account Stages)",
+          },
+          "phone": { "type": "string", "description": "Primary phone number" },
+          "raw_address": {
+            "type": "string",
+            "description": "Corporate location, e.g. Dublin, Ireland",
+          },
+          "typed_custom_fields": {
+            "type": "object",
+            "description":
+              'Custom field values keyed by Apollo custom field ID, e.g. {"60c39ed82bd02f01154c470a": "2025-08-07"}',
+          },
+        },
+        "response": { "transform": "account" },
+      },
+    }, {
+      "id": "apollo__update_account",
+      "name": "Update Account",
+      "description": "Update account",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.apollo.io/api/v1/accounts/{accountId}",
+        "params": {
+          "accountId": {
+            "type": "string",
+            "in": "path",
+            "description": "Apollo account ID (from Search Accounts)",
+            "required": true,
+            "pattern": "^[A-Za-z0-9]+$",
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Account name" },
+          "domain": {
+            "type": "string",
+            "description": "Account domain without www., e.g. apollo.io",
+          },
+          "owner_id": {
+            "type": "string",
+            "description": "Apollo user ID of the account owner (from List Users)",
+          },
+          "account_stage_id": {
+            "type": "string",
+            "description": "Account stage ID (from List Account Stages)",
+          },
+          "phone": { "type": "string", "description": "Primary phone number" },
+          "raw_address": {
+            "type": "string",
+            "description": "Corporate location, e.g. Dublin, Ireland",
+          },
+          "typed_custom_fields": {
+            "type": "object",
+            "description":
+              'Custom field values keyed by Apollo custom field ID, e.g. {"60c39ed82bd02f01154c470a": "2025-08-07"}',
+          },
+        },
+        "response": { "transform": "account" },
+      },
+    }, {
+      "id": "apollo__list_account_stages",
+      "name": "List Account Stages",
+      "description": "List account stages",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.apollo.io/api/v1/account_stages",
+        "response": { "transform": "account_stages" },
+      },
+    }, {
+      "id": "apollo__list_deals",
+      "name": "List Deals",
+      "description": "List deals",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.apollo.io/api/v1/opportunities/search",
+        "params": {
+          "q_opportunity_name": {
+            "type": "string",
+            "in": "query",
+            "description": "Keywords that must all match the deal or account name",
+          },
+          "account_ids": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Only deals of these account IDs (from Search Accounts)",
+            "queryName": "account_ids[]",
+          },
+          "opportunity_stage_ids": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Only deals in these stage IDs (from List Deal Stages)",
+            "queryName": "opportunity_stage_ids[]",
+          },
+          "opportunity_is_closed": {
+            "type": "boolean",
+            "in": "query",
+            "description": "true for closed deals only, false for open deals only; omit for both",
+          },
+          "sort_by_field": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sort field: opportunity_created_at (default), opportunity_updated_at, opportunity_close_date, amount, is_closed or is_won",
+            "pattern":
+              "^(opportunity_created_at|opportunity_updated_at|opportunity_close_date|amount|is_closed|is_won)$",
+          },
+          "sort_ascending": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Sort ascending instead of descending",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 100, default 25)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["opportunities"],
+            "collectionName": "deals",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "amount" },
+              { "name": "account_id" },
+              { "name": "opportunity_stage_id" },
+              { "name": "closed_date" },
+              { "name": "is_closed" },
+              { "name": "is_won" },
+              { "name": "owner_id" },
+            ],
+            "outputFields": [{ "name": "pagination", "kind": "object" }],
+            "omitted": "account details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "apollo__get_deal",
+      "name": "Get Deal",
+      "description": "Get deal",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.apollo.io/api/v1/opportunities/{opportunityId}",
+        "params": {
+          "opportunityId": {
+            "type": "string",
+            "in": "path",
+            "description": "Apollo deal ID (from List Deals)",
+            "required": true,
+            "pattern": "^[A-Za-z0-9]+$",
+          },
+        },
+        "response": { "transform": "opportunity" },
+      },
+    }, {
+      "id": "apollo__create_deal",
+      "name": "Create Deal",
+      "description": "Create deal",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/opportunities",
+        "body": {
+          "name": { "type": "string", "description": "Deal name", "required": true },
+          "owner_id": {
+            "type": "string",
+            "description": "Apollo user ID of the deal owner (from List Users)",
+          },
+          "account_id": {
+            "type": "string",
+            "description": "Apollo account ID the deal belongs to (from Search Accounts)",
+          },
+          "amount": {
+            "type": "string",
+            "description":
+              "Deal value as digits only, without commas or currency symbols, e.g. 55000; the currency is the team default",
+          },
+          "opportunity_stage_id": {
+            "type": "string",
+            "description": "Deal stage ID (from List Deal Stages)",
+          },
+          "closed_date": { "type": "string", "description": "Estimated close date as YYYY-MM-DD" },
+          "typed_custom_fields": {
+            "type": "object",
+            "description":
+              'Custom field values keyed by Apollo custom field ID, e.g. {"60c39ed82bd02f01154c470a": "2025-08-07"}',
+          },
+        },
+        "response": { "transform": "opportunity" },
+      },
+    }, {
+      "id": "apollo__update_deal",
+      "name": "Update Deal",
+      "description": "Update deal",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.apollo.io/api/v1/opportunities/{opportunityId}",
+        "params": {
+          "opportunityId": {
+            "type": "string",
+            "in": "path",
+            "description": "Apollo deal ID (from List Deals)",
+            "required": true,
+            "pattern": "^[A-Za-z0-9]+$",
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Deal name" },
+          "owner_id": {
+            "type": "string",
+            "description": "Apollo user ID of the deal owner (from List Users)",
+          },
+          "amount": {
+            "type": "string",
+            "description":
+              "Deal value as digits only, without commas or currency symbols, e.g. 55000; the currency is the team default",
+          },
+          "opportunity_stage_id": {
+            "type": "string",
+            "description": "Deal stage ID (from List Deal Stages)",
+          },
+          "closed_date": { "type": "string", "description": "Estimated close date as YYYY-MM-DD" },
+          "typed_custom_fields": {
+            "type": "object",
+            "description":
+              'Custom field values keyed by Apollo custom field ID, e.g. {"60c39ed82bd02f01154c470a": "2025-08-07"}',
+          },
+        },
+        "response": { "transform": "opportunity" },
+      },
+    }, {
+      "id": "apollo__list_deal_stages",
+      "name": "List Deal Stages",
+      "description": "List deal stages",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.apollo.io/api/v1/opportunity_stages",
+        "response": { "transform": "opportunity_stages" },
+      },
+    }, {
+      "id": "apollo__search_tasks",
+      "name": "Search Tasks",
+      "description": "Search tasks (master key)",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/tasks/search",
+        "params": {
+          "sort_by_field": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort field: task_due_at or task_priority",
+            "pattern": "^(task_due_at|task_priority)$",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 100, default 25)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["tasks"],
+            "collectionName": "tasks",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "type" },
+              { "name": "status" },
+              { "name": "priority" },
+              { "name": "due_at" },
+              { "name": "contact_id" },
+              { "name": "user_id" },
+              { "name": "note", "maxLength": 200 },
+            ],
+            "outputFields": [{ "name": "pagination", "kind": "object" }],
+            "omitted": "contact details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "apollo__create_task",
+      "name": "Create Task",
+      "description": "Create task for a teammate",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/tasks",
+        "body": {
+          "user_id": {
+            "type": "string",
+            "description": "Apollo user ID of the task owner (from List Users)",
+            "required": true,
+          },
+          "contact_id": {
+            "type": "string",
+            "description": "Apollo contact ID the task is about (from Search Contacts)",
+            "required": true,
+          },
+          "type": {
+            "type": "string",
+            "description": "Task type",
+            "inputSchema": {
+              "type": "string",
+              "enum": [
+                "call",
+                "outreach_manual_email",
+                "linkedin_step_connect",
+                "linkedin_step_message",
+                "linkedin_step_view_profile",
+                "linkedin_step_interact_post",
+                "action_item",
+              ],
+              "description": "Task type",
+            },
+            "required": true,
+          },
+          "status": {
+            "type": "string",
+            "description":
+              "scheduled for a future task, or completed or skipped for one already done",
+            "inputSchema": {
+              "type": "string",
+              "enum": ["scheduled", "completed", "skipped"],
+              "description":
+                "scheduled for a future task, or completed or skipped for one already done",
+            },
+            "required": true,
+          },
+          "due_at": {
+            "type": "string",
+            "description":
+              "Due date and time in ISO 8601, e.g. 2025-02-15T08:10:30Z (GMT unless an offset is given)",
+            "required": true,
+          },
+          "priority": {
+            "type": "string",
+            "description": "Priority",
+            "inputSchema": {
+              "type": "string",
+              "enum": ["high", "medium", "low"],
+              "description": "Priority",
+            },
+          },
+          "title": {
+            "type": "string",
+            "description": "Task title; Apollo generates one when omitted",
+          },
+          "note": { "type": "string", "description": "Task description for the owner" },
+        },
+        "response": { "transform": "task" },
+      },
+    }, {
+      "id": "apollo__list_users",
+      "name": "List Users",
+      "description": "List users (master key)",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.apollo.io/api/v1/users/search",
+        "params": {
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 100, default 25)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["users"],
+            "collectionName": "users",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "email" }],
+            "outputFields": [{ "name": "pagination", "kind": "object" }],
+            "omitted": "user settings and provider-specific payload fields",
+          },
+        },
       },
     }],
     "prompts": [{
