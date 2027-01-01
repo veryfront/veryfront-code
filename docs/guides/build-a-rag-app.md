@@ -277,7 +277,9 @@ With cloud bootstrap:
 - `veryfront-cloud/openai/...` and `veryfront-cloud/google/...` models route
   through AI Gateway.
 
-The default cloud embedding model is
+A store that sets neither `model` nor `cloudModel`, such as the one in the
+`docs-agent` template, uses the default embedding model:
+`VERYFRONT_DEFAULT_EMBEDDING_MODEL` when it is set, otherwise
 `veryfront-cloud/google/gemini-embedding-001`, served through the managed
 EU-resident Vertex deployment. Reindex documents when changing embedding models;
 vectors from different models are not interchangeable. Existing immutable
@@ -289,6 +291,19 @@ registry and permitted by the project's model policy:
 ```bash title="Terminal"
 export VERYFRONT_DEFAULT_EMBEDDING_MODEL=google/gemini-embedding-001
 ```
+
+A search compares only documents indexed with the model it uses. Veryfront Cloud
+can report how many documents it left out because another embedding model indexed
+them. The results then carry `documentsNeedingRebuild`:
+
+```ts
+const results = await store.search("refund policy");
+if (results.documentsNeedingRebuild) {
+  console.warn(`Index ${results.documentsNeedingRebuild} documents again.`);
+}
+```
+
+The property is absent when there is nothing to report.
 
 ## Use raw Cloud APIs
 

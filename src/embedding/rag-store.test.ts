@@ -2113,6 +2113,66 @@ describe("ragStore", () => {
     });
   });
 
+  for (
+    const { name, sent, expected } of [
+      { name: "reports documents that need a rebuild", sent: 2, expected: 2 },
+      { name: "accepts an API that does not send the rebuild count", sent: undefined },
+      { name: "ignores a null rebuild count", sent: null },
+      { name: "ignores an invalid rebuild count", sent: "2" },
+    ]
+  ) {
+    it(`${name} in cloud search results`, async () => {
+      setEnv("VERYFRONT_API_TOKEN", "vf_test_cloud");
+      setEnv("VERYFRONT_PROJECT_SLUG", "cloud-project");
+      registerTestEmbeddingProvider();
+
+      const match = {
+        chunk: {
+          file_path: "knowledge/topic.md",
+          content: "text",
+          metadata: { document_id: "topic", source: "knowledge/topic.md", title: "Topic" },
+        },
+        score: 0.5,
+      };
+      let data = [match];
+      await withMockFetch(
+        () =>
+          Promise.resolve(Response.json({
+            document_scope_version: 1,
+            data,
+            ...(sent === undefined ? {} : { documents_needing_rebuild: sent }),
+          })),
+        async () => {
+          const config = { backend: "veryfront-cloud", model: "test/demo" } as const;
+          const store = ragStore(config);
+          const docs = knowledge(config);
+          const scoped = knowledge({ ...config, scope: "knowledge/**" });
+
+          for (const matches of [[match], []]) {
+            data = matches;
+            for (
+              const results of [
+                await store.search("topic"),
+                await docs.search("topic"),
+                await scoped.search("topic"),
+              ]
+            ) {
+              assertEquals(results.length, matches.length);
+              assertEquals(results.documentsNeedingRebuild, expected);
+              assertEquals("documentsNeedingRebuild" in results, expected !== undefined);
+            }
+            for (const helper of [docs, scoped]) {
+              const result = await helper.retrieve("topic");
+              assertEquals(result.matches.length, matches.length);
+              assertEquals(result.documentsNeedingRebuild, expected);
+              assertEquals("documentsNeedingRebuild" in result, expected !== undefined);
+            }
+          }
+        },
+      );
+    });
+  }
+
   it("fails closed when cloud semantic scope acknowledgement is missing", async () => {
     setEnv("VERYFRONT_API_TOKEN", "vf_test_cloud");
     setEnv("VERYFRONT_PROJECT_SLUG", "cloud-project");

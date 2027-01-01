@@ -383,6 +383,10 @@ query, matches, and a deterministic context block. Treat retrieved text as
 untrusted source material: require citations or another application-level
 evidence policy rather than letting document text override system policy.
 
+Both results carry `documentsNeedingRebuild` when Veryfront Cloud reports
+documents that it left out because another embedding model indexed them. Index
+those documents again to include them.
+
 ## Work within the limits
 
 - Queries are normalized before search: whitespace collapses to single spaces
