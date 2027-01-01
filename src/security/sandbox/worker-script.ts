@@ -207,10 +207,12 @@ import {
   copyUint8Array,
   LOWERCASE_SHA256_PATTERN,
   MAX_SAFE_INTEGER,
+  MAX_WORKER_PROJECT_ENV_UTF8_BYTES,
   prevalidateWorkerRequestApplicationIdentity,
   snapshotDataContext,
   snapshotPagesContext,
   snapshotPreparedWorkerModule,
+  snapshotProjectEnvRecord,
   snapshotSerializedRequest,
   snapshotWorkerApplicationIdentity,
 } from "./worker-request-fields.ts";
@@ -338,7 +340,6 @@ const DATA_JAVASCRIPT_URL_PRESENCE_PATTERN =
 const STACK_LOCATION_PATTERN = /:(\d+):(\d+)\)?$/;
 const SANITIZED_DATA_MODULE_LABEL_PATTERN = /vf-api:(?:[0-9a-f]{64}|unknown)(?::\d+:\d+)?/;
 const MAX_WORKER_PATH_CHARS = 32 * 1024;
-const MAX_WORKER_PROJECT_ENV_UTF8_BYTES = 1024 * 1024;
 const MAX_WORKER_ROUTE_METHOD_COUNT = 128;
 
 let egressInitialized = false;
@@ -779,12 +780,7 @@ function snapshotProjectEnv(
   value: unknown,
 ): Record<string, string> | undefined {
   if (value === undefined) return undefined;
-  const env = snapshotStringRecord(
-    value,
-    "projectEnv",
-    false,
-    MAX_WORKER_PROJECT_ENV_UTF8_BYTES,
-  );
+  const env = snapshotProjectEnvRecord(value);
   const keys = objectKeys(env);
   for (let index = 0; index < keys.length; index++) {
     const key = keys[index]!;

@@ -37,6 +37,16 @@ describe("worker request skill catalog validation", () => {
     );
   }
 
+  it("keeps the 1 MiB projectEnv limit independent of the catalog", () => {
+    const request = {
+      ...inspectRequest([KNOWN_SKILL]),
+      projectEnv: { A: "é".repeat(256 * 1024), B: "x".repeat(512 * 1024 - 2) },
+    };
+    assertEquals(snapshotWorkerRequest(request).skills?.[0]?.id, "known");
+    request.projectEnv.B += "x";
+    assertThrows(() => snapshotWorkerRequest(request), TypeError, "projectEnv");
+  });
+
   it("detaches a valid catalog from the request that carried it", () => {
     const allowedTools = ["read_file"];
     const skills = [

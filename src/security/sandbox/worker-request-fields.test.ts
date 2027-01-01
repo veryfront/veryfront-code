@@ -4,6 +4,7 @@ import {
   snapshotDataContext,
   snapshotPagesContext,
   snapshotPreparedWorkerModule,
+  snapshotProjectEnvRecord,
   snapshotSerializedRequest,
 } from "./worker-request-fields.ts";
 
@@ -34,6 +35,15 @@ describe("worker request field snapshots", () => {
     assertEquals(pages.cookies, { theme: "dark" });
     assertEquals(data.params, { slug: "original" });
     assertEquals(data.applicationIdentity, null);
+  });
+
+  it("limits projectEnv keys and values together to 1 MiB of UTF-8", () => {
+    const env = { A: "é".repeat(256 * 1024), B: "x".repeat(512 * 1024 - 2) };
+    const snapshot = snapshotProjectEnvRecord(env);
+    assertEquals(snapshot, env);
+    env.B += "x";
+    assertEquals(snapshot.B?.length, 512 * 1024 - 2);
+    assertThrows(() => snapshotProjectEnvRecord(env), TypeError, "projectEnv");
   });
 
   it("copies prepared module fields", () => {

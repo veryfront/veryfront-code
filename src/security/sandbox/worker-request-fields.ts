@@ -41,6 +41,7 @@ const typedArrayByteLengthGetter = typedArrayPrototype
   ? getOwnPropertyDescriptor(typedArrayPrototype, "byteLength")?.get
   : undefined;
 const setBytes = NativeUint8Array.prototype.set;
+export const MAX_WORKER_PROJECT_ENV_UTF8_BYTES = 1024 * 1024;
 export const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
 export const LOWERCASE_SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const MAX_WORKER_HEADER_COUNT = 1_024;
@@ -275,4 +276,13 @@ export function snapshotDataContext(value: unknown): SerializedDataContext {
       ? snapshotWorkerApplicationIdentity(applicationIdentity.value)
       : null,
   };
+}
+
+export function snapshotProjectEnvRecord(value: unknown): Record<string, string> {
+  return snapshotStringRecord(
+    value,
+    "projectEnv",
+    false,
+    MAX_WORKER_PROJECT_ENV_UTF8_BYTES,
+  );
 }
