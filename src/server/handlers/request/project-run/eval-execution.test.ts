@@ -78,7 +78,11 @@ const agentDefinition = evalAgent({
 /** Run an agent eval against an AG-UI endpoint and return the adapter config it got. */
 async function agentAdapterConfig(
   endpoint: string,
-  environmentId = ENVIRONMENT_ID,
+  target: Pick<ProjectRunExecuteRequest, "runtimeTargetKind" | "runtimeTargetEnvironmentId"> = {
+    runtimeTargetKind: "environment",
+    runtimeTargetEnvironmentId: ENVIRONMENT_ID,
+  },
+  context: Partial<HandlerContext> = {},
 ): Promise<AgentServiceEvalAdapterConfig> {
   let received: AgentServiceEvalAdapterConfig | undefined;
   const request: ProjectRunExecuteRequest = {
@@ -88,8 +92,7 @@ async function agentAdapterConfig(
     target: "task:eval",
     projectId: PROJECT_ID,
     runtimeAgUiEndpoint: endpoint,
-    runtimeTargetKind: "environment",
-    runtimeTargetEnvironmentId: environmentId,
+    ...target,
     config: { eval_id: "agent-check" },
   };
   const response = await withEnv(
@@ -102,6 +105,7 @@ async function agentAdapterConfig(
           adapter: { fs: {} },
           projectSlug: "demo-project",
           proxyToken: "runtime-token",
+          ...context,
         } as unknown as HandlerContext,
         new Request("http://localhost/run"),
         new AbortController().signal,
@@ -228,10 +232,20 @@ describe("server/handlers/request/project-run/eval-execution", () => {
       }
     });
 
-    it("keeps the address remote when the run targets another environment", async () => {
+    it("keeps the address remote unless the run is signed for that environment", async () => {
       const own = address(`vfe---${PROJECT_LABEL}-${ENVIRONMENT_LABEL}`);
-      const config = await agentAdapterConfig(own, "33333333-3333-4333-8333-333333333333");
-      assertEquals([config.endpoint, config.fetch], [own, undefined]);
+      for (
+        const [target, context] of [
+          [{
+            runtimeTargetKind: "environment",
+            runtimeTargetEnvironmentId: "33333333-3333-4333-8333-333333333333",
+          }, {}],
+          [{}, { environmentId: ENVIRONMENT_ID }],
+        ] as const
+      ) {
+        const config = await agentAdapterConfig(own, target, context);
+        assertEquals([config.endpoint, config.fetch], [own, undefined]);
+      }
     });
   });
 });

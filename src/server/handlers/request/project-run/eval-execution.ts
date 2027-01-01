@@ -266,21 +266,11 @@ interface ManagedProjectAgUiEndpointContext {
   environment: "preview" | "production";
 }
 
-/** The project and environment a run belongs to. */
+/** The project and environment a run is signed for. */
 interface RunOwner {
   projectSlug?: string;
   projectId: string;
   environmentId?: string;
-}
-
-/** The environment a run targets: its signed target, else the serving environment. */
-function getRunEnvironmentId(
-  request: ProjectRunExecuteRequest,
-  ctx: HandlerContext,
-): string | undefined {
-  return request.runtimeTargetEnvironmentId === undefined
-    ? ctx.environmentId
-    : request.runtimeTargetEnvironmentId ?? undefined;
 }
 
 /**
@@ -797,7 +787,11 @@ function createEvalAdapterConfig(input: {
   const owner: RunOwner = {
     projectSlug: input.ctx.projectSlug,
     projectId: input.request.projectId,
-    environmentId: getRunEnvironmentId(input.request, input.ctx),
+    // Only a signed environment target: the durable run then executes that
+    // same environment, which a fallback to the serving context would not.
+    environmentId: input.request.runtimeTargetKind === "environment"
+      ? input.request.runtimeTargetEnvironmentId ?? undefined
+      : undefined,
   };
   const managedEndpointContext = getManagedProjectAgUiEndpointContext(
     input.request.runtimeAgUiEndpoint,
@@ -1281,7 +1275,9 @@ export async function executeEvalTaskRun(
     input: request.input,
     runId: request.runId,
     projectId: request.projectId,
-    environmentId: getRunEnvironmentId(request, ctx),
+    environmentId: request.runtimeTargetEnvironmentId === undefined
+      ? ctx.environmentId
+      : request.runtimeTargetEnvironmentId ?? undefined,
     signal: taskSignal,
     debug: ctx.debug,
   });
