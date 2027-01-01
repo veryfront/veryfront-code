@@ -83,24 +83,17 @@ describe("where the pages of a project with a render stage render", () => {
   });
 
   it("logs a project as separated only when its releases and previews have a process", async () => {
-    const log = () => {
+    const log = (serverRunsProjectCode = false) => {
       const entries: unknown[] = [];
       const unsubscribe = __subscribeLogRecordEmitter(({ level, message, context }) => {
         if (message.startsWith(PREVIEW_RENDER_STAGES_ENV)) entries.push([level, context]);
         if (message === "Project render stage") {
-          const { projectId, releases, previews, separated, inServer } = context ?? {};
-          entries.push([
-            level,
-            projectId,
-            releases,
-            previews,
-            separated,
-            ...(inServer ? [inServer] : []),
-          ]);
+          const { projectId, releases, previews, separated } = context ?? {};
+          entries.push([level, projectId, releases, previews, separated]);
         }
       });
       try {
-        logProjectRenderStages();
+        logProjectRenderStages(serverRunsProjectCode);
       } finally {
         unsubscribe();
       }
@@ -126,17 +119,11 @@ describe("where the pages of a project with a render stage render", () => {
       noEffect,
     ]);
 
-    // Pages in a process are not enough while the server runs the project's other code.
-    Deno.env.set("VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION", "1");
-    try {
-      await set("both:enforced", "WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_PROCESS");
-      Deno.env.set(PREVIEW_RENDER_STAGES_ENV, "both:enforced");
-      assertEquals(log(), [
-        ["info", "both", "process", "process", false, ["api", "agents", "middleware", "workflows"]],
-      ]);
-    } finally {
-      Deno.env.delete("VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION");
-    }
+    // Pages in a process are not enough while the server may run the project's other code.
+    await set("both:enforced", "WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_PROCESS");
+    Deno.env.set(PREVIEW_RENDER_STAGES_ENV, "both:enforced");
+    assertEquals(log(false), [["info", "both", "process", "process", true]]);
+    assertEquals(log(true), [["info", "both", "process", "process", false]]);
   });
 
   it("logs the stage of each project and what keeps it from working", async () => {
@@ -147,7 +134,7 @@ describe("where the pages of a project with a render stage render", () => {
         if (/render stage|WORKER_ISOLATION_SSR_PROJECTS/.test(entry.message)) entries.push(entry);
       });
       try {
-        logProjectRenderStages();
+        logProjectRenderStages(true);
       } finally {
         unsubscribe();
       }

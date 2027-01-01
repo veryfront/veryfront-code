@@ -18,10 +18,7 @@
 import { PROJECT_EXECUTION_UNAVAILABLE, VeryfrontError } from "#veryfront/errors";
 import { unwrapDataResponseMetadataError } from "#veryfront/data/response-metadata.ts";
 import { findProjectProcessGap } from "#veryfront/security/project-execution.ts";
-import {
-  getIsolationPosture,
-  isSSRIsolationEnabled,
-} from "#veryfront/security/sandbox/worker-pool.ts";
+import { isSSRIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { rendererLogger } from "#veryfront/utils";
 import {
@@ -111,28 +108,19 @@ interface ListedStages {
   previewStage?: ProjectRenderStage;
 }
 
-/** The other kinds of project code that may run in the server's own process. */
-function findKindsInServer(): string[] {
-  const posture = getIsolationPosture();
-  if (!posture.hostExecutionGranted) return [];
-  return (["api", "agents", "middleware", "workflows"] as const)
-    .filter((kind) => !posture[kind].effective);
-}
-
 /** Where the pages of a listed project render, for the log. */
-function describeStages({ stage, previewStage }: ListedStages) {
+function describeStages({ stage, previewStage }: ListedStages, serverRunsProjectCode: boolean) {
   const others = isSSRIsolationEnabled() ? "worker" : "server";
   const needsProcess = stage === "trial" || stage === "enforced" || previewStage === "enforced";
   const missing = needsProcess ? findProjectProcessGap() : undefined;
   const enforced = missing === undefined ? "process" : "refused";
   const releases = stage === "enforced" ? enforced : others;
   const previews = previewStage === "enforced" ? enforced : others;
-  const inServer = findKindsInServer();
   return {
     releases,
     previews,
-    separated: releases === "process" && previews === "process" && inServer.length === 0,
-    ...(inServer.length === 0 ? {} : { inServer }),
+    separated: releases === "process" && previews === "process" && !serverRunsProjectCode,
+    serverRunsProjectCode,
     ...(missing === undefined ? {} : { missing }),
   };
 }
@@ -153,16 +141,17 @@ function readListedStages(setting: string): ReadonlyMap<string, ProjectRenderSta
 /**
  * Say at startup where the pages of each listed project render. A project is
  * separated from the server only when both its releases and its previews render
- * in a process and nothing else of it runs in the server. A wrong setting is reported here and affects only the listed
+ * in a process and the server may not run any project code itself, such as API
+ * routes, agents or middleware. A wrong setting is reported here and affects only the listed
  * projects.
  */
-export function logProjectRenderStages(): void {
+export function logProjectRenderStages(serverRunsProjectCode: boolean): void {
   const releases = readListedStages(PROJECT_RENDER_STAGES_ENV);
   const previews = readListedStages(PREVIEW_RENDER_STAGES_ENV);
   for (const projectId of new Set([...releases.keys(), ...previews.keys()])) {
     const stage = releases.get(projectId);
     const previewStage = previews.get(projectId);
-    const described = describeStages({ stage, previewStage });
+    const described = describeStages({ stage, previewStage }, serverRunsProjectCode);
     const refused = described.releases === "refused" || described.previews === "refused";
     // Without its process a trial renders nothing there. An enforced project has no pages at all.
     const withoutProcess = refused ? "error" : "warn";

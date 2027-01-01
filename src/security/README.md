@@ -653,8 +653,8 @@ can't run in the process yet, such as snippets, is refused, and an edited page i
 tried again on the next visit. `check` and `trial` have no effect on
 previews yet, and the startup log says so. The startup log line "Project render
 stage" shows where releases and previews render. A project is `separated` from
-the server only if both are `enforced`, its process can start and the server runs
-no other code of the project; otherwise `inServer` names what it may run.
+the server only if both are `enforced`, its process can start and the server may
+not run project code itself (`serverRunsProjectCode`).
 
 `trial` and `enforced` need `WORKER_ISOLATION_ENABLED=1`,
 `WORKER_ISOLATION_PROCESS=1` and a `WORKER_ISOLATION_PROCESS_LAUNCHER` that can be run.

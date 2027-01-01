@@ -23,7 +23,7 @@ const LAUNCHER = "WORKER_ISOLATION_PROCESS_LAUNCHER";
 const page = (text: string) =>
   `export default () => <p>${text} in {globalThis.${IN_SERVER} ? "server" : "process"}</p>;\n`;
 
-type Visit = (address: string) => Promise<{ status: number; html: string }>;
+type Visit = (address: string, cookie?: string) => Promise<{ status: number; html: string }>;
 
 function serve(
   site: Pick<StoredSite, "environment" | "files" | "source">,
@@ -37,11 +37,11 @@ function serve(
     allHandlers: true,
     ...site,
   }, async (request: SiteRequest, _handlers, edit) => {
-    await test(async (address) => {
+    await test(async (address, cookie = "own=1") => {
       const response = await runWithExactSourceIntegrationPolicy(
         { schemaVersion: 1, mode: "unrestricted" },
         // A cookie keeps the visit out of the page cache.
-        () => request(address, "GET", { accept: "text/html", cookie: "own=1" }),
+        () => request(address, "GET", { accept: "text/html", cookie }),
       );
       return {
         status: response.status,
@@ -79,6 +79,23 @@ describe("previews of a project with a render stage", () => {
         const { status, html } = await visit("/");
         assertEquals(status, 200, html);
         assertStringIncludes(html, "fixed in process");
+      },
+    );
+  });
+
+  it("shows an edit at once where the page is stored", async () => {
+    const stored = (text: string) =>
+      page(text).replace("</p>", ` shown as {crypto.randomUUID()}</p>`);
+    const shown = ({ html }: { html: string }) => /<p>(.*? shown as [^<]*)<\/p>/.exec(html)?.[1];
+    await serve(
+      { environment: "preview", files: { "pages/index.tsx": stored("first") } },
+      async (visit, edit) => {
+        const first = shown(await visit("/", ""));
+        assertStringIncludes(first ?? "", "first in process");
+        // The same render again, so it is stored.
+        assertEquals(shown(await visit("/", "")), first);
+        await edit("pages/index.tsx", stored("second"));
+        assertStringIncludes(shown(await visit("/", "")) ?? "", "second in process");
       },
     );
   });

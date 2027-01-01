@@ -75,6 +75,21 @@ describe("security/sandbox isolation posture reporting", () => {
     assertEquals(warning?.context?.effectiveSurfaces, 0);
   });
 
+  for (const name of ["WORKER_ISOLATION_SSR_PROJECTS", "WORKER_ISOLATION_SSR_PREVIEW_PROJECTS"]) {
+    it(`does not warn about the master switch when ${name} lists a project`, async () => {
+      await __resetPoolForTests();
+      setEnv("WORKER_ISOLATION_ENABLED", "1");
+      setEnv(name, "project:enforced");
+      const entries = captureLogs();
+      try {
+        assertEquals(isWorkerIsolationEnabled(), false);
+      } finally {
+        deleteEnv(name);
+      }
+      assertEquals(entries.filter((entry) => entry.level === "warn"), []);
+    });
+  }
+
   it("warns when a surface flag is set without the master switch", async () => {
     await __resetPoolForTests();
     setEnv("WORKER_ISOLATION_SSR", "1");

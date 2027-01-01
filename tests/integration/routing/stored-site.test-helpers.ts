@@ -9,6 +9,7 @@ import {
   getAdapterTestTransport,
   waitFor,
 } from "#veryfront/platform/adapters/fs/veryfront/adapter.test-helpers.ts";
+import { createDefaultInvalidationCallbacks } from "#veryfront/platform/adapters/fs/veryfront/default-invalidation-callbacks.ts";
 import { wrapFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { registerManifestFetcherForRelease } from "#veryfront/release-assets/manifest-cache.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
@@ -101,6 +102,8 @@ async function serveStoredSite(
   const branch = source ?? "main";
   const adapter = createAdapter({
     projectDir,
+    // As the server does, so that an edit clears what was stored for the project.
+    invalidationCallbacks: createDefaultInvalidationCallbacks(),
     veryfront: {
       apiBaseUrl: "https://api.example.com",
       apiToken: "test-token",
