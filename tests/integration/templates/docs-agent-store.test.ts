@@ -32,11 +32,15 @@ async function searchStarterStore() {
       }
       embeddingPaths.push(pathname);
       return pathname.endsWith(":embedContent")
-        ? Response.json({ embedding: { values: new Array(3072).fill(0.1) } })
+        ? Response.json({ embedding: { values: Array.from({ length: 3072 }, () => 0.1) } })
         : Response.json({
           object: "list",
           model: "text-embedding-3-small",
-          data: [{ object: "embedding", index: 0, embedding: new Array(1536).fill(0.1) }],
+          data: [{
+            object: "embedding",
+            index: 0,
+            embedding: Array.from({ length: 1536 }, () => 0.1),
+          }],
           usage: { prompt_tokens: 1, total_tokens: 1 },
         });
     },
