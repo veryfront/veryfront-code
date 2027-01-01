@@ -32,6 +32,7 @@ import {
 const apply = Reflect.apply;
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const getPrototypeOf = Object.getPrototypeOf;
+const objectKeys = Object.keys;
 const NativeArray = Array;
 const NativeString = String;
 const NativeUint8Array = Uint8Array;
@@ -44,6 +45,9 @@ const setBytes = NativeUint8Array.prototype.set;
 export const MAX_WORKER_PROJECT_ENV_UTF8_BYTES = 1024 * 1024;
 export const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
 export const LOWERCASE_SHA256_PATTERN = /^[0-9a-f]{64}$/;
+export const MAX_WORKER_PATH_CHARS = 32 * 1024;
+const PROJECT_ENV_KEY_PATTERN = /^[^=\0]+$/;
+const PROJECT_ENV_VALUE_PATTERN = /^[^\0]*$/;
 const MAX_WORKER_HEADER_COUNT = 1_024;
 const MAX_WORKER_HEADER_FIELD_CHARS = 64 * 1024;
 
@@ -285,4 +289,24 @@ export function snapshotProjectEnvRecord(value: unknown): Record<string, string>
     false,
     MAX_WORKER_PROJECT_ENV_UTF8_BYTES,
   );
+}
+
+export function snapshotProjectEnv(
+  value: unknown,
+): Record<string, string> | undefined {
+  if (value === undefined) return undefined;
+  const env = snapshotProjectEnvRecord(value);
+  const keys = objectKeys(env);
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index]!;
+    const envValue = env[key]!;
+    if (
+      key.length > 1024 ||
+      !matches(PROJECT_ENV_KEY_PATTERN, key) ||
+      !matches(PROJECT_ENV_VALUE_PATTERN, envValue)
+    ) {
+      return invalidWorkerRequest("projectEnv");
+    }
+  }
+  return env;
 }
