@@ -275,9 +275,11 @@ describe("eval/metric-reasons", () => {
     assertEquals(listReasonNames(["a", "a", "b", "c", "d", "e"]), '"a", "b", "c" and 2 more');
   });
 
-  it("does not round a number onto the limit it missed", () => {
+  it("does not round a number onto or across the limit it missed", () => {
     assertEquals(formatReasonNumber(1 / 3, 1), "0.333");
     assertEquals(formatReasonNumber(0.99999, 1), "0.99999");
+    assertEquals(formatReasonNumber(0.0004, 0.0003), "0.0004");
+    assertEquals(formatReasonNumber(0.9996, 0.9997), "0.9996");
   });
 
   it("carries the label and reason into the report's failures", async () => {

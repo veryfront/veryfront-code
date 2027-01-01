@@ -49,10 +49,11 @@ export function countReasonItems(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-/** Round a measured value, unless rounding would hide that it differs from its limit. */
+/** Round a measured value, unless rounding would move it onto or across its limit. */
 export function formatReasonNumber(value: number, limit: number): string {
   const rounded = Number(value.toFixed(3));
-  return String(rounded === limit ? value : rounded);
+  const sameSide = Math.sign(rounded - limit) === Math.sign(value - limit);
+  return String(sameSide ? rounded : value);
 }
 
 /** Say which end of a threshold a score missed, or `undefined` when it is inside the range. */
