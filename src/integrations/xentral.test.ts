@@ -125,7 +125,7 @@ describe("Xentral V3 reads", () => {
       const [name, path, key, sort] of [
         ["list_shipments", "shipments", "salesOrder.id", "-createdAt,id"],
         ["list_stock_movements", "stockMovements", "product.id", "-postedAt,id"],
-      ]
+      ] as const
     ) {
       const args = {
         "filter[0][key]": key,
