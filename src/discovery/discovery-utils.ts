@@ -4,6 +4,7 @@
  * Helper functions for ID generation, path manipulation, and agent tracking.
  */
 
+import { relative } from "#veryfront/compat/path";
 import type { DiscoveryResult } from "./types.ts";
 
 /**
@@ -16,16 +17,16 @@ export function filenameToId(filePath: string): string {
     .replace(/^[A-Z]/, (char) => char.toLowerCase());
 }
 
+/** Extensionless resource path, retaining bracketed parameters for the ID. */
+export function resourceFilePath(filePath: string, baseDir: string): string {
+  return relative(baseDir, filePath.replace(/^file:\/\//, "")).replace(/\.(ts|tsx|js|jsx)$/, "");
+}
+
 /**
  * Convert a file path to a URL-style pattern for resources
  */
 export function filePathToPattern(filePath: string, baseDir: string): string {
-  const cleanPath = filePath.replace("file://", "");
-
-  let pattern = cleanPath.replace(baseDir, "").replace(/\.(ts|tsx|js|jsx)$/, "");
-  pattern = pattern.replace(/\[(\w+)\]/g, ":$1").replace(/^\/+/, "");
-
-  return "/" + pattern;
+  return "/" + resourceFilePath(filePath, baseDir).replace(/\[(\w+)\]/g, ":$1");
 }
 
 // Track discovered agent paths for index generation
