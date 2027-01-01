@@ -269,7 +269,9 @@ export async function routeCommand(args: ParsedArgs): Promise<void> {
   else if (args.quiet || args.q) setQuietMode(true);
 
   if (args.json || args.j) setJsonMode(true);
-  if (typeof args.output === "string") setOutputPath(args.output);
+  // The export owns the archive path, including when the router reports a JSON error.
+  if (args._[0] === "knowledge" && args._[1] === "export") setOutputPath(null);
+  else if (typeof args.output === "string") setOutputPath(args.output);
   else if (typeof args.o === "string") setOutputPath(args.o as string);
 
   const autoConfirm = args.yes === true || args.y === true;

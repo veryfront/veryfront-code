@@ -1421,6 +1421,8 @@ export interface ApiReadOptions {
   retryPolicy?: "default" | "none";
 }
 
+type BinaryMediaType = "application/octet-stream" | "application/x-tar";
+
 export interface ApiClient {
   /** Non-secret provenance of the credential sent by this client. */
   readonly apiTokenSource?: ApiTokenSource;
@@ -1432,7 +1434,10 @@ export interface ApiClient {
     options?: ApiReadOptions,
   ): Promise<T>;
   /** Authenticated binary GET. Redirects are rejected. */
-  getStream?(path: string, options?: ApiReadOptions): Promise<ReadableStream<Uint8Array>>;
+  getStream?(
+    path: string,
+    options?: ApiReadOptions & { accept?: BinaryMediaType },
+  ): Promise<ReadableStream<Uint8Array>>;
   get<T>(
     path: string,
     params?: Record<string, string>,
@@ -1488,7 +1493,7 @@ export function createApiClient(
     url: string,
     body?: unknown,
     signal?: AbortSignal,
-    binary = false,
+    binary?: BinaryMediaType,
     raw?: { bytes: Uint8Array; headers: Record<string, string> },
   ): Promise<T> {
     const response = await transport(url, {
@@ -1498,7 +1503,7 @@ export function createApiClient(
       headers: {
         Authorization: `Bearer ${apiToken}`,
         "Content-Type": "application/json",
-        Accept: binary ? "application/octet-stream" : "application/json",
+        Accept: binary ?? "application/json",
         "x-veryfront-client-version": VERSION,
         ...(raw ? { ...raw.headers, "Content-Type": "application/octet-stream" } : {}),
       },
@@ -1539,9 +1544,14 @@ export function createApiClient(
         applyIntrinsic(stringTrim, applyIntrinsic(stringSplit, contentType, [";"])[0], []),
         [],
       );
-      if (!body || mimeType !== "application/octet-stream") {
+      const archive = binary === "application/x-tar";
+      if (!body || mimeType !== binary || (archive && status !== 200)) {
         if (body) await applyIntrinsic(StreamCancel, body, []);
-        throw new Error("API did not return upload content");
+        throw new Error(
+          archive
+            ? "API did not return a complete OKF archive"
+            : "API did not return upload content",
+        );
       }
       return body as T;
     }
@@ -1559,7 +1569,7 @@ export function createApiClient(
     body?: unknown,
     params?: Record<string, string>,
     options: ApiReadOptions = {},
-    binary = false,
+    binary?: BinaryMediaType,
   ): Promise<T> {
     const url = new URL(`${apiUrl}${path}`);
 
@@ -1611,13 +1621,20 @@ export function createApiClient(
         throw new Error("Binary asset requests must use the configured API origin");
       }
       options?.signal?.throwIfAborted();
-      return requestOnce<T>("PUT", url.toString(), undefined, options?.signal, false, {
+      return requestOnce<T>("PUT", url.toString(), undefined, options?.signal, undefined, {
         bytes,
         headers,
       });
     },
-    getStream(path: string, options?: ApiReadOptions): Promise<ReadableStream<Uint8Array>> {
-      return request<ReadableStream<Uint8Array>>("GET", path, undefined, undefined, options, true);
+    getStream(path, options) {
+      return request<ReadableStream<Uint8Array>>(
+        "GET",
+        path,
+        undefined,
+        undefined,
+        options,
+        options?.accept ?? "application/octet-stream",
+      );
     },
     get<T>(
       path: string,
