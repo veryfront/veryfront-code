@@ -6,7 +6,7 @@ versions are listed at
 
 ## Unreleased
 
-### Removed deprecated worker client methods
+### Breaking: Replace deprecated beta worker client methods
 
 If you use the beta worker client from `veryfront/agent/service`, replace
 `registerWorker` with `createWorker`, `heartbeatWorker` with `heartbeat`,
