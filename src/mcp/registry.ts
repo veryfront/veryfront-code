@@ -5,6 +5,35 @@ import type { Prompt } from "#veryfront/prompt";
 import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { resourceRegistry } from "#veryfront/resource/registry.ts";
 import { promptRegistry } from "#veryfront/prompt/registry.ts";
+import { ProjectScopedRegistryManager } from "#veryfront/registry/project-scoped-registry-manager.ts";
+import { INITIALIZATION_ERROR } from "#veryfront/errors";
+import type { DiscoveryResult } from "#veryfront/discovery/types.ts";
+
+const discoveryFailures = new ProjectScopedRegistryManager<Error>("mcp-discovery-failure");
+type MCPDiscoveryKind = "resource" | "prompt";
+const resultFailures = new WeakMap<DiscoveryResult, Partial<Record<MCPDiscoveryKind, Error>>>();
+
+/** Publish discovery failures with the same source scope and transaction as the registries. */
+export function recordMCPDiscoveryFailure(
+  result: DiscoveryResult,
+  kind: MCPDiscoveryKind,
+  error: Error | undefined,
+): void {
+  if (error === undefined) discoveryFailures.delete(kind);
+  else {
+    resultFailures.set(result, { ...resultFailures.get(result), [kind]: error });
+    discoveryFailures.register(kind, error);
+  }
+}
+
+/** A partial registry may serve other primitives but cannot answer MCP inventory or reads. */
+export function assertMCPDiscoveryAvailable(
+  kind: MCPDiscoveryKind,
+  result?: DiscoveryResult,
+): void {
+  const cause = result ? resultFailures.get(result)?.[kind] : discoveryFailures.get(kind);
+  if (cause) throw INITIALIZATION_ERROR.create({ detail: `MCP ${kind} discovery failed`, cause });
+}
 
 /**
  * Return MCP registry.
@@ -60,4 +89,5 @@ export function clearMCPRegistry(): void {
   toolRegistry.clear();
   resourceRegistry.clear();
   promptRegistry.clear();
+  discoveryFailures.clear();
 }

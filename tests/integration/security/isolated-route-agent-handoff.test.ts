@@ -29,6 +29,7 @@ import {
   __resetPoolForTests,
   __setWorkerPoolForTests,
   WorkerPool,
+  type WorkerPoolLimitConfig,
   WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { ApiHandlerWrapper } from "#veryfront/server/handlers/request/api/api-handler-wrapper.ts";
@@ -40,6 +41,7 @@ import { runMiddlewareInWorker } from "#veryfront/server/runtime-handler/worker-
 import type { HandlerContext } from "#veryfront/types";
 
 const PROJECT_ID = "isolated-route-agent-handoff";
+const OTHER_PROJECT_ID = "isolated-route-mcp-other";
 const PROJECT_DIR = "/test/isolated-route-agent-handoff";
 const REPOSITORY_ROOT = fromFileUrl(new URL("../../../", import.meta.url)).replace(/\/$/, "");
 const LOADED = "globalThis.__vfHandoffProjectRan = true;";
@@ -150,17 +152,27 @@ const PROJECT_FILES: Record<string, string> = {
   `,
 };
 
-function createSharedContext(files: Record<string, string>): HandlerContext {
+function createSharedContext(
+  files: Record<string, string>,
+  projectId = PROJECT_ID,
+  releaseId?: string,
+): HandlerContext {
   const adapter = createMockAdapter();
   for (const [path, source] of Object.entries(files)) {
     adapter.fs.files.set(`${PROJECT_DIR}/${path}`, source);
   }
   return {
     projectDir: PROJECT_DIR,
-    projectId: PROJECT_ID,
-    projectSlug: PROJECT_ID,
-    resolvedEnvironment: "preview",
-    requestContext: { slug: PROJECT_ID, branch: "main", mode: "preview", token: "" },
+    projectId,
+    projectSlug: projectId,
+    resolvedEnvironment: releaseId ? "production" : "preview",
+    ...(releaseId ? { releaseId } : {}),
+    requestContext: {
+      slug: projectId,
+      branch: "main",
+      mode: releaseId ? "production" : "preview",
+      token: "",
+    },
     config: {},
     adapter,
     securityConfig: null,
@@ -171,12 +183,15 @@ function createSharedContext(files: Record<string, string>): HandlerContext {
 }
 
 /** Workers as the server starts them. A source run also reads the framework from disk. */
-async function useWorkers(overloadedFor?: string): Promise<void> {
+async function useWorkers(
+  overloadedFor?: string,
+  limits: Partial<WorkerPoolLimitConfig> = {},
+): Promise<WorkerPool> {
   const candidates = ["src", "extensions", "node_modules", "npm/node_modules"]
     .map((dir) => `${REPOSITORY_ROOT}/${dir}`);
   const present = await Promise.all(candidates.map((root) => exists(root)));
   const frameworkRoots = candidates.filter((_, index) => present[index]);
-  const pool = new WorkerPool({}, {
+  const pool = new WorkerPool(limits, {
     createWorker: (options) => {
       const { read } = options.permissions;
       return new ProjectWorker({
@@ -195,9 +210,12 @@ async function useWorkers(overloadedFor?: string): Promise<void> {
         ? Promise.reject(new WorkerPoolLimitError("project_queue_full", "Too many requests"))
         : execute(...args)) as typeof pool.execute;
   __setWorkerPoolForTests(pool);
+  return pool;
 }
 
 interface PostOptions {
+  projectId?: string;
+  releaseId?: string;
   files?: Record<string, string>;
   agentId?: string;
   /** A file whose source cannot be read. */
@@ -212,9 +230,18 @@ interface PostOptions {
 
 async function post(
   route: string,
-  { files = PROJECT_FILES, agentId, unreadable, middleware, admit, ...sent }: PostOptions = {},
+  {
+    files = PROJECT_FILES,
+    projectId = PROJECT_ID,
+    releaseId,
+    agentId,
+    unreadable,
+    middleware,
+    admit,
+    ...sent
+  }: PostOptions = {},
 ): Promise<{ status: number; body: string; headers: Headers }> {
-  const ctx = createSharedContext(files);
+  const ctx = createSharedContext(files, projectId, releaseId);
   const { fs } = ctx.adapter;
   const readFile = fs.readFile.bind(fs);
   fs.readFile = (path) =>
@@ -234,14 +261,14 @@ async function post(
     ),
   });
   const response = await runWithCacheKeyContext(
-    { projectId: PROJECT_ID, mode: "preview", versionId: "main" },
+    { projectId, mode: releaseId ? "production" : "preview", versionId: releaseId ?? "main" },
     () =>
       runWithExactSourceIntegrationPolicy(
         normalizeSourceIntegrationPolicy({ allow: {} }),
         () =>
           runWithTrustedProjectEnv(
             { REGION: "north" },
-            { projectId: PROJECT_ID, projectSlug: PROJECT_ID },
+            { projectId, projectSlug: projectId },
             async () => {
               const callRoute = async () =>
                 (await new ApiHandlerWrapper(PROJECT_DIR, ctx.adapter).handle(request, ctx))
@@ -302,6 +329,7 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
   afterEach(async () => {
     for (const name of Object.keys(RUNNER_SETTINGS)) deleteEnv(name);
     clearProjectDiscoveryCacheForProject(PROJECT_ID);
+    clearProjectDiscoveryCacheForProject(OTHER_PROJECT_ID);
     await resetApiHandler();
     await __resetPoolForTests();
     delete (globalThis as Record<string, unknown>).__vfHandoffProjectRan;
@@ -318,6 +346,182 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
       assertStringIncludes(body, "done");
     });
   }
+
+  it("serves discovered resources and prompts through an authenticated MCP route in a project process", async () => {
+    const route = `
+      import { createMCPServer } from "veryfront/mcp";
+      ${LOADED}
+      export const POST = createMCPServer({
+        enabled: true,
+        auth: { type: "bearer", validate: (token) => token === "fixture-mcp" },
+      }).createHTTPHandler();
+    `;
+    function files(label: string) {
+      return {
+        "app/api/mcp/route.ts": route,
+        "resources/people/[id].ts": `
+          import { resource } from "veryfront/resource";
+          import { defineSchema } from "veryfront/schemas";
+          ${LOADED}
+          export default resource({
+            pattern: "/${label}/:id", description: "Profile",
+            paramsSchema: defineSchema(v => v.object({ id: v.string().transform(id => id.toUpperCase()) }))(),
+            load: ({ id }) => ({ id, label: "${label}", pid: Deno.pid }),
+          });
+        `,
+        "resources/contact.ts": `
+          import { resource } from "veryfront/resource";
+          import { defineSchema } from "veryfront/schemas";
+          export default resource({ pattern: "hello://${label}", description: "Contact", paramsSchema: defineSchema(v => v.object({}))(), load: () => "${label}" });
+        `,
+        "prompts/greet.ts": `
+          import { prompt } from "veryfront/prompt";
+          ${LOADED}
+          export default prompt({ id: "greet", description: "Greeting", generate: ({ name }) => "${label}: " + name });
+        `,
+        "prompts/hidden.ts": `
+          import { prompt } from "veryfront/prompt";
+          export default prompt({ id: "hidden", description: "Hidden", content: "hidden", mcp: { enabled: false } });
+        `,
+      };
+    }
+    async function client(projectId: string, label: string, releaseId?: string) {
+      const options = { projectId, files: files(label), releaseId };
+      const initBody = {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2024-11-05", capabilities: {} },
+      };
+      assertEquals((await post("mcp", { ...options, body: initBody })).status, 401);
+      const authorization = "Bearer fixture-mcp";
+      const initialized = await post("mcp", {
+        ...options,
+        headers: { authorization },
+        body: initBody,
+      });
+      assertEquals(initialized.status, 200, initialized.body);
+      const session = initialized.headers.get("MCP-Session-Id");
+      assert(session);
+      return async (
+        method: string,
+        params?: Record<string, unknown>,
+        override?: Record<string, string>,
+      ) => {
+        const response = await post("mcp", {
+          ...options,
+          files: override ?? options.files,
+          headers: { authorization, "MCP-Session-Id": session },
+          body: { jsonrpc: "2.0", id: 2, method, params },
+        });
+        assertEquals(response.status, 200, response.body);
+        return JSON.parse(response.body);
+      };
+    }
+    const first = await client(PROJECT_ID, "alpha");
+    const listed = await first("resources/list");
+    assertEquals(listed.error, undefined, JSON.stringify(listed));
+    assertEquals(
+      listed.result.resources.map((item: { uri: string }) => item.uri),
+      ["hello://alpha"],
+    );
+    assertEquals(
+      (await first("resources/templates/list")).result.resourceTemplates.map((
+        item: { uriTemplate: string },
+      ) => item.uriTemplate),
+      ["/alpha/{id}"],
+    );
+    for (const uri of ["/alpha/ada", "/people/ada"]) {
+      const response = await first("resources/read", { uri });
+      assertEquals(response.error, undefined);
+      const result = JSON.parse(response.result.contents[0].text);
+      assertEquals([result.id, result.label], ["ADA", "alpha"]);
+      assert(result.pid > 0 && result.pid !== Deno.pid);
+    }
+    assertEquals(
+      (await first("resources/read", { uri: "/contact" })).result.contents[0].text,
+      JSON.stringify("alpha"),
+    );
+    assertEquals(
+      (await first("prompts/list")).result.prompts.map((item: { name: string }) => item.name),
+      ["greet"],
+    );
+    assertEquals(
+      (await first("prompts/get", { name: "greet", arguments: { name: "Ada" } })).result.messages[0]
+        .content.text,
+      "alpha: Ada",
+    );
+    assert((await first("prompts/get", { name: "hidden" })).error);
+    const second = await client(OTHER_PROJECT_ID, "beta");
+    assertEquals(
+      (await second("resources/list")).result.resources.map((item: { uri: string }) => item.uri),
+      ["hello://beta"],
+    );
+    assert((await second("resources/read", { uri: "hello://alpha" })).error);
+    assertEquals(
+      (await second("resources/read", { uri: "/contact" })).result.contents[0].text,
+      JSON.stringify("beta"),
+    );
+    assertEquals(
+      (await first("resources/read", { uri: "/contact" })).result.contents[0].text,
+      JSON.stringify("alpha"),
+    );
+    assert((await first("resources/read", { uri: "hello://beta" })).error);
+    assertEquals(
+      (await second("prompts/get", { name: "greet", arguments: { name: "Ada" } })).result
+        .messages[0].content.text,
+      "beta: Ada",
+    );
+    const released = await client(PROJECT_ID, "released", "release-one");
+    const newerRelease = await client(PROJECT_ID, "newer", "release-two");
+    assertEquals(
+      (await released("resources/read", { uri: "/contact" })).result.contents[0].text,
+      JSON.stringify("released"),
+    );
+    assertEquals(
+      (await newerRelease("resources/read", { uri: "/contact" })).result.contents[0].text,
+      JSON.stringify("newer"),
+    );
+    assert((await newerRelease("resources/read", { uri: "hello://released" })).error);
+    assertEquals(
+      (await released("resources/read", { uri: "/contact" })).result.contents[0].text,
+      JSON.stringify("released"),
+    );
+    const broken = {
+      ...files("alpha"),
+      "resources/broken.ts": 'throw new Error("cannot load"); export default {};',
+    };
+    assert((await first("resources/list", undefined, broken)).error);
+    assertEquals(
+      (await first("resources/list")).result.resources.map((item: { uri: string }) => item.uri),
+      ["hello://alpha"],
+    );
+
+    await __resetPoolForTests();
+    const constrained = await useWorkers(undefined, {
+      maxWorkersPerProject: 1,
+      queueTimeoutMs: 100,
+    });
+    const queued: number[] = [];
+    const execute = constrained.execute.bind(constrained);
+    constrained.execute = (...args) => {
+      const answer = execute(...args);
+      if (args[2].type === "run-work") queued.push(constrained.getMetrics().queuedRequests);
+      return answer;
+    };
+    const limited = await client(PROJECT_ID, "constrained");
+    assert((await limited("resources/list")).error);
+    assert(queued.length > 0);
+    assertEquals(queued.every((count) => count === 0), true);
+
+    await __resetPoolForTests();
+    await useWorkers();
+    const recovered = await client(PROJECT_ID, "constrained");
+    assertEquals(
+      (await recovered("resources/list")).result.resources.map((item: { uri: string }) => item.uri),
+      ["hello://constrained"],
+    );
+  });
 
   it("answers from an agent, or refuses it, behind the project's middleware", async () => {
     scriptModel();

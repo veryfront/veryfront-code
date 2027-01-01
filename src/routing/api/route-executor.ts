@@ -62,6 +62,7 @@ import {
   type SerializedRequest,
   type SerializedResponse,
   type WorkerAgentHandoffResponse,
+  type WorkerHostServices,
   type WorkerResponse,
   type WorkerRouteMethodsResponse,
   type WorkerRouteStreamResponse,
@@ -69,6 +70,7 @@ import {
 import { holdResponseBodyScopes } from "#veryfront/utils/response-body-scope.ts";
 import { requireActiveSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { runWithRagStoreProjectDir } from "#veryfront/embedding/host-rag-store.ts";
+import { PROJECT_MCP_DISCOVERY_SERVICE } from "#veryfront/mcp/worker-registry-protocol.ts";
 import { createProjectHostServices } from "#veryfront/embedding/project-host-services.ts";
 import { withHostAgentModelService } from "#veryfront/agent/hosted/worker-model-host.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
@@ -1372,6 +1374,7 @@ function executeAppRouteIsolated(
   isLocalProject: boolean,
   applicationIdentity: ApplicationIdentity | null,
   prepareAgentHandoff: PrepareAgentHandoff | undefined,
+  mcpDiscoveryService?: WorkerHostServices[string],
   projectKey?: string,
 ): Promise<Response> {
   const method = uppercaseMethod(getRequestMethod(request));
@@ -1398,6 +1401,7 @@ function executeAppRouteIsolated(
           [projectDir],
           {
             type: "execute-app-route",
+            ...(mcpDiscoveryService ? { mcpDiscovery: true } : {}),
             ...(traceparent ? { traceparent } : {}),
             id: randomUUID(),
             module,
@@ -1416,7 +1420,12 @@ function executeAppRouteIsolated(
             // A client that goes away stops its request in the worker.
             signal: getRequestSignal(request),
             hostServices: withHostAgentModelService(
-              createProjectHostServices(projectDir, isLocalProject),
+              {
+                ...createProjectHostServices(projectDir, isLocalProject),
+                ...(mcpDiscoveryService
+                  ? { [PROJECT_MCP_DISCOVERY_SERVICE]: mcpDiscoveryService }
+                  : {}),
+              },
             ),
           },
         );
@@ -1475,6 +1484,7 @@ function executePagesRouteIsolated(
   isLocalProject: boolean,
   applicationIdentity: ApplicationIdentity | null,
   prepareAgentHandoff: PrepareAgentHandoff | undefined,
+  mcpDiscoveryService?: WorkerHostServices[string],
   projectKey?: string,
   fs?: FileSystemAdapter,
 ): Promise<Response> {
@@ -1503,6 +1513,7 @@ function executePagesRouteIsolated(
           [projectDir],
           {
             type: "execute-pages-route",
+            ...(mcpDiscoveryService ? { mcpDiscovery: true } : {}),
             ...(files ? { hostedFiles: true } : {}),
             ...(traceparent ? { traceparent } : {}),
             id: randomUUID(),
@@ -1530,7 +1541,12 @@ function executePagesRouteIsolated(
             // A client that goes away stops its request in the worker.
             signal: getRequestSignal(request),
             hostServices: withHostAgentModelService(
-              files ?? createProjectHostServices(projectDir, isLocalProject),
+              {
+                ...(files ?? createProjectHostServices(projectDir, isLocalProject)),
+                ...(mcpDiscoveryService
+                  ? { [PROJECT_MCP_DISCOVERY_SERVICE]: mcpDiscoveryService }
+                  : {}),
+              },
             ),
           },
         );
@@ -1618,6 +1634,8 @@ export interface PreparedRouteExecutionOptions {
    * `project-execution-unavailable`.
    */
   readonly prepareAgentHandoff?: PrepareAgentHandoff;
+  /** Request-scoped project MCP discovery service, if available for this route. */
+  readonly mcpDiscoveryService?: WorkerHostServices[string];
 }
 
 export function executePreparedAppRoute(
@@ -1637,6 +1655,7 @@ export function executePreparedAppRoute(
     options.isLocalProject,
     options.applicationIdentity ?? null,
     options.prepareAgentHandoff,
+    options.mcpDiscoveryService,
     options.projectKey,
   );
 }
@@ -1659,6 +1678,7 @@ export function executePreparedPagesRoute(
     options.isLocalProject,
     options.applicationIdentity ?? null,
     options.prepareAgentHandoff,
+    options.mcpDiscoveryService,
     options.projectKey,
     fs,
   );
@@ -1885,6 +1905,7 @@ export function executePagesRoute(
         isLocalProject,
         routeOptions.applicationIdentity,
         routeOptions.allowHostProjectCodeExecution ? agentsAlreadyRegistered : undefined,
+        undefined,
         // No project key: route options carry no project identity, so the
         // pool counts the request by its read roots.
         undefined,

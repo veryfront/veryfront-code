@@ -1,6 +1,7 @@
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
+  snapshotAppRouteWorkerRequest,
   snapshotFetchDataWorkerRequest,
   snapshotRouteMethodsWorkerRequest,
 } from "./worker-route-data-request.ts";
@@ -8,6 +9,35 @@ import {
 const sourceIntegrationPolicy = { schemaVersion: 1, mode: "unrestricted" } as const;
 
 describe("worker route and data request snapshots", () => {
+  it("only enables MCP discovery for an explicit boolean true", () => {
+    const route = {
+      type: "execute-app-route",
+      id: "route-mcp",
+      module: { source: "export function GET() {}", sha256: "a".repeat(64) },
+      modulePath: "/project/app/api/route.ts",
+      method: "GET",
+      request: { url: "http://localhost/api", method: "GET", headers: [], body: null },
+      params: {},
+      projectDir: "/project",
+      applicationIdentity: null,
+      sourceIntegrationPolicy,
+    };
+
+    for (const mcpDiscovery of [true, false]) {
+      const payload = { ...route, mcpDiscovery };
+      assertEquals(
+        snapshotAppRouteWorkerRequest(payload, payload).mcpDiscovery,
+        mcpDiscovery || undefined,
+      );
+    }
+    const invalid = { ...route, mcpDiscovery: "true" };
+    assertThrows(
+      () => snapshotAppRouteWorkerRequest(invalid, invalid),
+      TypeError,
+      "Invalid worker request mcpDiscovery",
+    );
+  });
+
   it("limits the requested route method to 64 characters", () => {
     const request = {
       type: "inspect-api-route-methods",

@@ -1,5 +1,5 @@
 /**
- * Agent handler of a project worker: describes the agents, tools and prompts a project
+ * Agent handler of a project worker: describes the agents, tools, resources and prompts a project
  * module exports, and runs their code when the server's agent loop asks.
  *
  * @module agent/hosted/worker-agent-work
@@ -16,6 +16,9 @@ import type { Agent } from "#veryfront/agent/types.ts";
 import type { ProjectWorkHandler } from "#veryfront/security/sandbox/project-work-handler.ts";
 import { callWorkerHost, holdWorkerRequest } from "#veryfront/security/sandbox/worker-host-call.ts";
 import type { Prompt } from "#veryfront/prompt";
+import type { Resource } from "#veryfront/resource";
+import { declaredResourcePattern } from "#veryfront/resource/factory.ts";
+import { getMcpConfigSchema } from "#veryfront/resource/schemas/index.ts";
 import { getPromptMCPConfigSchema } from "#veryfront/prompt/schemas/prompt.schema.ts";
 import { resolveJsonSchemaDocument } from "#veryfront/schemas/schema-identity.ts";
 import { compileJsonSchemaValidator } from "#veryfront/schemas/json-schema.ts";
@@ -86,6 +89,12 @@ function isTool(value: unknown): value is Tool {
 
 function isAgent(value: unknown): value is Agent {
   return isRecord(value) && typeof value.generate === "function" && isRecord(value.config);
+}
+
+function isResource(value: unknown): value is Resource {
+  return isRecord(value) && typeof value.load === "function" &&
+    typeof value.description === "string" && typeof value.pattern === "string" &&
+    isRecord(value.paramsSchema) && typeof value.paramsSchema.parse === "function";
 }
 
 function isPrompt(value: unknown): value is Prompt {
@@ -197,6 +206,19 @@ function describeOutputSchema(schema: unknown): Record<string, JsonValue> | bool
   }
 }
 
+function describeResource(resource: Resource, exportNames: string[]): ModuleItem {
+  return {
+    kind: "resource",
+    exportNames,
+    resource: {
+      pattern: declaredResourcePattern(resource),
+      description: resource.description,
+      title: resource.title,
+      mcp: resource.mcp === undefined ? undefined : getMcpConfigSchema().parse(resource.mcp),
+    },
+  };
+}
+
 function describePrompt(prompt: Prompt, exportNames: string[]): ModuleItem {
   const { id, description, suggestion } = prompt;
   const mcp = getPromptMCPConfigSchema().safeParse(prompt.mcp);
@@ -259,7 +281,7 @@ function describeModule(exports: ModuleExports): WorkerAgentModuleDescription {
   const items: ModuleItem[] = [];
   const values: unknown[] = [];
   for (const [name, value] of objectEntries(exports)) {
-    if (!isTool(value) && !isAgent(value) && !isPrompt(value)) continue;
+    if (!isTool(value) && !isAgent(value) && !isPrompt(value) && !isResource(value)) continue;
     const known = values.indexOf(value);
     if (known !== -1) {
       items[known]!.exportNames.push(name);
@@ -269,7 +291,8 @@ function describeModule(exports: ModuleExports): WorkerAgentModuleDescription {
     if (isAgent(value)) items.push(describeAgent(value, [name]));
     else if (isTool(value)) {
       items.push({ kind: "tool", exportNames: [name], tool: describeTool(value) });
-    } else items.push(describePrompt(value, [name]));
+    } else if (isPrompt(value)) items.push(describePrompt(value, [name]));
+    else if (isResource(value)) items.push(describeResource(value, [name]));
   }
   return { items };
 }
@@ -348,6 +371,25 @@ export const runWorkerAgentWork: ProjectWorkHandler = async ({ module, input, si
         throw INVALID_ARGUMENT.create({ detail: "The agent has no system prompt function" });
       }
       return { system: await agent.config.system() };
+    }
+    case "read-resource": {
+      const resource = readExport(module, work.exportName);
+      if (!isResource(resource)) {
+        throw INVALID_ARGUMENT.create({ detail: "The module has no resource with that name" });
+      }
+      return { result: await resource.load(work.params) };
+    }
+    case "render-prompt": {
+      const prompt = readExport(module, work.exportName);
+      if (!isPrompt(prompt)) {
+        throw INVALID_ARGUMENT.create({ detail: "The module has no prompt with that name" });
+      }
+      return {
+        content: await prompt.getContent(work.variables, {
+          ...signalFields(signal),
+          deadline: work.deadline,
+        }),
+      };
     }
     case "check-tool-input": {
       const schema = snapshotJsonSchemaObject(findTool(module, work).inputSchema);

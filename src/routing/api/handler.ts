@@ -45,7 +45,10 @@ import { normalizeRouteMethod, resolveExecutableRouteMethods } from "./route-met
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { withResponseBodyScope } from "#veryfront/utils/response-body-scope.ts";
 import type { HandlerContext } from "#veryfront/types";
-import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
+import type {
+  PreparedWorkerModule,
+  WorkerHostServices,
+} from "#veryfront/security/sandbox/worker-types.ts";
 import {
   evictWorkerScopeIfPresent,
   isHostRealmApiExecution,
@@ -154,6 +157,7 @@ export interface APIRouteHandleOptions {
    * its request to one. Without it such a route is refused.
    */
   prepareAgentHandoff?: PrepareAgentHandoff;
+  mcpDiscoveryService?: WorkerHostServices[string];
 }
 
 export type OptionsMiddlewareAdmission =
@@ -645,6 +649,7 @@ export class APIRouteHandler {
             prepareAgentHandoff: execution === "host"
               ? agentsAlreadyRegistered
               : options.prepareAgentHandoff,
+            mcpDiscoveryService: options.mcpDiscoveryService,
           };
           response = isAppRoute
             ? await executePreparedAppRoute(applicationRequest, match, pathname, preparedOptions)

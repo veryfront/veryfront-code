@@ -2351,6 +2351,7 @@ async function processWorkerRequest(
           }
           return routed;
         }, request.consoleLevelMask),
+      request.mcpDiscovery === true,
     );
 
     if (running.cancelled || outcome.kind === "stream") {

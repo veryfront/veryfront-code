@@ -17,6 +17,7 @@ import { ProjectBuildLimitError } from "#veryfront/routing/api/module-loader/sou
 import {
   evictWorkerScopeIfPresent,
   isAgentIsolationEnabled,
+  requiresImmediateWorkerAdmission,
   WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import type { HandlerContext } from "../../types.ts";
@@ -36,6 +37,8 @@ interface DiscoveryRecord {
   /** One source registry owns one active selection; switching selection must rebuild it. */
   entrypointPath?: string;
   promise: Promise<DiscoveryResult>;
+  immediateAdmission: boolean;
+  completed?: boolean;
   sourceSnapshotVersion?: number;
   sourceFingerprint?: string;
   /**
@@ -164,6 +167,14 @@ function throwProjectDiscoveryFailure(ctx: HandlerContext, error: unknown): neve
   });
 }
 
+/** A nested discovery may only join work that cannot queue behind its caller. */
+function joinDiscovery(record: DiscoveryRecord): Promise<DiscoveryResult> {
+  if (requiresImmediateWorkerAdmission() && !record.immediateAdmission && !record.completed) {
+    throw new WorkerPoolLimitError("worker_busy", "Project discovery is already in progress");
+  }
+  return record.promise;
+}
+
 /**
  * Wait until another invocation's discovery settles. Its failure belongs to
  * that invocation, which reports it; the waiter re-reads the cache slot and
@@ -172,8 +183,9 @@ function throwProjectDiscoveryFailure(ctx: HandlerContext, error: unknown): neve
 async function waitForDiscoveryOwner(
   record: DiscoveryRecord,
 ): Promise<{ failed: false } | { failed: true; error: unknown }> {
+  const promise = joinDiscovery(record);
   try {
-    await record.promise;
+    await promise;
     return { failed: false };
   } catch (error) {
     // Reported by the owner.
@@ -220,7 +232,6 @@ export function shouldCacheCompletedDiscovery(ctx: HandlerContext): boolean {
  * server evaluates no project code: one could import an agent or a tool.
  */
 const HOST_ONLY_DISCOVERY_DIRS = {
-  resourceDirs: [],
   workflowDirs: [],
   taskDirs: [],
   scheduleDirs: [],
@@ -300,7 +311,7 @@ export async function ensureProjectDiscovery(
     (sourceSnapshotVersion === undefined ||
       existing.sourceSnapshotVersion === sourceSnapshotVersion)
   ) {
-    return existing.promise;
+    return joinDiscovery(existing);
   }
 
   let sourceFingerprint: string | undefined;
@@ -337,7 +348,7 @@ export async function ensureProjectDiscovery(
       currentExisting.sourceFingerprint === sourceFingerprint &&
       (currentExisting.retryAt === undefined || now() < currentExisting.retryAt)
     ) {
-      return currentExisting.promise;
+      return joinDiscovery(currentExisting);
     }
     if (
       currentExisting &&
@@ -350,7 +361,7 @@ export async function ensureProjectDiscovery(
       // Legacy adapters expose neither source identity hook. Preserve their
       // original in-flight deduplication; the owner still discards this record
       // after completion because it cannot safely cache a mutable snapshot.
-      return currentExisting.promise;
+      return joinDiscovery(currentExisting);
     }
     if (
       currentExisting &&
@@ -391,10 +402,11 @@ export async function ensureProjectDiscovery(
     sourceFingerprint !== undefined &&
     existing.sourceFingerprint === sourceFingerprint
   ) {
-    return existing.promise;
+    return joinDiscovery(existing);
   }
 
   const discovery: DiscoveryRecord = {
+    immediateAdmission: requiresImmediateWorkerAdmission(),
     entrypointPath: options.agentEntrypoint?.path,
     sourceSnapshotVersion,
     sourceFingerprint,
@@ -498,6 +510,7 @@ export async function ensureProjectDiscovery(
 
   try {
     const result = await discovery.promise;
+    discovery.completed = true;
     if (result.errors.length > 0) {
       if (shouldCacheCompletedDiscovery(ctx)) {
         discovery.undescribed = await hasUndescribedModule(result);
@@ -516,6 +529,7 @@ export async function ensureProjectDiscovery(
     }
     return result;
   } catch (error) {
+    discovery.completed = true;
     // A superseded generation may already own this key. Delete only our own
     // record so the newer discovery remains reusable after it completes.
     const current = discoveredProjects.get<DiscoveryRecord>(key);

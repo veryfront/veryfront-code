@@ -23,7 +23,10 @@ import {
   getWorkerPool,
   type WorkerExecuteOptions,
 } from "#veryfront/security/sandbox/worker-pool.ts";
-import type { ProjectWorkKind } from "#veryfront/security/sandbox/worker-types.ts";
+import {
+  MAX_PROJECT_WORK_JSON_BYTES,
+  type ProjectWorkKind,
+} from "#veryfront/security/sandbox/worker-types.ts";
 import {
   getProjectEnvSnapshot,
   getTrustedProjectEnvIdentity,
@@ -143,7 +146,14 @@ export async function prepareProjectWork(
     if (response.type !== "work-result") {
       throw UNKNOWN_ERROR.create({ detail: "The project worker gave an unexpected response" });
     }
-    return JSON.parse(response.output);
+    const { output } = response;
+    if (
+      typeof output !== "string" || output.length > MAX_PROJECT_WORK_JSON_BYTES ||
+      new TextEncoder().encode(output).byteLength > MAX_PROJECT_WORK_JSON_BYTES
+    ) {
+      throw UNKNOWN_ERROR.create({ detail: "The project worker gave an invalid work result" });
+    }
+    return JSON.parse(output);
   };
 }
 

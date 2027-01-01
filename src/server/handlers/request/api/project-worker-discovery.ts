@@ -1,5 +1,5 @@
 /**
- * Loads a project's agent, tool, prompt and task modules in its project worker, so
+ * Loads a project's agent, tool, resource, prompt and task modules in its project worker, so
  * that the server discovers and runs them without evaluating them itself.
  *
  * @module server/handlers/request/api/project-worker-discovery
@@ -75,7 +75,7 @@ export function createProjectModuleLoader(
   };
 }
 
-/** The module loader for the discovery of agents, tools and prompts. */
+/** The module loader for the discovery of agents, tools, resources and prompts. */
 export function createProjectWorkerModuleLoader(
   ctx: HandlerContext,
   scopeId: string,
@@ -87,8 +87,9 @@ export function createProjectWorkerModuleLoader(
       loadWorkerAgentModule((work, options) =>
         work.op === "describe-module" ? requestModuleDescription(run) : run(work, {
           ...options,
-          // A tool invocation owns its module state and background work, including agent calls.
-          disposable: work.op === "call-tool",
+          // Each tool call, resource read and prompt render owns its module state and background work.
+          disposable: work.op === "call-tool" || work.op === "read-resource" ||
+            work.op === "render-prompt",
           timeoutMs: work.op === "call-tool" ? TOOL_CALL_TIMEOUT_MS : PREPARATION_TIMEOUT_MS,
         })
       ),

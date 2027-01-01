@@ -8,13 +8,14 @@ import {
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { dynamicTool, tool } from "#veryfront/tool";
 import { resource } from "#veryfront/resource";
+import { prompt } from "#veryfront/prompt";
 import "#veryfront/schemas/_test-setup.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import type { SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import { register, resolve, unregister } from "#veryfront/extensions/contracts.ts";
 
-import { clearMCPRegistry, registerResource, registerTool } from "./registry.ts";
+import { clearMCPRegistry, registerPrompt, registerResource, registerTool } from "./registry.ts";
 import { createMCPServer } from "./server.ts";
 import type { ToolListEntry } from "./types.ts";
 
@@ -1884,6 +1885,39 @@ describe("mcp/server", () => {
       assertEquals(response.error, undefined);
       assertExists(response.result);
     });
+  });
+
+  it("only lists and gets prompts enabled for MCP while keeping their internal rendering", async () => {
+    const server = createMCPServer({
+      enabled: true,
+      auth: { type: "none", allowUnauthenticated: true },
+    });
+    const visible = prompt({ id: "visible", description: "Visible", content: "Hi {name}" });
+    const hidden = prompt({
+      id: "hidden",
+      description: "Hidden",
+      content: "Hidden",
+      mcp: { enabled: false },
+    });
+    registerPrompt(visible.id, visible);
+    registerPrompt(hidden.id, hidden);
+    const request = (method: string, params?: Record<string, unknown>) =>
+      server.handleRequest({ jsonrpc: "2.0", id: 1, method, params });
+    assertEquals((await request("prompts/list")).result, {
+      prompts: [{ name: "visible", description: "Visible" }],
+    });
+    assertEquals(
+      (await request("prompts/get", { name: "visible", arguments: { name: "Ada" } })).result,
+      {
+        description: "Prompt: visible",
+        messages: [{ role: "user", content: { type: "text", text: "Hi Ada" } }],
+      },
+    );
+    assertStringIncludes(
+      (await request("prompts/get", { name: "hidden" })).error?.message ?? "",
+      "not found",
+    );
+    assertEquals(await hidden.getContent(), "Hidden");
   });
 
   describe("resource endpoints", () => {
