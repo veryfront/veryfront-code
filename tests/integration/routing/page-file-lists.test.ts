@@ -682,6 +682,27 @@ describe("files that a published page lists", () => {
     });
   });
 
+  it("stores page data without a list only for a project that needs none", async () => {
+    const { "middleware.ts": _, ...unprotected } = makeFiles("pages");
+    const cases = [
+      [unprotected, "", true],
+      [unprotected, "*", true],
+      [makeFiles("pages"), "", true],
+      [makeFiles("pages"), "*", false],
+    ] as const;
+    for (const [files, setting, isStored] of cases) {
+      await withSite("pages", files, async ({ request, releaseId }) => {
+        registerManifestFetcherForRelease(releaseId, () => Promise.resolve(null));
+        const response = await request("/_veryfront/page-data/other.json");
+        const text = await response.text();
+        assertEquals(response.status, 200, text);
+        assertEquals(JSON.parse(text).releaseAssetModules, undefined);
+        const caching = response.headers.get("cache-control") ?? "";
+        assertEquals(caching.includes("public"), isStored, `${setting} ${caching}`);
+      }, setting);
+    }
+  });
+
   it("leaves listed files out of the manifest of client components", async () => {
     const files = {
       ...makeFiles("app"),
