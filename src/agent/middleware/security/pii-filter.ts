@@ -400,7 +400,7 @@ function declarationEnd(line: string): number {
       if (block && !braces) return index;
     } else if (char === "\\") {
       return index;
-    } else if (char === ";" && !startsStatement(privateTextSlice(line, index))) {
+    } else if (char === ";" && !braces && !startsStatement(privateTextSlice(line, index))) {
       return index;
     }
   }
@@ -829,13 +829,16 @@ export function createStreamingPIIFilter(json = false) {
       },
     };
   }
-  const boundary = /[^A-Z0-9_@.%+():/?=&[\]`\\\s-]|(?<![0-9+)\]])\s/iy;
+  const boundary = /[^A-Z0-9_@.%+():/?=&[\]`*\\\s-]|(?<![0-9+)\]*/=-])\s/iy;
   const declarationPrefix =
-    /(?<=\b(?:export|const|let|var|return|throw|yield|if|while|switch|function)|=)[ \t]/y;
+    /(?<=^[ \t]*(export|const|let|var|return|throw|yield|if|while|switch|function))[ \t]/my;
   const mathPrefix = /(?<=\b(?:sum|total):?)[ \t]/iy;
   const urlPrefix = /:\\?\/\\?\/$/;
   const urlEnd = /[\s<>"`|{}^]/;
   let inUrl = false;
+  let mathPending = false;
+  let statementPending = "";
+  let lineStartIndex = 0;
   const context = {
     lineStart: true,
     protectedLine: false,
@@ -863,6 +866,7 @@ export function createStreamingPIIFilter(json = false) {
     if (!end) return "";
     const text = privateTextSlice(pending, 0, end);
     pending = privateTextSlice(pending, end);
+    lineStartIndex = Math.max(-1, lineStartIndex - end);
     return maskPlainText(text, context);
   }
   return {
@@ -887,7 +891,9 @@ export function createStreamingPIIFilter(json = false) {
         if (code === 10 || code === 13) {
           prefix = true;
           parentheses = ticks = inline = 0;
-          holdLine = false;
+          holdLine = mathPending = false;
+          statementPending = "";
+          lineStartIndex = index + 1;
           if (code === 13) continue;
         } else {
           if (prefix && (code === 126 || code === 40 || code === 47 || code === 42)) {
@@ -910,16 +916,36 @@ export function createStreamingPIIFilter(json = false) {
           if (prefix && applyRegExp(regexpExec, listPrefix, [pending[index]])) continue;
           prefix = false;
         }
-        if (inUrl || holdLine || inline || parentheses) continue;
+        if (statementPending && code !== 32 && code !== 9) {
+          const control = statementPending === "if" || statementPending === "while" ||
+            statementPending === "switch";
+          if (control ? code === 40 : code === 43 || code === 40 || code === 34 || code === 39) {
+            holdLine = true;
+          }
+          statementPending = "";
+        }
+        if (inUrl || holdLine || inline || parentheses || statementPending) continue;
+        if (mathPending && code !== 32 && code !== 9) {
+          mathPending = false;
+          if (code >= 48 && code <= 57) holdLine = true;
+        }
+        if (holdLine) continue;
         declarationPrefix.lastIndex = index;
         mathPrefix.lastIndex = index;
-        if (
-          applyRegExp(regexpExec, declarationPrefix, [pending]) ||
-          applyRegExp(regexpExec, mathPrefix, [pending])
-        ) {
-          holdLine = true;
+        const statement = lineStartIndex >= 0
+          ? applyRegExp(regexpExec, declarationPrefix, [pending]) as RegExpExecArray | null
+          : null;
+        if (statement) {
+          const keyword = statement[1]!;
+          if (
+            keyword === "export" || keyword === "const" || keyword === "let" ||
+            keyword === "var" || keyword === "function"
+          ) holdLine = true;
+          else statementPending = keyword;
           continue;
         }
+        if (applyRegExp(regexpExec, mathPrefix, [pending])) mathPending = true;
+        if (mathPending) continue;
         boundary.lastIndex = index;
         const match = applyRegExp(regexpExec, boundary, [pending]) as RegExpExecArray | null;
         if (match?.index === index && !isHeld(index + 1)) end = index + 1;
@@ -939,8 +965,10 @@ export function createStreamingPIIFilter(json = false) {
         context.quotes =
         context.listIndent =
           0;
-      inUrl = holdLine = false;
+      inUrl = holdLine = mathPending = false;
       prefix = true;
+      statementPending = "";
+      lineStartIndex = 0;
       parentheses = inline = ticks = 0;
       return text;
     },

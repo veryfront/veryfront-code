@@ -43,6 +43,32 @@ function reply(messages: Message[]) {
 const MASK_STREAMS = { output: { filterStreamedPII: true } };
 
 describe("streamed assistant PII", () => {
+  it("releases prose containing source keywords before flush", () => {
+    for (const word of ["if", "return", "total", "sum"]) {
+      const filter = createStreamingPIIFilter();
+      const text = `Here is what happens ${word} you call +4915112345678. More text follows. `;
+      const released = [...text].map(filter.push).join("");
+      assertEquals(released + filter.flush(), filterOutputPII(text));
+      assertEquals(released.includes("More text follows."), true, word);
+    }
+  });
+
+  it("releases line-start prose and preserves declarations after newlines", () => {
+    for (const word of ["if", "while", "switch", "return", "throw", "yield"]) {
+      const filter = createStreamingPIIFilter();
+      const text = `${word} you call +4915112345678. More text follows. `;
+      const released = [...text].map(filter.push).join("");
+      assertEquals(released + filter.flush(), filterOutputPII(text));
+      assertEquals(released.includes("More text follows."), true, word);
+    }
+    const filter = createStreamingPIIFilter();
+    const text = "Intro\nconst n = +15551234567;";
+    assertEquals(
+      filter.push("Intro\nconst ") + filter.push("n = +15551234567;") + filter.flush(),
+      text,
+    );
+  });
+
   it("releases settled text while holding a possible email across punctuation", () => {
     const filter = createStreamingPIIFilter();
     assertEquals(filter.push("Contact "), "Contact ");
@@ -129,6 +155,14 @@ describe("streamed assistant PII", () => {
   });
 
   const maskingCases: Array<[text: string, expected: string]> = [
+    ["Calculate +12345678 * 2", "Calculate +12345678 * 2"],
+    ["Calculate +12345678 / 2", "Calculate +12345678 / 2"],
+    ["Calculate +12345678 - 2", "Calculate +12345678 - 2"],
+    [
+      "const options = { read() { return 1; }, limit: +15551234567 }; Call +4915112345678",
+      "const options = { read() { return 1; }, limit: +15551234567 }; Call [PHONE]",
+    ],
+
     // Numbers, URLs, decimals and code are not phone numbers.
     ...[
       "1766789012",
