@@ -6,7 +6,11 @@ versions are listed at
 
 ## Unreleased
 
-### Breaking: Security exports only promised APIs
+## 0.1.1301 - 2027-01-01
+
+### Breaking
+
+#### Security exports only promised APIs
 
 `veryfront/security` keeps its promised APIs and the documented
 `applySecurityHeaders`, `generateNonce`, `validateLexicalPath` and
@@ -66,7 +70,7 @@ Affected exports
 - `./security#WORKFLOW_RUN_PERMISSIONS export-removed`
 - `./security#wrapAdapterWithSecurity export-removed`
 
-### Breaking: OAuth handoff results use camelCase
+#### OAuth handoff results use camelCase
 
 `IntegrationOAuthHandoff` in `veryfront/integrations` renames `project_id` to
 `projectId`, `connect_url` to `connectUrl` and `expires_at` to `expiresAt`.
@@ -78,7 +82,7 @@ Affected exports
 
 - `./integrations#IntegrationOAuthHandoff changed`
 
-### Breaking: REST SDK methods use the API reference areas
+#### REST SDK methods use the API reference areas
 
 Import each operation from its area in the API reference. Method names,
 arguments, responses and request behavior stay the same. Replace the removed
