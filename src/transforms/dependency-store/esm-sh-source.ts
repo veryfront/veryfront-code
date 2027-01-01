@@ -106,6 +106,40 @@ function refusedImportMetaUse(located: ImportMetaSites | null): string | null {
 
 const UNLOCATED_IMPORT_META_USE = "it uses a form of import.meta that is not supported";
 
+/**
+ * Write a registry module's `import.meta` uses out for bundling, which erases
+ * the module's own URL. Rejects, naming the use, when one cannot be kept.
+ */
+async function bindImportMeta(
+  text: string,
+  moduleUrl: string,
+  request: DependencyRequest,
+  locateImportMeta: ImportMetaLocator,
+): Promise<string> {
+  let refused: string | null = null;
+  const rewritten = await rewriteImportMetaLocations(
+    text,
+    moduleUrl,
+    undefined,
+    bundledImportMetaResolveCall,
+    undefined,
+    undefined,
+    async (source) => {
+      const located = await locateImportMeta(source);
+      refused = refusedImportMetaUse(located);
+      return refused === null ? located : null;
+    },
+  );
+  if (rewritten !== null) return rewritten;
+  throw dependencyUnavailableError(
+    `Dependency ${
+      describeDependency(request)
+    } uses import.meta in a way that cannot be kept when it is bundled: ${
+      refused ?? UNLOCATED_IMPORT_META_USE
+    }. Use another version of ${request.name}, or another package.`,
+  );
+}
+
 const BUILTIN_MODULES: ReadonlySet<string> = new Set(NODE_BUILTINS);
 /** The `node:` name of a built-in module, with or without the prefix, or null. */
 function builtinModuleOf(specifier: string): string | null {
@@ -321,32 +355,8 @@ export function createEsmShDependencySource(
                 } is over the ${limit}-byte limit for the modules of one dependency`,
               );
             }
-            // Bundling erases each module's own URL, so its `import.meta`
-            // locations are written out before that happens.
-            let refused: string | null = null;
-            const rewritten = await rewriteImportMetaLocations(
-              text,
-              args.path,
-              undefined,
-              bundledImportMetaResolveCall,
-              undefined,
-              undefined,
-              async (source) => {
-                const located = await locateImportMeta(source);
-                refused = refusedImportMetaUse(located);
-                return refused === null ? located : null;
-              },
-            );
-            if (rewritten === null) {
-              throw dependencyUnavailableError(
-                `Dependency ${
-                  describeDependency(request)
-                } uses import.meta in a way that cannot be kept when it is bundled: ${
-                  refused ?? UNLOCATED_IMPORT_META_USE
-                }. Use another version of ${request.name}, or another package.`,
-              );
-            }
-            return { contents: rewritten, loader: "js" };
+            const contents = await bindImportMeta(text, args.path, request, locateImportMeta);
+            return { contents, loader: "js" };
           } catch (error) {
             const text = error instanceof Error ? error.message : String(error);
             return { errors: [{ text, detail: remoteFetchMessage(error) ? error : undefined }] };

@@ -808,14 +808,18 @@ export async function locateImportMetaSites(
 
 /** The pattern an assignment, update, `delete` or loop writes to. */
 function writtenPattern(node: ASTNode): ASTNode | undefined {
-  const pattern = node.type === "AssignmentExpression" || node.type === "ForInStatement" ||
-      node.type === "ForOfStatement"
-    ? node.left
-    : node.type === "UpdateExpression" ||
-        node.type === "UnaryExpression" && node.operator === "delete"
-    ? node.argument
-    : undefined;
-  return isNode(pattern) ? pattern : undefined;
+  switch (node.type) {
+    case "AssignmentExpression":
+    case "ForInStatement":
+    case "ForOfStatement":
+      return isNode(node.left) ? node.left : undefined;
+    case "UpdateExpression":
+      return isNode(node.argument) ? node.argument : undefined;
+    case "UnaryExpression":
+      return node.operator === "delete" && isNode(node.argument) ? node.argument : undefined;
+    default:
+      return undefined;
+  }
 }
 
 /** Whether a value at this place is only tested, and dropped when it is truthy. */
