@@ -1794,7 +1794,9 @@ export function createSearchKnowledgeTool(
       "page_info.next is present only when more results exist: to continue, pass it as cursor. " +
       "Never write a cursor yourself."
     : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target.";
-  const quoteRule =
+  const quoteRule = "For a query, browse mode lists files without matching passages. " +
+    "Never quote earlier messages as search results. " +
+    "If asked to use only matching passages and none are returned, say so without repeating past answers. " +
     "Copy every quote character for character from a single returned passage or document. " +
     "Never edit or add brackets inside quotation marks, even to fix grammar. " +
     "Rephrase your own sentence around the quote or quote a shorter exact span. " +
