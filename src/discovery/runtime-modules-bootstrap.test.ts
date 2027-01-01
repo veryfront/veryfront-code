@@ -24,7 +24,7 @@ const SIGNATURE_EXPORTS: Record<DiscoveryRuntimeModuleName, string> = {
   "veryfront/prompt": "prompt",
   "veryfront/resource": "resource",
   "veryfront/embedding": "createUploadHandler",
-  "veryfront/knowledge": "projectKnowledge",
+  "veryfront/knowledge": "knowledge",
   "veryfront/workflow": "createWorkflowClient",
   "veryfront/eval": "evalAgent",
   "veryfront/metrics": "counter",

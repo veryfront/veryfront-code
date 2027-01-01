@@ -10,7 +10,7 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { clearEmbeddingProviders, registerEmbeddingProvider } from "#veryfront/embedding/index.ts";
-import { projectKnowledge, searchProjectKnowledge } from "#veryfront/knowledge";
+import { knowledge, searchKnowledge } from "#veryfront/knowledge/knowledge.ts";
 import { join } from "#veryfront/platform/compat/path/index.ts";
 import { mkdir, withTempDir, writeTextFile } from "#veryfront/testing/deno-compat.ts";
 
@@ -88,7 +88,7 @@ describe("knowledge scope intrinsic boundary", () => {
       );
 
       const result = await withPoisonedArrayScopeIntrinsics(() =>
-        searchProjectKnowledge(
+        searchKnowledge(
           {
             query: "internal",
             lookup_target: { path: "knowledge/support-internal.md" },
@@ -119,15 +119,15 @@ describe("knowledge scope intrinsic boundary", () => {
           "knowledge/support-internal.md",
           "Internal support retrieval marker.",
         );
-        const knowledge = projectKnowledge({
+        const docs = knowledge({
           projectDir,
           scope: SCOPE,
           model: "knowledge-scope/test",
           storagePath: join(projectDir, "data", "knowledge-index.json"),
         });
-        await knowledge.index();
+        await docs.index();
 
-        const result = await withPoisonedArrayScopeIntrinsics(() => knowledge.retrieve("internal"));
+        const result = await withPoisonedArrayScopeIntrinsics(() => docs.retrieve("internal"));
         matchCount = result.matches.length;
         for (let index = 0; index < result.matches.length; index += 1) {
           if (result.matches[index]?.source === "knowledge/support-internal.md") {

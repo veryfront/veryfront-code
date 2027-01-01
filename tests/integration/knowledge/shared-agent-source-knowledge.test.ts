@@ -6,7 +6,7 @@ import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-reques
 import { createAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
 import type { AgentConfig } from "#veryfront/agent/types.ts";
 import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
-import { createSearchKnowledgeTool } from "#veryfront/knowledge/index.ts";
+import { createSearchKnowledgeTool } from "#veryfront/knowledge/knowledge.ts";
 import { runWithHostedKnowledgeSource } from "#veryfront/knowledge/hosted-source-scope.ts";
 import { createSourceReleaseKnowledgeLister } from "#veryfront/knowledge/source-release-files.ts";
 

@@ -7,8 +7,8 @@
 
 import {
   enableHostKnowledgeSearch,
-  type ProjectKnowledgeLookupOutput,
-} from "#veryfront/knowledge/index.ts";
+  type KnowledgeLookupOutput,
+} from "#veryfront/knowledge/knowledge.ts";
 import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import { enableHostSandboxApi, type HostSandboxResponse } from "#veryfront/sandbox/config.ts";
 import { callAgentHostService } from "./worker-agent-host-service.ts";
@@ -22,7 +22,7 @@ import {
 export function enableWorkerProjectApis(): void {
   enableHostKnowledgeSearch((search) =>
     callAgentHostService(AGENT_KNOWLEDGE_SEARCH_SERVICE, search) as Promise<
-      ProjectKnowledgeLookupOutput
+      KnowledgeLookupOutput
     >
   );
   enableHostSandboxApi(async (request, signal) => {

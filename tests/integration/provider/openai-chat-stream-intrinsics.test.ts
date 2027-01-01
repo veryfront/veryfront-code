@@ -87,6 +87,13 @@ it("classifies streamed errors without dispatching through replaced string metho
       () => collectParts(data({ error: { message: "Slow down", code: "rate_limit_exceeded" } })),
       ProviderRateLimitError,
     );
+    await assertRejects(
+      () =>
+        collectParts(
+          'data: {"error":{"message":"Slow down","\\u0063ode":"rate_limit_exceeded"}}\r\n\r\n',
+        ),
+      ProviderRateLimitError,
+    );
   } finally {
     String.prototype.toLowerCase = originalLowerCase;
     String.prototype.includes = originalIncludes;

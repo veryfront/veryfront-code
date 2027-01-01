@@ -49,7 +49,7 @@ describe("guide content contracts", () => {
       "docs/guides/memory-and-streaming.md": ["list_run_events"],
       "src/run-events/envelope.ts": ["list_run_events"],
       "src/tool/types.ts": ["load_skill"],
-      "src/knowledge/index.ts": ["search_knowledge"],
+      "src/knowledge/knowledge.ts": ["search_knowledge"],
     };
     for (const [path, names] of Object.entries(expected)) {
       const content = await Deno.readTextFile(new URL(path, repoRoot));

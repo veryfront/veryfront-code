@@ -9,9 +9,9 @@ import { toolToProviderDefinition } from "#veryfront/tool/registry.ts";
 import { isPermanentToolError } from "#veryfront/tool/permanent-tool-error.ts";
 import {
   createSearchKnowledgeTool,
-  type ProjectKnowledgeLookupItem,
-  type ProjectKnowledgeScopeSelector,
-} from "#veryfront/knowledge/index.ts";
+  type KnowledgeLookupItem,
+  type KnowledgeScopeSelector,
+} from "#veryfront/knowledge/knowledge.ts";
 import { runWithHostedKnowledgeSource } from "#veryfront/knowledge/hosted-source-scope.ts";
 import { logger } from "#veryfront/utils/logger/logger.ts";
 import { redactSensitive } from "#veryfront/utils/logger/redact.ts";
@@ -42,7 +42,7 @@ import {
 function runWithVerifiedHostedKnowledge<T>(
   claims: Parameters<typeof runWithVerifiedHostedKnowledgeContext>[0],
   fn: () => T,
-  selector: ProjectKnowledgeScopeSelector = true,
+  selector: KnowledgeScopeSelector = true,
 ): T {
   return runWithVerifiedHostedKnowledgeContext(claims, fn, selector);
 }
@@ -1226,7 +1226,7 @@ describe("verified hosted framework knowledge", () => {
           knowledge,
         );
         assertEquals(result.total_matches, 1);
-        assertEquals(result.data.map((item: ProjectKnowledgeLookupItem) => item.path), [
+        assertEquals(result.data.map((item: KnowledgeLookupItem) => item.path), [
           "knowledge/allowed/policy.md",
         ]);
         assertEquals(calls, 1);
@@ -1611,7 +1611,7 @@ const SHARED_SOURCE = Symbol("shared source token");
 function sharedBody(
   execution = sharedExecutionToken(),
   source = sharedSourceToken(),
-  knowledge: ProjectKnowledgeScopeSelector = true,
+  knowledge: KnowledgeScopeSelector = true,
 ) {
   return {
     run: { runId: "run-1", agentId: "agent-1", project: { projectId: sharedIds.execution } },

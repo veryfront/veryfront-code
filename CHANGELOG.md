@@ -22,6 +22,50 @@ also references the renamed filesystem capability.
 
 - `.#APIRoute changed`
 
+### Breaking: `veryfront/knowledge` no longer repeats "Project" in its names
+
+Rename `projectKnowledge()` to `knowledge()`. It takes the same options and
+returns the same helper. Give the result another name, because a variable called
+`knowledge` would hide the function:
+
+```ts
+import { knowledge } from "veryfront/knowledge";
+
+const docs = knowledge();
+await docs.retrieve("SSO login failure");
+```
+
+Every type drops the same prefix: `ProjectKnowledge` is now `Knowledge`,
+`ProjectKnowledgeConfig` is `KnowledgeConfig`, and the `Lookup`, `Result`,
+`RetrieveOptions` and `ScopeSelector` types follow. The fields of a lookup, such
+as `page_info`, do not change, because they match the `search_knowledge` tool.
+
+These helpers, which the framework uses itself, are no longer exported:
+`OKF_SPEC_REVISION`, `OKF_SPEC_VERSION`, `HostKnowledgeSearch`,
+`enableHostKnowledgeSearch`, `findUnmatchedProjectKnowledgeScopeIncludes`,
+`formatKnowledgeContext`, `normalizeKnowledgeQuery`,
+`NormalizedProjectKnowledgeScopeSelector`,
+`normalizedProjectKnowledgeScopeGrantsAnyPath`,
+`normalizeProjectKnowledgeScopeSelector`,
+`projectKnowledgeScopeSelectorGrantsAnyPath`, `searchProjectKnowledge` and
+`searchRunProjectKnowledge`. Use `knowledge().lookup()` instead of
+`searchProjectKnowledge()`, and the `context` that `retrieve()` returns instead
+of `formatKnowledgeContext()`.
+
+### Breaking: `veryfront/sandbox` exports only the sandbox and its shell tools
+
+The names that start with `AgentServiceSandbox`, `createAgentServiceSandbox`,
+`HostedSandbox` and `createHostedSandbox` are gone. The two sets were the same
+code under two names, and only the framework's own agent service used them. Use
+`LazySandbox` for a sandbox that starts on first use, and
+`createSandboxShellTools()` for its tools. For the type of a `createBashTool`
+option, use `CreateSandboxBashTool`.
+
+`normalizeBashToolSet`, `renameSandboxFileTools`,
+`resolveDefaultSandboxRuntimeEndpoint` and
+`unwrapSandboxWorkingDirectoryCommand` are internal now and have no
+replacement.
+
 ### Fixed: Prompt starters require an explicit choice to send content
 
 A prompt with a null description keeps sending its `suggestion`, including

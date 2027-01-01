@@ -5,9 +5,9 @@ import type { RuntimeResolvedAgentConfig } from "./runtime-agent-config.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { getAgentRequestCalls, registerAgentRequestCalls } from "./request-calls.ts";
 import {
-  type NormalizedProjectKnowledgeScopeSelector,
-  normalizeProjectKnowledgeScopeSelector,
-} from "#veryfront/knowledge/index.ts";
+  type NormalizedKnowledgeScopeSelector,
+  normalizeKnowledgeScopeSelector,
+} from "#veryfront/knowledge/knowledge.ts";
 import { getModelOverrideError, registerOmittedModelConfig } from "./runtime/execution-config.ts";
 import { recordAgentSharingSnapshot } from "./sharing-snapshot.ts";
 import { lockAgentSharing, readOwnAgentVisibility } from "./agent-visibility.ts";
@@ -627,7 +627,7 @@ export function createEphemeralAgentWithRuntimeOptions<TOutput = never>(
   return createAgent(config, { register: false, runtimeOptions });
 }
 
-type ObservedSelector = NormalizedProjectKnowledgeScopeSelector | null | undefined;
+type ObservedSelector = NormalizedKnowledgeScopeSelector | null | undefined;
 const disabledToolsSelectors = createPrivateWeakStore<
   object,
   { config: object; selector: ObservedSelector }
@@ -635,7 +635,7 @@ const disabledToolsSelectors = createPrivateWeakStore<
 
 function observeSelectorPaths(
   selector: readonly unknown[],
-): NormalizedProjectKnowledgeScopeSelector | undefined {
+): NormalizedKnowledgeScopeSelector | undefined {
   // The path normalizer accepts coercible values. Never run an author's
   // coercion hooks or array getters while collecting the declaration.
   const length = Object.getOwnPropertyDescriptor(selector, "length")?.value;
@@ -651,7 +651,7 @@ function observeSelectorPaths(
     }
     paths.push(item.value);
   }
-  return normalizeProjectKnowledgeScopeSelector(paths);
+  return normalizeKnowledgeScopeSelector(paths);
 }
 
 function observeSelector(config: unknown): ObservedSelector {
@@ -668,7 +668,7 @@ function observeSelector(config: unknown): ObservedSelector {
       return undefined;
     }
     if (Array.isArray(selector)) return observeSelectorPaths(selector);
-    return normalizeProjectKnowledgeScopeSelector(selector);
+    return normalizeKnowledgeScopeSelector(selector);
   } catch {
     // Invalid selectors have no observation. Never reinterpret them as absent.
     return undefined;

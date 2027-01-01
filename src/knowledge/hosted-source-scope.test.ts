@@ -21,7 +21,7 @@ import {
   runWithHostedKnowledgeSource,
   type SourceReleaseKnowledgeFile,
 } from "./hosted-source-scope.ts";
-import { createSearchKnowledgeTool } from "./index.ts";
+import { createSearchKnowledgeTool } from "./knowledge.ts";
 
 const RELEASE_FILES: readonly SourceReleaseKnowledgeFile[] = [
   {

@@ -39,8 +39,8 @@ import {
 import type {
   AgentServiceSandboxToolsOptions,
   AgentServiceSandboxToolsResult,
-  CreateSandboxBashTool,
-} from "#veryfront/sandbox";
+} from "#veryfront/sandbox/agent-service-tools.ts";
+import type { CreateSandboxBashTool } from "#veryfront/sandbox";
 import { registerSkill } from "#veryfront/skill/registry.ts";
 import { type ModelRuntime, registerModelProvider } from "#veryfront/provider";
 import {
