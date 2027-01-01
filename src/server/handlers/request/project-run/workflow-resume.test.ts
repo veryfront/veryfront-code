@@ -35,17 +35,25 @@ describe("workflow resume", () => {
     assertEquals(stop, false);
   });
 
-  it("holds the boundary when the decision stays unknown past its deadline", async () => {
+  it("holds the boundary when the decision stays unknown until the run stops", async () => {
+    const run = new AbortController();
+    let rounds = 0;
     const stop = await awaitRunPauseDecision(
-      () => Promise.resolve(undefined),
-      new AbortController().signal,
+      () => {
+        rounds++;
+        return Promise.resolve(undefined);
+      },
+      run.signal,
       {
-        sleep: () => new Promise((resolve) => setTimeout(resolve, 5)),
-        workflowPauseDecisionTimeoutMs: 1,
+        sleep: () => {
+          run.abort();
+          return Promise.resolve();
+        },
       },
       "run-1",
     );
     assertEquals(stop, true);
+    assertEquals(rounds, 1);
   });
 
   it("refuses to resume without durable persistence", async () => {
@@ -55,8 +63,7 @@ describe("workflow resume", () => {
       { type: "manual" },
       new AbortController().signal,
       deps,
-      new AbortController().signal,
-      () => Promise.resolve(),
+      { pollingStopped: new AbortController().signal, cancelRun: () => Promise.resolve() },
     );
     assertEquals(result, {
       failure: "Cannot resume a workflow run without durable workflow persistence",
@@ -85,8 +92,7 @@ describe("workflow resume", () => {
       { type: "approval", node_id: "review", approved: true, approver: "u1" },
       new AbortController().signal,
       deps,
-      new AbortController().signal,
-      () => Promise.resolve(),
+      { pollingStopped: new AbortController().signal, cancelRun: () => Promise.resolve() },
     );
     assertEquals(result, { run: { status: "completed", output: "ok" } });
     assertEquals(decided, [["run-1", "a1", "u1", undefined, undefined]]);

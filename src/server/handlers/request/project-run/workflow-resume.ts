@@ -63,6 +63,13 @@ const DEFAULT_WORKFLOW_PAUSE_DECISION_TIMEOUT_MS = 60_000;
  */
 const WORKFLOW_MANUAL_RESUME_ATTEMPTS = 350;
 
+/** What a resume uses to stop polling, cancel the run and ask whether a paused run continues. */
+export interface WorkflowResumeControls {
+  pollingStopped: AbortSignal;
+  cancelRun: () => Promise<void>;
+  acknowledgePause?: (decisionStopped?: AbortSignal) => Promise<boolean | undefined>;
+}
+
 export interface WorkflowResumeDeps extends WorkflowPollingDeps {
   /** Overall pause decision deadline; defaults to 60 seconds. */
   workflowPauseDecisionTimeoutMs?: number;
@@ -158,15 +165,31 @@ async function applyResumeSignal(
     return { released: await client.resumeChildRuns(runId, parked.childRunWaits) };
   }
   if (resume.type === "event") return deliverResumeEvent(client, runId, resume);
-  if (resume.type === "deadline") {
-    if (!client.getApprovalManager || !client.getEventWaitManager) {
-      return { failure: "Workflow client cannot release due waits" };
-    }
-    const released = hasDueWait(parked, nowMs);
-    await client.getApprovalManager().checkExpiredApprovals(runId);
-    await client.getEventWaitManager().checkExpiredEventWaits(runId);
-    return { released };
+  if (resume.type === "deadline") return releaseDueWaits(client, runId, parked, nowMs);
+  return applyApprovalDecision(client, runId, resume, parked);
+}
+
+async function releaseDueWaits(
+  client: WorkflowClientView,
+  runId: string,
+  parked: PendingWorkflowWaits,
+  nowMs: number,
+): Promise<{ released: boolean } | { failure: string }> {
+  if (!client.getApprovalManager || !client.getEventWaitManager) {
+    return { failure: "Workflow client cannot release due waits" };
   }
+  const released = hasDueWait(parked, nowMs);
+  await client.getApprovalManager().checkExpiredApprovals(runId);
+  await client.getEventWaitManager().checkExpiredEventWaits(runId);
+  return { released };
+}
+
+async function applyApprovalDecision(
+  client: WorkflowClientView,
+  runId: string,
+  resume: Extract<WorkflowWaitResumeSignal, { type: "approval" }>,
+  parked: PendingWorkflowWaits,
+): Promise<{ released: boolean } | { failure: string }> {
   const approval = parked.approvals.find((candidate) => candidate.nodeId === resume.node_id);
   if (!approval) return { released: false };
   const decide = resume.approved ? client.approve : client.reject;
@@ -188,27 +211,38 @@ async function applyResumeSignal(
       await decide.call(client, runId, approval.id, resume.approver, resume.comment, resume.data);
     }
   } catch (error) {
-    if (isInterruptedProjectCall(error)) {
-      const run = await client.getRun(runId);
-      const pending = run ? (await readPendingWaits(client, runId, run)).approvals : [];
-      if (!pending.some(({ id }) => id === approval.id)) throw error;
-      // Nothing checked the answer, so it was not applied: the approver can send it again.
-      await recordRefusedApprovalAnswer(runId, resume.node_id, "not_checked", []);
-      return { released: false };
-    }
-    const reason = approvalDataMismatchReason(error);
-    if (reason === undefined) throw error;
-    // A bad answer does not end the run (veryfront-issue-inbox#5586): nothing was applied, so the
-    // approval stays open and the run reports the same wait for the approver to answer again.
-    await recordRefusedApprovalAnswer(
-      runId,
-      resume.node_id,
-      reason,
-      approvalDataMismatchErrors(error),
-    );
-    return { released: false };
+    return await recordUnappliedApprovalDecision(client, runId, resume.node_id, approval.id, error);
   }
   return { released: true };
+}
+
+/** Keeps the approval open when its answer was not applied; rethrows any other failure. */
+async function recordUnappliedApprovalDecision(
+  client: WorkflowClientView,
+  runId: string,
+  nodeId: string,
+  approvalId: string,
+  error: unknown,
+): Promise<{ released: false }> {
+  if (isInterruptedProjectCall(error)) {
+    const run = await client.getRun(runId);
+    const pending = run ? (await readPendingWaits(client, runId, run)).approvals : [];
+    if (!pending.some(({ id }) => id === approvalId)) throw error;
+    // Nothing checked the answer, so it was not applied: the approver can send it again.
+    await recordRefusedApprovalAnswer(runId, nodeId, "not_checked", []);
+    return { released: false };
+  }
+  const reason = approvalDataMismatchReason(error);
+  if (reason === undefined) throw error;
+  // A bad answer does not end the run (veryfront-issue-inbox#5586): nothing was applied, so the
+  // approval stays open and the run reports the same wait for the approver to answer again.
+  await recordRefusedApprovalAnswer(
+    runId,
+    nodeId,
+    reason,
+    approvalDataMismatchErrors(error),
+  );
+  return { released: false };
 }
 
 /**
@@ -258,23 +292,15 @@ export async function resumeWaitingWorkflowRun(
   resume: WorkflowResumeSignal,
   signal: AbortSignal,
   deps: WorkflowResumeDeps,
-  pollingStopped: AbortSignal,
-  cancelRun: () => Promise<void>,
-  acknowledgePause?: (decisionStopped?: AbortSignal) => Promise<boolean | undefined>,
+  controls: WorkflowResumeControls,
 ): Promise<{ run: WorkflowRunView } | { failure: string }> {
+  const { pollingStopped, cancelRun } = controls;
+  const resumeManually = () => resumeManuallyPausedRun(client, runId, signal, deps, controls);
   if (client.statePersistence !== "durable") {
     return { failure: "Cannot resume a workflow run without durable workflow persistence" };
   }
   if (resume.type === "manual") {
-    return await resumeManuallyPausedRun(
-      client,
-      runId,
-      signal,
-      deps,
-      pollingStopped,
-      cancelRun,
-      acknowledgePause,
-    );
+    return await resumeManually();
   }
   const current = await client.getRun(runId);
   if (!current) return { failure: `Workflow run not found: ${runId}` };
@@ -284,41 +310,17 @@ export async function resumeWaitingWorkflowRun(
   // older attempt the control plane told to stop may park it meanwhile; that
   // pause continues like a manual resume, which asks the control plane first.
   if (current.status !== "waiting") {
-    return await resumeManuallyPausedRun(
-      client,
-      runId,
-      signal,
-      deps,
-      pollingStopped,
-      cancelRun,
-      acknowledgePause,
-    );
+    return await resumeManually();
   }
 
   const parked = await readPendingWaits(client, runId, current);
   // A pause the control plane did not keep (it told a stale attempt to stop) parks the run
   // with no wait. It continues like a manual resume, which asks the control plane first.
   if (isManualPause(current, parked)) {
-    return await resumeManuallyPausedRun(
-      client,
-      runId,
-      signal,
-      deps,
-      pollingStopped,
-      cancelRun,
-      acknowledgePause,
-    );
+    return await resumeManually();
   }
   if (await isStaleDecision(resume, parked)) {
-    return await resumeManuallyPausedRun(
-      client,
-      runId,
-      signal,
-      deps,
-      pollingStopped,
-      cancelRun,
-      acknowledgePause,
-    );
+    return await resumeManually();
   }
   // A timed-out request still applies its decision: the timeout reports the
   // run waiting and the recheck dispatch names no decision to apply again.
@@ -455,65 +457,118 @@ async function resumeManuallyPausedRun(
   runId: string,
   signal: AbortSignal,
   deps: WorkflowResumeDeps,
-  pollingStopped: AbortSignal,
-  cancelRun: () => Promise<void>,
-  acknowledgePause?: (decisionStopped?: AbortSignal) => Promise<boolean | undefined>,
+  controls: WorkflowResumeControls,
 ): Promise<{ run: WorkflowRunView } | { failure: string }> {
   const settle = () =>
-    waitForWorkflowResult(client, runId, signal, deps, undefined, pollingStopped, cancelRun);
-  let current = await client.getRun(runId);
-  if (!current) return { failure: "Workflow run was not found" };
-  let attempt = 1;
-  for (;;) {
-    if (isAbortSignalAborted(signal) || isAbortSignalAborted(pollingStopped)) {
-      return { run: await settle() };
-    }
-    const parked = await readPendingWaits(client, runId, current);
-    if (
-      isRecoverableManualPauseBoundary(current, parked) &&
-      await client.getBackend?.().isLocked?.(runId)
-    ) {
-      // A live execution can have the same durable boundary as a post-ack crash.
-      // Keep observing it until it advances, parks, or its lease expires.
-      await sleepUntilAborted(
-        (ms) => deps.sleep(ms),
-        DEFAULT_WORKFLOW_STATUS_POLL_INTERVAL_MS,
-        [signal, pollingStopped],
-      );
-      current = await client.getRun(runId);
-      if (!current) return { failure: "Workflow run was not found" };
-      continue;
-    }
-    if (!isManualPause(current, parked) && !isRecoverableManualPauseBoundary(current, parked)) {
-      current = await settle();
-      if (!isManualPause(current, await readPendingWaits(client, runId, current))) {
-        return { run: current };
-      }
-      continue;
-    }
-    if (!acknowledgePause) return { failure: "Manual resume requires a run stop capability" };
-    const stop = await awaitRunPauseDecision(
-      acknowledgePause,
+    waitForWorkflowResult(
+      client,
+      runId,
       signal,
       deps,
-      runId,
-      pollingStopped,
+      undefined,
+      controls.pollingStopped,
+      controls.cancelRun,
     );
-    if (isAbortSignalAborted(signal)) {
-      await cancelRun();
-      return { run: { status: "cancelled", error: { message: "Workflow run cancelled" } } };
-    }
-    if (stop) return { run: { ...current, status: "waiting", currentNodes: [] } };
-    if (!client.resume) return { failure: "Workflow client cannot resume paused runs" };
-    try {
-      await client.resume(runId);
-      break;
-    } catch (error) {
-      if (attempt++ >= WORKFLOW_MANUAL_RESUME_ATTEMPTS) throw error;
-      await deps.sleep(DEFAULT_WORKFLOW_STATUS_POLL_INTERVAL_MS);
-      current = await client.getRun(runId);
-      if (!current) return { failure: "Workflow run was not found" };
-    }
+  let current = await client.getRun(runId);
+  if (!current) return { failure: "Workflow run was not found" };
+  const context: ManualResumeContext = { client, runId, signal, deps, controls, settle };
+  const attempts = { count: 1 };
+  for (;;) {
+    const step = await manualResumeStep(context, current, attempts);
+    if ("done" in step) return step.done;
+    if ("resumed" in step) break;
+    current = step.next;
   }
   return { run: await settle() };
+}
+
+interface ManualResumeContext {
+  client: WorkflowClientView;
+  runId: string;
+  signal: AbortSignal;
+  deps: WorkflowResumeDeps;
+  controls: WorkflowResumeControls;
+  settle: () => Promise<WorkflowRunView>;
+}
+
+/** One pass of a manual resume: a result, the run to look at next, or a resumed run to settle. */
+type ManualResumeStep =
+  | { done: { run: WorkflowRunView } | { failure: string } }
+  | { next: WorkflowRunView }
+  | { resumed: true };
+
+async function manualResumeStep(
+  context: ManualResumeContext,
+  current: WorkflowRunView,
+  attempts: { count: number },
+): Promise<ManualResumeStep> {
+  const { client, runId, signal, deps, controls, settle } = context;
+  const { pollingStopped } = controls;
+  if (isAbortSignalAborted(signal) || isAbortSignalAborted(pollingStopped)) {
+    return { done: { run: await settle() } };
+  }
+  const parked = await readPendingWaits(client, runId, current);
+  if (
+    isRecoverableManualPauseBoundary(current, parked) &&
+    await client.getBackend?.().isLocked?.(runId)
+  ) {
+    // A live execution can have the same durable boundary as a post-ack crash.
+    // Keep observing it until it advances, parks, or its lease expires.
+    await sleepUntilAborted(
+      (ms) => deps.sleep(ms),
+      DEFAULT_WORKFLOW_STATUS_POLL_INTERVAL_MS,
+      [signal, pollingStopped],
+    );
+    return await rereadManuallyPausedRun(client, runId);
+  }
+  if (!isManualPause(current, parked) && !isRecoverableManualPauseBoundary(current, parked)) {
+    const settled = await settle();
+    if (!isManualPause(settled, await readPendingWaits(client, runId, settled))) {
+      return { done: { run: settled } };
+    }
+    return { next: settled };
+  }
+  return await decideManualResume(context, current, attempts);
+}
+
+async function rereadManuallyPausedRun(
+  client: WorkflowClientView,
+  runId: string,
+): Promise<ManualResumeStep> {
+  const run = await client.getRun(runId);
+  return run ? { next: run } : { done: { failure: "Workflow run was not found" } };
+}
+
+/** Ask the control plane whether the paused run continues, then resume it. */
+async function decideManualResume(
+  context: ManualResumeContext,
+  current: WorkflowRunView,
+  attempts: { count: number },
+): Promise<ManualResumeStep> {
+  const { client, runId, signal, deps, controls } = context;
+  const { acknowledgePause, pollingStopped, cancelRun } = controls;
+  if (!acknowledgePause) {
+    return { done: { failure: "Manual resume requires a run stop capability" } };
+  }
+  const stop = await awaitRunPauseDecision(
+    acknowledgePause,
+    signal,
+    deps,
+    runId,
+    pollingStopped,
+  );
+  if (isAbortSignalAborted(signal)) {
+    await cancelRun();
+    return { done: { run: { status: "cancelled", error: { message: "Workflow run cancelled" } } } };
+  }
+  if (stop) return { done: { run: { ...current, status: "waiting", currentNodes: [] } } };
+  if (!client.resume) return { done: { failure: "Workflow client cannot resume paused runs" } };
+  try {
+    await client.resume(runId);
+    return { resumed: true };
+  } catch (error) {
+    if (attempts.count++ >= WORKFLOW_MANUAL_RESUME_ATTEMPTS) throw error;
+    await deps.sleep(DEFAULT_WORKFLOW_STATUS_POLL_INTERVAL_MS);
+    return await rereadManuallyPausedRun(client, runId);
+  }
 }

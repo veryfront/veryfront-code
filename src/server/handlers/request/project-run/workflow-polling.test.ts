@@ -104,12 +104,14 @@ describe("workflow polling", () => {
 
   it("ends a sleep early once a signal aborts", async () => {
     const stop = new AbortController();
-    let resolveSleep = () => {};
-    const sleep = () => new Promise<void>((resolve) => (resolveSleep = resolve));
-    const slept = sleepUntilAborted(sleep, 60_000, [stop.signal]);
+    let woke = false;
+    const slept = sleepUntilAborted(() => new Promise<void>(() => {}), 60_000, [stop.signal])
+      .then(() => (woke = true));
+    await Promise.resolve();
+    assertEquals(woke, false);
     stop.abort();
     await slept;
-    resolveSleep();
+    assertEquals(woke, true);
   });
 
   it("names the terminal statuses", () => {

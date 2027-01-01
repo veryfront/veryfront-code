@@ -862,9 +862,15 @@ async function runDiscoveredWorkflow(
         request.resume,
         ReflectApply(TaskAbortControllerSignalGetter, resumeRequest, []) as AbortSignal,
         deps,
-        ReflectApply(TaskAbortControllerSignalGetter, pollingStopped, []) as AbortSignal,
-        cancelRun,
-        acknowledgePause,
+        {
+          pollingStopped: ReflectApply(
+            TaskAbortControllerSignalGetter,
+            pollingStopped,
+            [],
+          ) as AbortSignal,
+          cancelRun,
+          acknowledgePause,
+        },
       ).then(async (result) => {
         await cancellation;
         return cancellationResult ? { run: cancellationResult } : result;
