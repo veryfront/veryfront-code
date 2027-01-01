@@ -141,6 +141,15 @@ export async function resetAllTestState(): Promise<void> {
         await resetApiHandler();
       },
     },
+    {
+      label: "API analysis pool cleanup",
+      task: async () => {
+        const { __setProjectBuildLimiterForTests } = await import(
+          "../routing/api/module-loader/source-analysis-pool.ts"
+        );
+        __setProjectBuildLimiterForTests(undefined)?.close();
+      },
+    },
 
     // Reload notifier
     {
