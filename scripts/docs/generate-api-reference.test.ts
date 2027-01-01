@@ -266,7 +266,7 @@ describe("generate-api-reference", () => {
       );
       const taskImport = taskReference.split("## Import")[1]?.split("## ")[0] ??
         "";
-      assertStringIncludes(taskImport, "runTask");
+      assertStringIncludes(taskImport, "isTaskDefinition");
 
       const routerReference = await Deno.readTextFile(
         `${outputDir}/veryfront/router.md`,
@@ -407,9 +407,10 @@ describe("generate-api-reference", () => {
         2,
         "ToggleGroupParts descriptions must escape table delimiters",
       );
-      assertMatch(
-        mcpReference,
-        /^\|\s*`formatSSEPrimingEvent`\s*\|\s*\*\*Beta\.\*\* Format an SSE priming event\.\s*\|/m,
+      assertEquals(
+        mcpReference.includes("formatSSEPrimingEvent"),
+        false,
+        "a stable reference must list only promised names",
       );
       assertMatch(
         routerReference,

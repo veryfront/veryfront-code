@@ -6,13 +6,12 @@ import { trustOperatorConfiguredVeryfrontApiOrigins } from "#cli/outbound-fetch"
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { runTriggerTarget } from "veryfront/trigger";
+import { isWebhookId, type WebhookDefinition } from "veryfront/webhook";
+import { discoverWebhooks } from "../../../src/webhook/discovery.ts";
 import {
-  discoverWebhooks,
-  isWebhookId,
   type PreparedWebhookInvocation,
   prepareWebhookInvocation,
-  type WebhookDefinition,
-} from "veryfront/webhook";
+} from "../../../src/webhook/runtime.ts";
 import { outputTriggerList, outputTriggerRun, readJsonFile } from "../trigger-utils.ts";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
 import { INVALID_ARGUMENT } from "veryfront/errors";

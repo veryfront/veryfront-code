@@ -6,10 +6,16 @@
  *
  * @example Discover and run a source-defined trigger target
  * ```ts
- * import { discoverSchedules } from "veryfront/schedule";
- * import { runTriggerTarget } from "veryfront/trigger";
+ * import { isScheduleDefinition } from "veryfront/schedule";
+ * import { discoverSourceTriggers, runTriggerTarget } from "veryfront/trigger";
  *
- * const { items } = await discoverSchedules({ projectDir, adapter });
+ * const { items } = await discoverSourceTriggers({
+ *   projectDir,
+ *   adapter,
+ *   triggerDir: "schedules",
+ *   sourceKind: "schedule",
+ *   validate: isScheduleDefinition,
+ * });
  * const dailyTriage = items.find((item) => item.id === "daily-support-triage");
  *
  * if (dailyTriage) {

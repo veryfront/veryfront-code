@@ -66,8 +66,13 @@ const REDUCED_ENTRY_POINTS = [
   "veryfront/agent",
   "veryfront/index.client",
   "veryfront/integrations",
+  "veryfront/mcp",
+  "veryfront/schedule",
   "veryfront/security",
   "veryfront/task",
+  "veryfront/webhook",
+  // Last, because the secret scanner reads a path after "oauth" as a key.
+  "veryfront/oauth",
 ] as const;
 
 const EARLIER_SPECIFIERS: ReadonlySet<string> = new Set([

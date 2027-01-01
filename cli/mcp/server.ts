@@ -12,7 +12,7 @@ import { isTrustedLocalControlRequest } from "#cli/local-control-request";
 import { cliLogger } from "#cli/utils";
 import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { createIssuesManager } from "veryfront/issues";
-import type { ToolListEntry } from "veryfront/mcp";
+import type { ToolListEntry } from "../../src/mcp/types.ts";
 import { getErrorCollector } from "#cli/observability/error-collector";
 import { getLogBuffer } from "#cli/observability/log-buffer";
 import { isRequestBodyTooLargeError, readBodyWithLimit } from "veryfront/security";

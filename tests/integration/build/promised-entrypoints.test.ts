@@ -1,0 +1,87 @@
+import { assertEquals } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+
+const root = new URL("../../../", import.meta.url);
+const { exports, imports } = JSON.parse(Deno.readTextFileSync(new URL("deno.json", root)));
+const { entries } = JSON.parse(
+  Deno.readTextFileSync(new URL("scripts/api/public-api.json", root)),
+);
+
+/** Helpers that the package does not promise, and that hosted projects can still import. */
+const UNPROMISED: Record<string, readonly string[]> = {
+  integrations: [
+    "createIntegrationErrorContext",
+    "EnvVarSchema",
+    "getRemoteIntegrationToolDefinitions",
+    "getRemoteIntegrationToolDiscovery",
+    "IntegrationConfigSchema",
+    "IntegrationEndpointHistoricalSummarySchema",
+    "IntegrationNameSchema",
+    "IntegrationPromptSchema",
+    "IntegrationToolSchema",
+    "isIntegrationErrorContext",
+    "isRemoteIntegrationTool",
+    "MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH",
+    "OAuthConfigSchema",
+    "OAuthFieldSchema",
+    "parseIntegrationToolIdentity",
+    "readIntegrationErrorContext",
+    "readIntegrationThrowableContext",
+    "runRemoteIntegrationTool",
+  ],
+  mcp: [
+    "clearMCPRegistry",
+    "formatSSEEvent",
+    "formatSSEPrimingEvent",
+    "formatSSERetry",
+    "getMCPRegistry",
+    "getMCPStats",
+    "SessionManager",
+    "TaskStore",
+  ],
+  oauth: [
+    "AuthorizationUrlOptionsSchema",
+    "getAuthorizationUrlOptionsSchema",
+    "getOAuthProviderConfigSchema",
+    "getOAuthServiceConfigSchema",
+    "getOAuthStateSchema",
+    "getOAuthTokensSchema",
+    "getTokenExchangeOptionsSchema",
+    "getTokenExchangeResultSchema",
+    "OAuthProviderConfigSchema",
+    "OAuthServiceConfigSchema",
+    "OAuthStateSchema",
+    "OAuthTokensSchema",
+    "TokenExchangeOptionsSchema",
+    "TokenExchangeResultSchema",
+  ],
+  schedule: ["discoverSchedules", "legacyScheduleTargetDiagnostic"],
+  task: [
+    "discoverProjectTaskRuntime",
+    "findProjectRuntimeTask",
+    "formatProjectRuntimeDiscoveryErrors",
+    "listProjectRuntimeTasks",
+    "runTask",
+  ],
+  webhook: ["discoverWebhooks", "prepareWebhookInvocation"],
+};
+
+describe("entry points that export only promised names", () => {
+  for (const [name, unpromised] of Object.entries(UNPROMISED)) {
+    it(`veryfront/${name} keeps its helpers out of the package`, async () => {
+      assertEquals(entries[`./${name}`], { status: "stable" });
+      const published = await import(new URL(exports[`./${name}`], root).href);
+      assertEquals(unpromised.filter((helper) => helper in published), []);
+    });
+
+    it(`veryfront/${name} still gives hosted projects every earlier name`, async () => {
+      const published = await import(new URL(exports[`./${name}`], root).href);
+      const hosted = await import(new URL(imports[`veryfront/${name}`], root).href);
+      assertEquals(unpromised.filter((helper) => !(helper in hosted)), []);
+      assertEquals(
+        Object.keys(published).filter((key) => published[key] !== hosted[key]),
+        [],
+      );
+    });
+  }
+});

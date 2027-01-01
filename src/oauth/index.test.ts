@@ -4,7 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import * as handlerModule from "./handlers/index.ts";
 import * as oauthModule from "./index.ts";
 import * as providerModule from "./providers/index.ts";
-import * as publicOAuthModule from "veryfront/oauth";
+import * as publicOAuthModule from "./public.ts";
 import * as tokenStoreModule from "./token-store/index.ts";
 
 const expectedRuntimeExports = [
@@ -72,7 +72,10 @@ const expectedRuntimeExports = [
 describe("oauth/index.ts exports", () => {
   it("preserves the exact runtime surface for veryfront/oauth", () => {
     assertEquals(Object.keys(oauthModule).sort(), expectedRuntimeExports);
-    assertEquals(Object.keys(publicOAuthModule).sort(), expectedRuntimeExports);
+    assertEquals(
+      Object.keys(publicOAuthModule).sort(),
+      expectedRuntimeExports.filter((name) => !name.endsWith("Schema")),
+    );
   });
 
   it("wires every provider-qualified config to its owning service", () => {
