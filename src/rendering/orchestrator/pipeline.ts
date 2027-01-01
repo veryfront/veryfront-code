@@ -1448,12 +1448,13 @@ export class RenderPipeline {
         PRE_RESOLVED_DATA
       ];
       const { trialStartedAt, previewVisit } = options;
+      const path = pathHelper.resolve(this.config.projectDir, pageInfo.entity.path);
+      // Also for a visit that isn't tried itself, such as one with tracking parameters.
+      previewVisit?.onPage(path);
       if (
         trialStartedAt !== undefined && !isolatedRender && !internalPreResolvedData &&
         (previewVisit || !options.studioEmbed)
       ) {
-        const path = pathHelper.resolve(this.config.projectDir, pageInfo.entity.path);
-        previewVisit?.onPage(path);
         trial = startRenderTrial({
           projectId: options.projectId,
           projectSlug: options.projectSlug,

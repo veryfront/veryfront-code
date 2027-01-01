@@ -899,37 +899,23 @@ export class Renderer {
     };
     const onPage = (path: string) => {
       if (isPreviewPageChecked(release, path)) return;
-      const onEdited = () => recordEditedPreviewPage(release, path);
       this.previewChecks.add({ projectId, source, version, path }, {
         isCurrent,
-        onEdited,
         run: async (abortSignal, paused) => {
           const { pipeline } = this.createServicesForContext(ctx);
           const pages: IsolatedPageCheckResult[] = [];
-          let failure: { error: unknown } | undefined;
-          try {
-            await pipeline.checkIsolatedRender(
-              { ...checkOptions, abortSignal },
-              pages,
-              paused,
-              path,
-            );
-            abortSignal.throwIfAborted();
-          } catch (error) {
-            failure = { error };
-          }
-          // An edit can fail the check too, which says nothing about the page.
-          if (!await isCurrent()) {
-            onEdited();
-            return true;
-          }
-          if (failure) throw failure.error;
+          await pipeline.checkIsolatedRender({ ...checkOptions, abortSignal }, pages, paused, path);
+          return pages;
+        },
+        onChecked: (pages) => {
           logIsolatedRenderCheck(logged, pages, ctx.projectDir);
+          // Without a result the file is no page on its own.
           const problems = pages.length === 0 ? undefined : pages[0]?.problems;
           if (problems === null) return false;
           recordCheckedPreviewPage(release, path, problems?.length === 0);
           return true;
         },
+        onEdited: () => recordEditedPreviewPage(release, path),
         onError: (error) => logIsolatedRenderCheckFailure(logged, error),
         onLate: () => logIsolatedRenderCheckLate(logged),
       });
@@ -1722,7 +1708,10 @@ export class Renderer {
     // context doesn't know, so everything stored for the project goes.
     const tries = (environment: "preview" | "production") =>
       getProjectRenderStage(ctx.projectId, environment) === "trial";
-    if (rendersOnlyInWorker(ctx) || tries("production") || tries("preview")) {
+    if (
+      rendersOnlyInWorker(ctx) || tries("production") ||
+      ctx.environment === "preview" && tries("preview")
+    ) {
       await this.cache.clearForProject(ctx.projectId);
       return;
     }

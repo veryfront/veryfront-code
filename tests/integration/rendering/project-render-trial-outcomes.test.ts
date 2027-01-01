@@ -4,6 +4,7 @@ import {
 } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { ProjectIsolationManager } from "#veryfront/server/runtime-handler/project-isolation.ts";
+import { spy } from "#std/testing/mock";
 import { FakeTime } from "#std/testing/time";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
@@ -37,6 +38,9 @@ import {
   PROJECT_RENDER_STAGES_ENV,
 } from "#veryfront/rendering/project-render-stage.ts";
 import { PreviewPageChecks } from "#veryfront/rendering/preview-page-checks.ts";
+import { environmentCacheSuffix } from "#veryfront/rendering/environment-cache-suffix.ts";
+import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import { Renderer } from "#veryfront/rendering/renderer.ts";
 import { ReleaseCheckQueue } from "#veryfront/rendering/release-check-queue.ts";
 import {
   __resetRenderTrialsForTests,
@@ -232,51 +236,159 @@ describe("rendering/project-render-trial", () => {
       ]);
     });
 
-    it("checks a page once its preview was not edited for five seconds", async () => {
-      using time = new FakeTime();
-      const events: string[] = [];
-      const checked = Promise.withResolvers<void>();
-      const edited = Promise.withResolvers<void>();
-      let current = 1;
-      const checks = new PreviewPageChecks(
-        new ReleaseCheckQueue({
-          timeoutMs: 60_000,
-          lateMs: 60_000,
-          maxPending: 20,
-          maxRunning: 3,
-        }),
+    it("clears only a release's own pages when a release is cleared", async () => {
+      deleteEnv(PROJECT_RENDER_STAGES_ENV);
+      const renderer = new Renderer();
+      const cleared: string[] = [];
+      const note = (what: string) => () => {
+        cleared.push(what);
+        return Promise.resolve();
+      };
+      Object.assign(Reflect.get(renderer, "cache"), {
+        clearForProject: note("project"),
+        clearForContext: note("release"),
+      });
+      for (const environment of ["production", "preview"]) {
+        const ctx = { projectId: "one", environment } as Parameters<Renderer["clearCache"]>[0];
+        await renderer.clearCache(ctx);
+      }
+      assertEquals(cleared, ["release", "project"]);
+    });
+
+    it("keeps stored pages of different project environments apart", async () => {
+      const suffix = (environment: string, value: string) =>
+        runWithProjectEnv(
+          { LABEL: value },
+          () => environmentCacheSuffix({ projectId: "one", environment }),
+        );
+      const names = [await suffix("preview", "a"), await suffix("preview", "b")];
+      assertEquals(new Set(names).size, 2);
+      assert(names.every((name) => name.startsWith(":env-")));
+      setEnv(PREVIEW_RENDER_STAGES_ENV, "one:check");
+      assertEquals(await suffix("preview", "a"), "");
+    });
+
+    it("remembers a failed page of a preview with visitors", async () => {
+      const main = onBranch("preview-main", 1);
+      recordCheckedPreviewPage(main, main.path, true);
+      const trial = startRenderTrial(main)!;
+      await trial.run(
+        inWorker(fail(new ProjectRenderError({ name: "Error", message: "broken" }))),
       );
-      const visit = (version: number, path = "index") =>
+      trial.renderedHere();
+      for (let branch = 0; branch < 250; branch++) {
+        startRenderTrial(onBranch(`preview-${branch}`, 1));
+        startRenderTrial(main);
+      }
+      startRenderTrial(onBranch("preview-main", 2));
+      assertEquals(logged.at(-1)?.reason, "failed-lately");
+    });
+
+    describe("background checks", () => {
+      /** The versions that the source has now, one for each person who reads it. */
+      let current: number[] = [];
+      let events: string[] = [];
+      let checks: PreviewPageChecks;
+
+      beforeEach(() => {
+        current = [1];
+        events = [];
+        checks = new PreviewPageChecks(
+          new ReleaseCheckQueue({
+            timeoutMs: 60_000,
+            lateMs: 60_000,
+            maxPending: 20,
+            maxRunning: 1,
+          }),
+        );
+      });
+
+      /** Visit a page whose check ends with `ended`. */
+      function visit(version: number, path = "index", ended: Promise<unknown> = Promise.resolve()) {
         checks.add({ projectId: "one", source: "preview-main", version, path }, {
-          isCurrent: () => Promise.resolve(current === version),
+          isCurrent: () => Promise.resolve(current.includes(version)),
           run: () => {
+            events.push(`run ${path} ${version}`);
+            return ended;
+          },
+          onChecked: () => {
             events.push(`checked ${path} ${version}`);
-            checked.resolve();
-            return Promise.resolve(true);
+            return true;
           },
-          onEdited: () => {
-            events.push(`edited before ${version}`);
-            if (path === "other") edited.resolve();
-          },
-          onError: () => events.push("error"),
+          onEdited: () => events.push(`edited ${path}`),
+          onError: () => events.push(`error ${path}`),
           onLate: () => events.push("late"),
         });
-      visit(1);
-      await time.tickAsync(4_000);
-      current = 2;
-      visit(2);
-      visit(2);
-      await time.tickAsync(4_999);
-      assertEquals(events, ["edited before 2"]);
-      await time.tickAsync(1);
-      await checked.promise;
-      assertEquals(events, ["edited before 2", "checked index 2"]);
-      // An edit without a visit after it.
-      visit(2, "other");
-      current = 3;
-      await time.tickAsync(5_000);
-      await edited.promise;
-      assertEquals(events.slice(2), ["edited before 2"]);
+      }
+
+      /** Let time pass and everything that it starts go on. */
+      async function pass(time: FakeTime, ms: number) {
+        await time.tickAsync(ms);
+        for (let turn = 0; turn < 20; turn++) await time.runMicrotasks();
+      }
+
+      it("start once the preview was not edited for five seconds", async () => {
+        using time = new FakeTime();
+        visit(1);
+        await pass(time, 4_000);
+        current = [2];
+        visit(2);
+        visit(2);
+        await pass(time, 4_999);
+        assertEquals(events, ["edited index"]);
+        await pass(time, 1);
+        assertEquals(events, ["edited index", "run index 2", "checked index 2"]);
+        // An edit without a visit after it.
+        visit(2, "other");
+        current = [3];
+        await pass(time, 5_000);
+        assertEquals(events.slice(3), ["edited other"]);
+      });
+
+      it("count an edit while they wait for their turn or run", async () => {
+        using time = new FakeTime();
+        const slow = Promise.withResolvers<void>();
+        visit(1, "slow", slow.promise);
+        visit(1);
+        await pass(time, 5_000);
+        assertEquals(events, ["run slow 1"]);
+        current = [2];
+        visit(2);
+        await pass(time, 0);
+        assertEquals(events, ["run slow 1", "edited index"]);
+        slow.resolve();
+        await pass(time, 5_000);
+        assertEquals(events.slice(2), ["edited slow", "run index 2", "checked index 2"]);
+      });
+
+      it("take no edit from people who read one source under their own versions", async () => {
+        using time = new FakeTime();
+        current = [1, 2, 3];
+        for (let second = 0; second < 5; second++) {
+          for (const version of current) visit(version);
+          await pass(time, 1_000);
+        }
+        assertEquals(events.toSorted(), [
+          "checked index 1",
+          "checked index 2",
+          "checked index 3",
+          "run index 1",
+          "run index 2",
+          "run index 3",
+        ]);
+      });
+
+      it("keep one timer for each page", async () => {
+        using time = new FakeTime();
+        using timers = spy(globalThis, "setTimeout");
+        using ended = spy(globalThis, "clearTimeout");
+        for (let version = 1; version <= 50; version++) {
+          current = [version];
+          visit(version);
+          await pass(time, 0);
+        }
+        assertEquals(timers.calls.length - ended.calls.length, 1);
+      });
     });
   });
 

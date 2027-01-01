@@ -160,9 +160,7 @@ function newPageRecord(): PageRecord {
 
 function previewPages({ projectId }: TrialRelease, { source }: PreviewVersion): PageRecord {
   const key = JSON.stringify([projectId, source]);
-  const known = previews.get(key);
-  if (known) return known;
-  const pages = newPageRecord();
+  const pages = previews.get(key) ?? newPageRecord();
   previews.set(key, pages);
   return pages;
 }
@@ -171,12 +169,14 @@ function recordOf(release: TrialRelease): ReleaseRecord {
   const key = releaseKey(release);
   const { preview } = release;
   const records = preview ? previewVersions : releases;
+  // Looked up each time, so that a preview with visitors is not the one forgotten.
+  const pages = preview ? previewPages(release, preview) : newPageRecord();
   const known = records.get(key);
   if (known) return known;
   const record: ReleaseRecord = {
     ready: preview && new Set(),
     checked: preview && new Set(),
-    pages: preview ? previewPages(release, preview) : newPageRecord(),
+    pages,
     builtAt: new Map(),
     unbuilt: new Map(),
   };

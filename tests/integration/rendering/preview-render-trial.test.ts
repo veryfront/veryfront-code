@@ -2,10 +2,11 @@
  * Previews of a chosen project whose pages are checked and tried in its worker.
  */
 import "../../_helpers/context.ts";
+import { stub } from "#std/testing/mock";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
-import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
+import { __resetPoolForTests, getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
 import { PREVIEW_RENDER_STAGES_ENV } from "#veryfront/rendering/project-render-stage.ts";
 import {
   __resetRenderTrialsForTests,
@@ -36,8 +37,11 @@ const page = (text: string, before = "") =>
   return <p>{${JSON.stringify(text)} + (inServer ? " in server" : " in process")}</p>;
 }\n`;
 
+/** Only ends a test that fails. */
+const GIVE_UP_MS = 120_000;
+
 interface Preview {
-  visit(address: string): Promise<{ status: number; html: string }>;
+  visit(address: string, cookie?: string): Promise<{ status: number; html: string }>;
   edit: SiteEdit;
   /** Visit until the page is tried, and return that visit. */
   visitUntilTried(address: string): Promise<{ status: number; html: string }>;
@@ -45,6 +49,7 @@ interface Preview {
   outcomes: string[];
   /** Pages that a check was logged for. */
   checks: Record<string, unknown>[];
+  untilChecked(): Promise<void>;
 }
 
 /** What no two visits share. */
@@ -108,16 +113,18 @@ describe("previews of a project on trial", () => {
       allHandlers: true,
       files,
     }, async (request: SiteRequest, _handlers, edit) => {
-      const visit = async (address: string) => {
+      const visit = async (address: string, cookie = "own=1") => {
         const response = await runWithExactSourceIntegrationPolicy(
           { schemaVersion: 1, mode: "unrestricted" },
           // A cookie keeps every visit out of the page cache.
-          () => request(address, "GET", { accept: "text/html", cookie: "own=1" }),
+          () => request(address, "GET", { accept: "text/html", cookie }),
         );
         return { status: response.status, html: await response.text() };
       };
       const visitUntilTried = async (address: string) => {
+        const giveUpAt = Date.now() + GIVE_UP_MS;
         while (true) {
+          assert(Date.now() < giveUpAt, `never tried: ${outcomes}`);
           outcomes.length = 0;
           const answer = await visit(address);
           if (!/ not-(built|started)/.test(outcomes[0] ?? " not-built")) return answer;
@@ -125,7 +132,14 @@ describe("previews of a project on trial", () => {
           await sleep(50);
         }
       };
-      await test({ visit, edit, visitUntilTried, outcomes, checks });
+      const untilChecked = async () => {
+        const giveUpAt = Date.now() + GIVE_UP_MS;
+        while (checks.length === 0) {
+          assert(Date.now() < giveUpAt, "never checked");
+          await sleep(20);
+        }
+      };
+      await test({ visit, edit, visitUntilTried, untilChecked, outcomes, checks });
     });
   }
 
@@ -155,11 +169,20 @@ describe("previews of a project on trial", () => {
     });
   });
 
+  it("checks a page that is visited with tracking parameters", async () => {
+    await serve("campaign-preview", { "pages/index.tsx": page("home") }, async (preview) => {
+      const { visit, visitUntilTried, untilChecked } = preview;
+      assertStringIncludes((await visit("/?utm_source=a", "")).html, "home in server");
+      await untilChecked();
+      assertStringIncludes((await visitUntilTried("/")).html, "home in process");
+    });
+  });
+
   it("only checks the page under check", async () => {
     await serve("checked-preview", { "pages/index.tsx": page("home") }, async (preview) => {
-      const { visit, checks, outcomes } = preview;
+      const { visit, checks, outcomes, untilChecked } = preview;
       await visit("/");
-      while (checks.length === 0) await sleep(20);
+      await untilChecked();
       for (const _visit of [1, 2]) {
         assertStringIncludes((await visit("/")).html, "home in server");
       }
@@ -180,7 +203,8 @@ describe("previews of a project on trial", () => {
         await visit("/");
         assertEquals(outcomes, [
           "pages/index.tsx not-built not-checked",
-          "pages/index.tsx not-built edited-before-check",
+          // The visit that finds the edit does not wait to hear of it.
+          "pages/index.tsx not-built not-checked",
           "pages/index.tsx not-built edited-before-check",
         ]);
         assertEquals(checks, []);
@@ -212,18 +236,21 @@ describe("previews of a project on trial", () => {
   });
 
   it("throws a render away when the source changes meanwhile", async () => {
-    // Long enough for the edit to end while the page renders.
-    const slow = "if (!inServer) { const end = Date.now() + 3000; while (Date.now() < end); }";
     await serve("changing-preview", {
-      "pages/index.tsx": page("old", slow),
+      "pages/index.tsx": page("old"),
       "pages/other.tsx": page("other"),
     }, async ({ visit, edit, visitUntilTried, outcomes }) => {
       assertStringIncludes((await visitUntilTried("/")).html, "old in process");
       outcomes.length = 0;
-      const visited = visit("/");
-      await sleep(500);
-      await edit("pages/index.tsx", page("new"));
-      const { status, html } = await visited;
+      const pool = getWorkerPool();
+      const execute = pool.execute.bind(pool);
+      const editing = stub(pool, "execute", async (...args: Parameters<typeof execute>) => {
+        const result = await execute(...args);
+        // The process is done, and the server has not decided yet.
+        if (args[2].type === "render-ssr") await edit("pages/index.tsx", page("new"));
+        return result;
+      });
+      const { status, html } = await visit("/").finally(() => editing.restore());
       assertEquals(outcomes, ["pages/index.tsx interrupted source-changed"]);
       // The handler asks for the whole request again, as for a render in the server.
       assertEquals(status, 503);
