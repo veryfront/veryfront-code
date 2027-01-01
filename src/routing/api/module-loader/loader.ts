@@ -79,6 +79,7 @@ import {
   ProjectBuildLimitError,
   projectBuildLimitRefusalCount,
 } from "./source-analysis-pool.ts";
+import { type CheckedRelease, SourceCheckStore } from "./source-check-store.ts";
 import type { APIRoute, LoadHostModuleOptions, LoadModuleOptions } from "./types.ts";
 import { API_ROUTE_ERROR, createError, toError, VeryfrontError } from "#veryfront/errors";
 import { tryResolve as tryResolveExtensionContract } from "#veryfront/extensions/contracts.ts";
@@ -417,9 +418,9 @@ interface RenderBuildOptions {
 
 /** An analyzer that waits for `giveWay` before each file. */
 function withGiveWay(analyze: SourceAnalyzer, giveWay: () => Promise<void>): SourceAnalyzer {
-  return Object.assign(async (source: string, options: SourceParseOptions) => {
+  return Object.assign(async (...args: Parameters<SourceAnalyzer>) => {
     await giveWay();
-    return await analyze(source, options);
+    return await analyze(...args);
   }, {
     locateImportMeta: analyze.locateImportMeta,
     analyzePatterns: analyze.analyzePatterns,
@@ -560,6 +561,13 @@ function buildProjectKey(projectDir: string): string {
   const context = trustedRequestContextAccessor();
   const projectId = context?.projectId ?? context?.projectSlug;
   return projectId ? `project:${projectId}` : `dir:${projectDir}`;
+}
+
+/** The release this request reads, whose files never change. Previews have none. */
+function requestedRelease(): CheckedRelease | undefined {
+  const context = trustedRequestContextAccessor();
+  if (!context?.productionMode || !context.projectId || !context.releaseId) return undefined;
+  return { projectId: context.projectId, releaseId: context.releaseId };
 }
 
 interface ModuleLoadOptions {
@@ -2896,6 +2904,7 @@ function buildTranspiledModuleSourceUncached(options: {
       });
 
       const dataImports = inertComponentImports ? new DataImportChecks() : undefined;
+      const release = workerRender || inertComponentImports ? requestedRelease() : undefined;
       const prepareSource: PrepareProjectSource = async (filePath, contents) => {
         // JSON is parsed as data and cannot execute imports.
         if (isJSONModulePath(filePath)) return contents;
@@ -2907,24 +2916,28 @@ function buildTranspiledModuleSourceUncached(options: {
           options.renderSources.set(filePath, contents);
         }
         const path = projectModuleLabel(filePath, projectDir);
-        const own = (acceptVariableKeys || !!dataImports) &&
+        const own = (acceptVariableKeys || !!dataImports || !!release) &&
           await isProjectOwnFile(sourceSnapshot, filePath);
+        let reuse = release &&
+          sourceChecks.reuse(release, { kind: pathHelper.extname(filePath), own });
         const scan = await validateHTTPImports(contents, allowedHosts, {
           commonJS: mayBeCommonJSDependency(filePath),
           path,
           acceptVariableKeys: acceptVariableKeys && own,
           analyze: Object.assign(
             async (source: string, options: SourceParseOptions) => {
-              const analysis = await analyze(source, options);
+              const analysis = await analyze(source, options, reuse);
               if (!own || !dataImports || !analysis?.computedImports) return analysis;
               contents = dataImports.replace(source, path, analysis.computedImports);
+              // The new text is different in every build.
+              reuse = undefined;
               // Validate exactly what the bundler will read. In particular a
               // dynamic require in the same file must still fail.
               return await analyze(contents, options);
             },
             {
               analyzePatterns: (_source: string, options: SourceParseOptions) =>
-                analyze.analyzePatterns(contents, options),
+                analyze.analyzePatterns(contents, options, reuse),
             },
           ),
         }).catch(recordProjectRejection(sourceSnapshot, filePath));
@@ -3287,8 +3300,15 @@ const lastBuildFailures = new LRUCache<string, { readonly error: unknown }>({
 });
 registerLRUCache("last-module-build-failure-cache", lastBuildFailures);
 
+/** Checks of files that the pages of a release share. */
+const sourceChecks = new SourceCheckStore({
+  maxProjectBytes: 2 * 1024 * 1024,
+  maxTotalBytes: 16 * 1024 * 1024,
+});
+
 /** @internal */
 export function __clearTranspiledModuleSourceCacheForTests(): void {
+  sourceChecks.clear();
   transpiledModuleSources.clear();
   transpiledPageSources.clear();
   transpiledModuleSourceFailures.clear();

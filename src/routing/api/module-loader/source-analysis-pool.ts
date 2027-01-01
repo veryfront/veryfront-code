@@ -22,7 +22,7 @@ import { SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors";
 import { computeHash, serverLogger } from "#veryfront/utils";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { unrefTimer } from "#veryfront/platform/compat/process/lifecycle.ts";
-import type { PatternAnalyzer, SourceAnalyzer } from "./http-validator.ts";
+import type { PatternAnalyzer, SourceAnalyzer, SourceCheckReuse } from "./http-validator.ts";
 import { analyzeAndFindPatterns, analyzePatterns } from "./pattern-check.ts";
 import {
   type ImportMetaLocator,
@@ -340,6 +340,8 @@ const LARGE_SOURCE_LENGTH = 128 * 1024;
 /** Modules remembered as too complex to check, over all projects. */
 const MAX_REFUSED_MODULES = 1_000;
 
+const checkAlways: SourceCheckReuse = (_task, _source, _options, _signal, check) => check();
+
 /** Marks the builds of a project that no request waits for. */
 const BACKGROUND_PREFIX = "background:";
 
@@ -563,23 +565,25 @@ export class ProjectBuildLimiter {
     budget: BuildBudget,
     source: string,
     options: SourceParseOptions,
+    reuse: SourceCheckReuse = checkAlways,
   ): Promise<SourceCapabilityAnalysis | null> {
-    if (budget.patternSignal.aborted) return null;
+    if (signal.aborted || budget.patternSignal.aborted) return null;
     const tooSlow = new AbortController();
     const stopped = AbortSignal.any([signal, budget.patternSignal, tooSlow.signal]);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const end = budget.startPatternCheck();
     try {
-      return await this.submit(
-        projectKey,
-        source.length >= LARGE_SOURCE_LENGTH,
-        stopped,
-        (worker) => {
-          timer = setTimeout(() => tooSlow.abort(), this.limits.patternCheckMs);
-          return worker.analyzePatterns(source, options);
-        },
-        () => analyzePatterns(source, options),
-      );
+      return await reuse("patterns", source, options, stopped, () =>
+        this.submit(
+          projectKey,
+          source.length >= LARGE_SOURCE_LENGTH,
+          stopped,
+          (worker) => {
+            timer = setTimeout(() => tooSlow.abort(), this.limits.patternCheckMs);
+            return worker.analyzePatterns(source, options);
+          },
+          () => analyzePatterns(source, options),
+        ));
     } catch (error) {
       if (stopped.aborted) return null;
       throw error;
@@ -596,24 +600,30 @@ export class ProjectBuildLimiter {
   ): SourceAnalyzer {
     const locateImportMeta: ImportMetaLocator = (source) =>
       this.locateImportMeta(projectKey, signal, source);
-    const analyze = async (source: string, options: SourceParseOptions) => {
+    const analyze = async (
+      source: string,
+      options: SourceParseOptions,
+      reuse: SourceCheckReuse = checkAlways,
+    ) => {
       const key = () => refusedModuleKey(projectKey, source, options);
       if (this.refused.size > 0) {
         const refusal = this.refused.get(await key());
         if (refusal !== undefined) return refusal;
       }
-      const analysis = await this.submit(
-        projectKey,
-        source.length >= LARGE_SOURCE_LENGTH,
-        signal,
-        (worker) => worker.analyze(source, options),
-        () => analyzeAndFindPatterns(source, options),
-      );
+      signal.throwIfAborted();
+      const analysis = await reuse("analyze", source, options, signal, () =>
+        this.submit(
+          projectKey,
+          source.length >= LARGE_SOURCE_LENGTH,
+          signal,
+          (worker) => worker.analyze(source, options),
+          () => analyzeAndFindPatterns(source, options),
+        ));
       if (analysis?.tooComplex === true) this.rememberRefusal(await key(), analysis);
       return analysis;
     };
-    const checkPatterns: PatternAnalyzer = (source, options) =>
-      this.checkPatterns(projectKey, signal, budget, source, options);
+    const checkPatterns: PatternAnalyzer = (source, options, reuse) =>
+      this.checkPatterns(projectKey, signal, budget, source, options, reuse);
     return Object.assign(analyze, { locateImportMeta, analyzePatterns: checkPatterns });
   }
 
