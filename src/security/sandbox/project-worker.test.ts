@@ -5,6 +5,7 @@ import {
   assertEquals,
   assertExists,
   assertRejects,
+  assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -28,6 +29,7 @@ import {
   MAX_WORKER_SSR_CHUNK_BYTES,
   MAX_WORKER_SSR_OUTPUT_BYTES,
   MAX_WORKER_SSR_OUTPUT_CHUNKS,
+  type WorkerResponse,
 } from "./worker-types.ts";
 import { WORKER_INTERNAL_EGRESS_OVERRIDE_ENV } from "./worker-egress-guard.ts";
 import type { WorkerEgressBroker } from "./worker-egress-guard.ts";
@@ -3345,6 +3347,104 @@ testSuite("ProjectWorker - executeStream", () => {
       await worker.shutdown();
       await Deno.remove(projectDir, { recursive: true });
     }
+  });
+
+  describe("a worker that only renders pages", () => {
+    const AGENT_MODULES = [
+      "../../agent/runtime/host-model-resolver.ts",
+      "../../provider/model-registry.ts",
+      "../../skill/registry.ts",
+    ].map((path) => new URL(path, import.meta.url).href);
+
+    async function withPages(
+      rendersPagesOnly: boolean,
+      run: (
+        render: (page: string) => Promise<WorkerResponse>,
+        worker: ProjectWorker,
+      ) => Promise<void>,
+    ): Promise<void> {
+      const projectDir = await Deno.makeTempDir({ prefix: "vf-worker-pages-only-" });
+      const worker = new ProjectWorker({
+        projectId: `test-pages-only-${rendersPagesOnly}`,
+        permissions: buildWorkerPermissions([
+          projectDir,
+          ...["src", "extensions", "deno.json"].map((path) =>
+            fromFileUrl(new URL(`../../../${path}`, import.meta.url))
+          ),
+        ]),
+        requestTimeoutMs: 30_000,
+        allowInternalEgress: false,
+        isolatedSsrRendererModuleUrl: TEST_ISOLATED_SSR_RENDERER_MODULE_URL,
+        rendersPagesOnly,
+      });
+      worker.start();
+      let pages = 0;
+      try {
+        await run(async (page) => {
+          const pageModulePath = `${projectDir}/page-${++pages}.ts`;
+          await Deno.writeTextFile(pageModulePath, page);
+          return await worker.execute({
+            type: "render-ssr",
+            id: `page-${pages}`,
+            pageModulePath,
+            layoutModulePaths: [],
+            pageProps: {},
+            layoutProps: [],
+            delivery: "string",
+            sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
+            skills: [{ id: "known", name: "known", description: "A project skill" }],
+          });
+        }, worker);
+      } finally {
+        await worker.shutdown();
+        await Deno.remove(projectDir, { recursive: true });
+      }
+    }
+
+    const PLAIN = `export default function Page() { return "plain page"; }`;
+    const reaching = (module: string) =>
+      `await import(${JSON.stringify(module)});\nexport default () => "reached";`;
+
+    it("refuses agent code that a page reaches, and goes on with other pages", async () => {
+      await withPages(true, async (render) => {
+        for (const module of AGENT_MODULES) {
+          const response = await render(reaching(module));
+          assert(response.type === "error", `${module}: ${response.type}`);
+          assertStringIncludes(response.error.message, "not available while a page renders");
+        }
+        const plain = await render(PLAIN);
+        assert(plain.type === "ssr-result");
+        assertEquals(plain.html, "plain page");
+      });
+    });
+
+    it("refuses a request that is no page", async () => {
+      await withPages(true, async (_render, worker) => {
+        const source = "export function GET() { return new Response(); }";
+        const response = await worker.execute({
+          type: "inspect-api-route-methods",
+          id: "route",
+          module: { source, sha256: await computeHash(source) },
+          modulePath: "/project/app/api/route.ts",
+          requestedMethod: "GET",
+          includeFrameworkOptions: false,
+          projectDir: "/project",
+          sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
+        });
+        assert(response.type === "error", response.type);
+        assertStringIncludes(response.error.message, "not available while a page renders");
+      });
+    });
+
+    it("leaves agent code in every other worker", async () => {
+      await withPages(false, async (render) => {
+        for (const module of AGENT_MODULES) {
+          const response = await render(reaching(module));
+          assert(response.type === "ssr-result", `${module}: ${response.type}`);
+          assertEquals(response.html, "reached");
+        }
+      });
+    });
   });
 
   it("streams production isolated SSR through the bounded continuation protocol", async () => {

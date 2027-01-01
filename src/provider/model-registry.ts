@@ -13,6 +13,7 @@
  * @module
  */
 
+import { requireAgentCode } from "#veryfront/agent/runtime/agent-code-admission.ts";
 import { createError, toError } from "#veryfront/errors";
 import {
   getAnthropicEnvConfig,
@@ -31,6 +32,8 @@ import { requireProviderCredential } from "./runtime-loader/provider-request-ini
 import { createLocalModel } from "./local/model-runtime-adapter.ts";
 import { createVeryfrontCloudModel } from "./veryfront-cloud/provider.ts";
 import type { ModelRuntime } from "./types.ts";
+
+requireAgentCode();
 
 /** Public API contract for model provider factory. */
 export type ModelProviderFactory = (modelId: string) => ModelRuntime;

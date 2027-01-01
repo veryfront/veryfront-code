@@ -12,6 +12,7 @@
  * @module
  */
 
+import { requireAgentCode } from "#veryfront/agent/runtime/agent-code-admission.ts";
 import type { Skill } from "./types.ts";
 import {
   ScopedRegistryFacade,
@@ -29,6 +30,8 @@ import {
   normalizeSkillDefinition,
   validateSkillRegistryCandidate,
 } from "./validation.ts";
+
+requireAgentCode();
 
 const defineOwnProperty = Object.defineProperty;
 const freeze = Object.freeze;
