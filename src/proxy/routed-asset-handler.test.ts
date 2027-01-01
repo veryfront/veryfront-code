@@ -2,6 +2,8 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals, assertStringIncludes, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { createProxyErrorResponse } from "./error-response.ts";
+import { FakeTime } from "#std/testing/time";
 import type { ProxyContext } from "./handler.ts";
 import { handleRoutedAssetRequest, parseRoutedAssets } from "./routed-asset-handler.ts";
 import { computeHashBytes } from "#veryfront/utils/hash-utils.ts";
@@ -13,6 +15,7 @@ const context = {
   token: "synthetic-token",
   projectId: "synthetic-project",
   isLocalProject: false,
+  environmentProtected: false,
 } as ProxyContext;
 
 function upstream(policy = "private, no-store"): Response {
@@ -116,7 +119,7 @@ describe("routed asset responses", () => {
 });
 
 describe("routed asset page responses", () => {
-  it("retains the page redirect", async () => {
+  it("answers a routed redirect with a bodyless status", async () => {
     const response = await handleRoutedAssetRequest(new Request(url), url, {
       apiBaseUrl: "https://api.example",
       resolveContext: async () => ({
@@ -128,31 +131,33 @@ describe("routed asset page responses", () => {
         },
       }),
     });
-    assertEquals(response?.status, 302);
-    assertEquals(response?.headers.get("location"), "https://studio.example/sign-in");
+    assertEquals(response?.status, 401);
+    assertEquals(response?.headers.get("location"), null);
+    assertEquals(await response?.text(), "");
     assertEquals(response?.headers.get("cache-control"), "no-store");
   });
 
-  it("retains self-contained page styling", async () => {
+  it("keeps page styling separate from routed responses", async () => {
+    const error = {
+      status: 403,
+      message: "Unavailable",
+      switchAccountUrl: "https://studio.example/sign-in",
+    };
     const response = await handleRoutedAssetRequest(
-      new Request(url, {
-        headers: { Accept: "text/html" },
-      }),
+      new Request(url, { headers: { Accept: "text/html" } }),
       url,
       {
         apiBaseUrl: "https://api.example",
-        resolveContext: async () => ({
-          ...context,
-          error: {
-            status: 403,
-            message: "Unavailable",
-            switchAccountUrl: "https://studio.example/sign-in",
-          },
-        }),
+        resolveContext: async () => ({ ...context, error }),
       },
     );
     assertEquals(response?.status, 403);
-    const html = await response!.text();
+    assertEquals(await response?.text(), "");
+    const page = createProxyErrorResponse(
+      error,
+      new Request("https://sample.example/", { headers: { Accept: "text/html" } }),
+    );
+    const html = await page.text();
     assertStringIncludes(html, "<style>");
     assertEquals(html.includes("/_vf/assets/"), false);
   });
@@ -198,4 +203,201 @@ it("requires the routed upstream protocol", async () => {
   });
   assertEquals(response?.status, 502);
   assertEquals(response?.headers.get("cache-control"), "no-store");
+});
+
+it("rejects unsupported upstream URL configurations before fetching", async () => {
+  for (const apiBaseUrl of ["file:///tmp/fixture/", "https://user:pass@api.example/"]) {
+    let reads = 0;
+    const response = await handleRoutedAssetRequest(new Request(url), url, {
+      apiBaseUrl,
+      resolveContext: async () => context,
+      fetchImpl: (() => {
+        reads++;
+        return Promise.resolve(upstream());
+      }) as typeof fetch,
+    });
+    assertEquals(response?.status, 502);
+    assertEquals(reads, 0);
+  }
+});
+
+it("applies resolved environment response policy", async () => {
+  const response = await handleRoutedAssetRequest(new Request(url), url, {
+    apiBaseUrl: "https://api.example",
+    resolveContext: async () => ({ ...context, environmentProtected: true }),
+    fetchImpl: (() =>
+      Promise.resolve(upstream("immutable,public,max-age=31536000"))) as typeof fetch,
+  });
+  assertEquals(response?.status, 200);
+  assertEquals(response?.headers.get("cache-control"), "private, no-store");
+});
+
+it("recognizes equivalent immutable policy serialization", async () => {
+  const response = await handleRoutedAssetRequest(new Request(url), url, {
+    apiBaseUrl: "https://api.example",
+    resolveContext: async () => context,
+    fetchImpl: (() =>
+      Promise.resolve(upstream("immutable,public,max-age=31536000"))) as typeof fetch,
+  });
+  assertEquals(response?.headers.get("cache-control"), "public, max-age=31536000, immutable");
+});
+
+it("coalesces concurrent reads after resolving every caller", async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let resolutions = 0;
+  let reads = 0;
+  const options = {
+    apiBaseUrl: "https://api.example",
+    resolveContext: () => {
+      resolutions++;
+      return Promise.resolve(context);
+    },
+    fetchImpl: (async () => {
+      reads++;
+      started.resolve();
+      await release.promise;
+      return upstream();
+    }) as typeof fetch,
+  };
+  const requests = Array.from(
+    { length: 64 },
+    () => handleRoutedAssetRequest(new Request(url), url, options),
+  );
+  await started.promise;
+  release.resolve();
+  const responses = await Promise.all(requests);
+  assertEquals(resolutions, 64);
+  assertEquals(reads, 1);
+  for (const response of responses) assertEquals(await response?.text(), "export default 1;");
+  await handleRoutedAssetRequest(new Request(url), url, options);
+  assertEquals(reads, 2);
+});
+
+it("separates distinct routed load identities", async () => {
+  for (
+    const alternate of [{ ...context, token: "other-synthetic-token" }, {
+      ...context,
+      projectId: "other-project",
+    }]
+  ) {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let resolutions = 0;
+    let reads = 0;
+    const options = {
+      apiBaseUrl: "https://api.example",
+      resolveContext: () => Promise.resolve(++resolutions === 1 ? context : alternate),
+      fetchImpl: (async () => {
+        if (++reads === 2) started.resolve();
+        await release.promise;
+        return upstream();
+      }) as typeof fetch,
+    };
+    const requests = [
+      handleRoutedAssetRequest(new Request(url), url, options),
+      handleRoutedAssetRequest(new Request(url), url, options),
+    ];
+    await started.promise;
+    release.resolve();
+    for (const response of await Promise.all(requests)) assertEquals(response?.status, 200);
+    assertEquals(reads, 2);
+  }
+});
+
+it("lets a surviving caller finish when a shared caller aborts", async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  let loadSignal: AbortSignal | undefined;
+  const options = {
+    apiBaseUrl: "https://api.example",
+    resolveContext: () => Promise.resolve(context),
+    fetchImpl: (async (_input, init) => {
+      loadSignal = init?.signal ?? undefined;
+      started.resolve();
+      await release.promise;
+      return upstream();
+    }) as typeof fetch,
+  };
+  const first = handleRoutedAssetRequest(
+    new Request(url, { signal: controller.signal }),
+    url,
+    options,
+  );
+  const second = handleRoutedAssetRequest(new Request(url), url, options);
+  await started.promise;
+  controller.abort();
+  assertEquals((await first)?.status, 499);
+  assertEquals(loadSignal?.aborted, false);
+  release.resolve();
+  assertEquals((await second)?.status, 200);
+});
+
+it("reports bounded load admission with a retry hint", async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let projects = 0;
+  let reads = 0;
+  const options = {
+    apiBaseUrl: "https://api.example",
+    resolveContext: () => Promise.resolve({ ...context, projectId: `project-${++projects}` }),
+    fetchImpl: (async () => {
+      if (++reads === 4) started.resolve();
+      await release.promise;
+      return upstream();
+    }) as typeof fetch,
+  };
+  const requests = Array.from(
+    { length: 260 },
+    () => handleRoutedAssetRequest(new Request(url), url, options),
+  );
+  try {
+    await started.promise;
+    const response = await handleRoutedAssetRequest(new Request(url), url, options);
+    assertEquals(response?.status, 503);
+    assertEquals(response?.headers.get("retry-after"), "1");
+    assertEquals(response?.headers.get("cache-control"), "no-store");
+  } finally {
+    release.resolve();
+    for (const response of await Promise.all(requests)) assertEquals(response?.status, 200);
+  }
+});
+
+it("uses conservative response policy for incomplete metadata", async () => {
+  const response = await handleRoutedAssetRequest(new Request(url), url, {
+    apiBaseUrl: "https://api.example",
+    resolveContext: async () => ({ ...context, environmentProtected: undefined }),
+    fetchImpl: (() =>
+      Promise.resolve(upstream("public, max-age=31536000, immutable"))) as typeof fetch,
+  });
+  assertEquals(response?.status, 200);
+  assertEquals(response?.headers.get("cache-control"), "private, no-store");
+});
+
+it("lets a later caller use its own deadline", async () => {
+  using time = new FakeTime();
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let loadSignal: AbortSignal | undefined;
+  const options = {
+    apiBaseUrl: "https://api.example",
+    resolveContext: () => Promise.resolve(context),
+    fetchImpl: (async (_input, init) => {
+      loadSignal = init?.signal ?? undefined;
+      started.resolve();
+      await release.promise;
+      return upstream();
+    }) as typeof fetch,
+  };
+  const first = handleRoutedAssetRequest(new Request(url), url, options);
+  await started.promise;
+  time.tick(9000);
+  const second = handleRoutedAssetRequest(new Request(url), url, options);
+  for (let turn = 0; turn < 8; turn++) await Promise.resolve();
+  time.tick(1000);
+  assertEquals((await first)?.status, 504);
+  assertEquals(loadSignal?.aborted, false);
+  release.resolve();
+  assertEquals((await second)?.status, 200);
 });

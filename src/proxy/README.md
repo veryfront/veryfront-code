@@ -88,3 +88,30 @@ proxy never falls back to the ordinary Service or a shared pool. With pools
 configured, the legacy project lookup alone cannot establish the profile of
 an active release. Unversioned routing responses and branch previews retain
 their existing paths.
+
+## Routed assets
+
+`VERYFRONT_PROXY_ROUTED_ASSETS` enables routed asset handling. It accepts exactly
+`true` or `false` and defaults to `false`.
+
+Deploy a paired API that supports `X-Veryfront-Asset-Protocol: 1` before enabling
+this switch. Enable the paired API response mode first, then the proxy mode.
+Successful upstream responses without that protocol marker fail with 502. Restore the proxy switch
+to `false` before disabling the API mode.
+
+Each routed request resolves its context. Concurrent reads with the same project
+URL and credential share one upstream load; completed reads are not retained.
+The handler preserves the paired API's public immutable policy for requests that
+resolve to an explicitly public environment. Unknown environment policy stays
+private. Other responses
+use `private, no-store`; validators do not bypass context resolution. HEAD has
+the same checks as GET and returns no body. Page rendering retains its own
+redirect and error-page handling.
+
+The handler admits four upstream loads and queues up to 256 distinct pending
+loads per process. Overflow returns 503 with `Retry-After: 1`. Coalescing requires
+an identical project URL and credential. Each caller has a ten-second deadline;
+a shared load has a thirty-second ceiling, matching the legacy producer ceiling.
+Qualify deployment capacity against the expected distinct-load rate before
+enabling routed mode. Do not treat the legacy byte cache as a capacity baseline
+for this mode.
