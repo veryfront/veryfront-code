@@ -3356,7 +3356,7 @@ describe("integration endpoint specs", () => {
     assertStringIncludes(example, "GMAIL_FILTER_WRITES_ENABLED=false");
     assertStringIncludes(route, 'getEnv("GMAIL_FILTER_WRITES_ENABLED") === "true"');
     assertStringIncludes(route, "authOptions:");
-    assertStringIncludes(route, "...gmailConfig.defaultScopes");
+    assertStringIncludes(route, "...googleGmailConfig.defaultScopes");
     assertStringIncludes(route, "https://www.googleapis.com/auth/gmail.settings.basic");
   });
 

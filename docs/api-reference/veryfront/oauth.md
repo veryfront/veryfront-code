@@ -22,17 +22,21 @@ import {
 
 ```typescript
 // Create OAuth routes with pre-configured providers
-import { createOAuthCallbackHandler, createOAuthInitHandler, gmailConfig } from "veryfront/oauth";
+import {
+  createOAuthCallbackHandler,
+  createOAuthInitHandler,
+  googleGmailConfig,
+} from "veryfront/oauth";
 import { tokenStore } from "./persistent-token-store.ts";
 
 // app/api/auth/gmail/route.ts
-export const GET = createOAuthInitHandler(gmailConfig, {
+export const GET = createOAuthInitHandler(googleGmailConfig, {
   tokenStore,
   getUserId: (request) => getSessionUserId(request),
 });
 
 // app/api/auth/gmail/callback/route.ts
-export const GET = createOAuthCallbackHandler(gmailConfig, { tokenStore });
+export const GET = createOAuthCallbackHandler(googleGmailConfig, { tokenStore });
 ```
 
 ## Exports
@@ -98,13 +102,11 @@ export const GET = createOAuthCallbackHandler(gmailConfig, { tokenStore });
 | ---------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | `airtableConfig`                   | Configuration used by airtable.              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
 | `asanaConfig`                      | Configuration used by asana.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
-| `bitbucketConfig`                  | Configuration used by bitbucket.             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/atlassian.ts)  |
+| `atlassianBitbucketConfig`         | Configuration used by bitbucket.             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/atlassian.ts)  |
+| `atlassianConfluenceConfig`        | Configuration used by confluence.            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/atlassian.ts)  |
+| `atlassianJiraConfig`              | Configuration used by jira.                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/atlassian.ts)  |
 | `boxConfig`                        | Configuration used by box.                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
-| `calendarConfig`                   | Configuration used by calendar.              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/google.ts)     |
 | `clickupConfig`                    | Configuration used by clickup.               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
-| `confluenceConfig`                 | Configuration used by confluence.            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/atlassian.ts)  |
-| `docsGoogleConfig`                 | Configuration used by Google Docs.           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/google.ts)     |
-| `driveConfig`                      | Configuration used by drive.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/google.ts)     |
 | `figmaConfig`                      | Configuration used by figma.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
 | `freshdeskConfig`                  | Configuration used by freshdesk.             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
 | `getAuthorizationUrlOptionsSchema` | **Beta.**                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/schemas/oauth.schema.ts) |
@@ -116,24 +118,26 @@ export const GET = createOAuthCallbackHandler(gmailConfig, { tokenStore });
 | `getTokenExchangeResultSchema`     | **Beta.**                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/schemas/oauth.schema.ts) |
 | `githubConfig`                     | Configuration used by GitHub.                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
 | `gitlabConfig`                     | Configuration used by gitlab.                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
-| `gmailConfig`                      | Configuration used by gmail.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/google.ts)     |
+| `googleCalendarConfig`             | Configuration used by calendar.              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/google.ts)     |
+| `googleDocsConfig`                 | Configuration used by Google Docs.           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/google.ts)     |
+| `googleDriveConfig`                | Configuration used by drive.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/google.ts)     |
+| `googleGmailConfig`                | Configuration used by gmail.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/google.ts)     |
+| `googleSheetsConfig`               | Configuration used by sheets.                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/google.ts)     |
 | `hubspotConfig`                    | Configuration used by hubspot.               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
 | `intercomConfig`                   | Configuration used by intercom.              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
-| `jiraConfig`                       | Configuration used by jira.                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/atlassian.ts)  |
 | `linearConfig`                     | Configuration used by linear.                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
 | `mailchimpConfig`                  | Configuration used by mailchimp.             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
+| `microsoftOneDriveConfig`          | Configuration used by one drive.             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/microsoft.ts)  |
+| `microsoftOutlookConfig`           | Configuration used by outlook.               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/microsoft.ts)  |
+| `microsoftSharePointConfig`        | Configuration used by share point.           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/microsoft.ts)  |
+| `microsoftTeamsConfig`             | Configuration used by teams.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/microsoft.ts)  |
 | `mondayConfig`                     | Configuration used by monday.                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
 | `notionConfig`                     | Configuration used by notion.                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
-| `oneDriveConfig`                   | Configuration used by one drive.             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/microsoft.ts)  |
-| `outlookConfig`                    | Configuration used by outlook.               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/microsoft.ts)  |
 | `pipedriveConfig`                  | Configuration used by pipedrive.             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
 | `quickbooksConfig`                 | Configuration used by quickbooks.            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
 | `salesforceConfig`                 | Configuration used by salesforce.            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
-| `sharePointConfig`                 | Configuration used by share point.           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/microsoft.ts)  |
-| `sheetsConfig`                     | Configuration used by sheets.                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/google.ts)     |
 | `shopifyConfig`                    | Configuration used by shopify.               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
 | `slackConfig`                      | Configuration used by slack.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
-| `teamsConfig`                      | Configuration used by teams.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/microsoft.ts)  |
 | `trelloConfig`                     | Configuration used by trello.                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
 | `twitterConfig`                    | Configuration used by twitter.               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |
 | `webexConfig`                      | Configuration used by webex.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/oauth/providers/common.ts)     |

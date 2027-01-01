@@ -75,6 +75,27 @@ describe("oauth/index.ts exports", () => {
     assertEquals(Object.keys(publicOAuthModule).sort(), expectedRuntimeExports);
   });
 
+  it("wires every provider-qualified config to its owning service", () => {
+    const providers = [
+      ["googleCalendarConfig", providerModule.googleServices.calendar],
+      ["googleDocsConfig", providerModule.googleServices["docs-google"]],
+      ["googleDriveConfig", providerModule.googleServices.drive],
+      ["googleGmailConfig", providerModule.googleServices.gmail],
+      ["googleSheetsConfig", providerModule.googleServices.sheets],
+      ["microsoftOneDriveConfig", providerModule.microsoftServices.onedrive],
+      ["microsoftOutlookConfig", providerModule.microsoftServices.outlook],
+      ["microsoftSharePointConfig", providerModule.microsoftServices.sharepoint],
+      ["microsoftTeamsConfig", providerModule.microsoftServices.teams],
+      ["atlassianBitbucketConfig", providerModule.atlassianServices.bitbucket],
+      ["atlassianConfluenceConfig", providerModule.atlassianServices.confluence],
+      ["atlassianJiraConfig", providerModule.atlassianServices.jira],
+    ] as const;
+    for (const [name, config] of providers) {
+      assertStrictEquals(oauthModule[name], config);
+      assertStrictEquals(publicOAuthModule[name], config);
+    }
+  });
+
   it("keeps representative public exports wired to their owning modules", () => {
     assertStrictEquals(oauthModule.githubConfig, providerModule.githubConfig);
     assertStrictEquals(oauthModule.slackConfig, providerModule.slackConfig);

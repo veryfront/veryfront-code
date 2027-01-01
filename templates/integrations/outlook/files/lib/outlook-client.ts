@@ -1,8 +1,8 @@
-import { OAuthService, outlookConfig } from "veryfront/oauth";
+import { OAuthService, microsoftOutlookConfig } from "veryfront/oauth";
 import { tokenStore } from "./token-store.ts";
 
 // OAuthService refreshes expired tokens under the store's refresh lock.
-const outlookService = new OAuthService(outlookConfig, tokenStore);
+const outlookService = new OAuthService(microsoftOutlookConfig, tokenStore);
 
 const GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0";
 
