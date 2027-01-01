@@ -1965,7 +1965,7 @@ describe("resolveProjectRuntimeContext", () => {
     });
   }
 
-  it("marks the credential as single use only while executing a project run", async () => {
+  it("keeps release listings in memory for project execution and agent discovery", async () => {
     const { createControlPlaneSignature } = await import(
       "../handlers/request/internal-agent-run.test-helpers.ts"
     );
@@ -1983,12 +1983,16 @@ describe("resolveProjectRuntimeContext", () => {
       requestMethod: "POST",
       requestPath: runPath,
     });
-    const contextMarkers = async (path: string, init: RequestInit) => {
+    const contextMarkers = async (
+      path: string,
+      init: RequestInit,
+      publicKey = signed.publicKeyPem,
+    ) => {
       const markers: unknown[] = [];
       const adapter = createExtendedMockAdapter();
       const originalGet = adapter.env.get.bind(adapter.env);
       adapter.env.get = (name: string) =>
-        name === "CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY" ? signed.publicKeyPem : originalGet(name);
+        name === "CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY" ? publicKey : originalGet(name);
       Object.assign(adapter.fs, {
         runWithContext: (
           projectSlug: string,
@@ -2022,7 +2026,7 @@ describe("resolveProjectRuntimeContext", () => {
         projectIdentity: {
           projectSlug: "proxy-project",
           projectId: "proj-proxy",
-          releaseId: `rel-single-use-${path}`,
+          releaseId: `rel-single-use-${req.method}-${path}`,
           environmentName: "Production",
           proxyEnv: "production",
           parsedDomain: defaultParsedDomain,
@@ -2041,6 +2045,28 @@ describe("resolveProjectRuntimeContext", () => {
       }),
       [true, true],
     );
+    const listPath = "/api/control-plane/agents/list";
+    const listBody = JSON.stringify({
+      requestId: "list-1",
+      projectId: "proj-proxy",
+      surface: "channels",
+    });
+    const listing = await createControlPlaneSignature(listBody, {
+      audience: "proxy-project",
+      projectId: "proj-proxy",
+      requestId: "list-1",
+      requestPath: listPath,
+      surface: "channels",
+    });
+    assertEquals(
+      await contextMarkers(listPath, {
+        method: "POST",
+        body: listBody,
+        headers: { "x-veryfront-control-plane-jws": listing.jws },
+      }, listing.publicKeyPem),
+      [true, true],
+    );
+    assertEquals(await contextMarkers(listPath, {}), [undefined, undefined]);
     assertEquals(await contextMarkers("/", {}), [undefined, undefined]);
   });
 
