@@ -29,12 +29,16 @@ export interface ProjectPageFilesInput {
   adapter: RuntimeAdapter;
   config: Pick<VeryfrontConfig, "directories" | "router"> | undefined;
   signal?: AbortSignal;
+  /** Called between folders and every so many entries, so that other work can go first. */
+  giveWay?: () => Promise<void>;
 }
 
 const PAGE_EXTENSION = /\.(?:mdx|md|tsx|jsx|ts|js)$/i;
 const DECLARATION_FILE = /\.d\.tsx?$/i;
 /** More folders and files than this and the listing fails instead of ending early. */
 const MAX_ENTRIES = 20_000;
+/** How many entries of a folder are read in one go. */
+const ENTRIES_PER_TURN = 200;
 
 /**
  * The page files of both routers, in a stable order. A folder that cannot be
@@ -85,7 +89,7 @@ function isPagesFolder(name: string): boolean {
 }
 
 async function listFiles(
-  { adapter, projectDir, signal }: ProjectPageFilesInput,
+  { adapter, projectDir, signal, giveWay }: ProjectPageFilesInput,
   root: string,
   isRouteFolder: (name: string) => boolean,
   budget: { left: number },
@@ -98,10 +102,14 @@ async function listFiles(
     if (!isDirectory && isPageFile(name)) files.push(path);
   };
   for (const folder of folders) {
+    await giveWay?.();
     signal?.throwIfAborted();
     try {
       if (folder === root) await assertInProject(adapter, projectDir, root);
-      for await (const entry of adapter.fs.readDir(folder)) add(join(folder, entry.name), entry);
+      for await (const entry of adapter.fs.readDir(folder)) {
+        add(join(folder, entry.name), entry);
+        if (budget.left % ENTRIES_PER_TURN === 0) await giveWay?.();
+      }
     } catch (error) {
       // Only the route folder itself may be missing.
       if (folder === root && isCanonicalNotFoundError(error)) return [];

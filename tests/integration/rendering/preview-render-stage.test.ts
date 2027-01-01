@@ -86,7 +86,8 @@ describe("previews of a project with a render stage", () => {
   it("shows an edit at once where the page is stored", async () => {
     const stored = (text: string) =>
       page(text).replace("</p>", ` shown as {crypto.randomUUID()}</p>`);
-    const shown = ({ html }: { html: string }) => /<p>(.*? shown as [^<]*)<\/p>/.exec(html)?.[1];
+    const shown = ({ html }: { html: string }) =>
+      /<p[^>]*>([^<]*? shown as [^<]*)<\/p>/.exec(html)?.[1];
     await serve(
       { environment: "preview", files: { "pages/index.tsx": stored("first") } },
       async (visit, edit) => {
