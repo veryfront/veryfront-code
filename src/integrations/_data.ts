@@ -97275,6 +97275,54 @@ export const connectors: IntegrationConfig[] = [
         "response": { "transform": "data" },
       },
     }, {
+      "id": "zoho-crm__upsert_records",
+      "name": "Upsert Records",
+      "description": "Insert or update CRM records",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "{{oauth.raw.api_domain}}/crm/v8/{module}/upsert",
+        "params": {
+          "module": {
+            "type": "string",
+            "in": "path",
+            "description": "Module API name (Leads, Accounts, Contacts or Deals)",
+            "required": true,
+            "pattern": "^(Leads|Accounts|Contacts|Deals)$",
+          },
+        },
+        "body": {
+          "data": {
+            "type": "array",
+            "description":
+              "One to 100 records keyed by field API name. Matching records are updated. New records require all mandatory fields. Configured workflows and cadences can run. Enable the optional ZohoCRM.modules.CREATE and ZohoCRM.modules.UPDATE scopes.",
+            "inputSchema": {
+              "type": "array",
+              "description":
+                "One to 100 records keyed by field API name. Matching records are updated. New records require all mandatory fields. Configured workflows and cadences can run. Enable the optional ZohoCRM.modules.CREATE and ZohoCRM.modules.UPDATE scopes.",
+              "minItems": 1,
+              "items": { "type": "object", "minProperties": 1 },
+              "maxItems": 100,
+            },
+            "required": true,
+          },
+          "duplicate_check_fields": {
+            "type": "array",
+            "description":
+              'Unique field API names in matching order, such as ["Email", "External_ID"]. Omit to use the module defaults.',
+            "inputSchema": {
+              "type": "array",
+              "description":
+                'Unique field API names in matching order, such as ["Email", "External_ID"]. Omit to use the module defaults.',
+              "minItems": 1,
+              "items": { "type": "string", "pattern": "\\S" },
+            },
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
       "id": "zoho-crm__update_record",
       "name": "Update Record",
       "description": "Update record",
