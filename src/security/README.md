@@ -644,13 +644,22 @@ trial separates nothing.
 
 With `<project id>:enforced` every page of the project's releases renders only in
 a process of the project's own. Nothing is rendered in the server instead, nor in
-a worker inside its process. Previews still render in the server, so the project
-is not separated from it; the startup log line "Project render stage" says so.
+a worker inside its process. This setting leaves previews to the server.
+
+`WORKER_ISOLATION_SSR_PREVIEW_PROJECTS` takes the same entries for the previews
+of a project and also defaults to empty. Neither setting affects the other.
+`<project id>:enforced` has the same effect on previews as on releases: what
+can't run in the process yet, such as snippets, is refused, and an edited page is
+tried again on the next visit. `check` and `trial` have no effect on
+previews yet, and the startup log says so. The startup log line "Project render
+stage" shows where releases and previews render. A project is `separated` from
+the server only if both are `enforced`, its process can start and the server may
+not run project code itself (`serverRunsProjectCode`).
 
 `trial` and `enforced` need `WORKER_ISOLATION_ENABLED=1`,
 `WORKER_ISOLATION_PROCESS=1` and a `WORKER_ISOLATION_PROCESS_LAUNCHER` that can be run.
 Without one of them, a trial tries no page (`not-tried`) and the server renders as
-before, while an enforced project's pages are refused with a 503. The startup log
+before, while enforced releases or previews are refused with a 503. The startup log
 line then is an error and names the setting to fix. Other projects and the start
 of the server are not affected.
 

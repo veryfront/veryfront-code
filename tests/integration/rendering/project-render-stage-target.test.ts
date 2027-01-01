@@ -2,7 +2,10 @@ import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/log
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
-import { PROJECT_RENDER_STAGES_ENV } from "#veryfront/rendering/project-render-stage.ts";
+import {
+  PREVIEW_RENDER_STAGES_ENV,
+  PROJECT_RENDER_STAGES_ENV,
+} from "#veryfront/rendering/project-render-stage.ts";
 import {
   isHostPageRenderingRefused,
   logProjectRenderStages,
@@ -30,6 +33,7 @@ describe("where the pages of a project with a render stage render", () => {
   afterEach(async () => {
     await set("");
     Deno.env.delete(PROJECT_RENDER_STAGES_ENV);
+    Deno.env.delete(PREVIEW_RENDER_STAGES_ENV);
     Deno.env.delete("WORKER_ISOLATION_PROCESS_LAUNCHER");
     launcher = "/usr/bin/env";
   });
@@ -57,6 +61,71 @@ describe("where the pages of a project with a render stage render", () => {
     assertEquals(unnamedEnvironment("other", "production"), "preview");
   });
 
+  it("keeps the stages of releases and previews apart", async () => {
+    const refused = (projectId: string) =>
+      ["production", "preview", undefined].map((resolvedEnvironment) =>
+        isHostPageRenderingRefused(pageRenderTargetOf({ projectId, resolvedEnvironment }))
+      );
+    await set("shop:enforced,both:enforced", "WORKER_ISOLATION_ENABLED");
+    Deno.env.set(PREVIEW_RENDER_STAGES_ENV, "blog:enforced,both:enforced,a:check,b:trial");
+    // A request that may be for either is refused if one of them is enforced.
+    assertEquals(refused("shop"), [true, false, true]);
+    assertEquals(refused("blog"), [false, true, true]);
+    assertEquals(refused("both"), [true, true, true]);
+    for (const project of ["a", "b", "other"]) {
+      assertEquals(refused(project), [false, false, false]);
+    }
+    assertEquals([unnamedEnvironment("blog"), unnamedEnvironment("both")], [
+      "preview",
+      "production",
+    ]);
+    assertEquals(unnamedEnvironment("blog", "production"), "production");
+  });
+
+  it("logs a project as separated only when its releases and previews have a process", async () => {
+    const log = (serverRunsProjectCode = false) => {
+      const entries: unknown[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter(({ level, message, context }) => {
+        if (message.startsWith(PREVIEW_RENDER_STAGES_ENV)) entries.push([level, context]);
+        if (message === "Project render stage") {
+          const { projectId, releases, previews, separated } = context ?? {};
+          entries.push([level, projectId, releases, previews, separated]);
+        }
+      });
+      try {
+        logProjectRenderStages(serverRunsProjectCode);
+      } finally {
+        unsubscribe();
+      }
+      return entries;
+    };
+    const noEffect = ["warn", { projectIds: ["tried"] }];
+    const stages = "both:enforced,releases:enforced,tried:enforced";
+    await set(stages, "WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_PROCESS");
+    Deno.env.set(PREVIEW_RENDER_STAGES_ENV, "both:enforced,tried:trial,previews:enforced");
+    assertEquals(log(), [
+      ["info", "both", "process", "process", true],
+      ["info", "releases", "process", "server", false],
+      ["info", "tried", "process", "server", false],
+      ["info", "previews", "server", "process", false],
+      noEffect,
+    ]);
+    await set(stages, "WORKER_ISOLATION_ENABLED");
+    assertEquals(log(), [
+      ["error", "both", "refused", "refused", false],
+      ["error", "releases", "refused", "server", false],
+      ["error", "tried", "refused", "server", false],
+      ["error", "previews", "server", "refused", false],
+      noEffect,
+    ]);
+
+    // Pages in a process are not enough while the server may run the project's other code.
+    await set("both:enforced", "WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_PROCESS");
+    Deno.env.set(PREVIEW_RENDER_STAGES_ENV, "both:enforced");
+    assertEquals(log(false), [["info", "both", "process", "process", true]]);
+    assertEquals(log(true), [["info", "both", "process", "process", false]]);
+  });
+
   it("logs the stage of each project and what keeps it from working", async () => {
     const log = () => {
       const entries: LogEntry[] = [];
@@ -65,7 +134,7 @@ describe("where the pages of a project with a render stage render", () => {
         if (/render stage|WORKER_ISOLATION_SSR_PROJECTS/.test(entry.message)) entries.push(entry);
       });
       try {
-        logProjectRenderStages();
+        logProjectRenderStages(true);
       } finally {
         unsubscribe();
       }
@@ -84,10 +153,10 @@ describe("where the pages of a project with a render stage render", () => {
     const stages = "a:check,b:trial,c:enforced,d:enforce,e:trial,e:trial";
     const ignored = ["warn", ["d", "e"]];
     const withoutProcess = (missing: string) => [
+      ignored,
       ["info", "check", "server", "server", false],
       ["warn", "trial", "server", "server", false, missing],
       ["error", "enforced", "refused", "server", false, missing],
-      ignored,
     ];
     await set(stages);
     assertEquals(log(), withoutProcess("WORKER_ISOLATION_ENABLED"));
@@ -106,10 +175,10 @@ describe("where the pages of a project with a render stage render", () => {
       for (launcher of ["/usr/bin/env", groupOnly]) {
         await set(stages, "WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_PROCESS");
         assertEquals(log(), [
+          ignored,
           ["info", "check", "server", "server", false],
           ["info", "trial", "server", "server", false],
           ["info", "enforced", "process", "server", false],
-          ignored,
         ]);
       }
     } finally {
