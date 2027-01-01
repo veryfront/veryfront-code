@@ -248,12 +248,25 @@ export function prepareHandlerModule(
  * inert stub, and any other package resolves only if a data function uses
  * it, as it would in an API route.
  */
-export function prepareDataModule(options: RenderModuleOptions): Promise<PreparedWorkerModule> {
-  return prepareWorkerModule(options, "data", {
+export async function prepareDataModule(
+  options: RenderModuleOptions,
+): Promise<PreparedDataModule> {
+  let noDataFunction = false;
+  const module = await prepareWorkerModule(options, "data", {
     background: options.background,
     giveWay: options.giveWay,
     renderDependencies: options.dependencies,
+    onNoDataFunction: () => {
+      noDataFunction = true;
+    },
   });
+  return noDataFunction ? Object.freeze({ ...module, noDataFunction }) : module;
+}
+
+/** A page or layout module built for its data functions. */
+export interface PreparedDataModule extends PreparedWorkerModule {
+  /** Set by the build when the source cannot export a data function, so the module is empty. */
+  readonly noDataFunction?: true;
 }
 
 export interface RenderModuleOptions extends LoadModuleOptions {
@@ -377,6 +390,7 @@ interface RenderBuildOptions {
   renderDependencies?: Readonly<Record<string, string>>;
   renderClientBoundaries?: boolean;
   renderNodePositions?: boolean;
+  onNoDataFunction?: () => void;
 }
 
 /** An analyzer that waits for `giveWay` before each file. */
@@ -2673,6 +2687,8 @@ function buildTranspiledModuleSourceUncached(options: {
    * functions use it.
    */
   inertComponentImports?: boolean;
+  /** Called when a data module's source cannot export a data function. */
+  onNoDataFunction?: () => void;
   /** Link React and the framework runtime to the worker renderer. */
   workerRender?: boolean;
   /**
@@ -2781,7 +2797,10 @@ function buildTranspiledModuleSourceUncached(options: {
         if (!mayExportDataFunction(moduleSource)) {
           const entry = await analyze(moduleSource, { commonJS: false });
           // Leave malformed or inconclusive entries to the normal diagnostics.
-          if (entry && !entry.tooComplex) return "export {};";
+          if (entry && !entry.tooComplex) {
+            options.onNoDataFunction?.();
+            return "export {};";
+          }
         }
         source = createDataModuleEntrySource(relativeImportSpecifier(resolvedPath, resolvedPath));
       }
@@ -3158,6 +3177,8 @@ interface BuiltModule {
   readonly stylesheets: readonly BuiltStylesheet[];
   /** UTF-16 code units of the source and the stylesheets. */
   readonly length: number;
+  /** A data module whose source cannot export a data function. */
+  readonly noDataFunction: boolean;
 }
 
 function createBuiltModuleCache(): LRUCache<string, BuiltModule> {
@@ -3571,8 +3592,12 @@ async function buildTranspiledModuleSource(
       }),
       async (sourceSnapshot) => {
         const stylesheets: CSSImportReference[] = [];
+        let noDataFunction = false;
+        const onNoDataFunction = () => {
+          noDataFunction = true;
+        };
         const source = await buildTranspiledModuleSourceUncached(
-          { ...options, analyze, takeTurn, renderStylesheets: stylesheets },
+          { ...options, analyze, takeTurn, renderStylesheets: stylesheets, onNoDataFunction },
           sourceSnapshot,
         );
         // A build can go on without a file, but then it may differ from a request's.
@@ -3584,11 +3609,11 @@ async function buildTranspiledModuleSource(
           built.push({ readPath, moduleKey, contents: await read!() });
         }
         const length = built.reduce((sum, { contents }) => sum + contents.length, source.length);
-        return { source, stylesheets: built, length };
+        return { source, stylesheets: built, length, noDataFunction };
       },
     );
   const store = isPage ? transpiledPageSources : transpiledModuleSources;
-  const { source, stylesheets } = reusable || !scope
+  const { source, stylesheets, noDataFunction } = reusable || !scope
     ? await reuseTranspiledModuleSource(
       options.adapter,
       scope,
@@ -3601,6 +3626,7 @@ async function buildTranspiledModuleSource(
   for (const { contents, ...stylesheet } of stylesheets) {
     options.renderStylesheets?.push({ ...stylesheet, read: () => Promise.resolve(contents) });
   }
+  if (noDataFunction) options.onNoDataFunction?.();
   return source;
 }
 

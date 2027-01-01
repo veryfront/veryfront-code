@@ -166,6 +166,9 @@ export class DataFetcher {
       { signal: context.signal },
     );
     throwIfAborted(context.signal);
+    if (options.skipsWithoutDataFunction && module.noDataFunction) {
+      return { result: { props: {} }, fetcher: "none" };
+    }
     const prepareModule = () => Promise.resolve(module);
     const kindKey = `${module.sha256}|${options.select}`;
     const remainingMs = () => Math.floor(deadlineAt - performance.now());
