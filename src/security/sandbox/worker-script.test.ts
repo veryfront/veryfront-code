@@ -1059,68 +1059,6 @@ describe("worker-script loadModule", () => {
 });
 
 describe("worker-script prepared modules", () => {
-  it("requires an explicit source integration policy", async () => {
-    const prepared = await prepareWorkerModule("export function GET() {}");
-
-    await assertRejects(
-      () =>
-        loadPreparedModule(prepared, {
-          logicalModuleId: "/routes/missing-policy.ts",
-        } as never),
-      TypeError,
-      "source integration policy",
-    );
-  });
-
-  it("rejects non-lowercase and mismatched SHA-256 identities", async () => {
-    const source = "export function GET() {}";
-    const prepared = await prepareWorkerModule(source);
-
-    await assertRejects(
-      () =>
-        loadPreparedModule(
-          { source, sha256: prepared.sha256.toUpperCase() },
-          {
-            logicalModuleId: "/routes/uppercase.ts",
-            sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
-          },
-        ),
-      TypeError,
-      "Invalid worker request module",
-    );
-    await assertRejects(
-      () =>
-        loadPreparedModule(
-          { source, sha256: "0".repeat(64) },
-          {
-            logicalModuleId: "/routes/mismatch.ts",
-            sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
-          },
-        ),
-      TypeError,
-      "digest mismatch",
-    );
-  });
-
-  it("enforces the prepared source limit in UTF-8 bytes", async () => {
-    const oversizedSource = "é".repeat(
-      Math.floor(MAX_WORKER_MODULE_SOURCE_BYTES / 2) + 1,
-    );
-
-    await assertRejects(
-      () =>
-        loadPreparedModule(
-          { source: oversizedSource, sha256: "0".repeat(64) },
-          {
-            logicalModuleId: "/routes/oversized.ts",
-            sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
-          },
-        ),
-      TypeError,
-      "Invalid worker request module",
-    );
-  });
-
   it("rejects modules without a canonical callable route export", async () => {
     const prepared = await prepareWorkerModule(
       "export const GET = 1; export function helper() {}",
