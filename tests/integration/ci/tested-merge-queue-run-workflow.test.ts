@@ -74,6 +74,7 @@ const KEPT = [
   "release",
   "publish-public-release",
   "prepare-next-rc",
+  "enable-next-rc",
   "registry-validation-rc",
   "npm-registry-validation-rc",
   "quality-gate-registry",
