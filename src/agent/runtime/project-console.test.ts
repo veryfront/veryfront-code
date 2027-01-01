@@ -244,10 +244,23 @@ describe("console output of an agent run", () => {
     ]);
   });
 
-  it("gives the lines of a child run to that run", async () => {
+  it("gives the lines of a child run to that run, without the output of its loop", async () => {
     const lines: Line[] = [];
-    const childRuntime = createRuntime([call("inner")], {
-      tools: { inner: printingTool("inner", () => console.log("child tool")) },
+    const childModel = scriptedModel([
+      () => {
+        console.log("platform model call");
+        return { toolCalls: [call("trusted"), call("inner")] };
+      },
+      { text: "done" },
+    ]);
+    const childRuntime = createRuntime([], {
+      tools: {
+        trusted: markTrustedHostToolProvenance(
+          printingTool("trusted", () => console.log("platform tool")),
+        ),
+        inner: printingTool("inner", () => console.log("child tool")),
+      },
+      resolveModelTransport: () => ({ model: childModel }),
     });
     const parentRuntime = createRuntime([call("outer")], {
       tools: {
@@ -263,6 +276,10 @@ describe("console output of an agent run", () => {
       ["child tool", project, "run-child", "inner"],
       ["parent tool", project, "run-parent", "outer"],
     ]);
+    assertEquals(
+      passedThrough.filter((line) => line.startsWith("platform")),
+      ["platform model call", "platform tool"],
+    );
   });
 
   it("does not write the framework's own log lines as the tool's output", async () => {

@@ -10,6 +10,8 @@
 
 import {
   type ConsoleCaptureFields,
+  getConsoleCaptureFields,
+  runWithoutConsoleCapture,
   runWithRouteConsoleCapture,
 } from "#veryfront/routing/api/route-console.ts";
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
@@ -22,9 +24,16 @@ import { getRequestContext } from "#veryfront/utils/logger/request-context.ts";
 
 const activeRunId = createPrivateAsyncLocalStorage<string>();
 
-/** Attribute lines printed in `fn` to this run. Without an id, they stay with the run around it. */
+/**
+ * Attribute what the project's code prints in the agent turn `fn` to this run. Without an id,
+ * it stays with the run around it.
+ *
+ * A tool or callback of another agent can start the turn. The turn's own output is not
+ * what that code printed, so its capture stops here. A route's capture continues.
+ */
 export function runWithConsoleRun<T>(runId: unknown, fn: () => T): T {
-  return typeof runId === "string" && runId !== "" ? activeRunId.run(runId, fn) : fn();
+  const turn = getConsoleCaptureFields() ? () => runWithoutConsoleCapture(fn) : fn;
+  return typeof runId === "string" && runId !== "" ? activeRunId.run(runId, turn) : turn();
 }
 
 /**

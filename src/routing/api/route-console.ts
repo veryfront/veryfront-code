@@ -381,6 +381,11 @@ export function getConsoleCaptureFields(): ConsoleCaptureFields | undefined {
   return routeConsoleScope.getStore()?.fields;
 }
 
+/** Runs framework code that captured code calls, with its console output left uncaptured. */
+export function runWithoutConsoleCapture<T>(fn: () => T): T {
+  return routeConsoleScope.exit(fn);
+}
+
 /** Binds `fn` to the capture that is active now, for framework code that captured code calls. */
 export function bindConsoleCapture<T>(fn: () => T): () => T {
   const scope = routeConsoleScope.getStore();
