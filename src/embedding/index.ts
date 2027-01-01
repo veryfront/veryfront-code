@@ -40,6 +40,7 @@ export type {
   RagRefreshOptions,
   RagSearchOptions,
   RagSearchResult,
+  RagSearchResults,
   RagStore,
   RagStoreBackend,
   RagStoreConfig,
