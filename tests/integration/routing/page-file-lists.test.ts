@@ -389,6 +389,26 @@ describe("files that a published page lists", () => {
     }
   });
 
+  it("imports a JSON file by hash as the JavaScript that the release holds", async () => {
+    const files = {
+      ...makeFiles("pages"),
+      "lib/table.json": `{ "text": "TEXT_table" }`,
+      "lib/widgets/chart.tsx":
+        `import table from "../table.json" with { type: "json" };\nexport const later = () => import("../table.json", { with: { type: "json" } });\nexport default () => <i>{table.text}</i>;`,
+    };
+    for (const setting of ["", "*"]) {
+      await withSite("pages", files, async ({ request, modules }) => {
+        const response = await request("/_vf_modules/lib/widgets/chart.js");
+        const code = await response.text();
+        assertEquals(response.status, 200, code);
+        const hashed = `/_vf/assets/${modules["lib/table.json"]!.contentHash}.js`;
+        const isHashed = setting === "*";
+        assertEquals(code.split(hashed).length - 1, isHashed ? 2 : 0, code);
+        assertEquals(/type:\s*["']json["']/.test(code), !isHashed, code);
+      }, setting);
+    }
+  });
+
   it("sends a file that is named with an alias", async () => {
     const files = {
       ...makeFiles("pages"),

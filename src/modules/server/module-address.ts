@@ -10,6 +10,7 @@ import { isManifestUnread } from "#veryfront/release-assets/manifest-cache.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import { isPageFileListsEnabled } from "#veryfront/release-assets/page-file-lists-setting.ts";
 import { extractDependencyPinningPathKey } from "#veryfront/transforms/import-rewriter/url-builder.ts";
+import { stripJsonImportAttributes } from "#veryfront/transforms/esm/import-attributes.ts";
 import { replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
 import { serverLogger } from "#veryfront/utils";
 import type { BrowserModules } from "./browser-modules.ts";
@@ -78,17 +79,24 @@ async function createHashRewriter(
   const modules = scope.isStandalone
     ? await getBrowserModules({ ...scope, releaseId: null }) ?? collected
     : collected;
-  return (code, address) =>
-    replaceSpecifiers(code, (specifier) => {
-      if (!/^(?:\.{0,2}\/|https?:)/.test(specifier)) return null;
-      const url = URL.parse(specifier, address);
-      if (url?.origin !== address.origin || !url.pathname.startsWith("/_vf_modules/")) return null;
-      const file = modules.findFile(extractDependencyPinningPathKey(url.pathname).pathname);
-      const asset = file !== undefined && Object.hasOwn(manifest.modules, file)
-        ? manifest.modules[file]
-        : undefined;
-      return asset ? releaseAssetUrl(asset.contentHash, "js") : null;
+  const findListed = (specifier: string, address: URL): string | null => {
+    if (!/^(?:\.{0,2}\/|https?:)/.test(specifier)) return null;
+    const url = URL.parse(specifier, address);
+    if (url?.origin !== address.origin || !url.pathname.startsWith("/_vf_modules/")) return null;
+    const file = modules.findFile(extractDependencyPinningPathKey(url.pathname).pathname);
+    return file !== undefined && Object.hasOwn(manifest.modules, file) ? file : null;
+  };
+  return async (code, address) => {
+    // Release assets hold JSON files as JavaScript, which an import as JSON refuses.
+    const prepared = await stripJsonImportAttributes(
+      code,
+      (specifier) => findListed(specifier, address)?.endsWith(".json") === true,
+    );
+    return await replaceSpecifiers(prepared, (specifier) => {
+      const file = findListed(specifier, address);
+      return file === null ? null : releaseAssetUrl(manifest.modules[file]!.contentHash, "js");
     });
+  };
 }
 
 /** The rewriter for other code that the release sends by an address, such as a snippet. */

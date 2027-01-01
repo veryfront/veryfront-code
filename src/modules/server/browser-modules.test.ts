@@ -3768,6 +3768,44 @@ describe("browser modules", () => {
     }
   });
 
+  it("notes the files that the module server finds for other spellings", async () => {
+    const script = (src: string) => `export default () => <script type="module" src=${src} />;`;
+    const cases: [target: string, source: string, other?: string][] = [
+      ["src/ui/a.tsx", script("{`/_vf_modules/ui/${n}.js`}")],
+      ["src/ui/a.tsx", script("{`/_vf_modules/@/ui/${n}.js`}")],
+      ["ui/a.ts", script("{`/_vf_modules/src/ui/${n}.js`}")],
+      ["ui/a.ts", `import { ROOT } from "../lib/root.ts"; ${script('{ROOT + "/a.js"}')}`, "/ui"],
+      ["ui/a.ts", `import { ROOT } from "../lib/root.ts"; ${script('{ROOT + "/a.js"}')}`, "/@/ui"],
+      ["ui/a.ts", `import { ROOT } from "../lib/root.ts"; ${script('{ROOT + "/ui/a.js"}')}`, "/@"],
+      ["ui/deep/a.ts", "export const load = (n) => import(`/_vf_modules/@/ui/${n}.js`);"],
+      ["src/ui/a.tsx", "export const load = (n) => import(`/_vf_modules/@/ui/${n}.js`);"],
+      ["ui/a.ts", script('"_vf_modules/ui/a.js"')],
+      ["ui/a.ts", script('"../_vf_modules/@/ui/a.js"')],
+      ["ui/a.ts", script("{`_vf_modules/ui/${n}.js`}")],
+      ["ui/a.ts", script('"/_vf_modules/./@/ui/a.js"')],
+      ["ui/a.ts", script('"/_vf_modules/ui/a.JS"')],
+      ["ui/a.ts", script('"/_vf_modules/_vf_modules/@/ui/a.js"')],
+    ];
+    for (const [target, source, root] of cases) {
+      const files: Record<string, string> = {
+        "pages/index.tsx": source,
+        "pages/other.tsx": `import "../${target}"; export default () => null;`,
+        "lib/root.ts": `export const ROOT = "/_vf_modules${root ?? "/none"}";`,
+        [target]: `export {};`,
+        "other/b.ts": `export {};`,
+      };
+      const { addressed, paths } = await collect(files);
+      const isAnyFile = root === "/@";
+      assertEquals(
+        [addressed.has(target), addressed.has("pages/other.tsx")],
+        [true, isAnyFile],
+        source,
+      );
+      const plain = await collect(files, undefined, false, undefined, false);
+      assertEquals([plain.addressed.size, plain.paths], [0, paths], source);
+    }
+  });
+
   it("keeps what a file names when its check did not finish, and no other project waits", async () => {
     const files = {
       "pages/index.tsx": `import "../ui/Slow.tsx"; export default () => null;`,
