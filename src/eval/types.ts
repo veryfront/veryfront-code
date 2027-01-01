@@ -966,13 +966,21 @@ export type EvalModelComparisonMetricName =
   | "billableOutputTokens"
   /** @deprecated USD charge metrics are unmeasured. Use costCredits with credit thresholds. */
   | "costUsd"
+  /** Internal provider cost for input tokens in USD, not a customer charge. */
   | "providerInputCostUsd"
+  /** Internal provider cost for output tokens in USD, not a customer charge. */
   | "providerOutputCostUsd"
+  /** Internal total provider cost in USD, not a customer charge. */
   | "providerCostUsd"
+  /** @deprecated USD charges are unmeasured, so this metric is never met. Use costCredits. */
   | "veryfrontInputChargeUsd"
+  /** @deprecated USD charges are unmeasured, so this metric is never met. Use costCredits. */
   | "veryfrontOutputChargeUsd"
+  /** @deprecated USD charges are unmeasured, so this metric is never met. Use costCredits. */
   | "veryfrontChargeUsd"
+  /** @deprecated USD charges are unmeasured, so this metric is never met. Use costCredits. */
   | "veryfrontBilledUsd"
+  /** Veryfront credits charged for the run. */
   | "costCredits"
   | "p95Ms";
 
