@@ -54,11 +54,17 @@ export class PageBuildStore<V extends { readonly length: number }> {
     return kept?.value;
   }
 
-  /** `lasting` builds stay longer. Nobody waits for a `spare` one, so it can be left out. */
-  set(key: string, value: V, { lasting = false, spare = false } = {}): void {
-    if (!this.#makeRoom(key, sizeOf(value), spare)) return;
+  /**
+   * Keep a build, unless it is too large. `lasting` builds stay longer. No visitor asked for a
+   * `spare` one, so it is also left out when it finds no room. Returns whether it was kept.
+   */
+  set(key: string, value: V, { lasting = false, spare = false } = {}): boolean {
+    const size = sizeOf(value);
+    // The cache would drop all others before it finds that this one doesn't fit.
+    if (size > this.options.maxSizeBytes || !this.#makeRoom(key, size, spare)) return false;
     const kept = { value, lasting, used: ++this.#uses };
     this.#builds.set(key, kept, lasting ? this.options.lastingMs : undefined);
+    return true;
   }
 
   keys(): IterableIterator<string> {

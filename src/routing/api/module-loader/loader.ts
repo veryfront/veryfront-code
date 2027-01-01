@@ -525,6 +525,13 @@ function prepareWorkerModule(
   );
 }
 
+/** Whether the source is too large for a worker. Encodes it only when its length leaves that open. */
+function exceedsWorkerLimit(source: string): boolean {
+  if (source.length * 3 <= MAX_WORKER_MODULE_SOURCE_BYTES) return false;
+  return source.length > MAX_WORKER_MODULE_SOURCE_BYTES ||
+    new TextEncoder().encode(source).byteLength > MAX_WORKER_MODULE_SOURCE_BYTES;
+}
+
 /** The error that a request for a module gets when its build fails. */
 function describePrepareFailure(error: unknown, label: string): unknown {
   if (
@@ -3463,9 +3470,14 @@ async function startSharedBuild(options: {
     try {
       const result = await built;
       if (!await stillCurrent()) return;
-      if (sources instanceof PageBuildStore) sources.set(key, result, options);
-      else sources.set(key, result);
-      lastBuildFailures.delete(key);
+      let tooLarge = exceedsWorkerLimit(result.source);
+      if (!(sources instanceof PageBuildStore)) sources.set(key, result);
+      else if (!sources.set(key, result, options) && !options.spare) tooLarge = true;
+      // Such a build fails only after this, and may be made again for every visit.
+      if (!tooLarge) lastBuildFailures.delete(key);
+      else if (options.remembersFailure) {
+        lastBuildFailures.set(key, { error: new TypeError("The built module is too large") });
+      }
     } catch (error) {
       if (
         options.remembersFailure && began && await stillCurrent()

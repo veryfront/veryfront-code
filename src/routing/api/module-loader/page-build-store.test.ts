@@ -1,5 +1,6 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { FakeTime } from "#std/testing/time";
 import { PageBuildStore } from "./page-build-store.ts";
 
 const LASTING = { lasting: true };
@@ -60,22 +61,23 @@ describe("routing/api/module-loader/page-build-store", () => {
   });
 
   it("keeps lasting builds longer, and gives the room of expired ones away", () => {
-    const realNow = Date.now;
-    let now = realNow();
-    // The cache takes the clock that it finds when it is made.
-    Date.now = () => now;
-    try {
-      const store = createStore();
-      store.set("a/visited", "12345");
-      store.set("b/kept", "12345", SPARE);
-      now += 5_000;
-      assertEquals(names(store), ["b/kept"]);
-      store.set("c/kept", "12345", SPARE);
-      assertEquals(names(store), ["b/kept", "c/kept"]);
-      now += 60_000;
-      assertEquals(names(store), []);
-    } finally {
-      Date.now = realNow;
-    }
+    using time = new FakeTime();
+    const store = createStore();
+    store.set("a/visited", "12345");
+    store.set("b/kept", "12345", SPARE);
+    time.tick(5_000);
+    assertEquals(names(store), ["b/kept"]);
+    store.set("c/kept", "12345", SPARE);
+    assertEquals(names(store), ["b/kept", "c/kept"]);
+    time.tick(60_000);
+    assertEquals(names(store), []);
+  });
+
+  it("drops nothing for a build that is larger than all the room", () => {
+    const store = createStore();
+    store.set("a/visited", "123");
+    store.set("b/kept", "123", SPARE);
+    assertEquals(store.set("c/visited", "12345678901"), false);
+    assertEquals(names(store), ["a/visited", "b/kept"]);
   });
 });

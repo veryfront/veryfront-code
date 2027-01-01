@@ -665,6 +665,46 @@ export default function Page({ value }) { ${run("page")} return <p>{value}</p>; 
       });
     }
 
+    it("asks for another visit when the time is up after the builds", async () => {
+      const files = {
+        "pages/layout.tsx": `export const getServerData = () => ({ props: {} });
+export default ({ children }) => <main>{children}</main>;\n`,
+        "pages/a.tsx":
+          `export const getServerData = () => new Promise(() => setTimeout(() => {}, 60_000));
+${page("a")}`,
+      };
+      await inStage("slow-both", "enforced", files, async ({ visit }) => {
+        __clearTranspiledModuleSourceCacheForTests();
+        using _builds = holdBuilds(15_000, () => false);
+        await assertComesBack(await visit("/a"));
+      });
+    });
+
+    it("answers with the error once the same source was too large", async () => {
+      const names = Array.from({ length: 9 }, (_, index) => `text${index}`);
+      const files = {
+        "pages/a.tsx": `${
+          names.map((name) => `import { ${name} } from "../lib/${name}.ts";`).join("\n")
+        }\n${page("a", `[${names.join()}].length;`)}`,
+        ...Object.fromEntries(names.map((name) => [
+          `lib/${name}.ts`,
+          `export const ${name} = "${"x".repeat(3_900_000)}";\n`,
+        ])),
+        "pages/500.tsx": page("error page"),
+      };
+      await inStage("slow-large", "enforced", files, async ({ visit }) => {
+        __clearTranspiledModuleSourceCacheForTests();
+        const failed = await visit("/a");
+        assertEquals(failed.status, 500);
+        await failed.body?.cancel();
+        using builds = holdBuilds(20_000, (build) => build === 0);
+        const again = await visit("/a");
+        assertEquals([again.status, again.headers.get("retry-after")], [500, null]);
+        assertEquals(builds.count, 1);
+        await again.body?.cancel();
+      });
+    });
+
     it("doesn't ask for another visit when the page's own code is slow", async () => {
       const files = {
         "pages/a.tsx": `export const getServerData = ({ query }) =>

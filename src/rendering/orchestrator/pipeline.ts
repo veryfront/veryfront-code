@@ -474,7 +474,8 @@ function throwCriticalModuleFailures(
 /** The build of a data module that its visits share. */
 interface DataModuleBuild {
   readonly module: Promise<PreparedDataModule>;
-  readonly unfinished: UnfinishedBuilds;
+  /** Until it is done. A visit that waited for it keeps this. */
+  unfinished?: UnfinishedBuilds;
 }
 
 /** Whether visits need the builds of the release check, as they take only finished ones or must wait. */
@@ -816,8 +817,12 @@ export class RenderPipeline {
       }).catch((error: unknown) => {
         throw unsupportedImportRefusal(error) ?? error;
       });
-      module.then(() => unfinished.clear(), () => {});
-      return { module, unfinished };
+      const build: DataModuleBuild = { module, unfinished };
+      module.then(() => {
+        unfinished.finish();
+        build.unfinished = undefined;
+      }, () => {});
+      return build;
     };
     if (this.config.mode === "development") return prepare();
 
@@ -1185,12 +1190,13 @@ export class RenderPipeline {
           SpanNames.RENDER_FETCH_DATA,
           async () => {
             const results: FetchedDataResult[] = [];
+            // What this visit waited for, the latest first. Its modules share one budget.
+            const waitedFor: UnfinishedBuilds[] = [];
             for (const job of modulesToLoad) {
               throwIfAborted(options.abortSignal);
               const remainingMs = Math.floor(deadline - performance.now());
               // A resolver may give the page relative to the project folder.
               const modulePath = pathHelper.resolve(this.config.projectDir, job.path);
-              let build: DataModuleBuild | undefined;
               try {
                 // Once the shared budget is spent, no further module is built
                 // or started.
@@ -1204,8 +1210,9 @@ export class RenderPipeline {
                     projectDir: this.config.projectDir,
                     select,
                     prepareModule: () => {
-                      build = this.prepareDataModule(modulePath, options);
-                      return build.module;
+                      const { module, unfinished } = this.prepareDataModule(modulePath, options);
+                      if (unfinished) waitedFor.unshift(unfinished);
+                      return module;
                     },
                     skipsWithoutDataFunction: rendersOnlyInWorker(options),
                     timeoutMs: remainingMs,
@@ -1223,13 +1230,11 @@ export class RenderPipeline {
                 });
               } catch (cause) {
                 throwIfAborted(dataContext.signal);
-                const error = build
-                  ? build.unfinished.answer(
-                    cause,
-                    `Build of ${job.type} data`,
-                    DATA_FETCH_TIMEOUT_MS,
-                  )
-                  : cause;
+                const error = waitedFor.reduce(
+                  (error, unfinished) =>
+                    unfinished.answer(error, `Build of ${job.type} data`, DATA_FETCH_TIMEOUT_MS),
+                  cause,
+                );
                 results.push({ type: job.type, id: job.id, result: null, error: error as Error });
                 // A failed module decides the render; later modules would
                 // only spend the project's budget on a page that cannot be

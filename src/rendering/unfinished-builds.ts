@@ -27,11 +27,6 @@ export class UnfinishedBuilds {
     this.#last = undefined;
   }
 
-  /** They are done, and later visits share this note. */
-  clear(): void {
-    this.#found = false;
-  }
-
   /** The answer to the visit that `error` ended. */
   answer(error: unknown, label: string, timeoutMs: number): unknown {
     if (!this.#found || !(error instanceof TimeoutError)) return error;
