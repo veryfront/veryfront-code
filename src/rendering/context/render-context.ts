@@ -1,4 +1,5 @@
 import { isLayoutDocumentsEnabled } from "../layout-documents-setting.ts";
+import { getPageFileListVariant } from "#veryfront/release-assets/page-file-lists-setting.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { HandlerContext } from "#veryfront/types";
@@ -112,6 +113,7 @@ export function createRenderContext(
     mode,
     readyManifest?.manifestVersion,
     isLayoutDocumentsEnabled(),
+    getPageFileListVariant(projectId),
   );
 
   return {

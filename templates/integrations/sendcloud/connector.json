@@ -38,6 +38,7 @@
       "name": "List Shipments",
       "description": "List shipments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://panel.sendcloud.sc/api/v3/shipments",
@@ -89,6 +90,7 @@
       "name": "Get Shipment",
       "description": "Get shipment",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://panel.sendcloud.sc/api/v3/shipments/{shipmentId}",
@@ -156,6 +158,7 @@
       "name": "List Shipping Options",
       "description": "List shipping options",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://panel.sendcloud.sc/api/v3/shipping-options",
@@ -190,6 +193,7 @@
       "name": "Get Tracking",
       "description": "Get tracking",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://panel.sendcloud.sc/api/v3/parcels/tracking/{trackingNumber}",
@@ -208,6 +212,7 @@
       "name": "Cancel Shipment",
       "description": "Cancel shipment before carrier collection",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://panel.sendcloud.sc/api/v3/shipments/{shipmentId}/cancel",

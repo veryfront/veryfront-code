@@ -334,6 +334,16 @@ function respond(
   );
 }
 
+async function resourcesForRequest() {
+  assertMCPDiscoveryAvailable("resource");
+  return new Map([...(await getWorkerMCPResources()), ...getMCPRegistry().resources]);
+}
+
+async function promptsForRequest() {
+  assertMCPDiscoveryAvailable("prompt");
+  return new Map([...(await getWorkerMCPPrompts()), ...getMCPRegistry().prompts]);
+}
+
 /** Implement mcpserver. */
 export class MCPServer {
   private static LOG_LEVELS = [
@@ -711,20 +721,10 @@ export class MCPServer {
     );
   }
 
-  private async resourcesForRequest() {
-    assertMCPDiscoveryAvailable("resource");
-    return new Map([...(await getWorkerMCPResources()), ...getMCPRegistry().resources]);
-  }
-
-  private async promptsForRequest() {
-    assertMCPDiscoveryAvailable("prompt");
-    return new Map([...(await getWorkerMCPPrompts()), ...getMCPRegistry().prompts]);
-  }
-
   private async listResourceTemplates(
     _params?: JSONRPCParams,
   ): Promise<{ resourceTemplates: Array<Record<string, unknown>> }> {
-    const resources = await this.resourcesForRequest();
+    const resources = await resourcesForRequest();
     const templates: Array<Record<string, unknown>> = [];
 
     for (const [id, resource] of resources) {
@@ -750,7 +750,7 @@ export class MCPServer {
   ): Promise<{ resources: Array<Record<string, unknown>> }> {
     const resources: Array<Record<string, unknown>> = [];
 
-    for (const [id, resource] of await this.resourcesForRequest()) {
+    for (const [id, resource] of await resourcesForRequest()) {
       if (resource.mcp?.enabled === false) continue;
       if (resourcePatternToUriTemplate(resource.pattern) !== undefined) continue;
       const entry: Record<string, unknown> = {
@@ -783,7 +783,7 @@ export class MCPServer {
     return withSpan(
       "mcp.readResource",
       async () => {
-        const match = resolveMCPResource(resourceUri, (await this.resourcesForRequest()).values());
+        const match = resolveMCPResource(resourceUri, (await resourcesForRequest()).values());
         if (!match || match.resource.mcp?.enabled === false) {
           throw toError(
             createError({
@@ -814,7 +814,7 @@ export class MCPServer {
   ): Promise<{ prompts: Array<Record<string, unknown>> }> {
     const prompts: Array<Record<string, unknown>> = [];
 
-    for (const [id, promptInstance] of await this.promptsForRequest()) {
+    for (const [id, promptInstance] of await promptsForRequest()) {
       if (promptInstance.mcp?.enabled === false) continue;
       prompts.push({
         name: id,
@@ -842,7 +842,7 @@ export class MCPServer {
     return withSpan(
       "mcp.getPrompt",
       async () => {
-        const prompt = (await this.promptsForRequest()).get(promptName);
+        const prompt = (await promptsForRequest()).get(promptName);
         if (!prompt || prompt.mcp?.enabled === false) {
           throw toError(
             createError({ type: "agent", message: `Prompt "${promptName}" not found` }),

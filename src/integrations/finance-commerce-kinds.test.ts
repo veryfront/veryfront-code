@@ -4,6 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { connectors } from "./_data.ts";
 
 const tagged = [
+  "adyen",
   "bigcommerce",
   "billbee",
   "chargebee",
@@ -11,13 +12,24 @@ const tagged = [
   "finapi",
   "gocardless",
   "klarna",
+  "lexoffice",
   "mollie",
+  "moss",
   "paddle",
+  "paypal",
+  "qonto",
+  "ramp",
+  "razorpay",
+  "sendcloud",
   "sevdesk",
   "shopware",
+  "square",
   "stripe",
   "trusted-shops",
+  "unzer",
+  "wix",
   "woocommerce",
+  "xentral",
 ];
 
 // Product writes set a price, so they sit next to payments without moving money.
@@ -26,6 +38,7 @@ const paymentAdjacent = [
   "bigcommerce__update_product",
   "shopware__create_product",
   "shopware__update_product",
+  "wix__create_product",
   "woocommerce__create_product",
   "woocommerce__update_product",
 ];
@@ -54,6 +67,16 @@ describe("finance and commerce tool kinds", () => {
     for (const id of ["sevdesk__create_invoice", "sevdesk__book_invoice_amount"]) {
       assertEquals(findTool(id)?.kind, "write", id);
     }
+  });
+
+  it("marks buyer notifications and shipment cancellation as destructive", () => {
+    assertEquals(findTool("wix__create_fulfillment")?.kind, "destructive");
+    assertEquals(findTool("sendcloud__cancel_shipment")?.kind, "destructive");
+  });
+
+  it("keeps contact and sales order creation as ordinary writes", () => {
+    assertEquals(findTool("wix__create_contact")?.kind, "write");
+    assertEquals(findTool("xentral__create_sales_order")?.kind, "write");
   });
 
   it("marks review invites and public review replies as destructive", () => {

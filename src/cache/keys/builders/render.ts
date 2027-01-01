@@ -43,12 +43,18 @@ export function buildRenderCachePrefix(
    * adds nothing, so existing keys stay the same.
    */
   layoutDocuments = false,
+  /**
+   * How pages of this project list their browser files (`VERYFRONT_PAGE_FILE_LISTS`).
+   * Empty while the setting is off for it.
+   */
+  pageFileLists = "",
 ): string {
   const base = `${projectId}:${environment}:${releaseKey}:${VERSION}:${
     RENDER_COMPILE_MODE_SEGMENTS[compileMode]
   }`;
   const withManifest = manifestVersion === undefined ? base : `${base}:m${manifestVersion}`;
-  return layoutDocuments ? `${withManifest}:ld` : withManifest;
+  const withLayouts = layoutDocuments ? `${withManifest}:ld` : withManifest;
+  return pageFileLists ? `${withLayouts}:${pageFileLists}` : withLayouts;
 }
 
 /**

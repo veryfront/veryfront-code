@@ -71,6 +71,7 @@ interface HarnessOptions {
   hydrationDependencyPinningCacheKey?: string;
   fetchImpl?: (url: string, options: RuntimeFetchInit) => Promise<RuntimeResponse>;
   importModuleImpl?: (moduleUrl: string) => Promise<ModuleNamespace>;
+  loadComponent?: (path: string) => Promise<unknown>;
   debug?: boolean;
   /**
    * The project has root middleware, and a prefetch has already shown that. Page addresses
@@ -376,8 +377,10 @@ function createRouterHarness(options: HarnessOptions = {}): RouterHarness {
   const initialHydrationData = readInitialHydrationData(document);
 
   const componentLoader = {
-    loadComponent: () => Promise.resolve(() => null),
+    loadComponent: options.loadComponent ?? (() => Promise.resolve(() => null)),
     pathToModuleUrl: (path: string) => "/_vf_modules/" + path,
+    isListed: (path: string, data?: { releaseAssetModules?: Record<string, string> }) =>
+      path in (data?.releaseAssetModules ?? {}),
     clearComponentCache: () => {},
     setStudioEmbed: () => {},
     setReleaseId: () => {},
@@ -1141,6 +1144,60 @@ describe("hydration-script-builder/runtime/router", () => {
       "/_veryfront/rsc/module?rel=app%2Fpage.tsx&pins=on%3Asnapshot-a",
     ]);
     assertEquals(harness.reloads(), 0);
+  });
+
+  it("opens the document when a listed layout does not load", async () => {
+    const harness = createRouterHarness({
+      loadComponent: (path) => Promise.resolve(path === "app/layout.tsx" ? null : () => null),
+    });
+    harness.window.__veryfrontHydrationComplete?.();
+    harness.setNextPageData({
+      pagePath: "app/page.tsx",
+      params: {},
+      isolatedClientPage: true,
+      layouts: [{ path: "app/layout.tsx", kind: "tsx" }],
+      releaseAssetModules: { "app/page.tsx": "/assets/a.js", "app/layout.tsx": "/assets/b.js" },
+      listsOwnFiles: true,
+    });
+    await harness.runtime.navigateSPA("/target");
+    assertEquals(harness.window.location.href, "https://veryfront.test/target");
+    assertEquals(harness.renderedRouterParams(), null);
+  });
+
+  it("loads a page in a server layout by hash only when pages list their own files", async () => {
+    const list = { "app/page.tsx": "/assets/a.js" };
+    for (
+      const [releaseAssetModules, listsOwnFiles] of [[list, true], [list, undefined], [
+        {},
+        true,
+      ]] as const
+    ) {
+      const loaded: string[] = [];
+      const harness = createRouterHarness({
+        importModuleImpl: (url) => {
+          loaded.push(url);
+          return Promise.resolve({ default: () => null });
+        },
+        loadComponent: (path) => {
+          loaded.push(path);
+          return Promise.resolve(() => null);
+        },
+      });
+      harness.setNextPageData({
+        pagePath: "app/page.tsx",
+        params: {},
+        isolatedClientPage: true,
+        releaseAssetModules,
+        listsOwnFiles,
+      });
+      harness.router.prefetch("/target");
+      await flushUntil(() => loaded.length >= 1);
+      assertEquals(loaded, [
+        releaseAssetModules === list && listsOwnFiles
+          ? "app/page.tsx"
+          : "/_veryfront/rsc/module?rel=app%2Fpage.tsx",
+      ]);
+    }
   });
 
   it("allows a failed speculative prefetch to be requested again later", async () => {
