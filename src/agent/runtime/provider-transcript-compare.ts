@@ -24,7 +24,7 @@ function providerArraysEqual(
   return true;
 }
 
-function providerValuesEqual(
+export function providerValuesEqual(
   left: unknown,
   right: unknown,
   seen: WeakMap<object, object>,

@@ -188,6 +188,7 @@ import {
 import {
   providerTranscriptIsOrderedSubset,
   providerTranscriptsEqual,
+  providerValuesEqual,
 } from "./provider-transcript-compare.ts";
 import { isRuntimeProviderSchemaHiddenTool } from "./local-tool.ts";
 import { convertToolsToRuntimeTools } from "./model-tool-converter.ts";
