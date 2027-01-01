@@ -24,6 +24,7 @@ import {
   type UploadItem,
   uploadLocalFileToUploads,
 } from "../uploads/command.ts";
+import { exportKnowledge } from "./export.ts";
 import { putBinaryKnowledgeAsset } from "./binary-assets.ts";
 import {
   deleteRemoteFile,
@@ -278,11 +279,13 @@ function showKnowledgeUsage(): void {
 Veryfront Knowledge
 
 Usage:
+  veryfront knowledge export --output <file> [--project <slug>] [--json]
   veryfront knowledge ingest <source...> [options]
   veryfront knowledge ingest --path <prefix-or-dir> --all [options]
   veryfront knowledge ingest --path <bundle-root> --all --okf-bundle [options]
 
 Subcommands:
+  export   Download an OKF tar archive. Replace the file only after the download completes.
   ingest   Orchestrate upload resolution, parsing, and knowledge file writes
 
   --okf-bundle rejects OKF and Veryfront errors. Warnings allow import.
@@ -1617,6 +1620,8 @@ export async function knowledgeCommand(
 
   await withSpan("cli.command.knowledge", async () => {
     switch (subcommand) {
+      case "export":
+        return await exportKnowledge(args);
       case "ingest": {
         const options = parseArgsOrThrow(parseKnowledgeIngestArgs, "knowledge ingest", args);
         const config = await resolveLinkedProjectConfigWithAuth(
