@@ -10,6 +10,7 @@ import {
   type RuntimeOwnershipProbeAuthoritySurface,
 } from "../project-run-runtime-ownership-probe.ts";
 import { isRuntimeFileMutationRequest } from "../runtime-file-mutation-authority.ts";
+import { getOwnDataProperty } from "./own-config.ts";
 import { getRuntimeApiToken, resolveRunApiBaseUrl } from "./run-credentials.ts";
 
 const ReflectApply = Reflect.apply;
@@ -114,18 +115,27 @@ interface RuntimeApiRequest {
   raw?: { bytes: Uint8Array; headers: Record<string, string> };
 }
 
+function ownOption(record: object, key: string): unknown {
+  return getOwnDataProperty(record as Record<string, unknown>, key);
+}
+
 export function createRuntimeApiClient(
   req: Request,
   ctx: HandlerContext,
   defaultSignal?: AbortSignal,
-  {
-    canonicalWriterAuthority = false,
-    retainedWriterToken,
-    retainedBearerToken,
-    retainedChildWriterAuthority = false,
-    authoritySurface = "current-generation",
-  }: RuntimeApiClientAuthority = {},
+  authority: RuntimeApiClientAuthority = {},
 ): RuntimeApiClient {
+  // Project code shares this process and can define these names on
+  // Object.prototype, so only the caller's own data properties count.
+  const canonicalWriterAuthority = ownOption(authority, "canonicalWriterAuthority") === true;
+  const retainedWriterToken = ownOption(authority, "retainedWriterToken") as string | undefined;
+  const retainedBearerToken = ownOption(authority, "retainedBearerToken") as string | undefined;
+  const retainedChildWriterAuthority =
+    ownOption(authority, "retainedChildWriterAuthority") === true;
+  const authoritySurface = (ownOption(authority, "authoritySurface") as
+    | RuntimeOwnershipProbeAuthoritySurface
+    | undefined) ??
+    "current-generation";
   // Every client uses the host-owned API origin; project env files cannot
   // select it. A client that may carry the current-attempt writer credential
   // also requires HTTPS: a boot-configured HTTP API origin does not extend to
@@ -144,9 +154,10 @@ export function createRuntimeApiClient(
   const send = createVeryfrontApiOriginBoundOutboundFetch(apiUrl);
   const download = createVeryfrontApiDownloadOutboundFetch(apiUrl);
 
-  function requestBody(
-    { body, retainedWireBody, raw }: RuntimeApiRequest,
-  ): BodyInit | undefined {
+  function requestBody(request: RuntimeApiRequest): BodyInit | undefined {
+    const body = ownOption(request, "body");
+    const retainedWireBody = ownOption(request, "retainedWireBody") as string | undefined;
+    const raw = ownOption(request, "raw") as RuntimeApiRequest["raw"];
     if (raw) return new Uint8Array(raw.bytes);
     if (retainedWireBody !== undefined) return retainedWireBody;
     return body === undefined ? undefined : capturedArtifactJsonStringify(body);
@@ -157,8 +168,12 @@ export function createRuntimeApiClient(
     path: string,
     request: RuntimeApiRequest = {},
   ): Promise<T> {
-    const { params, retainedIdempotencyKey, raw } = request;
-    const signal = request.signal ?? defaultSignal;
+    const params = ownOption(request, "params") as Record<string, string> | undefined;
+    const retainedIdempotencyKey = ownOption(request, "retainedIdempotencyKey") as
+      | string
+      | undefined;
+    const raw = ownOption(request, "raw") as RuntimeApiRequest["raw"];
+    const signal = (ownOption(request, "signal") as AbortSignal | undefined) ?? defaultSignal;
     const url = new URL(`${apiUrl}${path}`);
     for (const [key, value] of Object.entries(params ?? {})) {
       url.searchParams.set(key, value);
