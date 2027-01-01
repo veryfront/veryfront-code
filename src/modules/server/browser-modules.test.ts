@@ -3795,6 +3795,7 @@ describe("browser modules", () => {
       ["ui/it's.ts", script('"/_vf_modules/ui/it\'s.js"')],
       ["ui/it's.ts", script("{`/_vf_modules/ui/it's${n}.js`}")],
       ["ui/a.ts", `const a = 1; // "_vf_modules/"\n${script('"/_vf_modules/ui/a.js"')}`],
+      ["ui/a.ts", `/*! "_vf_modules/" */\n${script('"/_vf_modules/ui/a.js"')}`],
       ["ui/a.ts", `// "_vf_modules/"\n${script('"/_vf_modules/ui/a.js"')}`],
     ];
     for (const [target, source, root] of cases) {

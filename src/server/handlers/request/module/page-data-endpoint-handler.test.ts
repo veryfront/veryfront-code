@@ -25,7 +25,6 @@ import {
   RELEASE_ASSET_MANIFEST_SCHEMA_VERSION,
 } from "#veryfront/release-assets/constants.ts";
 import {
-  clearCachedReleaseAssetManifests,
   clearReleaseAssetManifestCache,
   registerManifestFetcherForRelease,
 } from "#veryfront/release-assets/manifest-cache.ts";
@@ -1436,6 +1435,7 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
       await response.text();
       return [response.headers.get("cache-control")?.includes("public"), calls];
     };
+    const clock = new FakeTime();
     try {
       setEnv(setting, "*");
       registerManifestFetcherForRelease(
@@ -1447,10 +1447,11 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
 
       // With the manifest, the page data has to be made again. It still has no list here.
       hasManifest = true;
-      clearCachedReleaseAssetManifests();
+      clock.tick(5_001);
       assertEquals(await load(), [false, 2]);
       assertEquals(await load(), [false, 3]);
     } finally {
+      clock.restore();
       restoreEnv(setting, original);
       clearReleaseAssetManifestCache();
     }

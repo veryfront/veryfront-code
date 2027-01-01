@@ -390,6 +390,7 @@ async function compileForBrowser(
   source: string,
   path: string,
   keepNames = true,
+  legalComments?: "none",
 ): Promise<string> {
   // The same options as the browser pipeline: they decide which unused imports remain.
   const result = await getEsbuild().transform(source, {
@@ -402,6 +403,7 @@ async function compileForBrowser(
     minify: true,
     treeShaking: true,
     keepNames,
+    legalComments,
     logLevel: "silent",
   });
   return result.code;
@@ -413,7 +415,7 @@ async function readOtherAddresses(source: string, path: string): Promise<Address
   const isNamed = found.addresses.length > 0 || found.addressPatterns.length > 0;
   if (!isNamed || /\.(?:mdx?|json)$/.test(path)) return found;
   try {
-    return findOtherAddresses(await compileForBrowser(source, path));
+    return findOtherAddresses(await compileForBrowser(source, path, true, "none"));
   } catch {
     return found;
   }

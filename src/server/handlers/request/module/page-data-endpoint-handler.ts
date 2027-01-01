@@ -123,7 +123,8 @@ function isPublishedRelease(ctx: HandlerContext): boolean {
 async function isMissingManifest(ctx: HandlerContext): Promise<boolean> {
   const projectId = ctx.projectId ?? ctx.projectSlug ?? ctx.projectDir;
   if (!isPublishedRelease(ctx) || !isPageFileListsEnabled(projectId)) return false;
-  return await getReadyManifestForRenderAsync(ctx.releaseId) === null;
+  // Asks as often as module requests do, which refuse addresses once there is a manifest.
+  return await getReadyManifestForRenderAsync(ctx.releaseId, { refreshCachedNull: true }) === null;
 }
 
 /** With `isAwaitingFileList`, the key holds only until the release has a manifest. */
