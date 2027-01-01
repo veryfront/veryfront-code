@@ -1426,7 +1426,9 @@ function secureEnvironmentProbeUrl(url: string): string {
 }
 
 interface EnvironmentReadinessTarget {
+  projectId: string;
   projectSlug: string;
+  environmentId: string;
   environmentName: string;
   url: string;
   route?: string | null;
@@ -1456,8 +1458,16 @@ function isMatchingVeryfrontHostedUrl(
     return false;
   }
   const parsed = parseProjectDomain(hostname);
-  return parsed.isVeryfrontDomain &&
-    parsed.slug === target.projectSlug.toLowerCase() &&
+  if (!parsed.isVeryfrontDomain) return false;
+  // An environment address names IDs that anyone can write, so the session is
+  // only sent when both are this deploy's own project and environment.
+  if (parsed.environmentAddress !== undefined) {
+    const address = parsed.environmentAddress;
+    return address !== null &&
+      address.projectId === target.projectId.toLowerCase() &&
+      address.environmentId === target.environmentId.toLowerCase();
+  }
+  return parsed.slug === target.projectSlug.toLowerCase() &&
     parsed.environment === target.environmentName.toLowerCase();
 }
 
@@ -2628,7 +2638,9 @@ export function createDeployProject(options: {
               });
             }
             return waitForEnvironmentReady({
+              projectId: project!.id,
               projectSlug,
+              environmentId: environment.id,
               environmentName: environment.name,
               url: environmentUrl,
               route: readinessRoute,
@@ -2699,7 +2711,9 @@ export function createDeployProject(options: {
             }),
           readiness,
           target: {
+            projectId: project!.id,
             projectSlug: project!.slug,
+            environmentId: environment.id,
             environmentName: environment.name,
             url: environmentUrl,
             route: readinessRoute,
