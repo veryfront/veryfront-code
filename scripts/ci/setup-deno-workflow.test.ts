@@ -1856,7 +1856,7 @@ it("prepares the next RC alongside the stable publisher and releases it only aft
   ]);
   assertEquals(
     enable.if,
-    "${{ !cancelled() && needs.prepare-next-rc.result == 'success' && needs.release.result == 'success' && needs.publish-public-release.result == 'success' && needs.prepare-next-rc.outputs.pr_number != '' }}",
+    "${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.prepare-next-rc.result == 'success' && needs.release.result == 'success' && needs.publish-public-release.result == 'success' && needs.prepare-next-rc.outputs.pr_number != '' }}",
   );
   assertEquals(job.outputs, {
     pr_number: "${{ steps.prepare.outputs.pr_number }}",
@@ -2299,6 +2299,7 @@ async function runEnableRcFixture(options: {
   stableResult?: string;
   publicResult?: string;
   prepareResult?: string;
+  fork?: boolean;
   cancelled?: boolean;
   prNumber?: string;
 } = {}) {
@@ -2321,9 +2322,14 @@ async function runEnableRcFixture(options: {
   const writes: Array<Record<string, unknown>> = [];
   const outputs: Record<string, unknown> = {};
   if (
-    !new Function("needs", "cancelled", `return (${condition});`)(
+    !new Function("needs", "cancelled", "github", `return (${condition});`)(
       needs,
       () => options.cancelled ?? false,
+      {
+        event_name: options.fork ? "pull_request" : "push",
+        repository: "example/code",
+        event: { pull_request: { head: { repo: { full_name: "fork/code" } } } },
+      },
     )
   ) {
     return { writes, outputs };
@@ -2393,6 +2399,10 @@ it("leaves the early PR blocked if the stable or public publisher fails", async 
     writes: [],
     outputs: {},
   });
+});
+
+it("keeps the publication hold on fork pull requests even with successful upstream results", async () => {
+  assertEquals(await runEnableRcFixture({ fork: true }), { writes: [], outputs: {} });
 });
 
 it("releases only the bot's own publication hold after both publishers succeed", async () => {
