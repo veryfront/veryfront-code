@@ -2275,6 +2275,33 @@ testSuite("ProjectWorker - real worker request isolation", () => {
     }
   });
 
+  it("gives a returned control result the same outcome as a thrown one", async () => {
+    // The brand redirect() and notFound() put on their results.
+    const brand = `const control = (result) =>
+      Object.defineProperty(result, Symbol.for("veryfront.dataControlResult"), { value: true });`;
+    for (
+      const [name, source, expected] of [
+        [
+          "redirect",
+          `{ redirect: { destination: "/other", permanent: false } }`,
+          { redirect: { destination: "/other", permanent: false } },
+        ],
+        ["not-found", `{ notFound: true }`, { notFound: true }],
+      ] as const
+    ) {
+      for (const leave of ["return", "throw"]) {
+        const response = await executeIsolatedDataModule(
+          `${brand} export function getServerData() { ${leave} control(${source}); }`,
+          `${leave}-${name}-control-result`,
+        );
+
+        assertEquals(response.type, "data-result", `${leave} ${name}`);
+        if (response.type !== "data-result") throw new Error("expected data result response");
+        assertEquals(response.result, expected);
+      }
+    }
+  });
+
   it("drops unknown fields from isolated data results before snapshotting", async () => {
     const response = await executeIsolatedDataModule(
       `export function getServerData() {
