@@ -1169,6 +1169,37 @@ function normalizeKnowledgeLookupCursor(cursor: unknown): string | undefined {
   return normalizedCursor.length > 0 ? normalizedCursor : undefined;
 }
 
+/** Points for a term found in the path, a frontmatter value or a frontmatter key. */
+interface MatchWeights {
+  path: number;
+  value: number;
+  key: number;
+}
+
+const QUERY_WEIGHTS: MatchWeights = { path: 40, value: 28, key: 12 };
+const TOKEN_WEIGHTS: MatchWeights = { path: 10, value: 7, key: 4 };
+
+function scoreMetadata(
+  entry: SearchableKnowledgeManifestEntry,
+  term: string,
+  weights: MatchWeights,
+  matchedFields: Set<string>,
+): number {
+  let score = 0;
+  const add = (matches: boolean, points: number, field: string) => {
+    if (!matches) return;
+    score += points;
+    matchedFields.add(field);
+  };
+
+  add(entry.normalizedPath.includes(term), weights.path, "path");
+  for (const field of entry.searchableFrontmatter) {
+    add(field.normalizedValue.includes(term), weights.value, field.key);
+    add(field.normalizedKey.includes(term), weights.key, field.key);
+  }
+  return score;
+}
+
 function scoreEntry(
   entry: SearchableKnowledgeManifestEntry,
   query: string,
@@ -1186,41 +1217,10 @@ function scoreEntry(
     matchedFields.add("content");
   }
 
-  if (normalizedQuery && entry.normalizedPath.includes(normalizedQuery)) {
-    score += 40;
-    matchedFields.add("path");
-  }
-
-  for (const field of entry.searchableFrontmatter) {
-    if (normalizedQuery && field.normalizedValue.includes(normalizedQuery)) {
-      score += 28;
-      matchedFields.add(field.key);
-    }
-
-    if (normalizedQuery && field.normalizedKey.includes(normalizedQuery)) {
-      score += 12;
-      matchedFields.add(field.key);
-    }
-  }
-
+  if (normalizedQuery) score += scoreMetadata(entry, normalizedQuery, QUERY_WEIGHTS, matchedFields);
   if (queryTokens.length > 1) {
     for (const token of queryTokens) {
-      if (entry.normalizedPath.includes(token)) {
-        score += 10;
-        matchedFields.add("path");
-      }
-
-      for (const field of entry.searchableFrontmatter) {
-        if (field.normalizedValue.includes(token)) {
-          score += 7;
-          matchedFields.add(field.key);
-        }
-
-        if (field.normalizedKey.includes(token)) {
-          score += 4;
-          matchedFields.add(field.key);
-        }
-      }
+      score += scoreMetadata(entry, token, TOKEN_WEIGHTS, matchedFields);
     }
   }
 
@@ -1715,6 +1715,13 @@ async function searchSourceReleaseKnowledge(
   );
 }
 
+/** A cursor already carries its target. Otherwise send only the path of a target that names one. */
+function hostedLookupTarget(lookup: KnowledgeLookupInput): unknown {
+  if (lookup.cursor) return undefined;
+  const path = getLookupTargetPath(lookup.lookup_target, true);
+  return path === null ? lookup.lookup_target : { path };
+}
+
 /** Create a project-authored knowledge tool with a configurable ID and hosted-compatible response shape. */
 export function createSearchKnowledgeTool(
   options: CreateSearchKnowledgeToolOptions = {},
@@ -1766,15 +1773,8 @@ export function createSearchKnowledgeTool(
     if (frameworkOwned && !config.projectDir) {
       const hosted = getHostedKnowledgeLookupScope();
       if (hosted) {
-        let target = lookup.lookup_target;
-        if (lookup.cursor) {
-          target = undefined;
-        } else {
-          const path = getLookupTargetPath(target, true);
-          if (path !== null) target = { path };
-        }
         return hosted(
-          { ...lookup, lookup_target: target },
+          { ...lookup, lookup_target: hostedLookupTarget(lookup) },
           hostedScope,
           readSignal(context),
         );
