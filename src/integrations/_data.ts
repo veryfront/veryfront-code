@@ -40927,7 +40927,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Help Scout",
     "icon": "help-scout.svg",
     "description":
-      "Read Help Scout mailboxes, conversations, and customers, and reply to or create support conversations",
+      "Read Help Scout threads, customers and saved replies, triage conversations, manage customer profiles and reply to support requests",
     "auth": {
       "type": "oauth2",
       "provider": "help-scout",
@@ -40960,6 +40960,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Mailboxes",
       "description": "List mailboxes",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.helpscout.net/v2/mailboxes",
@@ -40978,6 +40979,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Conversations",
       "description": "List conversations",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.helpscout.net/v2/conversations",
@@ -41038,6 +41040,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Conversation",
       "description": "Get conversation",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.helpscout.net/v2/conversations/{conversationId}",
@@ -41052,7 +41055,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              "Sub-entities to include; set to threads to return the full message history",
+              "Set to threads to include threads. Use List Threads for the complete history, including chat messages.",
             "default": "threads",
           },
         },
@@ -41062,6 +41065,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.helpscout.net/v2/customers",
@@ -41110,6 +41114,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Users",
       "description": "List users",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.helpscout.net/v2/users",
@@ -41138,6 +41143,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Add Note",
       "description": "Add internal conversation note",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.helpscout.net/v2/conversations/{conversationId}/notes",
@@ -41163,6 +41169,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Tags",
       "description": "Replace conversation tags",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.helpscout.net/v2/conversations/{conversationId}/tags",
@@ -41188,6 +41195,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Reply to Conversation",
       "description": "Reply to conversation",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.helpscout.net/v2/conversations/{conversationId}/reply",
@@ -41230,6 +41238,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Conversation",
       "description": "Create conversation",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.helpscout.net/v2/conversations",
@@ -41274,6 +41283,372 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "help-scout__list_threads",
+      "name": "List Threads",
+      "description": "List conversation threads, newest first",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.helpscout.net/v2/conversations/{conversationId}/threads",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout conversation ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number to fetch",
+            "default": 1,
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__get_customer",
+      "name": "Get Customer",
+      "description": "Get customer profile and contact details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.helpscout.net/v2/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout customer ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__list_saved_replies",
+      "name": "List Saved Replies",
+      "description": "List mailbox saved reply previews",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.helpscout.net/v2/mailboxes/{mailboxId}/saved-replies",
+        "params": {
+          "mailboxId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout mailbox ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+          "includeChatReplies": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include chat-only saved replies. Defaults to false.",
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__get_saved_reply",
+      "name": "Get Saved Reply",
+      "description": "Get full saved reply text",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.helpscout.net/v2/mailboxes/{mailboxId}/saved-replies/{savedReplyId}",
+        "params": {
+          "mailboxId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout mailbox ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+          "savedReplyId": {
+            "type": "string",
+            "in": "path",
+            "description": "Saved reply ID from List Saved Replies",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__update_conversation_status",
+      "name": "Update Conversation Status",
+      "description": "Set conversation status without replying",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.helpscout.net/v2/conversations/{conversationId}",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout conversation ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+        },
+        "body": {
+          "op": {
+            "type": "string",
+            "description": "Patch operation",
+            "default": "replace",
+            "fixed": true,
+          },
+          "path": {
+            "type": "string",
+            "description": "Conversation field",
+            "default": "/status",
+            "fixed": true,
+          },
+          "value": {
+            "type": "string",
+            "description": "New conversation status",
+            "inputSchema": { "type": "string", "enum": ["active", "pending", "closed"] },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__update_conversation_subject",
+      "name": "Update Conversation Subject",
+      "description": "Replace conversation subject without replying",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.helpscout.net/v2/conversations/{conversationId}",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout conversation ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+        },
+        "body": {
+          "op": {
+            "type": "string",
+            "description": "Patch operation",
+            "default": "replace",
+            "fixed": true,
+          },
+          "path": {
+            "type": "string",
+            "description": "Conversation field",
+            "default": "/subject",
+            "fixed": true,
+          },
+          "value": {
+            "type": "string",
+            "description": "New conversation subject",
+            "inputSchema": { "type": "string", "minLength": 1 },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__assign_conversation",
+      "name": "Assign Conversation",
+      "description": "Assign conversation to user or team",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.helpscout.net/v2/conversations/{conversationId}",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout conversation ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+        },
+        "body": {
+          "op": {
+            "type": "string",
+            "description": "Patch operation",
+            "default": "replace",
+            "fixed": true,
+          },
+          "path": {
+            "type": "string",
+            "description": "Conversation field",
+            "default": "/assignTo",
+            "fixed": true,
+          },
+          "value": {
+            "type": "number",
+            "description": "User or team ID",
+            "inputSchema": { "type": "integer", "minimum": 1 },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__unassign_conversation",
+      "name": "Unassign Conversation",
+      "description": "Remove conversation assignment",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.helpscout.net/v2/conversations/{conversationId}",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout conversation ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+        },
+        "body": {
+          "op": {
+            "type": "string",
+            "description": "Patch operation",
+            "default": "remove",
+            "fixed": true,
+          },
+          "path": {
+            "type": "string",
+            "description": "Conversation field",
+            "default": "/assignTo",
+            "fixed": true,
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__create_customer",
+      "name": "Create Customer",
+      "description": "Create customer with email",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.helpscout.net/v2/customers",
+        "body": {
+          "firstName": {
+            "type": "string",
+            "description": "First name",
+            "inputSchema": { "type": "string", "minLength": 1, "maxLength": 40 },
+          },
+          "lastName": {
+            "type": "string",
+            "description": "Last name",
+            "inputSchema": { "type": "string", "minLength": 1, "maxLength": 40 },
+          },
+          "jobTitle": {
+            "type": "string",
+            "description": "Job title",
+            "inputSchema": { "type": "string", "minLength": 1, "maxLength": 60 },
+          },
+          "location": {
+            "type": "string",
+            "description": "Location",
+            "inputSchema": { "type": "string", "minLength": 1, "maxLength": 60 },
+          },
+          "background": {
+            "type": "string",
+            "description": "Customer notes",
+            "inputSchema": { "type": "string", "minLength": 1, "maxLength": 200 },
+          },
+          "organizationId": {
+            "type": "number",
+            "description": "Organization ID",
+            "inputSchema": { "type": "integer", "minimum": 1 },
+          },
+          "emails": {
+            "type": "array",
+            "description":
+              "Supply at least one email. Use List Customers with the email to find the new ID.",
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["type", "value"],
+                "properties": {
+                  "type": { "type": "string", "enum": ["work", "home", "other"] },
+                  "value": { "type": "string", "minLength": 1 },
+                },
+              },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "help-scout__update_customer",
+      "name": "Update Customer",
+      "description": "Update selected customer profile fields",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.helpscout.net/v2/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Help Scout customer ID",
+            "required": true,
+            "pattern": "^[1-9][0-9]*$",
+          },
+        },
+        "body": {
+          "changes": {
+            "type": "array",
+            "description":
+              'Profile changes such as [{"op":"replace","path":"/firstName","value":"Ada"}]. Names allow 40 characters, job title and location 60, notes 200.',
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["op", "path", "value"],
+                "additionalProperties": false,
+                "properties": {
+                  "op": { "type": "string", "enum": ["replace"] },
+                  "path": {
+                    "type": "string",
+                    "enum": ["/firstName", "/lastName", "/jobTitle", "/location", "/background"],
+                  },
+                  "value": { "type": "string", "minLength": 1 },
+                },
+                "anyOf": [{
+                  "properties": {
+                    "path": { "type": "string", "enum": ["/firstName", "/lastName"] },
+                    "value": { "type": "string", "maxLength": 40 },
+                  },
+                }, {
+                  "properties": {
+                    "path": { "type": "string", "enum": ["/jobTitle", "/location"] },
+                    "value": { "type": "string", "maxLength": 60 },
+                  },
+                }, {
+                  "properties": {
+                    "path": { "type": "string", "enum": ["/background"] },
+                    "value": { "type": "string", "maxLength": 200 },
+                  },
+                }],
+              },
+            },
+            "required": true,
+          },
+        },
+        "bodyMode": "passthrough",
+      },
     }],
     "prompts": [{
       "id": "triage_inbox",
@@ -41286,7 +41661,7 @@ export const connectors: IntegrationConfig[] = [
       "id": "draft_replies",
       "title": "Draft replies",
       "prompt":
-        "Read the latest open Help Scout conversations and draft suggested replies for each.",
+        "Read active Help Scout conversations and their threads. Find saved replies for each mailbox and suggest a response using the full saved reply text. Do not send anything.",
       "category": "support",
       "icon": "message",
     }, {
@@ -41324,7 +41699,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "Access tokens expire after 2 days (172,800 seconds); the refresh token returned by the Authorization Code flow is used to obtain new ones automatically.",
         "The Mailbox API has no scope system — the connected user's permissions determine which mailboxes and conversations are visible.",
-        "List endpoints return HAL+JSON with results under _embedded and page-based pagination via the page query parameter.",
+        "List Threads returns page details and threads under _embedded. List Saved Replies returns an array of previews. Use Get Saved Reply for the full text.",
         "Replies sent via the API are delivered to the customer as real emails — use the draft flag while testing.",
       ],
       "documentation": "https://developer.helpscout.com/mailbox-api/",
