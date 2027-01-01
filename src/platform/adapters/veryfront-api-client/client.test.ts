@@ -1,4 +1,3 @@
-import type { VeryfrontAPIOperations } from "./operations.ts";
 import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
@@ -662,24 +661,18 @@ describe("VeryfrontApiClient", () => {
 
     it("passes dependency history context and signal to operations", async () => {
       const client = createClient({ ...baseConfig, projectId: PROJECT_ID });
+      await client.initialize();
       const calls: Array<[string | null, AbortSignal | undefined]> = [];
       const history = { version: 1 as const, projectId: PROJECT_ID, branch: null, entries: [] };
-      const operations = (client as unknown as {
-        operations: {
-          getDependencyMetadataHistory: (
-            project: string,
-            id: string,
-            branch: string | null,
-            signal?: AbortSignal,
-          ) => Promise<typeof history>;
-        };
-      }).operations;
-      operations.getDependencyMetadataHistory = (project, id, branch, signal) => {
-        assertEquals(project, "config-slug");
-        assertEquals(id, PROJECT_ID);
-        calls.push([branch, signal]);
-        return Promise.resolve(history);
-      };
+      const operations = (client as unknown as { operations: object }).operations;
+      Object.defineProperty(operations, "getDependencyMetadataHistory", {
+        value: (project: string, id: string, branch: string | null, signal?: AbortSignal) => {
+          assertEquals(project, "config-slug");
+          assertEquals(id, PROJECT_ID);
+          calls.push([branch, signal]);
+          return Promise.resolve(history);
+        },
+      });
       const controller = new AbortController();
 
       assertEquals(await client.dependencies.getHistory({ signal: controller.signal }), history);
@@ -690,16 +683,26 @@ describe("VeryfrontApiClient", () => {
     it("forwards dependency artifact arguments and signals", async () => {
       const client = createClient({ ...baseConfig, projectId: PROJECT_ID });
       const calls: unknown[][] = [];
-      (client as unknown as { operations: VeryfrontAPIOperations }).operations
-        .writeDependencyArtifactAsset = (...args) => {
-          calls.push(["write", ...args]);
-          return Promise.resolve(undefined as never);
-        };
-      (client as unknown as { operations: VeryfrontAPIOperations }).operations
-        .createDependencyArtifactBuildResult = (...args) => {
-          calls.push(["create", ...args]);
-          return Promise.resolve(undefined as never);
-        };
+      Object.defineProperty(
+        (client as unknown as { operations: object }).operations,
+        "writeDependencyArtifactAsset",
+        {
+          value: (...args: unknown[]) => {
+            calls.push(["write", ...args]);
+            return Promise.resolve(undefined as never);
+          },
+        },
+      );
+      Object.defineProperty(
+        (client as unknown as { operations: object }).operations,
+        "createDependencyArtifactBuildResult",
+        {
+          value: (...args: unknown[]) => {
+            calls.push(["create", ...args]);
+            return Promise.resolve(undefined as never);
+          },
+        },
+      );
       const bytes = new Uint8Array(new ArrayBuffer(1));
       const result = { status: "failed" } as never;
       const controller = new AbortController();
@@ -723,27 +726,46 @@ describe("VeryfrontApiClient", () => {
     it("forwards release asset arguments, signals and manifest versions", async () => {
       const client = createClient({ ...baseConfig, projectId: PROJECT_ID });
       const calls: unknown[][] = [];
-      (client as unknown as { operations: VeryfrontAPIOperations }).operations
-        .startReleaseAssetManifestBuild = (...args) => {
-          calls.push(["start", ...args]);
-          return Promise.resolve(undefined as never);
-        };
-      (client as unknown as { operations: VeryfrontAPIOperations }).operations.writeReleaseAsset = (
-        ...args
-      ) => {
-        calls.push(["write asset", ...args]);
-        return Promise.resolve(undefined as never);
-      };
-      (client as unknown as { operations: VeryfrontAPIOperations }).operations
-        .writeReleaseAssetManifest = (...args) => {
-          calls.push(["write manifest", ...args]);
-          return Promise.resolve(undefined as never);
-        };
-      (client as unknown as { operations: VeryfrontAPIOperations }).operations
-        .updateReleaseAssetManifestState = (...args) => {
-          calls.push(["update state", ...args]);
-          return Promise.resolve(undefined as never);
-        };
+      Object.defineProperty(
+        (client as unknown as { operations: object }).operations,
+        "startReleaseAssetManifestBuild",
+        {
+          value: (...args: unknown[]) => {
+            calls.push(["start", ...args]);
+            return Promise.resolve(undefined as never);
+          },
+        },
+      );
+      Object.defineProperty(
+        (client as unknown as { operations: object }).operations,
+        "writeReleaseAsset",
+        {
+          value: (...args: unknown[]) => {
+            calls.push(["write asset", ...args]);
+            return Promise.resolve(undefined as never);
+          },
+        },
+      );
+      Object.defineProperty(
+        (client as unknown as { operations: object }).operations,
+        "writeReleaseAssetManifest",
+        {
+          value: (...args: unknown[]) => {
+            calls.push(["write manifest", ...args]);
+            return Promise.resolve(undefined as never);
+          },
+        },
+      );
+      Object.defineProperty(
+        (client as unknown as { operations: object }).operations,
+        "updateReleaseAssetManifestState",
+        {
+          value: (...args: unknown[]) => {
+            calls.push(["update state", ...args]);
+            return Promise.resolve(undefined as never);
+          },
+        },
+      );
       const bytes = new Uint8Array(new ArrayBuffer(1));
       const manifest = { schemaVersion: 1 };
       const controller = new AbortController();
