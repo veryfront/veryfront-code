@@ -52,5 +52,20 @@
       "./api/platform no-longer-stable": "removed",
       "./api/runtime no-longer-stable": "removed"
     }
+  },
+  {
+    "reason": "Semantic search results can carry an optional documentsNeedingRebuild count, which Veryfront Cloud sends when a search left out documents that another embedding model indexed. RagStore.search and Knowledge.search still resolve to an array of RagSearchResult.",
+    "migration": "None. Application code and existing RagStore implementations that return RagSearchResult[] need no changes.",
+    "compatible": true,
+    "breaks": [
+      "./embedding#RagStore changed",
+      "./knowledge#Knowledge changed",
+      "./knowledge#KnowledgeResult changed"
+    ],
+    "digests": {
+      "./embedding#RagStore changed": "de3340f33bd6",
+      "./knowledge#Knowledge changed": "7f360d0d7fb0",
+      "./knowledge#KnowledgeResult changed": "77b9bd8bc784"
+    }
   }
 ]

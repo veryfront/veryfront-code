@@ -82,6 +82,22 @@ use `defineError` for its own errors, `VeryfrontError` and `isVeryfrontError`
 to inspect failures, and `getErrorMessage` to read their messages. The promised
 error definitions and response helpers keep their behavior, codes and messages.
 
+### Added
+
+#### Search results report documents that need a rebuild
+
+Results from `ragStore().search()`, `knowledge().search()` and
+`knowledge().retrieve()` carry an optional `documentsNeedingRebuild`. Veryfront
+Cloud can send this count when a search left out documents that another embedding
+model indexed. Index those documents again to include them. Application code,
+typed fixtures and your own `RagStore` implementations need no changes.
+
+Affected exports
+
+- `./embedding#RagStore changed`
+- `./knowledge#Knowledge changed`
+- `./knowledge#KnowledgeResult changed`
+
 ### Changed
 
 #### Bound the names of inbound server spans
@@ -93,6 +109,14 @@ trace query or dashboard selects such a request by span name, select it by the
 `http.target` attribute instead. The proxy now sets that attribute too.
 
 ### Fixed
+
+#### The docs-agent starter uses the default embedding model
+
+New projects from the `docs-agent` template no longer name an embedding model in
+`store.ts`. They use `VERYFRONT_DEFAULT_EMBEDDING_MODEL` when it is set and the
+built-in default otherwise. Existing projects keep their own `store.ts`. To use
+the configured default there, remove `cloudModel` and index your documents again
+if the model changes.
 
 #### MCP resources use their declared addresses
 
