@@ -81162,6 +81162,505 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "sevdesk__get_contact",
+      "name": "Get Contact",
+      "description": "Get contact",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Contact/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the contact to return",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__list_orders",
+      "name": "List Orders",
+      "description": "List orders, quotes and delivery notes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Order",
+        "params": {
+          "status": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Order status code: 100 draft, 200 delivered, 300 rejected, 500 accepted, 750 partially calculated, 1000 calculated",
+          },
+          "orderNumber": {
+            "type": "string",
+            "in": "query",
+            "description": "Only orders with this order number",
+          },
+          "startDate": {
+            "type": "number",
+            "in": "query",
+            "description": "Only orders with a date equal or higher (Unix timestamp)",
+          },
+          "endDate": {
+            "type": "number",
+            "in": "query",
+            "description": "Only orders with a date equal or lower (Unix timestamp)",
+          },
+          "contact[id]": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Only orders for this contact id; must be combined with contact[objectName]",
+          },
+          "contact[objectName]": {
+            "type": "string",
+            "in": "query",
+            "description": "Required when contact[id] is set; use the value 'Contact'",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum entries to return",
+            "default": 100,
+          },
+          "offset": { "type": "number", "in": "query", "description": "Offset for pagination" },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_order",
+      "name": "Get Order",
+      "description": "Get order",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Order/{orderId}",
+        "params": {
+          "orderId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the order to return",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__list_order_positions",
+      "name": "List Order Positions",
+      "description": "List an order's positions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Order/{orderId}/getPositions",
+        "params": {
+          "orderId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the order",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum entries to return",
+            "default": 100,
+          },
+          "offset": { "type": "number", "in": "query", "description": "Offset for pagination" },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__list_invoice_positions",
+      "name": "List Invoice Positions",
+      "description": "List an invoice's positions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Invoice/{invoiceId}/getPositions",
+        "params": {
+          "invoiceId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the invoice",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum entries to return",
+            "default": 100,
+          },
+          "offset": { "type": "number", "in": "query", "description": "Offset for pagination" },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_invoice_partial_payment",
+      "name": "Check Invoice Partial Payment",
+      "description": "Check invoice partial payment",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Invoice/{invoiceId}/getIsPartiallyPaid",
+        "params": {
+          "invoiceId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the invoice",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__list_credit_notes",
+      "name": "List Credit Notes",
+      "description": "List credit notes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/CreditNote",
+        "params": {
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Credit note status code: 100 draft, 200 delivered, 300 rejected, 500 accepted, 750 partially paid, 1000 paid",
+          },
+          "creditNoteNumber": {
+            "type": "string",
+            "in": "query",
+            "description": "Only credit notes with this number",
+          },
+          "startDate": {
+            "type": "number",
+            "in": "query",
+            "description": "Only credit notes with a date equal or higher (Unix timestamp)",
+          },
+          "endDate": {
+            "type": "number",
+            "in": "query",
+            "description": "Only credit notes with a date equal or lower (Unix timestamp)",
+          },
+          "contact[id]": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Only credit notes for this contact id; must be combined with contact[objectName]",
+          },
+          "contact[objectName]": {
+            "type": "string",
+            "in": "query",
+            "description": "Required when contact[id] is set; use the value 'Contact'",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum entries to return",
+            "default": 100,
+          },
+          "offset": { "type": "number", "in": "query", "description": "Offset for pagination" },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_credit_note",
+      "name": "Get Credit Note",
+      "description": "Get credit note",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/CreditNote/{creditNoteId}",
+        "params": {
+          "creditNoteId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the credit note to return",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_voucher",
+      "name": "Get Voucher",
+      "description": "Get voucher",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Voucher/{voucherId}",
+        "params": {
+          "voucherId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the voucher to return",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__list_voucher_positions",
+      "name": "List Voucher Positions",
+      "description": "List a voucher's positions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/VoucherPos",
+        "params": {
+          "voucherId": {
+            "type": "number",
+            "in": "query",
+            "description": "ID of the voucher",
+            "required": true,
+            "queryName": "voucher[id]",
+          },
+          "voucherObjectName": {
+            "type": "string",
+            "in": "query",
+            "description": "Object name sent with the voucher ID",
+            "default": "Voucher",
+            "fixed": true,
+            "queryName": "voucher[objectName]",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum entries to return",
+            "default": 100,
+          },
+          "offset": { "type": "number", "in": "query", "description": "Offset for pagination" },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__list_parts",
+      "name": "List Parts",
+      "description": "List parts (products)",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Part",
+        "params": {
+          "partNumber": {
+            "type": "string",
+            "in": "query",
+            "description": "Only the part with this part number",
+          },
+          "name": { "type": "string", "in": "query", "description": "Only parts with this name" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum entries to return",
+            "default": 100,
+          },
+          "offset": { "type": "number", "in": "query", "description": "Offset for pagination" },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_part",
+      "name": "Get Part",
+      "description": "Get part",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Part/{partId}",
+        "params": {
+          "partId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the part to return",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_part_stock",
+      "name": "Get Part Stock",
+      "description": "Get a part's stock",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/Part/{partId}/getStock",
+        "params": {
+          "partId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the part",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__list_check_accounts",
+      "name": "List Check Accounts",
+      "description": "List bank and cash accounts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/CheckAccount",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum entries to return",
+            "default": 100,
+          },
+          "offset": { "type": "number", "in": "query", "description": "Offset for pagination" },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_check_account",
+      "name": "Get Check Account",
+      "description": "Get check account",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/CheckAccount/{checkAccountId}",
+        "params": {
+          "checkAccountId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the check account to return",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_check_account_balance",
+      "name": "Get Check Account Balance",
+      "description": "Get check account balance",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/CheckAccount/{checkAccountId}/getBalanceAtDate",
+        "params": {
+          "checkAccountId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the check account",
+            "required": true,
+          },
+          "date": {
+            "type": "string",
+            "in": "query",
+            "description": "Date to report the balance for, YYYY-MM-DD",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__list_check_account_transactions",
+      "name": "List Check Account Transactions",
+      "description": "List bank transactions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/CheckAccountTransaction",
+        "params": {
+          "checkAccount[id]": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Only transactions of this check account id; must be combined with checkAccount[objectName]",
+          },
+          "checkAccount[objectName]": {
+            "type": "string",
+            "in": "query",
+            "description": "Required when checkAccount[id] is set; use the value 'CheckAccount'",
+          },
+          "isBooked": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only booked (true) or unbooked (false) transactions",
+          },
+          "paymtPurpose": {
+            "type": "string",
+            "in": "query",
+            "description": "Only transactions whose payment purpose contains this text",
+          },
+          "payeePayerName": {
+            "type": "string",
+            "in": "query",
+            "description": "Only transactions with this payee or payer name",
+          },
+          "startDate": {
+            "type": "string",
+            "in": "query",
+            "description": "Only transactions on or after this date, ISO 8601",
+          },
+          "endDate": {
+            "type": "string",
+            "in": "query",
+            "description": "Only transactions on or before this date, ISO 8601",
+          },
+          "onlyCredit": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only incoming (credit) transactions",
+          },
+          "onlyDebit": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only outgoing (debit) transactions",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum entries to return",
+            "default": 100,
+          },
+          "offset": { "type": "number", "in": "query", "description": "Offset for pagination" },
+        },
+        "response": { "transform": "objects" },
+      },
+    }, {
+      "id": "sevdesk__get_check_account_transaction",
+      "name": "Get Check Account Transaction",
+      "description": "Get bank transaction",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://my.sevdesk.de/api/v1/CheckAccountTransaction/{checkAccountTransactionId}",
+        "params": {
+          "checkAccountTransactionId": {
+            "type": "number",
+            "in": "path",
+            "description": "ID of the check account transaction to return",
+            "required": true,
+          },
+        },
+        "response": { "transform": "objects" },
+      },
     }],
     "prompts": [{
       "id": "open_invoices",
