@@ -577,3 +577,83 @@ it("asks again at the first boundary when the early probe got no usable reply", 
   assertEquals(await authority.requested?.(), true);
   assertEquals(probes, 2);
 });
+
+function earlyProbeAuthority(input: {
+  signal: AbortSignal;
+  load: (attempt: number) => Response;
+  probe: (attempt: number) => Response;
+}) {
+  const counts = { loads: 0, probes: 0 };
+  const authority = createRunBoundAgentManualPause({
+    apiUrl: "https://api.example.com",
+    runId: "run_pause_test",
+    token: "pause-test-token",
+    signal: input.signal,
+    fetch: (url) =>
+      Promise.resolve(
+        String(url).endsWith("?boundary=true")
+          ? input.probe(++counts.probes)
+          : input.load(++counts.loads),
+      ),
+  });
+  return { authority, counts };
+}
+
+const noPause = () => Response.json({ stop: false, checkpoint: null, pauseRequested: false });
+const loaded = () => Response.json({ stop: false, checkpoint: null });
+
+it("honours a lifetime that ended between the load and the first boundary", async () => {
+  const lifetime = new AbortController();
+  const { authority, counts } = earlyProbeAuthority({
+    signal: lifetime.signal,
+    load: loaded,
+    probe: noPause,
+  });
+  assertEquals(await authority.load(), null);
+  lifetime.abort();
+  const error = await assertRejects(() => authority.requested!());
+  assertEquals(isAgentManualPauseBoundary(error), false);
+  assertEquals(counts.probes, 1);
+});
+
+it("asks again at the first boundary when the checkpoint load had to retry", async () => {
+  const { authority, counts } = earlyProbeAuthority({
+    signal: new AbortController().signal,
+    load: (attempt) => attempt === 1 ? new Response(null, { status: 503 }) : loaded(),
+    probe: (attempt) =>
+      attempt === 1
+        ? noPause()
+        : Response.json({ stop: false, checkpoint: null, pauseRequested: true }),
+  });
+  assertEquals(await authority.load(), null);
+  assertEquals(await authority.requested?.(), true);
+  assertEquals(counts, { loads: 2, probes: 2 });
+});
+
+it("asks again at the first boundary when the early answer is too old", async () => {
+  const { authority, counts } = earlyProbeAuthority({
+    signal: new AbortController().signal,
+    load: loaded,
+    probe: (attempt) =>
+      attempt === 1
+        ? noPause()
+        : Response.json({ stop: false, checkpoint: null, pauseRequested: true }),
+  });
+  assertEquals(await authority.load(), null);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assertEquals(await authority.requested?.(), true);
+  assertEquals(counts.probes, 2);
+});
+
+it("stops at the first boundary when the early probe reports a stop", async () => {
+  const { authority, counts } = earlyProbeAuthority({
+    signal: new AbortController().signal,
+    load: loaded,
+    probe: () => Response.json({ stop: true, checkpoint: null }),
+  });
+  assertEquals(await authority.load(), null);
+  const error = await assertRejects(() => authority.requested!());
+  assertEquals(isAgentManualPauseBoundary(error), true);
+  assertEquals(hasHostedAgentPauseStopped(authority), true);
+  assertEquals(counts.probes, 1);
+});
