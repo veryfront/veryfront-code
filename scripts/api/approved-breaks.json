@@ -786,5 +786,37 @@
     "digests": {
       "./eval#EvalGateFailureSummary changed": "e122f8355902"
     }
+  },
+  {
+    "reason": "Use provider-qualified OAuth service names consistently",
+    "migration": "Rename calendarConfig to googleCalendarConfig, driveConfig to googleDriveConfig, sheetsConfig to googleSheetsConfig, docsGoogleConfig to googleDocsConfig, gmailConfig to googleGmailConfig, outlookConfig to microsoftOutlookConfig, oneDriveConfig to microsoftOneDriveConfig, teamsConfig to microsoftTeamsConfig, sharePointConfig to microsoftSharePointConfig, jiraConfig to atlassianJiraConfig, confluenceConfig to atlassianConfluenceConfig and bitbucketConfig to atlassianBitbucketConfig.",
+    "breaks": [
+      "./oauth#bitbucketConfig export-removed",
+      "./oauth#calendarConfig export-removed",
+      "./oauth#confluenceConfig export-removed",
+      "./oauth#docsGoogleConfig export-removed",
+      "./oauth#driveConfig export-removed",
+      "./oauth#gmailConfig export-removed",
+      "./oauth#jiraConfig export-removed",
+      "./oauth#oneDriveConfig export-removed",
+      "./oauth#outlookConfig export-removed",
+      "./oauth#sharePointConfig export-removed",
+      "./oauth#sheetsConfig export-removed",
+      "./oauth#teamsConfig export-removed"
+    ],
+    "digests": {
+      "./oauth#bitbucketConfig export-removed": "removed",
+      "./oauth#calendarConfig export-removed": "removed",
+      "./oauth#confluenceConfig export-removed": "removed",
+      "./oauth#docsGoogleConfig export-removed": "removed",
+      "./oauth#driveConfig export-removed": "removed",
+      "./oauth#gmailConfig export-removed": "removed",
+      "./oauth#jiraConfig export-removed": "removed",
+      "./oauth#oneDriveConfig export-removed": "removed",
+      "./oauth#outlookConfig export-removed": "removed",
+      "./oauth#sharePointConfig export-removed": "removed",
+      "./oauth#sheetsConfig export-removed": "removed",
+      "./oauth#teamsConfig export-removed": "removed"
+    }
   }
 ]

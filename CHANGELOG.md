@@ -28,6 +28,21 @@ no aliases. Service IDs, scopes, routes and token storage are unchanged.
 
 `veryfront/index.client` remains available for browser and SSR consumers.
 
+Approved breaks:
+
+- `./oauth#bitbucketConfig export-removed`
+- `./oauth#calendarConfig export-removed`
+- `./oauth#confluenceConfig export-removed`
+- `./oauth#docsGoogleConfig export-removed`
+- `./oauth#driveConfig export-removed`
+- `./oauth#gmailConfig export-removed`
+- `./oauth#jiraConfig export-removed`
+- `./oauth#oneDriveConfig export-removed`
+- `./oauth#outlookConfig export-removed`
+- `./oauth#sharePointConfig export-removed`
+- `./oauth#sheetsConfig export-removed`
+- `./oauth#teamsConfig export-removed`
+
 ### Fixed: Pages can use packages that look up `import.meta.env`
 
 Pages and API routes that run in a project worker failed to build when a
