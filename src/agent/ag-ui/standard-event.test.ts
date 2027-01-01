@@ -67,6 +67,36 @@ describe("agent/ag-ui/standard-event", () => {
     );
   });
 
+  it("keeps user attachments in the AG-UI content", () => {
+    const parts = [
+      { type: "text", text: "See" },
+      { type: "image", url: "data:image/png;base64,AA==", mediaType: "image/png" },
+      { type: "image", url: "https://example.com/i" },
+      { type: "file", url: "https://example.com/a.wav", mediaType: "audio/wav" },
+      { type: "file", url: "https://example.com/a.pdf", mediaType: "application/pdf" },
+    ];
+    const project = (role: string, messageParts: unknown[]) =>
+      (toStandardAgUiPayload("MessagesSnapshot", {
+        messages: [{ id: "1", role, parts: messageParts }],
+      }, RUN).messages as { content: unknown }[])[0]?.content;
+    const blocks = [
+      { type: "text", text: "See" },
+      { type: "image", source: { type: "data", value: "AA==", mimeType: "image/png" } },
+      { type: "image", source: { type: "url", value: "https://example.com/i" } },
+      {
+        type: "audio",
+        source: { type: "url", value: "https://example.com/a.wav", mimeType: "audio/wav" },
+      },
+      {
+        type: "document",
+        source: { type: "url", value: "https://example.com/a.pdf", mimeType: "application/pdf" },
+      },
+    ];
+    assertEquals(project("user", parts), blocks);
+    assertEquals(project("user", parts.slice(1, 2)), blocks.slice(1, 2));
+    assertEquals(project("assistant", parts), "See");
+  });
+
   it("does not advertise a tool call whose result only lives in the part", () => {
     const message = {
       id: "1",

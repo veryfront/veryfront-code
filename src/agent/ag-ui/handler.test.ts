@@ -306,6 +306,44 @@ describe("agent/ag-ui-handler", () => {
     assert(events.some(({ type }) => type === "TOOL_CALL_RESULT"));
   });
 
+  it("accepts attachments by URL without a MIME type and sends them back", async () => {
+    registerEventSchemaValidator(createZodAdapter());
+    const testAgent = createTestAgent();
+    const content = [
+      ["image", "https://example.com/photo.PNG?size=1", "image/png"],
+      ["image", "https://example.com/photo", "image/*"],
+      ["image", "https://example.com/photo.html", "image/*"],
+      ["image", "data:image/webp;base64,AA==", "image/webp"],
+      ["audio", "https://example.com/a.mp3", "audio/mpeg"],
+      ["document", "https://example.com/a.pdf", "application/pdf"],
+      ["document", "https://example.com/a", "application/octet-stream"],
+    ] as const;
+    const response = await createAgUiHandler({ agent: testAgent.agent })(
+      new Request("http://localhost/api/ag-ui", {
+        method: "POST",
+        body: JSON.stringify({
+          messages: [{
+            id: "1",
+            role: "user",
+            content: content.map(([type, value]) => ({ type, source: { type: "url", value } })),
+          }],
+        }),
+      }),
+    );
+    assertEquals(response.status, 200);
+    const frames = parseSseFrames(await response.text());
+    assertEquals(
+      testAgent.capturedMessages[0]?.parts,
+      content.map(([type, url, mediaType]) =>
+        type === "image" ? { type, url, mediaType } : { type: "file" as const, url, mediaType }
+      ),
+    );
+    const snapshot = frames.find(({ event }) => event === "MessagesSnapshot")?.payload;
+    assert(safeParseAgUiEvent(snapshot).success);
+    const messages = snapshot?.messages as { content: { type: string }[] }[] | undefined;
+    assertEquals(messages?.[0]?.content.map(({ type }) => type), content.map(([type]) => type));
+  });
+
   it("reads the history and context a standard AG-UI client sends back", async () => {
     const testAgent = createTestAgent();
     const response = await createAgUiHandler({ agent: testAgent.agent })(

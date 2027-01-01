@@ -1,6 +1,7 @@
 import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import { formatAgUiEvent } from "#veryfront/internal-agents/ag-ui-sse.ts";
+import { lookup as lookupMimeType } from "#veryfront/utils/mime-types.ts";
 import type { Message } from "../types.ts";
 import {
   conversationMessages,
@@ -101,11 +102,18 @@ const getAgUiContentBlockSchema = defineSchema((v) =>
     v.object({ type: v.literal("text"), text: v.string().max(MAX_TEXT_PART_LENGTH) }),
     v.object({
       type: v.enum(AG_UI_MEDIA_BLOCK_TYPES),
-      source: v.object({
-        type: v.enum(["url", "data"] as const),
-        value: v.string().min(1),
-        mimeType: v.string().min(1),
-      }),
+      source: v.discriminatedUnion("type", [
+        v.object({
+          type: v.literal("url"),
+          value: v.string().min(1),
+          mimeType: v.string().min(1).optional(),
+        }),
+        v.object({
+          type: v.literal("data"),
+          value: v.string().min(1),
+          mimeType: v.string().min(1),
+        }),
+      ]),
     }),
   ])
 );
@@ -121,14 +129,31 @@ interface AgUiProtocolMessageFields {
   error?: string;
 }
 
+/**
+ * The media type of a URL that the client sent without one, which AG-UI allows.
+ * The runtime drops an attachment that has no media type.
+ */
+function inferUrlMediaType(
+  blockType: (typeof AG_UI_MEDIA_BLOCK_TYPES)[number],
+  url: string,
+): string {
+  const declared = /^data:([^;,]+)/i.exec(url)?.[1];
+  const path = URL.canParse(url) ? new URL(url).pathname : "";
+  const mediaType = declared ?? (lookupMimeType(path) || undefined);
+  if (blockType === "document") return mediaType ?? "application/octet-stream";
+  return mediaType?.startsWith(`${blockType}/`) ? mediaType : `${blockType}/*`;
+}
+
 function contentBlockToPart(block: AgUiContentBlock): AgUiMessagePart {
   if (block.type === "text") return { type: "text", text: block.text };
-  const { type, value, mimeType } = block.source;
-  return {
-    type: block.type === "image" ? "image" : "file",
-    url: type === "url" ? value : `data:${mimeType};base64,${value}`,
-    mediaType: mimeType,
-  };
+  const { source } = block;
+  const type = block.type === "image" ? "image" : "file";
+  if (source.type === "data") {
+    const url = `data:${source.mimeType};base64,${source.value}`;
+    return { type, url, mediaType: source.mimeType };
+  }
+  const mediaType = source.mimeType ?? inferUrlMediaType(block.type, source.value);
+  return { type, url: source.value, mediaType };
 }
 
 function parseToolCallArguments(value: string): Record<string, unknown> {

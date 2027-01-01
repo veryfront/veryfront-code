@@ -59,6 +59,37 @@ function readToolCall(part: Record<string, unknown>): Record<string, unknown> | 
   };
 }
 
+/** Describe an attachment part as an AG-UI media block. */
+function readMediaBlock(part: Record<string, unknown>): Record<string, unknown> | undefined {
+  const { type, url, mediaType } = part;
+  if ((type !== "image" && type !== "file") || typeof url !== "string" || !url) return undefined;
+  const mimeType = typeof mediaType === "string" ? mediaType : undefined;
+  const family = type === "image" ? "image" : mimeType?.split("/", 1)[0]?.toLowerCase() ?? "";
+  const inline = /^data:([^;,]+)[^,]*;base64,/i.exec(url);
+  return {
+    type: ["image", "audio", "video"].includes(family) ? family : "document",
+    source: inline
+      ? { type: "data", value: url.slice(inline[0].length), mimeType: mimeType ?? inline[1] }
+      : { type: "url", value: url, ...(mimeType ? { mimeType } : {}) },
+  };
+}
+
+/** Text blocks and attachments in order, or `undefined` for a message of text only. */
+function readMultimodalContent(
+  parts: readonly Record<string, unknown>[],
+): Record<string, unknown>[] | undefined {
+  let hasMedia = false;
+  const blocks = parts.flatMap((part) => {
+    if (part.type === "text" && typeof part.text === "string") {
+      return [{ type: "text", text: part.text }];
+    }
+    const media = readMediaBlock(part);
+    if (media) hasMedia = true;
+    return media ? [media] : [];
+  });
+  return hasMedia ? blocks : undefined;
+}
+
 /** Add the AG-UI message fields beside the `parts` that Veryfront clients read. */
 function toStandardMessage(message: unknown): unknown {
   if (!isRecord(message) || !Array.isArray(message.parts)) return message;
@@ -72,6 +103,10 @@ function toStandardMessage(message: unknown): unknown {
       content: toText(result?.result ?? result?.output),
     };
   }
+
+  // AG-UI allows attachments in user messages only.
+  const multimodal = message.role === "user" ? readMultimodalContent(parts) : undefined;
+  if (multimodal) return { ...message, content: multimodal };
 
   const content = parts.flatMap((part) =>
     part.type === "text" && typeof part.text === "string" ? [part.text] : []
