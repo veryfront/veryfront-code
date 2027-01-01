@@ -59,7 +59,7 @@ export function pageRenderTargetOf(ctx: {
  * Whether the page belongs to releases or previews whose stage is `enforced`.
  * When it may be either, one of them is enough.
  */
-function isEnforced(target: PageRenderTarget | undefined): boolean {
+export function isEnforced(target: PageRenderTarget | undefined): boolean {
   const { projectId, environment } = target ?? {};
   return environment !== "preview" && getProjectRenderStage(projectId) === "enforced" ||
     environment !== "production" && getProjectRenderStage(projectId, "preview") === "enforced";

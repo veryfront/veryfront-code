@@ -49,6 +49,7 @@ import {
   rewriteNodeExternalImports,
   typeScriptBuildOptions,
 } from "./loader.ts";
+import { PageBuildStore } from "./page-build-store.ts";
 import {
   __setCompiledBinaryForTests,
   __setFrameworkResolverForTests,
@@ -1590,6 +1591,54 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
           assertEquals(reads(modulePath), readsPerBuild);
         },
       );
+    });
+
+    it("forgets how a page failed once the check has built it, also without room", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "page.tsx");
+      const url = `https://esm.sh/vf-page-check-${crypto.randomUUID()}@1.0.0`;
+      await fs.writeTextFile(
+        modulePath,
+        `import { label } from "${url}";\nexport default () => label;`,
+      );
+      const { adapter: counted } = snapshotAdapter({ fingerprint: "one", identity: url });
+      const failures: boolean[] = [];
+      const visit = () =>
+        prepareRenderModule({
+          projectDir,
+          modulePath,
+          adapter: counted,
+          onUnfinished: (last) => failures.push(last !== undefined),
+        });
+      const answer = (body: string, status = 200) => () =>
+        Promise.resolve(
+          new Response(body, { status, headers: { "content-type": "application/javascript" } }),
+        );
+      await withMockFetch(answer("unavailable", 503), async () => {
+        // A failure is remembered shortly after the visitor has it.
+        for (let visits = 0; visits < 100 && !failures.at(-1); visits++) {
+          await assertRejects(visit);
+        }
+        assertEquals(failures.at(-1), true);
+      });
+      await withMockFetch(answer(`export const label = "downloaded";`), async () => {
+        const { set } = PageBuildStore.prototype;
+        PageBuildStore.prototype.set = () => false;
+        try {
+          await prepareRenderModule({
+            projectDir,
+            modulePath,
+            adapter: counted,
+            background: true,
+            lasting: true,
+          });
+        } finally {
+          PageBuildStore.prototype.set = set;
+        }
+        await visit();
+      });
+      assertEquals(failures.at(-1), false);
     });
 
     for (const prepare of [prepareHandlerModule, prepareDataModule, prepareComponentModule]) {

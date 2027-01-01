@@ -94,7 +94,10 @@ describe("rendering/project-render-trial", () => {
       heapUsedPercent: () => 0,
       cpuShare: () => Promise.resolve(0),
     });
-    __setIsolatedRenderCheckSinkForTests(() => checked.resolve());
+    __setIsolatedRenderCheckSinkForTests((_message, { projectId }) => {
+      // The check of a site before this one can end late.
+      if (projectId === `${name}-pages-production`) checked.resolve();
+    });
     __setRenderTrialSinkForTests((_message, context) => {
       const { projectId, page, outcome, reason, renderMs, buildMs } = context;
       // A page that the test before rendered in the background can end only now.
@@ -127,7 +130,10 @@ describe("rendering/project-render-trial", () => {
       await checked.promise;
       await __spareBuildForTests();
       const startWorker = async () => {
+        const giveUpAt = Date.now() + 120_000;
         while (true) {
+          // A page that failed once, such as on a busy machine, stays in this process.
+          assert(Date.now() < giveUpAt, `Never rendered in the worker: ${outcomes.join("; ")}`);
           takeRuns();
           await assertShown(await visit("/started"), "started");
           await __spareBuildForTests();
@@ -575,6 +581,178 @@ export default function Page({ value }) { ${run("page")} return <p>{value}</p>; 
       await assertShown(await visit("/a"), "shown");
       assertEquals([takeRuns(), outcomes], [[], []]);
     });
+  });
+
+  it("keeps the check's builds of a page that renders only in its worker", async () => {
+    await inStage("kept-builds", "enforced", { "pages/a.tsx": page("a") }, async ({ visit }) => {
+      using builds = spy(getProjectBuildLimiter(), "run");
+      await assertShown(await visit("/a"), "shown");
+      // Only that of its data module, which the check makes apart from those of visits.
+      assertEquals(builds.calls.length, 1);
+    });
+  });
+
+  describe("a page that renders only in its worker, built too slowly", () => {
+    /** Ends waits of about `limitMs` at once while builds are held, as if the time were over. */
+    function holdBuilds(limitMs: number, isHeld: (build: number) => boolean) {
+      const gate = Promise.withResolvers<void>();
+      const limiter = getProjectBuildLimiter();
+      const { run } = limiter;
+      const realSetTimeout = globalThis.setTimeout;
+      const held = { count: 0, started: 0, release: gate.resolve };
+      const runStub = stub(
+        limiter,
+        "run",
+        function (this: typeof limiter, key, build, startedAt) {
+          return Reflect.apply(run, limiter, [key, async (scope: Parameters<typeof build>[0]) => {
+            if (isHeld(held.started++)) {
+              held.count++;
+              await gate.promise;
+            }
+            return await build(scope);
+          }, startedAt]);
+        } as typeof run,
+      );
+      const timerStub = stub(
+        globalThis,
+        "setTimeout",
+        ((callback: () => void, ms = 0) =>
+          realSetTimeout(
+            callback,
+            ms > limitMs - 2_000 && ms <= limitMs ? 200 : ms,
+          )) as typeof setTimeout,
+      );
+      return Object.assign(held, {
+        [Symbol.dispose]() {
+          gate.resolve();
+          timerStub.restore();
+          runStub.restore();
+        },
+      });
+    }
+
+    const assertComesBack = async (response: Response) => {
+      const html = await response.text();
+      const { status, headers } = response;
+      assertEquals([status, headers.get("retry-after"), headers.get("cache-control")], [
+        503,
+        "5",
+        "no-store",
+      ]);
+      assertStringIncludes(html, "Please try again");
+    };
+
+    for (
+      const [part, limitMs, held] of [
+        // Those of the page's and the layout's data come first.
+        ["page", 20_000, (build: number) => build === 2],
+        ["data", 15_000, (build: number) => build === 0],
+      ] as const
+    ) {
+      it(`asks for another visit, which finds the build (${part})`, async () => {
+        const files = { "pages/a.tsx": page("a"), "pages/500.tsx": page("error page") };
+        await inStage(`slow-${part}`, "enforced", files, async ({ visit }) => {
+          __clearTranspiledModuleSourceCacheForTests();
+          {
+            using builds = holdBuilds(limitMs, held);
+            // Both wait for the same build.
+            const visits = await Promise.all([visit("/a"), visit("/a", { cookie: "own=2" })]);
+            for (const response of visits) await assertComesBack(response);
+            assertEquals(builds.count, 1);
+            assertEquals(takeRuns(), []);
+            builds.release();
+          }
+          await assertShown(await visit("/a"), "shown");
+          assertEquals(takeRuns(), []);
+        });
+      });
+    }
+
+    it("asks for another visit when the time is up after the builds", async () => {
+      const files = {
+        "pages/layout.tsx": `export const getServerData = () => ({ props: {} });
+export default ({ children }) => <main>{children}</main>;\n`,
+        "pages/a.tsx":
+          `export const getServerData = () => new Promise(() => setTimeout(() => {}, 60_000));
+${page("a")}`,
+      };
+      await inStage("slow-both", "enforced", files, async ({ visit }) => {
+        __clearTranspiledModuleSourceCacheForTests();
+        using _builds = holdBuilds(15_000, () => false);
+        await assertComesBack(await visit("/a"));
+      });
+    });
+
+    it("answers with the error once the same source was too large", async () => {
+      const names = Array.from({ length: 9 }, (_, index) => `text${index}`);
+      const imports = names.map((name) => `import { ${name} } from "../lib/${name}.ts";\n`);
+      const files = {
+        "pages/a.tsx": imports.join("") + page("a", `[${names.join()}].length;`),
+        ...Object.fromEntries(names.map((name) => [
+          `lib/${name}.ts`,
+          `export const ${name} = "${"x".repeat(3_900_000)}";\n`,
+        ])),
+        "pages/500.tsx": page("error page"),
+      };
+      await inStage("slow-large", "enforced", files, async ({ visit }) => {
+        __clearTranspiledModuleSourceCacheForTests();
+        const failed = await visit("/a");
+        assertEquals(failed.status, 500);
+        await failed.body?.cancel();
+        using builds = holdBuilds(20_000, (build) => build === 0);
+        const again = await visit("/a");
+        assertEquals([again.status, again.headers.get("retry-after")], [500, null]);
+        assertEquals(builds.count, 1);
+        await again.body?.cancel();
+      });
+    });
+
+    it("doesn't ask for another visit when the page's own code is slow", async () => {
+      const files = {
+        "pages/a.tsx": `export const getServerData = ({ query }) =>
+  query.get("hang") ? new Promise(() => setTimeout(() => {}, 60_000)) : { props: {} };
+${page("a")}`,
+      };
+      await inStage("slow-code", "enforced", files, async ({ visit }) => {
+        __clearTranspiledModuleSourceCacheForTests();
+        await assertShown(await visit("/a"), "shown");
+        using _builds = holdBuilds(15_000, () => false);
+        const slow = await visit("/a?hang=1");
+        assert(slow.status >= 500, String(slow.status));
+        assertEquals((await slow.text()).includes("This page took too long to render"), false);
+      });
+    });
+
+    for (
+      const [part, limitMs, source] of [
+        // The data module leaves out what only the page shows.
+        ["page", 20_000, page("a", "label;")],
+        [
+          "data",
+          15_000,
+          `export const getServerData = () => ({ props: { label } });\n${page("a")}`,
+        ],
+      ] as const
+    ) {
+      it(`answers with the error once the same source failed to build (${part})`, async () => {
+        const files = {
+          "pages/a.tsx": `import { label } from "../lib/broken.ts";\n${source}`,
+          "lib/broken.ts": "export const = 1;\n",
+          "pages/500.tsx": page("error page"),
+        };
+        await inStage(`slow-failure-${part}`, "enforced", files, async ({ visit }) => {
+          __clearTranspiledModuleSourceCacheForTests();
+          const failed = await visit("/a");
+          assertEquals(failed.status, 500);
+          await failed.body?.cancel();
+          using builds = holdBuilds(limitMs, (build) => build === 0);
+          const again = await visit("/a");
+          assertEquals([again.status, again.headers.get("retry-after")], [500, null]);
+          assertStringIncludes(await again.text(), "error page");
+          assertEquals([builds.count, takeRuns()], [1, []]);
+        });
+      });
+    }
   });
 
   for (const stage of ["check", "trial", "enforced"] as const) {

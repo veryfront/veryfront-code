@@ -30,10 +30,12 @@ import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { flattenRouteParams } from "#veryfront/routing/flatten-route-params.ts";
 import { extractRouteParams } from "#veryfront/utils/route-path-utils.ts";
 import type { IsolatedPageRenderContext } from "#veryfront/security/sandbox/worker-types.ts";
+import { UnfinishedBuilds } from "../unfinished-builds.ts";
 import { resolveDataWorkerAdmission } from "#veryfront/data/server-data-fetcher.ts";
 import {
   type PreparedRenderModule,
   prepareRenderModule,
+  type RenderModuleOptions,
 } from "#veryfront/routing/api/module-loader/loader.ts";
 import type { ContentCompileInput } from "#veryfront/routing/api/module-loader/compiled-content-source.ts";
 import {
@@ -119,6 +121,8 @@ export interface IsolatedPageRenderInput {
   provisional?: ProvisionalRender;
   /** Hears when the page is handed to its worker, and when that answered or failed. */
   onRender?: (phase: "start" | "end") => void;
+  /** Keep the page's build for an hour, and ask a visitor who can't wait for it to come back. */
+  keepsBuilds?: boolean;
 }
 
 export interface IsolatedPageRenderOutput {
@@ -275,6 +279,8 @@ export interface IsolatedPageModulesInput extends
   giveWay?: GiveWay;
   /** Hears how long each build took, also one that is reused. */
   onBuildTime?: (ms: number) => void;
+  /** Hears of a module without a finished build that a later visit can use. */
+  onUnfinished?: RenderModuleOptions["onUnfinished"];
 }
 
 /** Compile a content page, in turns with visitors when none of them waits for it. */
@@ -322,6 +328,7 @@ export async function prepareIsolatedPageModules(
       lasting: input.lasting,
       giveWay: input.giveWay,
       onBuildTime: input.onBuildTime,
+      onUnfinished: input.onUnfinished,
       sources: input.checkedSources,
     }));
   const pagePath = pageFile(input);
@@ -383,8 +390,22 @@ export function buildForLaterVisits(
 /**
  * Render the page in its project worker and assemble the document on the host.
  */
-export function renderPageInProjectWorker(
+export async function renderPageInProjectWorker(
   input: IsolatedPageRenderInput,
+): Promise<IsolatedPageRenderOutput> {
+  const unfinished = new UnfinishedBuilds();
+  try {
+    return await renderInProjectWorker(input, unfinished);
+  } catch (error) {
+    if (!input.keepsBuilds) throw error;
+    const timeoutMs = input.timeoutMs ?? SSR_RENDER_TIMEOUT_MS;
+    throw unfinished.answer(error, `Build of the page ${input.slug}`, timeoutMs);
+  }
+}
+
+function renderInProjectWorker(
+  input: IsolatedPageRenderInput,
+  unfinished: UnfinishedBuilds,
 ): Promise<IsolatedPageRenderOutput> {
   return withSpan("render.isolated_page", async () => {
     const signal = input.options.abortSignal;
@@ -406,7 +427,11 @@ export function renderPageInProjectWorker(
       layoutPaths,
       loadingPath,
       errorPath,
-    } = await prepareIsolatedPageModules(input, budget.within);
+    } = await prepareIsolatedPageModules(
+      input.keepsBuilds ? { ...input, lasting: true, onUnfinished: unfinished.note } : input,
+      budget.within,
+    );
+    unfinished.finish();
     // Every layout of a client page that hydrates is inside those that do not.
     const clientPage = input.hydrationOptions?.clientPageIsland;
     const clientPaths = new Set(clientPage?.clientLayoutPaths);
