@@ -169,11 +169,13 @@ With `VERYFRONT_PAGE_FILE_LISTS`, a server lets each page list only its own file
 The setting holds project IDs, separated by commas, or `*` for every project. It is
 off by default and applies to published projects with a root middleware file:
 
-- Pages no longer give away the addresses of other pages' code. A file that only
-  other pages load answers with 404 at its `/_vf_modules/` address, as a missing
-  file does. This is not access control: whoever knows the hash of a file can
+- Pages no longer give away the addresses of other pages' code. A file that pages
+  load by hash answers with 404 at its `/_vf_modules/` address, as a missing file
+  does. This is not access control: whoever knows the hash of a file can
   load it.
-- Files that [project code names by address](./project-structure.md) still load.
+- Files that [project code names by address](./project-structure.md) still load. An
+  import with a computed path names every file in its folder. Without a fixed
+  folder, it names every browser file.
 - Releases whose pages do not list files by hash work as before. Publish the
   project again to change that.
 

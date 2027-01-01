@@ -6,6 +6,7 @@
  */
 
 import { releaseAssetUrl } from "#veryfront/release-assets/constants.ts";
+import { hasManifestFetcher } from "#veryfront/release-assets/manifest-cache.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import { isPageFileListsEnabled } from "#veryfront/release-assets/page-file-lists-setting.ts";
 import { extractDependencyPinningPathKey } from "#veryfront/transforms/import-rewriter/url-builder.ts";
@@ -16,14 +17,18 @@ import {
   type BrowserModuleScope,
   getBrowserModules,
   getReleaseManifestForPage,
+  needsOwnFileLists,
 } from "./project-browser-modules.ts";
 
 const logger = serverLogger.component("module-address");
 
-/** How a release answers for the address of a file, and the file's hashes if it names it. */
+/**
+ * How a release answers for the address of a file. `unavailable` is for a moment in which
+ * the release's list can't be read.
+ */
 export type ModuleAddress =
-  | { access: "open" | "closed" }
-  | { access: "named"; useHashes: (code: string, address: URL) => Promise<string> };
+  | { access: "closed" | "unavailable"; useHashes?: undefined }
+  | { access: "open" | "named"; useHashes?: (code: string, address: URL) => Promise<string> };
 
 /**
  * Whether the release sends a file for its address. Pages that list only their own files
@@ -35,20 +40,32 @@ export async function checkModuleAddress(
 ): Promise<ModuleAddress> {
   if (!scope.releaseId || !isPageFileListsEnabled(scope.projectId)) return { access: "open" };
   const manifest = await getReleaseManifestForPage(scope.releaseId, scope);
-  if (!manifest?.links) return { access: "open" };
+  if (!manifest) return { access: await isUnavailable(scope) ? "unavailable" : "open" };
+  if (!manifest.links) return { access: "open" };
   const collected = await getBrowserModules(scope);
   if (!Object.hasOwn(manifest.modules, path)) {
-    // Files that only the server loads have no asset either.
-    if (collected && !collected.paths.has(path)) return { access: "closed" };
+    // Files that only the server loads have no asset either. A standalone server reads
+    // files that can be newer than the release, so it checks them by itself.
+    if (collected && !scope.isStandalone && !collected.paths.has(path)) return { access: "closed" };
     logger.info("Sent a file by its address because the release has no asset for it", {
       projectId: scope.projectId,
       releaseId: scope.releaseId,
       path,
     });
-    return { access: "open" };
+    // It imports listed files, and those answer only by hash.
+    return {
+      access: "open",
+      ...(collected && { useHashes: createHashRewriter(manifest, collected) }),
+    };
   }
   if (!collected?.addressed.has(path)) return { access: "closed" };
   return { access: "named", useHashes: createHashRewriter(manifest, collected) };
+}
+
+/** True when the release has a list that could not be read, and its pages may need it. */
+async function isUnavailable(scope: BrowserModuleScope): Promise<boolean> {
+  return Boolean(scope.releaseId) && hasManifestFetcher(scope.releaseId!) &&
+    await needsOwnFileLists(scope);
 }
 
 /** Lets code that is sent by its address import other files by hash. */
@@ -79,11 +96,15 @@ export async function getHashRewriter(
   return manifest && modules ? createHashRewriter(manifest, modules) : null;
 }
 
-/** Tells which files pages load by their address. Null when that is all of them. */
+/**
+ * Tells which files pages load by their address. Null when that is all of them, and
+ * `unavailable` when the release's list can't be read.
+ */
 export async function findUnlistedFiles(
   scope: BrowserModuleScope,
-): Promise<((path: string) => boolean) | null> {
+): Promise<((path: string) => boolean) | "unavailable" | null> {
   if (!scope.releaseId || !isPageFileListsEnabled(scope.projectId)) return null;
   const manifest = await getReleaseManifestForPage(scope.releaseId, scope);
-  return manifest?.links ? (path) => !Object.hasOwn(manifest.modules, path) : null;
+  if (!manifest) return await isUnavailable(scope) ? "unavailable" : null;
+  return manifest.links ? (path) => !Object.hasOwn(manifest.modules, path) : null;
 }

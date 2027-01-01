@@ -10,6 +10,7 @@
 import { HASH_SEED_DJB2, RSC_MANIFEST_CACHE_TTL_MS } from "#veryfront/utils";
 import { buildClientManifest } from "#veryfront/rendering/rsc/component-analyzer.ts";
 import type { ClientComponentMeta } from "#veryfront/rendering/rsc/types.ts";
+import { normalizeLogicalPath } from "#veryfront/release-assets/route-path.ts";
 import type { CacheRepository } from "#veryfront/repositories/types.ts";
 import type { ManifestCacheEntry, ManifestData } from "./types.ts";
 import {
@@ -94,9 +95,9 @@ export class ManifestHandler {
     isNamed: ((path: string) => boolean) | null | undefined,
   ): ManifestData {
     if (!isNamed) return data;
-    const root = this.appDir.replace(/^\.?\/+|\/+$/g, "");
+    const root = normalizeLogicalPath(this.appDir);
     const client = data.graphIds.client.filter(({ rel }) => {
-      const path = rel.replace(/^\/+/, "");
+      const path = normalizeLogicalPath(rel);
       return isNamed(path.startsWith(`${root}/`) ? path : `${root}/${path}`);
     });
     const ids = new Set(client.map(({ id }) => id));

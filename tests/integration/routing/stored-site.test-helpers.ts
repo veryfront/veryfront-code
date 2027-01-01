@@ -57,6 +57,8 @@ export interface StoredSite {
   normalizeUrl?: boolean;
   /** Whether the server may run the project's code itself. It may by default here. */
   hostExecution?: boolean;
+  /** Whether the server runs without the proxy in front of it. */
+  standalone?: boolean;
 }
 
 export type SiteRequest = (
@@ -92,6 +94,7 @@ async function serveStoredSite(
     middleware,
     normalizeUrl,
     hostExecution = true,
+    standalone = false,
   }: StoredSite,
   run: RunSite,
 ): Promise<void> {
@@ -171,6 +174,7 @@ async function serveStoredSite(
     securityConfig: null,
     config: { router, app, directories, experimental: { rsc }, middleware: { normalizeUrl } },
     isLocalProject: false,
+    isProxyMode: standalone ? false : undefined,
     allowHostProjectCodeExecution: hostExecution,
     resolvedEnvironment: environment,
     releaseId: environment === "production" ? releaseId : undefined,

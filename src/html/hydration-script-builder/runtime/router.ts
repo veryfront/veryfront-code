@@ -844,8 +844,12 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     path: string,
     options: { allowDocumentReload?: AllowDocumentReload } = {},
   ): Promise<unknown> {
-    if (!pageData.isolatedClientPage || isListed(path, pageData)) {
-      return loadComponent(path, pageData, options);
+    if (!pageData.isolatedClientPage) return loadComponent(path, pageData, options);
+    if (isListed(path, pageData)) {
+      const component = await loadComponent(path, pageData, options);
+      // The page would show without this file. Opening its document instead tries again.
+      if (!component) throw new Error("Failed to load page module: " + path);
+      return component;
     }
 
     const moduleUrl = buildPinnedRscModuleUrl(path, pageData);

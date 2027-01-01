@@ -286,8 +286,9 @@ async function generateHTMLShellPartsImpl(
   const explicitReleaseManifest =
     (options as HTMLGenerationOptions & { releaseAssetManifest?: ReleaseAssetManifest | null })
       .releaseAssetManifest;
-  const releaseManifest = explicitReleaseManifest === undefined
-    ? await profilePhase(
+  let releaseManifest = explicitReleaseManifest;
+  if (releaseManifest === undefined) {
+    releaseManifest = await profilePhase(
       "html.release_asset_manifest",
       () =>
         getReleaseManifestForPage(options.releaseId, {
@@ -297,10 +298,8 @@ async function generateHTMLShellPartsImpl(
           config: options.config,
           studioEmbed: options.studioEmbed,
         }),
-    )
-    : options.studioEmbed
-    ? forStudioEmbed(explicitReleaseManifest)
-    : explicitReleaseManifest;
+    );
+  } else if (options.studioEmbed) releaseManifest = forStudioEmbed(releaseManifest);
 
   const importMapPromise = buildImportMap({
     adapter: options.adapter,

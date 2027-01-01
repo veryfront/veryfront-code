@@ -4,9 +4,9 @@ import { isPageAddress, shouldHideRoute } from "../route-visibility-policy.ts";
 import { computeEtag, hasMatchingEtag } from "../../utils/etag.ts";
 import { ResponseBuilder } from "#veryfront/security/index.ts";
 import {
+  checkPageAddress,
   getBrowserPageCode,
   hasBrowserPageCode,
-  isPageSentByAddress,
   isServerRenderedPage,
 } from "../../../shared/page-module-source.ts";
 import { getRendererForProject } from "../../../shared/renderer-factory.ts";
@@ -95,13 +95,17 @@ export function handlePageModule(
           );
         }
 
-        if (!await isPageSentByAddress(slug, ctx, req.signal)) {
-          return respond(
-            ResponseBuilder.error(404, "Module not found", req, {
-              securityConfig: ctx.securityConfig,
-              corsConfig: ctx.securityConfig?.cors,
-            }),
+        const { access } = await checkPageAddress(slug, ctx, req.signal);
+        if (access !== "open") {
+          const isMissing = access !== "unavailable";
+          const refused = ResponseBuilder.error(
+            isMissing ? 404 : 503,
+            isMissing ? "Module not found" : "Module unavailable",
+            req,
+            { securityConfig: ctx.securityConfig, corsConfig: ctx.securityConfig?.cors },
           );
+          if (!isMissing) refused.headers.set("cache-control", "no-store");
+          return respond(refused);
         }
 
         const applicationUrl = stripSnapshotQuery(requestUrl);

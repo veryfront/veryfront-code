@@ -150,6 +150,7 @@ describe("release asset client module map", () => {
       // A server file is followed to its client files, also in a circle.
       server: new Map([["page.tsx", ["helper.ts"]], ["helper.ts", ["page.tsx", "Island.tsx"]]]),
       browser: new Map([["Island.tsx", ["Part.tsx"]], ["Part.tsx", ["Later.tsx", "Island.tsx"]]]),
+      open: new Set(["any.tsx"]),
     };
     const release = {
       ...manifestWithModules(Object.fromEntries(files.map((file) => [file, asset]))),
@@ -160,6 +161,9 @@ describe("release asset client module map", () => {
 
     assertEquals(list(["page.tsx"]), ["Island.tsx", "Later.tsx", "Part.tsx", "page.tsx"]);
     assertEquals(list(["Other.tsx"]), ["Other.tsx"]);
+    assertEquals(list(["./x/../Other.tsx"]), ["Other.tsx"]);
     assertEquals(list(["missing.tsx"]), []);
+    // Server code that can import any file could show each of them.
+    assertEquals(list(["any.tsx"]), files.toSorted());
   });
 });

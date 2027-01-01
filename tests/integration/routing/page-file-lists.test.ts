@@ -10,6 +10,8 @@ import {
   getPageFileListVariant,
   PAGE_FILE_LISTS_ENV,
 } from "#veryfront/release-assets/page-file-lists-setting.ts";
+import { registerManifestFetcherForRelease } from "#veryfront/release-assets/manifest-cache.ts";
+import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import { buildRenderCachePrefix } from "#veryfront/cache/keys/builders/render.ts";
 import type { PageFileManifest } from "#veryfront/release-assets/client-module-map.ts";
 import {
@@ -96,6 +98,33 @@ interface Visit {
   request: SiteRequest;
   modules: Record<string, { contentHash: string }>;
   projectId: string;
+  releaseId: string;
+  manifest: ReleaseAssetManifest;
+}
+
+/** Load a module and everything it imports, as a browser does. Returns what does not load. */
+async function findBroken(request: SiteRequest, address: string): Promise<string[]> {
+  const seen = new Set([address]);
+  const broken: string[] = [];
+  for (const url of seen) {
+    if (url.startsWith("/_vf/assets/")) continue;
+    const response = await request(url);
+    const code = await response.text();
+    if (response.status !== 200) broken.push(`${response.status} ${url}`);
+    for (const [, specifier] of code.matchAll(/(?:from|import|import\()\s*["']([^"']+)["']/g)) {
+      const found = new URL(specifier!, `http://localhost${url}`);
+      if (found.host !== "localhost" || !/^\/_v/.test(found.pathname)) continue;
+      if (!found.pathname.startsWith("/_vf_modules/_")) seen.add(found.pathname + found.search);
+    }
+  }
+  return broken;
+}
+
+/** Whether a page's file belongs in the list of the page at an address. */
+function isOwnFile(path: string, address: string): boolean {
+  if (/Frame|layout/.test(path)) return true;
+  if (address === "/") return /Shared|Later|index|chart|inner|^app\/page/.test(path);
+  return address === "/other" ? /[Oo]ther|value/.test(path) : /echo/.test(path);
 }
 
 async function withSite(
@@ -103,10 +132,15 @@ async function withSite(
   files: Record<string, string>,
   visit: (site: Visit) => Promise<void>,
   setting = "*",
+  options: { standalone?: boolean; app?: string } = {},
 ): Promise<void> {
   const router = mode === "pages" ? "pages" : "app";
   const rsc = mode !== "app without RSC";
-  const release = await buildRelease({ config: { router, experimental: { rsc } }, files });
+  const directories = options.app ? { app: options.app } : undefined;
+  const release = await buildRelease({
+    config: { router, directories, experimental: { rsc } },
+    files,
+  });
   Deno.env.set(PAGE_FILE_LISTS_ENV, setting === "own" ? release.projectId : setting);
   try {
     await withStoredSite(
@@ -118,9 +152,17 @@ async function withSite(
         files,
         release,
         allHandlers: true,
+        directories,
+        standalone: options.standalone,
       },
       async (request) =>
-        await visit({ request, modules: release.manifest.modules, projectId: release.projectId }),
+        await visit({
+          request,
+          modules: release.manifest.modules,
+          projectId: release.projectId,
+          releaseId: release.releaseId,
+          manifest: release.manifest,
+        }),
     );
   } finally {
     await release.dispose();
@@ -152,15 +194,8 @@ describe("files that a published page lists", () => {
             if (address.startsWith("/echo")) assertStringIncludes(html, "components/Other.tsx");
             // The page names other files neither by address nor by hash.
             for (const [path, { contentHash }] of Object.entries(modules)) {
-              const isOwn = /Frame|layout/.test(path) ||
-                (address === "/"
-                  ? /Shared|Later|index|chart|inner|^app\/page/.test(path)
-                  : address === "/other"
-                  ? /[Oo]ther|value/.test(path)
-                  : /echo/.test(path));
-              if (!isOwn) {
-                assert(!html.includes(contentHash), `${address} lists ${path}`);
-              }
+              if (isOwnFile(path, address)) continue;
+              assert(!html.includes(contentHash), `${address} lists ${path}`);
             }
             const lists = listOf(html);
             for (const url of Object.values(lists ?? {})) assertMatch(url, HASHED);
@@ -259,16 +294,19 @@ describe("files that a published page lists", () => {
             const page = await request("/left");
             const html = await page.text();
             assertStringIncludes(html, "TEXT_left");
-            const path = mode === "pages" ? "pages/left" : "app/left/page";
-            const found = [page.status];
-            for (
-              const address of [`/_vf_modules/${path}.js`, `/_veryfront/rsc/module?rel=${path}.tsx`]
-            ) {
-              const response = await request(address);
-              found.push(response.status);
-              await response.body?.cancel();
-            }
-            answers.push(found);
+            const address = mode === "pages"
+              ? "/_veryfront/pages/left.js"
+              : "/_veryfront/rsc/module?rel=app/left/page.tsx";
+            const response = await request(address);
+            const code = await response.text();
+            assertEquals(response.status, 200, code);
+            assertStringIncludes(code, "TEXT_left");
+            answers.push([
+              page.status,
+              await findBroken(request, address),
+              // What its computed import can name.
+              await findBroken(request, "/_vf_modules/lib/widgets/chart.js"),
+            ]);
           }, setting);
         }
         assertEquals(answers[1], answers[0]);
@@ -292,6 +330,88 @@ describe("files that a published page lists", () => {
       });
     });
   }
+
+  it("sends every browser file when an import can name any of them", async () => {
+    const files = {
+      ...makeFiles("pages"),
+      "components/Frame.tsx": component(
+        "TEXT_frame",
+        "export const open = (name: string) => import(name);",
+      ),
+    };
+    await withSite("pages", files, async ({ request }) => {
+      const response = await request("/_vf_modules/components/Other.js");
+      assertEquals(response.status, 200);
+      await response.body?.cancel();
+    });
+  });
+
+  it("sends no listed file while the release's list can't be read", async () => {
+    for (const mode of ["pages", "app"] as const) {
+      await withSite(mode, makeFiles(mode), async ({ request, releaseId }) => {
+        registerManifestFetcherForRelease(releaseId, () => Promise.resolve(null));
+        const addresses = ["/_vf_modules/components/Other.js", "/_veryfront/pages/other.js"];
+        if (mode === "app") {
+          addresses.push(
+            "/_veryfront/rsc/module?rel=app/client/page.tsx",
+            "/_veryfront/rsc/manifest",
+          );
+        }
+        for (const address of addresses) {
+          const response = await request(address);
+          await response.body?.cancel();
+          // The App Router never sends the code of a server component.
+          const isServerPage = mode === "app" && address.endsWith("pages/other.js");
+          assertEquals(response.status, isServerPage ? 404 : 503, address);
+          if (!isServerPage) {
+            assertEquals(response.headers.get("cache-control"), "no-store", address);
+          }
+        }
+        assertEquals((await request("/other")).status, 200);
+      });
+    }
+  });
+
+  it("lists files again as soon as their addresses close", async () => {
+    await withSite("pages", makeFiles("pages"), async ({ request, releaseId, manifest }) => {
+      let isReady = false;
+      registerManifestFetcherForRelease(
+        releaseId,
+        () => Promise.resolve(isReady ? { state: "ready", manifest_version: 1, manifest } : null),
+      );
+      assertEquals(listOf(await (await request("/other")).text()), undefined);
+      isReady = true;
+      const now = Date.now;
+      Date.now = () => now() + 6_000;
+      try {
+        const lists = listOf(await (await request("/")).text());
+        assert(names(lists)?.includes("pages/index.tsx"), String(names(lists)));
+        assertEquals((await request("/_vf_modules/pages/index.js")).status, 404);
+      } finally {
+        Date.now = now;
+      }
+    });
+  });
+
+  it("closes the same addresses on a standalone server", async () => {
+    await withSite(
+      "pages",
+      makeFiles("pages"),
+      async ({ request, modules }) => {
+        for (const [name, status] of [["components/Other", 404], ["lib/widgets/chart", 200]]) {
+          const response = await request(`/_vf_modules/${name}.js`);
+          assertEquals(response.status, status, String(name));
+          await response.body?.cancel();
+        }
+        // The release has no asset for this page, and the page imports files that it has.
+        const code = await (await request("/_vf_modules/pages/left.js")).text();
+        assertStringIncludes(code, "TEXT_left");
+        assertStringIncludes(code, modules["components/Shared.tsx"]!.contentHash);
+      },
+      "*",
+      { standalone: true },
+    );
+  });
 
   it("keeps pages with each kind of list apart in the render cache", () => {
     const own = { links: { server: new Map(), browser: new Map() } } as unknown as PageFileManifest;
@@ -354,13 +474,25 @@ describe("files that a published page lists", () => {
       "app/panel/page.tsx":
         `import Panel from "../Panel.tsx";\nexport default function Page() { return <Panel />; }`,
     };
-    for (const [setting, isNamed] of [["", true], ["*", false]] as const) {
-      await withSite("app", files, async ({ request }) => {
-        const response = await request("/_veryfront/rsc/manifest");
-        const text = await response.text();
-        assertEquals(response.status, 200, text);
-        assertEquals(text.includes("Panel.tsx"), isNamed, text);
-      }, setting);
+    for (
+      const [setting, app, isNamed] of [
+        ["", "app", true],
+        ["*", "app", false],
+        ["*", "app/.", false],
+      ] as const
+    ) {
+      await withSite(
+        "app",
+        files,
+        async ({ request }) => {
+          const response = await request("/_veryfront/rsc/manifest");
+          const text = await response.text();
+          assertEquals(response.status, 200, text);
+          assertEquals(text.includes("Panel.tsx"), isNamed, text);
+        },
+        setting,
+        { app },
+      );
     }
   });
 });

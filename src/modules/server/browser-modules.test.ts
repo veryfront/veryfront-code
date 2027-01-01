@@ -2552,6 +2552,45 @@ describe("browser modules", () => {
     }
   });
 
+  it("links server code to what its computed imports can load", async () => {
+    const island = `"use client"; export default () => null;`;
+    const page = (name: string) =>
+      `export default async function Page({ kind }) { return (await import(${name})).default; }`;
+    const { links, addressed } = await collect(
+      {
+        "app/fixed/page.tsx": page('"../../views/" + kind + ".tsx"'),
+        "app/same/page.tsx": page('"../../views/" + kind + ".tsx"'),
+        "app/any/page.tsx": page("kind"),
+        "views/first.tsx": `import "../ui/Island.tsx"; export default () => null;`,
+        "views/second.tsx": `export default () => null;`,
+        "ui/Island.tsx": island,
+      },
+      {} as VeryfrontConfig,
+      true,
+    );
+    const views = ["views/first.tsx", "views/second.tsx"];
+    assertEquals(links.server.get("app/fixed/page.tsx"), views);
+    assertEquals(links.server.get("app/same/page.tsx"), views);
+    assertEquals(links.server.get("views/first.tsx"), ["ui/Island.tsx"]);
+    assertEquals([...links.open], ["app/any/page.tsx"]);
+    assertEquals([...addressed], []);
+  });
+
+  it("lists what computed imports in browser code can name by its address", async () => {
+    const files = {
+      "pages/index.tsx":
+        `const pick = (name) => import("../views/" + name + ".tsx"); export default () => pick("a");`,
+      "pages/other.tsx": `import "../ui/Card.tsx"; export default () => null;`,
+      "views/first.tsx": `import "../ui/Inner.tsx"; export default () => null;`,
+      "ui/Inner.tsx": `export default () => null;`,
+      "ui/Card.tsx": `export default () => null;`,
+    };
+    assertEquals([...(await collect(files)).addressed], ["views/first.tsx"]);
+    const open = { ...files, "ui/Card.tsx": `export const open = (name) => import(name);` };
+    const { addressed, paths } = await collect(open);
+    assertEquals(addressed, new Set(paths));
+  });
+
   it("tells whether a computed import can name other files", async () => {
     for (
       const [expression, expected] of [

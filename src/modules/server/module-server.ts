@@ -1065,6 +1065,11 @@ function serveModuleByAddress(
             return moduleRejected(method);
           }
           productionAdmissionManifest = admissionManifest;
+        }
+        if (
+          !isSSR && !isFrameworkFile && exactSourceKey && options.releaseId &&
+          options.mode === "production" && options.isLocalProject !== true
+        ) {
           const address = await checkModuleAddress({
             adapter,
             projectDir,
@@ -1072,9 +1077,13 @@ function serveModuleByAddress(
             releaseId: options.releaseId,
             branch,
             config,
+            isStandalone: options.isProxyMode === false,
           }, exactSourceKey);
           if (address.access === "closed") return moduleRejected(method);
-          if (address.access === "named") sent.useHashes = address.useHashes;
+          if (address.access === "unavailable") {
+            return moduleServiceUnavailable(method, "Browser module manifest unavailable");
+          }
+          sent.useHashes = address.useHashes;
         }
 
         let bundleable: ReadonlySet<string> | null = null;

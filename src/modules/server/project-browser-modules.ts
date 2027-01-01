@@ -307,6 +307,14 @@ function hasRootMiddleware(sourcePaths: ReadonlySet<string>, config?: VeryfrontC
     Boolean(config?.middleware?.custom?.length);
 }
 
+/** Whether pages of a release can list only their own files. Unknown counts as true. */
+export async function needsOwnFileLists(scope: BrowserModuleScope): Promise<boolean> {
+  const collected = await getBrowserModules(scope);
+  return !collected ||
+    (hasRootMiddleware(collected.sourcePaths, scope.config) &&
+      !hasOwnRuntime(collected.sourcePaths, scope.config));
+}
+
 const ownFileManifests = new WeakMap<ReleaseAssetManifest, PageFileManifest>();
 
 /** Lets each page list only its own files, in a project with root middleware and the setting. */
@@ -321,10 +329,14 @@ async function withOwnFileLists(
   if (known) return known;
   const collected = await getBrowserModules(scope);
   if (!collected) return withoutModules(manifest);
-  if (
-    !hasRootMiddleware(collected.sourcePaths, scope.config) ||
-    hasOwnRuntime(collected.sourcePaths, scope.config)
-  ) return manifest;
+  if (!await needsOwnFileLists(scope)) return manifest;
+  logger.info("Pages of this release list only their own files", {
+    projectId: scope.projectId,
+    releaseId: scope.releaseId,
+    files: Object.keys(manifest.modules).length,
+    namedByAddress: Object.keys(manifest.modules)
+      .filter((path) => collected.addressed.has(path)).length,
+  });
   const own = { ...manifest, links: collected.links };
   ownFileManifests.set(manifest, own);
   return own;
@@ -344,7 +356,10 @@ export async function getReleaseManifestForPage(
     & { studioEmbed?: boolean },
 ): Promise<PageFileManifest | null> {
   if (scope.studioEmbed && !isPageFileListsEnabled(scope.projectId)) return null;
-  const manifest = await getReadyManifestForRenderAsync(releaseId);
+  const manifest = await getReadyManifestForRenderAsync(releaseId, {
+    // The module server also tries again early. Both have to know the same list.
+    refreshCachedNull: isPageFileListsEnabled(scope.projectId),
+  });
   if (!manifest) return null;
   const { adapter, projectDir, projectId, studioEmbed, ...rest } = scope;
   if (!adapter || !projectDir || !projectId) return studioEmbed ? null : withoutModules(manifest);

@@ -71,6 +71,7 @@ interface HarnessOptions {
   hydrationDependencyPinningCacheKey?: string;
   fetchImpl?: (url: string, options: RuntimeFetchInit) => Promise<RuntimeResponse>;
   importModuleImpl?: (moduleUrl: string) => Promise<ModuleNamespace>;
+  loadComponent?: (path: string) => Promise<unknown>;
   debug?: boolean;
   /**
    * The project has root middleware, and a prefetch has already shown that. Page addresses
@@ -376,7 +377,7 @@ function createRouterHarness(options: HarnessOptions = {}): RouterHarness {
   const initialHydrationData = readInitialHydrationData(document);
 
   const componentLoader = {
-    loadComponent: () => Promise.resolve(() => null),
+    loadComponent: options.loadComponent ?? (() => Promise.resolve(() => null)),
     pathToModuleUrl: (path: string) => "/_vf_modules/" + path,
     isListed: (path: string, data?: { releaseAssetModules?: Record<string, string> }) =>
       path in (data?.releaseAssetModules ?? {}),
@@ -1145,23 +1146,48 @@ describe("hydration-script-builder/runtime/router", () => {
     assertEquals(harness.reloads(), 0);
   });
 
-  it("loads a page in a server layout by its hash when its release lists it", async () => {
-    const imported: string[] = [];
+  it("opens the document when a listed layout does not load", async () => {
     const harness = createRouterHarness({
-      importModuleImpl: (url) => {
-        imported.push(url);
-        return Promise.resolve({ default: () => null });
-      },
+      loadComponent: (path) => Promise.resolve(path === "app/layout.tsx" ? null : () => null),
     });
-    const page = { pagePath: "app/page.tsx", params: {}, isolatedClientPage: true };
-    harness.setNextPageData({ ...page, releaseAssetModules: { "app/page.tsx": "/assets/a.js" } });
-    await harness.router.prefetch("/listed");
-    await flushUntil(() => harness.fetchCalls.length >= 1);
-    harness.setNextPageData({ ...page, releaseAssetModules: {} });
-    harness.router.prefetch("/left-out");
-    await flushUntil(() => imported.length >= 1);
-    // The component loader imports the listed page, so only the other one is asked for here.
-    assertEquals(imported, ["/_veryfront/rsc/module?rel=app%2Fpage.tsx"]);
+    harness.window.__veryfrontHydrationComplete?.();
+    harness.setNextPageData({
+      pagePath: "app/page.tsx",
+      params: {},
+      isolatedClientPage: true,
+      layouts: [{ path: "app/layout.tsx", kind: "tsx" }],
+      releaseAssetModules: { "app/page.tsx": "/assets/a.js", "app/layout.tsx": "/assets/b.js" },
+    });
+    await harness.runtime.navigateSPA("/target");
+    assertEquals(harness.window.location.href, "https://veryfront.test/target");
+    assertEquals(harness.renderedRouterParams(), null);
+  });
+
+  it("loads a page in a server layout by its hash when its release lists it", async () => {
+    for (const isListed of [true, false]) {
+      const loaded: string[] = [];
+      const harness = createRouterHarness({
+        importModuleImpl: (url) => {
+          loaded.push(url);
+          return Promise.resolve({ default: () => null });
+        },
+        loadComponent: (path) => {
+          loaded.push(path);
+          return Promise.resolve(() => null);
+        },
+      });
+      harness.setNextPageData({
+        pagePath: "app/page.tsx",
+        params: {},
+        isolatedClientPage: true,
+        releaseAssetModules: isListed ? { "app/page.tsx": "/assets/a.js" } : {},
+      });
+      harness.router.prefetch("/target");
+      await flushUntil(() => loaded.length >= 1);
+      assertEquals(loaded, [
+        isListed ? "app/page.tsx" : "/_veryfront/rsc/module?rel=app%2Fpage.tsx",
+      ]);
+    }
   });
 
   it("allows a failed speculative prefetch to be requested again later", async () => {

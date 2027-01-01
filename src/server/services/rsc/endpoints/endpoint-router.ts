@@ -307,16 +307,18 @@ export async function handleRSCEndpoint(
 
     if (sub === "manifest") {
       metrics.recordRSC("manifest");
+      const isNamed = await findUnlistedFiles({
+        adapter,
+        projectDir,
+        projectId: projectId ?? projectSlug ?? projectDir,
+        releaseId,
+        branch,
+        config,
+      });
+      if (isNamed === "unavailable") return listUnavailable();
       return await handler.handleManifest(
         req.headers.get(RSC_DEPENDENCY_PINNING_HEADER) ?? undefined,
-        await findUnlistedFiles({
-          adapter,
-          projectDir,
-          projectId: projectId ?? projectSlug ?? projectDir,
-          releaseId,
-          branch,
-          config,
-        }),
+        isNamed,
       );
     }
 
@@ -444,6 +446,13 @@ function unknownDependencySnapshotResponse(): Response {
   });
 }
 
+function listUnavailable(): Response {
+  return new Response("Browser module list unavailable", {
+    status: HttpStatus.SERVICE_UNAVAILABLE,
+    headers: { "content-type": "text/plain", "cache-control": "no-store" },
+  });
+}
+
 async function handleModuleEndpoint({
   req,
   searchParams,
@@ -537,6 +546,7 @@ async function handleModuleEndpoint({
         branch,
         config,
       }, entryPolicy.canonicalPath);
+      if (access === "unavailable") return listUnavailable();
       if (access !== "open") {
         return new Response("Not Found", {
           status: HttpStatus.NOT_FOUND,

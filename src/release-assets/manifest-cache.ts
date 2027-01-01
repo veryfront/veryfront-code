@@ -377,6 +377,11 @@ export async function getReadyManifestForBrowserModuleAdmission(
   return await getReadyManifestAsync(releaseId, options);
 }
 
+/** True when a server that can load this release's manifest has registered for it. */
+export function hasManifestFetcher(releaseId: string): boolean {
+  return fetcherRegistry.get(releaseId) !== undefined;
+}
+
 function scheduleFetch(releaseId: string): void {
   void fetchManifest(releaseId);
 }
