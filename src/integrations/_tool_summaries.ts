@@ -462,6 +462,7 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
       { "name": "is_multiselect" },
       { "name": "is_unique" },
       { "name": "is_required" },
+      { "name": "is_archived" },
     ],
     "omitted": "attribute descriptions, configuration and provider-specific payload fields",
   },

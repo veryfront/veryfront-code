@@ -42,8 +42,13 @@ const cases: Case[] = [
     "assert_record",
     "PUT",
     "/v2/objects/people/records",
-    { object: "people", matching_attribute: "email_addresses", data: { values } },
-    { matching_attribute: "email_addresses" },
+    {
+      object: "people",
+      matching_attribute: "email_addresses",
+      multiselect_values: "add",
+      data: { values },
+    },
+    { matching_attribute: "email_addresses", multiselect_values: "add" },
     { data: { values } },
   ],
   [
@@ -162,6 +167,26 @@ describe("attio record, object and list operations", () => {
       () => execute("assert_record", { object: "people", data: { values } }),
       Error,
       "matching_attribute",
+    );
+  });
+
+  it("warns that an upsert replaces multiselect values unless told to add", () => {
+    const { properties } = parameters("assert_record");
+    assertEquals(String(properties.data?.description).includes("multiselect_values is add"), true);
+    assertEquals(properties.multiselect_values?.pattern, "^(replace|add)$");
+  });
+
+  it("rejects an unknown multiselect mode before transport", async () => {
+    await assertRejects(
+      () =>
+        execute("assert_record", {
+          object: "people",
+          matching_attribute: "email_addresses",
+          multiselect_values: "merge",
+          data: { values },
+        }),
+      Error,
+      '"multiselect_values" does not match its allowed pattern',
     );
   });
 

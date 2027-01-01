@@ -7684,12 +7684,19 @@ export const connectors: IntegrationConfig[] = [
               "Unique attribute slug or ID used to find an existing record, e.g. email_addresses for people or domains for companies",
             "required": true,
           },
+          "multiselect_values": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "How an update writes multiselect attributes: replace (default) removes current values not in the supplied list; add keeps current values and adds the supplied ones",
+            "pattern": "^(replace|add)$",
+          },
         },
         "body": {
           "data": {
             "type": "object",
             "description":
-              'Record payload that includes the matching attribute, e.g. { "values": { "email_addresses": [{ "email_address": "ada@example.com" }] } }',
+              'Record payload that includes the matching attribute, e.g. { "values": { "email_addresses": [{ "email_address": "ada@example.com" }] } }. On a match, each supplied multiselect list replaces that attribute\'s current values unless multiselect_values is add.',
             "required": true,
           },
         },
@@ -7783,6 +7790,7 @@ export const connectors: IntegrationConfig[] = [
               { "name": "is_multiselect" },
               { "name": "is_unique" },
               { "name": "is_required" },
+              { "name": "is_archived" },
             ],
             "omitted": "attribute descriptions, configuration and provider-specific payload fields",
           },
@@ -7860,7 +7868,7 @@ export const connectors: IntegrationConfig[] = [
       "id": "find_company",
       "title": "Find a company",
       "prompt":
-        "Query my Attio companies for a name and show the matching records with their key attributes.",
+        "Search my Attio companies by name and show the matching records with their key attributes.",
       "category": "crm",
       "icon": "search",
     }, {
