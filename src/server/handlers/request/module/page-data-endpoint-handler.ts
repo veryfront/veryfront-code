@@ -52,6 +52,8 @@ import {
 } from "#veryfront/server/handlers/utils/dependency-snapshot-protocol.ts";
 import { createApplicationRequestHeaders } from "#veryfront/security/http/application-request.ts";
 import { isLayoutDocumentsEnabled } from "#veryfront/rendering/layout-documents-setting.ts";
+import { isPageFileListsEnabled } from "#veryfront/release-assets/page-file-lists-setting.ts";
+import { needsOwnFileLists } from "#veryfront/modules/server/project-browser-modules.ts";
 
 const PAGE_DATA_TIMEOUT_MS = 25_000;
 const PAGE_DATA_CACHE_TTL_MS = readPositiveIntegerEnv("VERYFRONT_PAGE_DATA_CACHE_TTL_MS", 60_000);
@@ -71,6 +73,8 @@ interface PageDataCachePolicy {
   staleMs: number;
   maxAgeSeconds: number;
   staleSeconds: number;
+  /** Whether only page data that lists the files of its page is kept. */
+  needsFileList?: () => Promise<boolean>;
 }
 
 interface PageDataCacheEntry {
@@ -108,7 +112,16 @@ function readPositiveIntegerEnv(name: string, fallback: number): number {
 function getPageDataCachePolicy(ctx: HandlerContext): PageDataCachePolicy {
   const environment = ctx.resolvedEnvironment ?? ctx.requestContext?.mode ?? "preview";
   const isReleaseBackedProduction = environment === "production" && !!ctx.releaseId;
-  if (isReleaseBackedProduction) return RELEASE_PAGE_DATA_CACHE_POLICY;
+  if (isReleaseBackedProduction) {
+    const { adapter, projectDir, releaseId, config } = ctx;
+    const projectId = ctx.projectId ?? ctx.projectSlug ?? projectDir;
+    if (!isPageFileListsEnabled(projectId)) return RELEASE_PAGE_DATA_CACHE_POLICY;
+    // Without its list, this page data names addresses that close once the list is there.
+    return {
+      ...RELEASE_PAGE_DATA_CACHE_POLICY,
+      needsFileList: () => needsOwnFileLists({ adapter, projectDir, projectId, releaseId, config }),
+    };
+  }
 
   return {
     ...RELEASE_PAGE_DATA_CACHE_POLICY,
@@ -537,17 +550,19 @@ async function resolveUncachedPageData(
   markRequestProfilePhase("page_data.resolve", performance.now() - startedAt);
 
   const bodyStart = performance.now();
-  const { serverData, ignoresLeftOutParams, ...clientPageData } = pageData;
+  const { serverData, ignoresLeftOutParams, hasPartialFileList, ...clientPageData } = pageData;
   const body = JSON.stringify(clientPageData);
   const etag = computeEtag(body);
   markRequestProfilePhase("page_data.serialize", performance.now() - bodyStart);
+  const isMissingFileList = pageData.releaseAssetModules === undefined &&
+    await cachePolicy.needsFileList?.() === true;
 
   return {
     body,
     etag,
     expiresAt: Date.now() + cachePolicy.ttlMs,
     staleUntil: Date.now() + cachePolicy.ttlMs + cachePolicy.staleMs,
-    cacheable: serverData !== true,
+    cacheable: serverData !== true && hasPartialFileList !== true && !isMissingFileList,
     ignoresLeftOutParams: ignoresLeftOutParams === true,
   };
 }
@@ -674,6 +689,7 @@ function buildPageDataCacheKey(
     query,
     // Page data from a server with layout documents on asks for document navigations.
     ...(isLayoutDocumentsEnabled() ? ["ld"] : []),
+    ...(isPageFileListsEnabled(projectKey) ? ["pf"] : []),
   ].join("|");
   return dependencyPinningCacheKey.startsWith("on:")
     ? `${baseKey}|pins:${dependencyPinningCacheKey}`

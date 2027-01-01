@@ -47,6 +47,8 @@ function inferPageType(pagePath?: string): PageType | undefined {
 
 type HydrationOptions = HTMLGenerationOptions & {
   releaseAssetManifest?: ReleaseAssetManifest | null;
+  /** Every layout of the page, also those that stay on the server. */
+  layoutFiles?: readonly string[];
 };
 
 export function generateHydrationData(
@@ -76,26 +78,32 @@ export function generateHydrationData(
     })
     .filter((layout): layout is NonNullable<typeof layout> => Boolean(layout));
 
+  const appPath = options.appPath
+    ? toProjectRelativePath(options.appPath, options.projectDir) || undefined
+    : undefined;
+  const errorPath = options.errorPath
+    ? toProjectRelativePath(options.errorPath, options.projectDir) || undefined
+    : undefined;
+  const pagePath = options.pagePath
+    ? toProjectRelativePath(options.pagePath, options.projectDir) || undefined
+    : undefined;
+  const pageFiles = [pagePath, appPath, errorPath, ...layouts.map(({ path }) => path)]
+    .filter((path) => path !== undefined);
+
   const data: HydrationDataStructure = {
     slug: slug || "",
     props: props || {},
     params: params || {},
     layouts,
-    appPath: options.appPath
-      ? toProjectRelativePath(options.appPath, options.projectDir) || undefined
-      : undefined,
-    errorPath: options.errorPath
-      ? toProjectRelativePath(options.errorPath, options.projectDir) || undefined
-      : undefined,
+    appPath,
+    errorPath,
     appRouterRoot: toProjectRelativePath(
       options.config?.directories?.app ?? "app",
       options.projectDir,
     ).replace(/^\/+|(?<!\/)\/+$/g, ""),
     isolatedClientPage: options.isolatedClientPage,
     ...(options.clientBoundaries ? { clientBoundaries: true } : {}),
-    pagePath: options.pagePath
-      ? toProjectRelativePath(options.pagePath, options.projectDir) || undefined
-      : undefined,
+    pagePath,
     // `options.pageType`/`options.environment` are validated against literal
     // enum schemas (see html.schema.ts), but the schema inference widens them
     // to `string`. Narrow back to the real literal unions rather than `any`.
@@ -110,7 +118,9 @@ export function generateHydrationData(
       ? { dependencyPinningCacheKey: options.dependencyPinningCacheKey }
       : {}),
     releaseId: options.releaseId,
-    releaseAssetModules: buildReleaseAssetModules(options.releaseAssetManifest),
+    releaseAssetModules: buildReleaseAssetModules(options.releaseAssetManifest, {
+      pageFiles: [...pageFiles, ...options.layoutFiles ?? []],
+    }),
     frontmatter: options.frontmatter,
     managedHeadPayload: serializeOptions?.managedHeadPayload,
     ...(serializeOptions?.requiresFullDocumentNavigation

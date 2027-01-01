@@ -1,6 +1,6 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { buildReleaseAssetModules } from "./client-module-map.ts";
+import { buildReleaseAssetModules, isFileListPartial } from "./client-module-map.ts";
 import type { ReleaseAssetManifest } from "./manifest-schema.ts";
 import { RELEASE_ASSET_MANIFEST_SCHEMA_VERSION } from "./constants.ts";
 
@@ -141,5 +141,38 @@ describe("release asset client module map", () => {
       "app/page.tsx": `/_vf/assets/${PAGE_HASH}.js`,
       "components/Fallback.tsx": `/_vf/assets/${FALLBACK_HASH}.js`,
     });
+  });
+
+  it("lists only what a page's own files load in the browser", () => {
+    const asset = { contentHash: PAGE_HASH, size: 1, contentType: "text/javascript" } as const;
+    const files = ["page.tsx", "Island.tsx", "Part.tsx", "Later.tsx", "Other.tsx"];
+    const links = {
+      // A server file is followed to its client files, also in a circle.
+      server: new Map([["page.tsx", ["helper.ts"]], ["helper.ts", ["page.tsx", "Island.tsx"]]]),
+      browser: new Map([["Island.tsx", ["Part.tsx"]], ["Part.tsx", ["Later.tsx", "Island.tsx"]], [
+        "far.tsx",
+        ["any.tsx"],
+      ]]),
+      open: new Set(["any.tsx"]),
+    };
+    const release = {
+      ...manifestWithModules(Object.fromEntries(files.map((file) => [file, asset]))),
+      links,
+    };
+    const list = (pageFiles: string[]) =>
+      Object.keys(buildReleaseAssetModules(release, { pageFiles }) ?? { none: "" }).toSorted();
+
+    assertEquals(list(["page.tsx"]), ["Island.tsx", "Later.tsx", "Part.tsx", "page.tsx"]);
+    assertEquals(list(["Other.tsx"]), ["Other.tsx"]);
+    assertEquals(list(["./x/../Other.tsx"]), ["Other.tsx"]);
+    assertEquals(list(["missing.tsx"]), []);
+    // Server code that can import any file could show each of them.
+    assertEquals(list(["any.tsx"]), files.toSorted());
+    assertEquals(list(["far.tsx"]), files.toSorted());
+    // Only such a page can list other files once they can be read.
+    const partial = { ...release, isPartial: true };
+    assertEquals(isFileListPartial(partial, ["far.tsx"]), true);
+    assertEquals(isFileListPartial(partial, ["page.tsx"]), false);
+    assertEquals(isFileListPartial(release, ["far.tsx"]), false);
   });
 });

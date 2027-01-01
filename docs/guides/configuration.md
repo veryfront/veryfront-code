@@ -160,6 +160,25 @@ One known exception: when the layout also runs in the browser and puts a
 provider around `<html>` or sits in a route group, its head tags can appear
 twice on pages that have no release files.
 
+### Browser files that a page lists
+
+A published page lists the browser files of its release by their hashes. By default,
+every page lists all of them, also the files that only other pages load.
+
+With `VERYFRONT_PAGE_FILE_LISTS`, a server lets each page list only its own files.
+The setting holds project IDs, separated by commas, or `*` for every project. It is
+off by default and applies to published projects with a root middleware file:
+
+- Pages no longer give away the addresses of other pages' code. A file that pages
+  load by hash answers with 404 at its `/_vf_modules/` address, as a missing file
+  does. This is not access control: whoever knows the hash of a file can
+  load it.
+- Files that [project code names by address](./project-structure.md) still load. An
+  import with a computed path names every file in its folder. Without a fixed
+  folder, it names every browser file.
+- Releases whose pages do not list files by hash work as before. Publish the
+  project again to change that.
+
 ### App wrapper
 
 ```ts

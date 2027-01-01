@@ -96,6 +96,8 @@ export interface InjectHTMLContentOptions {
   dependencyPinningCacheKey?: string;
   /** Ready release asset manifest used to hydrate full HTML client pages */
   releaseAssetManifest?: ReleaseAssetManifest | null;
+  /** Project files that wrap the page, such as its layouts. */
+  layoutFiles?: readonly string[];
   /** Production hydration runtime selected from the rendered artifact set */
   prodHydrationModulePath?: string;
   /** Serialized hydration data of a page island, safe for an inline script */
@@ -271,6 +273,10 @@ export function injectHTMLContent(
               toProjectRelativePath(clientPagePath, options.projectDir),
               options.directories,
             ),
+            pageFiles: [
+              toProjectRelativePath(clientPagePath, options.projectDir),
+              ...options.layoutFiles ?? [],
+            ],
           }),
         }
         : {}),

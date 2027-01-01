@@ -120,6 +120,7 @@ import {
   bundleBrowserModuleWithMetadata,
 } from "#veryfront/server/shared/browser-module-bundler.ts";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
+import { checkModuleAddress, getHashRewriter } from "./module-address.ts";
 import {
   admitBrowserModulePath,
   classifyBrowserModuleAbsoluteSourcePath,
@@ -505,8 +506,29 @@ interface ModuleDependencyState {
   reactPeers?: LocalReactPeerSnapshot;
 }
 
+/** Collects how the code of an answer has to name other files. */
+interface SentModule {
+  useHashes?: (code: string, address: URL) => Promise<string>;
+}
+
 /** Serve transformed module at /_vf_modules/* path */
-export function serveModule(req: Request, options: ModuleServerOptions): Promise<Response> {
+export async function serveModule(req: Request, options: ModuleServerOptions): Promise<Response> {
+  const sent: SentModule = {};
+  const response = await serveModuleByAddress(req, options, sent);
+  if (!sent.useHashes || response.status !== HTTP_OK) return response;
+  const headers = new Headers(response.headers);
+  headers.set("Cache-Control", "no-store");
+  const code = req.method === "HEAD"
+    ? null
+    : await sent.useHashes(await response.text(), new URL(req.url));
+  return new Response(code, { status: response.status, headers });
+}
+
+function serveModuleByAddress(
+  req: Request,
+  options: ModuleServerOptions,
+  sent: SentModule,
+): Promise<Response> {
   const url = new URL(req.url);
   const dependencyPinningEnabled = getHostEnv(DEPENDENCY_PINNING_ENV_FLAG) === "1";
   const extractedPathPin = extractDependencyPinningPathKey(url.pathname);
@@ -778,6 +800,18 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             profile: true,
           });
 
+          if (!isSSR && options.mode === "production" && options.isLocalProject !== true) {
+            sent.useHashes = await getHashRewriter({
+              adapter,
+              projectDir,
+              projectId: effectiveProjectId,
+              releaseId: options.releaseId,
+              branch: options.branch,
+              config,
+              isStandalone: options.isProxyMode === false,
+            }) ?? undefined;
+          }
+
           logger.debug("Snippet transformed", {
             hash,
             isSSR,
@@ -1032,6 +1066,25 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             return moduleRejected(method);
           }
           productionAdmissionManifest = admissionManifest;
+        }
+        if (
+          !isSSR && !isFrameworkFile && exactSourceKey && options.releaseId &&
+          options.mode === "production" && options.isLocalProject !== true
+        ) {
+          const address = await checkModuleAddress({
+            adapter,
+            projectDir,
+            projectId: effectiveProjectId,
+            releaseId: options.releaseId,
+            branch,
+            config,
+            isStandalone: options.isProxyMode === false,
+          }, exactSourceKey);
+          if (address.access === "closed") return moduleRejected(method);
+          if (address.access === "unavailable") {
+            return moduleServiceUnavailable(method, "Browser module manifest unavailable");
+          }
+          sent.useHashes = address.useHashes;
         }
 
         let bundleable: ReadonlySet<string> | null = null;

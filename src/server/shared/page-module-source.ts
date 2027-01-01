@@ -9,12 +9,17 @@ import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { PageResolver } from "#veryfront/rendering/page-resolution/index.ts";
 import { getAppRouterRole, isPlainScript } from "#veryfront/modules/server/browser-modules.ts";
 import {
+  checkModuleAddress,
+  type ModuleAddress,
+} from "#veryfront/modules/server/module-address.ts";
+import {
   configuredRoutePath,
   isTestPageFile,
   normalizeLogicalPath,
   pathBelowRoot,
   routeForPage,
 } from "#veryfront/release-assets/route-path.ts";
+import { isPageFileListsEnabled } from "#veryfront/release-assets/page-file-lists-setting.ts";
 import type { EntityInfo, RenderResult } from "#veryfront/types";
 import { isRSCEnabled } from "#veryfront/utils";
 
@@ -55,6 +60,35 @@ function toProjectPath(path: string, projectDir: string): string | null {
   if (isAbsolute(path)) return pathBelowRoot(path, projectDir);
   const below = isAbsolute(projectDir) ? null : pathBelowRoot(path, projectDir);
   return below ?? normalizeLogicalPath(path);
+}
+
+/** How the release answers for the address of a page's code. Pages can list it by hash. */
+export async function checkPageAddress(
+  slug: string,
+  project: PageProject & {
+    releaseId?: string | null;
+    isLocalProject?: boolean;
+    resolvedEnvironment?: string;
+    requestContext?: { mode?: string };
+  },
+  signal?: AbortSignal,
+): Promise<ModuleAddress> {
+  const { projectDir, projectId, config = {}, adapter, releaseId } = project;
+  const environment = project.resolvedEnvironment ?? project.requestContext?.mode;
+  if (!releaseId || !projectId || project.isLocalProject || environment !== "production") {
+    return { access: "open" };
+  }
+  if (!isPageFileListsEnabled(projectId)) return { access: "open" };
+  const resolver = new PageResolver({ projectDir, projectId, config, adapter });
+  const { entity } = await resolver.resolvePage(slug, { signal });
+  const path = toProjectPath(entity.path, projectDir);
+  if (path === null) return { access: "open" };
+  const address = await checkModuleAddress(
+    { adapter, projectDir, projectId, releaseId, config },
+    path,
+  );
+  // The code of a Markdown page also holds its frontmatter, which its module address leaves out.
+  return address.access === "named" && /\.mdx?$/.test(path) ? { access: "closed" } : address;
 }
 
 /**

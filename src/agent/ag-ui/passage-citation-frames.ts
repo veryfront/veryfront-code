@@ -26,8 +26,9 @@ import { buildNativeRunEventFrame } from "./native-run-events.ts";
 
 function searchSummary(payload: AgUiEncodedEvent["payload"]) {
   if (payload.isError) return { error: "Knowledge search failed" };
-  const hits = resolveSearchOutput(payload.content)?.data;
-  return Array.isArray(hits) ? { count: hits.length } : {};
+  const output = resolveSearchOutput(payload.content);
+  if (!Array.isArray(output?.data)) return {};
+  return { count: output.mode === "browse" ? 0 : output.data.length };
 }
 
 /**

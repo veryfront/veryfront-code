@@ -59,6 +59,8 @@ interface Site {
   /** The release that page data comes from, if another. */
   dataRelease?: string;
   lists: "own" | "full";
+  /** Whether Studio shows the page. */
+  studioEmbed?: boolean;
   /** An asset whose answer waits until it is released. */
   hold?: { asset: string; promise: Promise<void>; resolve: () => void };
   /** Requests for assets and for the module server. */
@@ -74,6 +76,7 @@ function dataOf(site: Site, release: string, name: string) {
     props: {},
     layouts: [{ kind: "tsx", path: `layouts/${name}.tsx` }],
     releaseId: release,
+    studioEmbed: site.studioEmbed,
     releaseAssetModules: Object.assign(
       {},
       ...listed.map((page) => modulesOf(release, page)),
@@ -216,6 +219,16 @@ describe("Browser: module lists of a release", () => {
       });
     });
   }
+
+  it("opens the listed modules in Studio's view", async () => {
+    const site: Site = { release: "one", lists: "own", studioEmbed: true, requests: [] };
+    await inBrowser(site, async (page, origin) => {
+      await page.goto(`${origin}/a`);
+      await shows(page, "a", "one");
+      await page.click("#to-b");
+      await shows(page, "b", "one");
+    });
+  });
 
   it("finishes a loading page with its own release when a newer one arrives", async () => {
     const site: Site = {
