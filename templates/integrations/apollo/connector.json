@@ -432,12 +432,11 @@
         "body": {
           "name": {
             "type": "string",
-            "description": "Account name",
-            "required": true
+            "description": "Account name. Provide a name or domain. Search Accounts first because Apollo creates duplicates."
           },
           "domain": {
             "type": "string",
-            "description": "Account domain without www., e.g. apollo.io"
+            "description": "Account domain without www., e.g. apollo.io. Provide a domain or name."
           },
           "owner_id": {
             "type": "string",

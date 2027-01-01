@@ -55,6 +55,22 @@ const cases: Case[] = [
     { name: "Acme", domain: "acme.com", account_stage_id: "s1" },
   ],
   [
+    "create_account",
+    "POST",
+    "/api/v1/accounts",
+    { domain: "acme.com" },
+    [],
+    { domain: "acme.com" },
+  ],
+  [
+    "create_account",
+    "POST",
+    "/api/v1/accounts",
+    { name: "Acme" },
+    [],
+    { name: "Acme" },
+  ],
+  [
     "update_account",
     "PATCH",
     `/api/v1/accounts/${ID}`,
@@ -168,7 +184,7 @@ function execute(id: string, args: Record<string, unknown>) {
 
 describe("apollo contact, account, deal, task and user operations", () => {
   for (const [id, method, path, args, query, body] of cases) {
-    it(`executes ${id} with the provider request contract`, async () => {
+    it(`executes ${id} with inputs ${Object.keys(args).join(", ")} using the provider request contract`, async () => {
       const tool = spec(id);
       assertExists(tool?.endpoint);
       await executeLocalIntegrationEndpoint({

@@ -5753,10 +5753,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.apollo.io/api/v1/accounts",
         "body": {
-          "name": { "type": "string", "description": "Account name", "required": true },
+          "name": {
+            "type": "string",
+            "description":
+              "Account name. Provide a name or domain. Search Accounts first because Apollo creates duplicates.",
+          },
           "domain": {
             "type": "string",
-            "description": "Account domain without www., e.g. apollo.io",
+            "description": "Account domain without www., e.g. apollo.io. Provide a domain or name.",
           },
           "owner_id": {
             "type": "string",
@@ -52886,7 +52890,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Moss",
     "icon": "moss.svg",
     "description":
-      "Read Moss spend management data: expenses (card transactions, invoices, reimbursements) with accounting detail, bank transactions, receipt files, and chart of accounts",
+      "Read Moss spend management data: expenses, bank transactions, receipt files, users, teams, departments, suppliers, and accounting reference data",
     "auth": {
       "type": "oauth2",
       "tokenUrl": "https://public-api.getmoss.com/oauth2/token",
@@ -52918,6 +52922,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Expenses",
       "description": "List expenses",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://public-api.getmoss.com/v1/expenses",
@@ -52998,6 +53003,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Bank Transactions",
       "description": "Search bank transactions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://public-api.getmoss.com/v1/bank-transactions/search-query",
@@ -53024,12 +53030,14 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Bank Accounts",
       "description": "List bank accounts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": { "method": "GET", "url": "https://public-api.getmoss.com/v1/bank-accounts" },
     }, {
       "id": "moss__search_receipt_files",
       "name": "Search Receipt Files",
       "description": "Search receipt files",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://public-api.getmoss.com/v1/files/search-query",
@@ -53051,6 +53059,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Expense Accounts",
       "description": "List expense accounts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://public-api.getmoss.com/v1/expense-accounts",
@@ -53079,6 +53088,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Suppliers",
       "description": "List suppliers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://public-api.getmoss.com/v1/suppliers",
@@ -53113,6 +53123,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get File Content",
       "description": "Download receipt file",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://public-api.getmoss.com/v1/files/{fileId}/content",
@@ -53130,6 +53141,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Bank Account Balance",
       "description": "Get bank account balance",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://public-api.getmoss.com/v1/bank-accounts/{bankAccountId}/balance",
@@ -53147,6 +53159,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Tax Rates",
       "description": "List tax rates",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://public-api.getmoss.com/v1/tax-rates",
@@ -53169,6 +53182,376 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Items per page (max 100)",
             "default": 20,
+          },
+        },
+      },
+    }, {
+      "id": "moss__list_users",
+      "name": "List Users",
+      "description": "List users",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/users",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based, API default 1)",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Items per page (1-1000, API default 20)",
+          },
+          "id": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Filter by up to 100 UUIDs, sent as repeated query keys",
+          },
+          "status": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Filter by user statuses, sent as repeated query keys",
+          },
+          "role": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Filter by user roles, sent as repeated query keys",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by name with an optional + or - prefix",
+          },
+        },
+      },
+    }, {
+      "id": "moss__get_user",
+      "name": "Get User",
+      "description": "Get user",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/users/{userId}",
+        "params": {
+          "userId": {
+            "type": "string",
+            "in": "path",
+            "description": "User UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "moss__list_teams",
+      "name": "List Teams",
+      "description": "List teams",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/teams",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based, API default 1)",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Items per page (1-1000, API default 20)",
+          },
+          "id": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Filter by up to 100 UUIDs, sent as repeated query keys",
+          },
+          "department_id": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Filter by up to 100 department UUIDs, sent as repeated query keys",
+          },
+          "status": { "type": "string", "in": "query", "description": "Filter by team status" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by name with an optional + or - prefix",
+          },
+        },
+      },
+    }, {
+      "id": "moss__get_team",
+      "name": "Get Team",
+      "description": "Get team",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/teams/{teamId}",
+        "params": {
+          "teamId": {
+            "type": "string",
+            "in": "path",
+            "description": "Team UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "moss__list_departments",
+      "name": "List Departments",
+      "description": "List departments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/departments",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based, API default 1)",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Items per page (1-1000, API default 20)",
+          },
+          "id": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Filter by up to 100 UUIDs, sent as repeated query keys",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by name with an optional + or - prefix",
+          },
+        },
+      },
+    }, {
+      "id": "moss__get_department",
+      "name": "Get Department",
+      "description": "Get department",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/departments/{departmentId}",
+        "params": {
+          "departmentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Department UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "moss__list_dimensions",
+      "name": "List Dimensions",
+      "description": "List dimensions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://public-api.getmoss.com/v1/dimensions" },
+    }, {
+      "id": "moss__get_dimension",
+      "name": "Get Dimension",
+      "description": "Get dimension",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/dimensions/{dimensionId}",
+        "params": {
+          "dimensionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Dimension UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "moss__list_dimension_items",
+      "name": "List Dimension Items",
+      "description": "List dimension items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/dimensions/{dimensionId}/items",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based, API default 1)",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Items per page (1-1000, API default 20)",
+          },
+          "dimensionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Dimension UUID",
+            "required": true,
+          },
+          "id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by up to 100 UUIDs in one comma-separated string",
+          },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by dimension item status",
+          },
+          "create_date__gte": {
+            "type": "string",
+            "in": "query",
+            "description": "Earliest creation date (YYYY-MM-DD)",
+          },
+          "create_date__lte": {
+            "type": "string",
+            "in": "query",
+            "description": "Latest creation date (YYYY-MM-DD)",
+          },
+          "update_date__gte": {
+            "type": "string",
+            "in": "query",
+            "description": "Earliest update date (YYYY-MM-DD)",
+          },
+          "update_date__lte": {
+            "type": "string",
+            "in": "query",
+            "description": "Latest update date (YYYY-MM-DD)",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by name, +name, or -update_time",
+          },
+        },
+      },
+    }, {
+      "id": "moss__get_dimension_item",
+      "name": "Get Dimension Item",
+      "description": "Get dimension item",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/dimensions/{dimensionId}/items/{dimensionItemId}",
+        "params": {
+          "dimensionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Dimension UUID",
+            "required": true,
+          },
+          "dimensionItemId": {
+            "type": "string",
+            "in": "path",
+            "description": "Dimension item UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "moss__list_payment_terms",
+      "name": "List Payment Terms",
+      "description": "List payment terms",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/payment-terms",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based, API default 1)",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Items per page (1-1000, API default 20)",
+          },
+          "id": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Filter by up to 100 UUIDs, sent as repeated query keys",
+          },
+          "status": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Filter by payment term statuses, sent as repeated query keys",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sort by number, description, or create_time with an optional + or - prefix",
+          },
+        },
+      },
+    }, {
+      "id": "moss__get_payment_term",
+      "name": "Get Payment Term",
+      "description": "Get payment term",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/payment-terms/{paymentTermId}",
+        "params": {
+          "paymentTermId": {
+            "type": "string",
+            "in": "path",
+            "description": "Payment term UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "moss__get_supplier",
+      "name": "Get Supplier",
+      "description": "Get supplier",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/suppliers/{supplierId}",
+        "params": {
+          "supplierId": {
+            "type": "string",
+            "in": "path",
+            "description": "Supplier UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "moss__get_tax_rate",
+      "name": "Get Tax Rate",
+      "description": "Get tax rate",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://public-api.getmoss.com/v1/tax-rates/{taxRateId}",
+        "params": {
+          "taxRateId": {
+            "type": "string",
+            "in": "path",
+            "description": "Tax rate UUID",
+            "required": true,
           },
         },
       },
