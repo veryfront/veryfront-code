@@ -127,6 +127,7 @@ function parseOutputJson(text: string, agentId: string): unknown {
 export function resolveAgentOutputSchema(
   outputSchema: unknown,
   agentId: string,
+  runContractParser: (fn: () => unknown) => unknown = (fn) => fn(),
 ): ResolvedAgentOutputSchema | undefined {
   if (outputSchema === undefined || outputSchema === null) return undefined;
 
@@ -145,7 +146,7 @@ export function resolveAgentOutputSchema(
       async parseOutput(text: string): Promise<unknown> {
         const value = parseOutputJson(text, agentId);
         try {
-          return await Reflect.apply(parse, schema, [value]);
+          return await runContractParser(() => Reflect.apply(parse, schema, [value]));
         } catch (error) {
           outputSchemaError(
             agentId,

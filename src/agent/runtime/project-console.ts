@@ -12,15 +12,9 @@ import {
   type ConsoleCaptureFields,
   getConsoleCaptureFields,
   runWithoutConsoleCapture,
-  runWithRouteConsoleCapture,
 } from "#veryfront/routing/api/route-console.ts";
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
-import {
-  projectConsoleBudget,
-  WORKER_CONSOLE_LIMIT_MESSAGE,
-} from "#veryfront/security/sandbox/worker-console.ts";
-import type { Logger } from "#veryfront/utils/logger/logger.ts";
-import { getRequestContext } from "#veryfront/utils/logger/request-context.ts";
+import { runProjectCode } from "#veryfront/routing/api/project-console.ts";
 
 const activeRunId = createPrivateAsyncLocalStorage<string>();
 
@@ -46,12 +40,5 @@ export function runProjectAgentCode<T>(fn: () => T, toolName?: string): T {
     ...(runId === undefined ? {} : { run_id: runId }),
     ...(toolName === undefined ? {} : { tool_name: toolName }),
   };
-  const request = getRequestContext();
-  const project = request?.projectId ?? request?.projectSlug ?? "";
-  const accepts = (logger: Logger): boolean => {
-    if (projectConsoleBudget.take(project)) return true;
-    if (projectConsoleBudget.warnOnce(project)) logger.warn(WORKER_CONSOLE_LIMIT_MESSAGE);
-    return false;
-  };
-  return runWithRouteConsoleCapture(fn, { fields, accepts });
+  return runProjectCode(fn, fields);
 }

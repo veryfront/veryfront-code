@@ -32,7 +32,6 @@ import type {
   RunWorkRequest,
   SerializedDataContext,
   SerializedDataResult,
-  SerializedError,
   SerializedPagesContext,
   SerializedPagesFileInfo,
   SerializedRequest,
@@ -65,8 +64,6 @@ import {
   MAX_WORKER_BODY_BYTES,
   MAX_WORKER_HOST_CALL_NAME_CHARS,
   MAX_WORKER_REQUEST_ID_CHARS,
-  MAX_WORKER_RETAINED_MODULE_SOURCE_BYTES,
-  MAX_WORKER_RETAINED_MODULES,
   MAX_WORKER_ROUTE_STREAM_FRAME_BYTES,
   MAX_WORKER_SSR_CHUNK_BYTES,
   MAX_WORKER_SSR_OUTPUT_BYTES,
@@ -108,13 +105,7 @@ import {
   createAppRouteMethodNotAllowed,
   createPagesRouteMethodNotAllowed,
 } from "#veryfront/routing/api/method-validator.ts";
-import {
-  detachThrowableForBoundary,
-  isNativeErrorWithoutHooks,
-  sanitizeDiagnosticText,
-  snapshotErrorForBoundary,
-  snapshotThrowableDiagnostic,
-} from "#veryfront/errors/safe-diagnostics.ts";
+import { snapshotThrowableDiagnostic } from "#veryfront/errors/safe-diagnostics.ts";
 import { IMPORT_RESOLUTION_ERROR, INITIALIZATION_ERROR } from "#veryfront/errors/index.ts";
 import {
   type IsolatedSsrRenderer,
@@ -135,7 +126,6 @@ import {
   MAX_CONTEXT_REPEATS,
   publishWorkerRenderReact,
 } from "./worker-page-render.ts";
-import { encodeSandboxBytesAsBase64, encodeSandboxBytesAsHex } from "./worker-byte-encoding.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 import {
   enableHostAgentHandoff,
@@ -169,7 +159,6 @@ import {
   freezeObject,
   includesExpectedKey,
   invalidWorkerRequest,
-  matches,
   MAX_WORKER_RECORD_ENTRIES,
   MAX_WORKER_STRING_COLLECTION_UTF8_BYTES,
   MAX_WORKER_URL_CHARS,
@@ -187,7 +176,6 @@ import {
 } from "./worker-request-validation.ts";
 import {
   snapshotRequiredSourceIntegrationPolicy,
-  snapshotSourceIntegrationPolicy,
   snapshotWorkerSkillCatalogField,
 } from "./worker-policy-catalog.ts";
 import {
@@ -198,17 +186,32 @@ import {
 
 import {
   copyUint8Array,
-  LOWERCASE_SHA256_PATTERN,
   MAX_SAFE_INTEGER,
+  MAX_WORKER_PATH_CHARS,
   MAX_WORKER_PROJECT_ENV_UTF8_BYTES,
   prevalidateWorkerRequestApplicationIdentity,
   snapshotDataContext,
   snapshotPagesContext,
   snapshotPreparedWorkerModule,
-  snapshotProjectEnvRecord,
+  snapshotProjectEnv,
   snapshotSerializedRequest,
   snapshotWorkerApplicationIdentity,
 } from "./worker-request-fields.ts";
+import {
+  loadModule,
+  loadPreparedModule,
+  preparedModuleFailureCause,
+  snapshotResolvedRouteMethods,
+  WORKER_MODULE_CAPACITY_ERROR,
+} from "./worker-module-loader.ts";
+export {
+  getPreparedModuleRetentionStats,
+  loadModule,
+  loadPreparedModule,
+} from "./worker-module-loader.ts";
+
+import { serializeError } from "./worker-error-serialization.ts";
+export { sanitizeWorkerDataModuleStack, serializeError } from "./worker-error-serialization.ts";
 
 installWorkerConsole((message) => sendControlMessage(message));
 
@@ -255,8 +258,6 @@ const NativeTypeError = TypeError;
 const NativeUint8Array = Uint8Array;
 const NativeURL = URL;
 const NativeURLSearchParams = URLSearchParams;
-const nativeTypeErrorPrototype = NativeTypeError.prototype;
-const nativeErrorStackGetter = getOwnPropertyDescriptor(new NativeError(), "stack")?.get;
 const objectPrototype = Object.prototype;
 const uint8ArrayPrototype = NativeUint8Array.prototype;
 const typedArrayPrototype = getPrototypeOf(uint8ArrayPrototype);
@@ -281,7 +282,6 @@ const arrayBufferResizableGetter = getOwnPropertyDescriptor(
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
 const decodeText = TextDecoder.prototype.decode;
 const setBytes = NativeUint8Array.prototype.set;
-const digestBytes = crypto.subtle.digest.bind(crypto.subtle);
 const messagePortPostMessage = MessagePort.prototype.postMessage;
 const messagePortStart = MessagePort.prototype.start;
 const promiseThen = Promise.prototype.then;
@@ -298,22 +298,14 @@ const arrayPush = Array.prototype.push;
 const mapDelete = Map.prototype.delete;
 const mapGet = Map.prototype.get;
 const mapSet = Map.prototype.set;
-const weakMapGet = WeakMap.prototype.get;
-const weakMapSet = WeakMap.prototype.set;
-const setAdd = Set.prototype.add;
 const setHas = Set.prototype.has;
-const setSizeGetter = getOwnPropertyDescriptor(Set.prototype, "size")?.get;
 const NULL_BODY_STATUSES = new NativeSet([101, 103, 204, 205, 304]);
 const jsonParse = JSON.parse;
 const jsonStringify = JSON.stringify;
 const functionHasInstance = Function.prototype[Symbol.hasInstance];
 const arraySort = Array.prototype.sort;
-const stringIndexOf = String.prototype.indexOf;
-const stringSlice = String.prototype.slice;
 const stringStartsWith = String.prototype.startsWith;
 const regexpExec = RegExp.prototype.exec;
-const regexpReplace = RegExp.prototype[Symbol.replace];
-const defineProperty = Object.defineProperty;
 const objectFreeze = Object.freeze;
 const numberIsSafeInteger = Number.isSafeInteger;
 const denoReadDir = Deno.readDir.bind(Deno);
@@ -323,19 +315,8 @@ const denoRealPath = Deno.realPath.bind(Deno);
 const denoStat = Deno.stat.bind(Deno);
 const nativeWorkerClose = typeof globalThis.close === "function" ? globalThis.close : undefined;
 const WORKER_EXIT_MESSAGE = objectFreeze({ type: "worker-exit" as const });
-const CANONICAL_ROUTE_METHOD_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Z]{1,64}$/;
 const CANONICAL_DEPENDENCY_PINNING_CACHE_KEY_PATTERN = /^on:(0|[1-9a-z][0-9a-z]{0,12})$/;
 const MAX_DEPENDENCY_PINNING_HASH = "3w5e11264sgsf";
-const PROJECT_ENV_KEY_PATTERN = /^[^=\0]+$/;
-const PROJECT_ENV_VALUE_PATTERN = /^[^\0]*$/;
-const DATA_JAVASCRIPT_URL_PATTERN =
-  /data:(?:text|application)\/javascript(?:;[a-zA-Z0-9=+._-]+)*,[^ \t\r\n]*/g;
-const DATA_JAVASCRIPT_URL_PRESENCE_PATTERN =
-  /data:(?:text|application)\/javascript(?:;[a-zA-Z0-9=+._-]+)*,/;
-const STACK_LOCATION_PATTERN = /:(\d+):(\d+)\)?$/;
-const SANITIZED_DATA_MODULE_LABEL_PATTERN = /vf-api:(?:[0-9a-f]{64}|unknown)(?::\d+:\d+)?/;
-const MAX_WORKER_PATH_CHARS = 32 * 1024;
-const MAX_WORKER_ROUTE_METHOD_COUNT = 128;
 
 let egressInitialized = false;
 let bootstrapStarted = false;
@@ -778,26 +759,6 @@ function getIsolatedSsrRenderer(): Promise<Readonly<IsolatedSsrRenderer>> {
 // ---------------------------------------------------------------------------
 // Trusted Control-Channel Request Snapshots
 // ---------------------------------------------------------------------------
-
-function snapshotProjectEnv(
-  value: unknown,
-): Record<string, string> | undefined {
-  if (value === undefined) return undefined;
-  const env = snapshotProjectEnvRecord(value);
-  const keys = objectKeys(env);
-  for (let index = 0; index < keys.length; index++) {
-    const key = keys[index]!;
-    const envValue = env[key]!;
-    if (
-      key.length > 1024 ||
-      !matches(PROJECT_ENV_KEY_PATTERN, key) ||
-      !matches(PROJECT_ENV_VALUE_PATTERN, envValue)
-    ) {
-      return invalidWorkerRequest("projectEnv");
-    }
-  }
-  return env;
-}
 
 function snapshotSSRDependencyPinning(
   request: DataRecord,
@@ -1514,153 +1475,10 @@ async function serializeResponse(
   return await serializeRouteResponse(response, requestMethod);
 }
 
-function dataModuleStackLabel(
-  match: string,
-  fallbackDigest: string | undefined,
-): string {
-  const digestMarker = "sha256=";
-  const markerIndex = apply(stringIndexOf, match, [digestMarker]) as number;
-  const digestStart = markerIndex < 0 ? -1 : markerIndex + digestMarker.length;
-  const digest = digestStart < 0
-    ? "unknown"
-    : apply(stringSlice, match, [digestStart, digestStart + 64]) as string;
-  let safeDigest: string;
-  if (matches(LOWERCASE_SHA256_PATTERN, digest)) safeDigest = digest;
-  else if (fallbackDigest !== undefined && matches(LOWERCASE_SHA256_PATTERN, fallbackDigest)) {
-    safeDigest = fallbackDigest;
-  } else safeDigest = "unknown";
-
-  const location = apply(regexpExec, STACK_LOCATION_PATTERN, [
-    match,
-  ]) as RegExpExecArray | null;
-  return location ? `vf-api:${safeDigest}:${location[1]}:${location[2]}` : `vf-api:${safeDigest}`;
-}
-
-/**
- * Remove encoded project source from data-module stack frames before any
- * boundary logger or response can observe it.
- */
-export function sanitizeWorkerDataModuleStack(
-  stack: string,
-  fallbackDigest?: string,
-): string {
-  if (!matches(DATA_JAVASCRIPT_URL_PRESENCE_PATTERN, stack)) return stack;
-
-  const replaced = apply(regexpReplace, DATA_JAVASCRIPT_URL_PATTERN, [
-    stack,
-    (match: string) => dataModuleStackLabel(match, fallbackDigest),
-  ]) as string;
-  const firstNewline = apply(stringIndexOf, replaced, ["\n"]) as number;
-  const firstLine = firstNewline < 0
-    ? replaced
-    : apply(stringSlice, replaced, [0, firstNewline]) as string;
-  const label = apply(regexpExec, SANITIZED_DATA_MODULE_LABEL_PATTERN, [
-    replaced,
-  ]) as RegExpExecArray | null;
-  if (
-    !label ||
-    (apply(stringIndexOf, firstLine, [label[0]]) as number) >= 0
-  ) {
-    return firstLine;
-  }
-  return `${firstLine}\n    at ${label[0]}`;
-}
-
-function readNativeErrorStack(error: unknown): string | undefined {
-  if (!isNativeErrorWithoutHooks(error)) return undefined;
-  const descriptor = getOwnPropertyDescriptor(error, "stack");
-  if (
-    descriptor &&
-    "value" in descriptor &&
-    typeof descriptor.value === "string"
-  ) {
-    return descriptor.value;
-  }
-  if (
-    descriptor?.get === nativeErrorStackGetter &&
-    nativeErrorStackGetter
-  ) {
-    const stack = apply(nativeErrorStackGetter, error, []);
-    return typeof stack === "string" ? stack : undefined;
-  }
-  return undefined;
-}
-
-export function serializeError(
-  error: unknown,
-  dataModuleDigest?: string,
-): SerializedError {
-  const sourceWasError = isNativeErrorWithoutHooks(error);
-  const sourceWasNativeTypeError = sourceWasError &&
-    error !== null &&
-    typeof error === "object" &&
-    !isProxy(error) &&
-    getPrototypeOf(error) === nativeTypeErrorPrototype;
-  const detached = detachThrowableForBoundary(error);
-  if (sourceWasError) {
-    try {
-      const stack = readNativeErrorStack(error);
-      if (typeof stack === "string") {
-        defineProperty(detached, "stack", {
-          configurable: true,
-          value: sanitizeWorkerDataModuleStack(stack, dataModuleDigest),
-          writable: true,
-        });
-      }
-    } catch {
-      // The detached boundary snapshot remains safe when a stack is unreadable.
-    }
-  }
-  const snapshot = snapshotErrorForBoundary(detached);
-  const message = snapshot.slug === "unknown-error"
-    ? snapshot.detail ?? snapshot.message
-    : snapshot.message;
-  const sanitizeDataDiagnostic = (value: string): string =>
-    sanitizeWorkerDataModuleStack(value, dataModuleDigest);
-  const sanitizeOptionalDataDiagnostic = (
-    value: string | undefined,
-  ): string | undefined => value === undefined ? undefined : sanitizeDataDiagnostic(value);
-
-  return {
-    message: sanitizeDataDiagnostic(sanitizeDiagnosticText(message)),
-    name: sanitizeDataDiagnostic(
-      sanitizeDiagnosticText(
-        sourceWasNativeTypeError ? "TypeError" : detached.name,
-      ),
-    ),
-    stack: sourceWasError && snapshot.stack !== undefined
-      ? sanitizeWorkerDataModuleStack(snapshot.stack, dataModuleDigest)
-      : undefined,
-    problem: {
-      slug: snapshot.slug,
-      category: snapshot.category,
-      status: snapshot.status,
-      title: sanitizeDataDiagnostic(snapshot.title),
-      suggestion: sanitizeOptionalDataDiagnostic(snapshot.suggestion),
-      detail: sanitizeOptionalDataDiagnostic(snapshot.detail),
-      cause: typeof snapshot.cause === "string"
-        ? sanitizeDataDiagnostic(snapshot.cause)
-        : undefined,
-      instance: sanitizeOptionalDataDiagnostic(snapshot.instance),
-    },
-  };
-}
-
 // ---------------------------------------------------------------------------
-// Module Cache
+// SSR Stream Credits
 // ---------------------------------------------------------------------------
 
-const moduleCache = new Map<string, Record<string, unknown>>();
-const preparedModuleCache = new Map<
-  string,
-  Promise<Record<string, unknown>>
->();
-const retainedPreparedModuleIdentities = new Set<string>();
-const preparedModuleFailureCauses = new WeakMap<Error, { cause: unknown }>();
-let retainedPreparedModuleSourceBytes = 0;
-const WORKER_MODULE_CAPACITY_ERROR = new NativeError(
-  "Worker prepared-module retention capacity exceeded",
-);
 const WORKER_SSR_OUTPUT_BYTE_LIMIT_ERROR = new NativeError(
   "Isolated SSR output exceeded its byte boundary",
 );
@@ -1717,268 +1535,6 @@ function acceptWorkerStreamCredit(credit: WorkerStreamCredit): void {
   }
   apply(mapDelete, streamCreditWaiters, [credit.token]);
   waiter.resolve();
-}
-function wrapPreparedModuleFailure(
-  cause: unknown,
-  digest: string,
-): Error {
-  const diagnostic = sanitizeWorkerDataModuleStack(
-    snapshotThrowableDiagnostic(cause),
-    digest,
-  );
-  const error = new NativeError(
-    diagnostic
-      ? `Prepared API route module import failed: ${diagnostic}`
-      : "Prepared API route module import failed",
-  );
-  const causeStack = readNativeErrorStack(cause);
-  if (causeStack !== undefined) {
-    defineProperty(error, "stack", {
-      configurable: true,
-      value: sanitizeWorkerDataModuleStack(causeStack, digest),
-      writable: true,
-    });
-  }
-  apply(weakMapSet, preparedModuleFailureCauses, [error, { cause }]);
-  return error;
-}
-
-function preparedModuleFailureCause(error: unknown): {
-  failed: boolean;
-  cause: unknown;
-} {
-  if (!isNativeErrorWithoutHooks(error)) {
-    return { failed: false, cause: undefined };
-  }
-  const record = apply(weakMapGet, preparedModuleFailureCauses, [error]) as
-    | { cause: unknown }
-    | undefined;
-  return record === undefined
-    ? { failed: false, cause: undefined }
-    : { failed: true, cause: record.cause };
-}
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await digestBytes("SHA-256", bytes as BufferSource);
-  return encodeSandboxBytesAsHex(new NativeUint8Array(digest));
-}
-
-export async function loadModule(modulePath: string): Promise<Record<string, unknown>> {
-  const cached = apply(mapGet, moduleCache, [modulePath]) as
-    | Record<string, unknown>
-    | undefined;
-  if (cached) return cached;
-
-  const mod = await withImportContextReset(
-    `file://${modulePath}`,
-    (address) => import(address),
-  ) as Record<string, unknown>;
-  apply(mapSet, moduleCache, [modulePath, mod]);
-  return mod;
-}
-
-function sortedOwnKeys(record: Record<string, unknown>): string[] {
-  const keys = objectKeys(record);
-  apply(arraySort, keys, [compareStrings]);
-  return keys;
-}
-
-function appendIdentityField(identity: string, value: string): string {
-  return `${identity}${value.length}:${value};`;
-}
-
-function buildModuleSemanticIdentity(
-  policy: SourceIntegrationPolicyManifest,
-  env: Record<string, string> | undefined,
-): string {
-  let identity = "policy;";
-  identity = appendIdentityField(identity, policy.mode);
-
-  if (policy.mode === "allowlist") {
-    const integrationNames = sortedOwnKeys(policy.integrations);
-    for (let index = 0; index < integrationNames.length; index++) {
-      const integrationName = integrationNames[index]!;
-      identity = appendIdentityField(identity, integrationName);
-      const allowedToolIds = policy.integrations[integrationName]!.allowedToolIds;
-      if (allowedToolIds === null) {
-        identity += "all;";
-        continue;
-      }
-      const sortedToolIds = new NativeArray<string>(allowedToolIds.length);
-      for (let toolIndex = 0; toolIndex < allowedToolIds.length; toolIndex++) {
-        defineDataProperty(
-          sortedToolIds,
-          NativeString(toolIndex),
-          allowedToolIds[toolIndex],
-        );
-      }
-      apply(arraySort, sortedToolIds, [compareStrings]);
-      identity += "tools;";
-      for (let toolIndex = 0; toolIndex < sortedToolIds.length; toolIndex++) {
-        identity = appendIdentityField(identity, sortedToolIds[toolIndex]!);
-      }
-    }
-  }
-
-  // Modules see an empty environment and none at all differently.
-  identity += env ? "env;" : "no-env;";
-  if (env) {
-    const envKeys = sortedOwnKeys(env);
-    for (let index = 0; index < envKeys.length; index++) {
-      const key = envKeys[index]!;
-      identity = appendIdentityField(identity, key);
-      identity = appendIdentityField(identity, env[key]!);
-    }
-  }
-  return identity;
-}
-
-function reservePreparedModuleIdentity(
-  cacheKey: string,
-  sourceBytes: number,
-): void {
-  if (apply(setHas, retainedPreparedModuleIdentities, [cacheKey])) return;
-  if (!setSizeGetter) throw WORKER_MODULE_CAPACITY_ERROR;
-
-  const entryCount = apply(
-    setSizeGetter,
-    retainedPreparedModuleIdentities,
-    [],
-  ) as number;
-  if (
-    entryCount >= MAX_WORKER_RETAINED_MODULES ||
-    sourceBytes >
-      MAX_WORKER_RETAINED_MODULE_SOURCE_BYTES -
-        retainedPreparedModuleSourceBytes
-  ) {
-    throw WORKER_MODULE_CAPACITY_ERROR;
-  }
-
-  apply(setAdd, retainedPreparedModuleIdentities, [cacheKey]);
-  retainedPreparedModuleSourceBytes += sourceBytes;
-}
-
-function snapshotResolvedRouteMethods(
-  methods: unknown,
-  allowEmpty: boolean,
-): string[] {
-  const input = requireDenseArray(
-    methods,
-    "route methods",
-    MAX_WORKER_ROUTE_METHOD_COUNT,
-  );
-  if (!allowEmpty && input.length === 0) {
-    throw new NativeTypeError(
-      "Prepared API route module has no callable route export",
-    );
-  }
-
-  const output = new NativeArray<string>(input.length);
-  for (let index = 0; index < input.length; index++) {
-    const method = requireString(
-      arrayElement(input, index, "route methods"),
-      "route method",
-      64,
-      false,
-    );
-    if (!matches(CANONICAL_ROUTE_METHOD_PATTERN, method)) {
-      return invalidWorkerRequest("route method");
-    }
-    defineDataProperty(output, NativeString(index), method);
-  }
-  return output;
-}
-
-function validatePreparedRouteModule(
-  module: Record<string, unknown>,
-): Record<string, unknown> {
-  snapshotResolvedRouteMethods(
-    resolveExecutableRouteMethods(
-      module,
-      undefined,
-      { includeFrameworkOptions: false },
-    ),
-    false,
-  );
-  return module;
-}
-
-interface PreparedModuleLoadOptions {
-  logicalModuleId: string;
-  sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
-  projectEnv?: Record<string, string>;
-  /**
-   * Validate the evaluated module as an API route (default). Page modules
-   * prepared for data fetching export components, not route handlers.
-   */
-  kind?: "route" | "page";
-}
-
-/**
- * Rehash, content-address, import, and validate one host-prepared API module.
- *
- * The ESM identity includes logical route, source, and top-level semantic
- * context. No raw path, source, policy, or env value appears in the URL.
- */
-export async function loadPreparedModule(
-  value: PreparedWorkerModule,
-  options: PreparedModuleLoadOptions,
-): Promise<Record<string, unknown>> {
-  const prepared = snapshotPreparedWorkerModule(value);
-  const logicalModuleId = requireString(
-    options.logicalModuleId,
-    "modulePath",
-    MAX_WORKER_PATH_CHARS,
-    false,
-  );
-  const policy = snapshotSourceIntegrationPolicy(options.sourceIntegrationPolicy);
-  const env = snapshotProjectEnv(options.projectEnv);
-  const semanticIdentity = buildModuleSemanticIdentity(policy, env);
-  const sourceBytes = encodeUtf8(prepared.source);
-  const sourceByteLength = byteLengthOf(sourceBytes);
-
-  const actualDigest = await sha256Hex(sourceBytes);
-  if (actualDigest !== prepared.sha256) {
-    throw new NativeTypeError("Prepared API route module digest mismatch");
-  }
-
-  const logicalModuleHash = await sha256Hex(encodeUtf8(logicalModuleId));
-  const semanticContextHash = await sha256Hex(encodeUtf8(semanticIdentity));
-  const cacheKey = `${options.kind ?? "route"}:${logicalModuleHash}:${semanticContextHash}:` +
-    prepared.sha256;
-  const cached = apply(mapGet, preparedModuleCache, [cacheKey]) as
-    | Promise<Record<string, unknown>>
-    | undefined;
-  if (cached) return await cached;
-
-  reservePreparedModuleIdentity(cacheKey, sourceByteLength);
-  const encodedSource = encodeSandboxBytesAsBase64(sourceBytes);
-  const moduleUrl = `data:text/javascript;base64,${encodedSource}#vf-route=${logicalModuleHash}` +
-    `&vf-context=${semanticContextHash}&sha256=${prepared.sha256}`;
-  const pending = (async () => {
-    try {
-      const module = await withImportContextReset(
-        moduleUrl,
-        (address) => import(address),
-      ) as Record<string, unknown>;
-      return options.kind === "page" ? module : validatePreparedRouteModule(module);
-    } catch (error) {
-      throw wrapPreparedModuleFailure(error, prepared.sha256);
-    }
-  })();
-  apply(mapSet, preparedModuleCache, [cacheKey, pending]);
-  return await pending;
-}
-
-/** @internal Read-only retention counters for deterministic capacity tests. */
-export function getPreparedModuleRetentionStats(): {
-  entries: number;
-  sourceBytes: number;
-} {
-  const entries = setSizeGetter
-    ? apply(setSizeGetter, retainedPreparedModuleIdentities, []) as number
-    : 0;
-  return { entries, sourceBytes: retainedPreparedModuleSourceBytes };
 }
 
 // ---------------------------------------------------------------------------

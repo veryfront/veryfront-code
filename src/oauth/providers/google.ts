@@ -17,7 +17,7 @@ const googleBase = {
 } satisfies Partial<OAuthServiceConfig>;
 
 /** Configuration used by gmail. */
-export const gmailConfig: OAuthServiceConfig = {
+export const googleGmailConfig: OAuthServiceConfig = {
   ...googleBase,
   additionalAuthParams: { ...googleBase.additionalAuthParams },
   serviceId: "gmail",
@@ -27,7 +27,7 @@ export const gmailConfig: OAuthServiceConfig = {
 };
 
 /** Configuration used by calendar. */
-export const calendarConfig: OAuthServiceConfig = {
+export const googleCalendarConfig: OAuthServiceConfig = {
   ...googleBase,
   additionalAuthParams: { ...googleBase.additionalAuthParams },
   serviceId: "calendar",
@@ -40,7 +40,7 @@ export const calendarConfig: OAuthServiceConfig = {
 };
 
 /** Configuration used by sheets. */
-export const sheetsConfig: OAuthServiceConfig = {
+export const googleSheetsConfig: OAuthServiceConfig = {
   ...googleBase,
   additionalAuthParams: { ...googleBase.additionalAuthParams },
   serviceId: "sheets",
@@ -54,7 +54,7 @@ export const sheetsConfig: OAuthServiceConfig = {
 };
 
 /** Configuration used by drive. */
-export const driveConfig: OAuthServiceConfig = {
+export const googleDriveConfig: OAuthServiceConfig = {
   ...googleBase,
   additionalAuthParams: { ...googleBase.additionalAuthParams },
   serviceId: "drive",
@@ -67,7 +67,7 @@ export const driveConfig: OAuthServiceConfig = {
 };
 
 /** Configuration used by Google Docs. */
-export const docsGoogleConfig: OAuthServiceConfig = {
+export const googleDocsConfig: OAuthServiceConfig = {
   ...googleBase,
   additionalAuthParams: { ...googleBase.additionalAuthParams },
   serviceId: "docs-google",
@@ -81,9 +81,9 @@ export const docsGoogleConfig: OAuthServiceConfig = {
 };
 
 export const googleServices = {
-  gmail: gmailConfig,
-  calendar: calendarConfig,
-  sheets: sheetsConfig,
-  drive: driveConfig,
-  "docs-google": docsGoogleConfig,
+  gmail: googleGmailConfig,
+  calendar: googleCalendarConfig,
+  sheets: googleSheetsConfig,
+  drive: googleDriveConfig,
+  "docs-google": googleDocsConfig,
 } as const;

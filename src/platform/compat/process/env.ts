@@ -403,6 +403,7 @@ function readHostProcessEnv(key: string): string | undefined {
 // Captured while this module loads, before a project env file is loaded or
 // project code runs, so neither can replace operator identity or credential routing.
 const HOST_BOOT_ENV_KEYS = [
+  "VERYFRONT_HOSTED_PROJECT_CHILD_ROUTING",
   "VERYFRONT_DOCS_ORIGIN",
   "STUDIO_URL",
   "VERYFRONT_MANAGED_RECOVERY_ENABLED",
@@ -415,6 +416,7 @@ const HOST_BOOT_ENV_KEYS = [
   "CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY",
   "VERYFRONT_PUBLIC_API_BASE_URL",
   "VERYFRONT_API_GATEWAY_DNS_NAME",
+  "VERYFRONT_PUBLIC_INTERNET_EGRESS",
   "VERYFRONT_API_URL",
   "VERYFRONT_API_BASE_URL",
 ] as const;

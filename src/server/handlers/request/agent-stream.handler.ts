@@ -197,6 +197,10 @@ import {
 } from "#veryfront/platform/cloud/resolver.ts";
 import { serverLogger } from "#veryfront/utils";
 import {
+  setActiveSpanAttributes,
+  setActiveSpanErrorStatus,
+} from "#veryfront/observability/tracing/otlp-setup.ts";
+import {
   EnvironmentVariableCache,
   fetchProjectEnvVars,
   filterRuntimeProjectEnv,
@@ -1903,6 +1907,7 @@ export class AgentStreamHandler extends BaseHandler {
       return this.respond(buildRuntimeShuttingDownResponse(this.createResponseBuilder(ctx)));
     }
 
+    let verifiedRun = false;
     let pendingRecovery: { runId: string; session: ManagedRecoveryRunSession } | undefined;
     // Platform MCP sources created for this run negotiate sessions that must be
     // released when its response ends, or here if no response takes them over.
@@ -1949,6 +1954,13 @@ export class AgentStreamHandler extends BaseHandler {
       const verifiedClaims = ingress?.claims ?? await verifyControlPlaneRequest(req, ctx, rawBody, {
         expectedSubject: payload.runId,
         expectedSurface: "studio",
+      });
+      // Setup can fail before the stream opens its agent.run span.
+      verifiedRun = true;
+      setActiveSpanAttributes({
+        "agent.id": payload.agentId,
+        "run.id": payload.runId,
+        "project.id": verifiedClaims.project_id,
       });
       bindManagedRecoveryCredentials(verifiedClaims, {
         authToken: payload.credentials?.authToken,
@@ -2312,6 +2324,7 @@ export class AgentStreamHandler extends BaseHandler {
             projectId: projectScopedContext.projectId,
             projectSlug: projectScopedContext.projectSlug,
           });
+          setActiveSpanErrorStatus(new Error("Agent not found"));
           return this.respond(builder.json({ error: "Agent not found" }, 404));
         }
 
@@ -2773,6 +2786,7 @@ export class AgentStreamHandler extends BaseHandler {
             : runInAgentCacheSpace(runInExecutionProject),
       ));
     } catch (error_) {
+      if (verifiedRun) setActiveSpanErrorStatus(new Error("Agent stream setup failed"));
       return this.respondToStreamFailure(error_, req, ctx, builder);
     } finally {
       if (!platformSourcesReleaseDeferred) {

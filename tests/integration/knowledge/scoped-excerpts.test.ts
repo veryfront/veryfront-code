@@ -3,7 +3,7 @@ import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, withTempDir, writeTextFile } from "#veryfront/testing/deno-compat.ts";
 import { join } from "#veryfront/compat/path";
-import { searchProjectKnowledge } from "#veryfront/knowledge/index.ts";
+import { searchKnowledge } from "#veryfront/knowledge/knowledge.ts";
 
 describe("scoped search excerpts", () => {
   it("removes private links before scoring without editing the authorized document", async () => {
@@ -44,7 +44,7 @@ describe("scoped search excerpts", () => {
           "unused",
         ]
       ) {
-        const result = await searchProjectKnowledge({ query }, config);
+        const result = await searchKnowledge({ query }, config);
         assertEquals(result.mode, "browse", query);
         assertEquals(result.data.map((item) => item.matched_fields), [[]], query);
         assertEquals(result.data[0]?.passages, undefined, query);
@@ -60,13 +60,13 @@ describe("scoped search excerpts", () => {
           ["literal", "../private/example.md"],
         ] as const
       ) {
-        const matches = await searchProjectKnowledge({ query }, config);
+        const matches = await searchKnowledge({ query }, config);
         const excerpt = matches.data[0]?.passages?.[0]?.text ?? "";
         assertStringIncludes(excerpt, expected);
         assertEquals(excerpt.includes("debt"), false);
       }
       assertEquals(
-        (await searchProjectKnowledge({ lookup_target: path }, config)).data[0]?.content,
+        (await searchKnowledge({ lookup_target: path }, config)).data[0]?.content,
         content,
       );
     });
@@ -87,7 +87,7 @@ describe("scoped search excerpts", () => {
       for (const contentDir of [root, "./docs/knowledge/", join(projectDir, root)]) {
         const config = { projectDir, contentDir, scope: "docs/knowledge/public/**" };
         for (const query of ["authorized", "reference", "invoice", "outside"]) {
-          const result = await searchProjectKnowledge({ query }, config);
+          const result = await searchKnowledge({ query }, config);
           assertEquals(
             result.mode,
             query === "authorized" || query === "reference" ? "search" : "browse",

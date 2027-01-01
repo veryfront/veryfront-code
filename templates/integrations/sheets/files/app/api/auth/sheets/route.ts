@@ -1,8 +1,8 @@
-import { createOAuthInitHandler, sheetsConfig } from "veryfront/oauth";
+import { createOAuthInitHandler, googleSheetsConfig } from "veryfront/oauth";
 import { tokenStore } from "../../../../lib/token-store.ts";
 import { requireUserIdFromRequest } from "../../../../lib/user-id.ts";
 
-export const GET = createOAuthInitHandler(sheetsConfig, {
+export const GET = createOAuthInitHandler(googleSheetsConfig, {
   tokenStore,
   getUserId: requireUserIdFromRequest,
 });

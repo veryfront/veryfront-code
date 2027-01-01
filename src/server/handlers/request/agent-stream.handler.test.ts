@@ -6,6 +6,7 @@ import { bindRuntimeRemoteToolSourcesToCredentialOwner } from "#veryfront/agent/
 import { executeConfiguredTool, getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
 import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import "#veryfront/schemas/_test-setup.ts";
+import { SpanStatusCode } from "#veryfront/observability/tracing/api-shim.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { claimCacheSpaces, separateCacheStorage } from "#veryfront/security/cache-storage.ts";
 import { getTrustedProjectEnvIdentity } from "#veryfront/server/project-env/storage.ts";
@@ -71,6 +72,7 @@ import {
   readRemainingText,
   readUntil,
   stubApplicationErrorReporter,
+  withRecordedActiveSpan,
 } from "./internal-agent-run.test-helpers.ts";
 import {
   createAgentStreamRequestBody,
@@ -112,6 +114,25 @@ function createTestAgentStreamHandler(deps: AgentStreamHandlerDeps): AgentStream
   return new AgentStreamHandler({
     loadAgentSourceEnvironment: () => Promise.resolve({}),
     ...deps,
+  });
+}
+
+async function traceAgentStream(handler: AgentStreamHandler) {
+  const body = createAgentStreamRequestBody();
+  const { jws, publicKeyPem } = await createControlPlaneSignature(body, { requestId: "run_1" });
+  const request = new Request("https://example.com/api/control-plane/runs/run_1/stream", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-veryfront-control-plane-jws": jws,
+    },
+    body,
+  });
+  return withRecordedActiveSpan(async () => {
+    const { response } = await handler.handle(request, createCtx(publicKeyPem));
+    assertExists(response);
+    if (response.ok) await response.text();
+    return response;
   });
 }
 
@@ -186,19 +207,26 @@ describe("server/handlers/request/agent-stream.handler", () => {
         projectId: mismatch === "project" ? "30000000-1000-4000-8000-100000000005" : sourceId,
         audience: mismatch === "audience" ? "other-project" : "source-project",
       });
-      const result = await handler.handle(
-        new Request("https://example.com/api/control-plane/runs/run_1/stream", {
-          method: "POST",
-          headers: {
-            "x-veryfront-control-plane-jws": jws,
-            "x-veryfront-source-token": "source-read-token",
-          },
-          body,
-        }),
-        { ...createCtx(publicKeyPem), projectId: sourceId, projectSlug: "source-project" },
+      const { result, attributes } = await withRecordedActiveSpan(() =>
+        handler.handle(
+          new Request("https://example.com/api/control-plane/runs/run_1/stream", {
+            method: "POST",
+            headers: {
+              "x-veryfront-control-plane-jws": jws,
+              "x-veryfront-source-token": "source-read-token",
+            },
+            body,
+          }),
+          { ...createCtx(publicKeyPem), projectId: sourceId, projectSlug: "source-project" },
+        )
       );
       assertExists(result.response);
       assertEquals(result.response.status, mismatch === "source" ? 403 : 401);
+      if (mismatch !== "source") {
+        assertEquals(attributes["agent.id"], undefined);
+        assertEquals(attributes["run.id"], undefined);
+        assertEquals(attributes["project.id"], undefined);
+      }
     }
     assertEquals(discoveryCalls, 0);
   });
@@ -1406,6 +1434,18 @@ describe("server/handlers/request/agent-stream.handler", () => {
 
           return new ReadableStream<Uint8Array>({
             start(controller) {
+              controller.enqueue(
+                encodeDataStreamEvent({ type: "message-start", messageId: "assistant-1" }),
+              );
+              controller.enqueue(encodeDataStreamEvent({ type: "text-start", id: "text-1" }));
+              controller.enqueue(
+                encodeDataStreamEvent({
+                  type: "text-delta",
+                  id: "text-1",
+                  delta: "hello from runtime",
+                }),
+              );
+              controller.enqueue(encodeDataStreamEvent({ type: "text-end", id: "text-1" }));
               controller.close();
             },
           });
@@ -1413,23 +1453,12 @@ describe("server/handlers/request/agent-stream.handler", () => {
       }),
     });
 
-    const body = createAgentStreamRequestBody();
-    const { jws, publicKeyPem } = await createControlPlaneSignature(body, { requestId: "run_1" });
-
-    const result = await handler.handle(
-      new Request("https://example.com/api/control-plane/runs/run_1/stream", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-veryfront-control-plane-jws": jws,
-        },
-        body,
-      }),
-      createCtx(publicKeyPem),
-    );
-
-    assertExists(result.response);
-    assertEquals(result.response.status, 200);
+    const { result: response, spans } = await traceAgentStream(handler);
+    assertEquals(response.status, 200);
+    const runs = spans.filter((span) => span.name === "agent.run");
+    assertEquals(runs.length, 1);
+    assertEquals(runs[0]?.attributes["agent.run.final_status"], "completed");
+    assertEquals(spans.some((span) => span.status === SpanStatusCode.ERROR), false);
   });
 
   it("records the stream's serving identity on the run session", async () => {
@@ -5165,24 +5194,14 @@ describe("server/handlers/request/agent-stream.handler", () => {
       sessionManager: new AgentRunSessionManager(),
     });
 
-    const body = createAgentStreamRequestBody();
-    const { jws, publicKeyPem } = await createControlPlaneSignature(body, { requestId: "run_1" });
-
-    const result = await handler.handle(
-      new Request("https://example.com/api/control-plane/runs/run_1/stream", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-veryfront-control-plane-jws": jws,
-        },
-        body,
-      }),
-      createCtx(publicKeyPem),
-    );
-
-    assertExists(result.response);
-    assertEquals(result.response.status, 404);
-    assertEquals(await result.response.json(), { error: "Agent not found" });
+    const { result: response, spans } = await traceAgentStream(handler);
+    assertEquals(response.status, 404);
+    assertEquals(await response.json(), { error: "Agent not found" });
+    const routing = spans.find((span) => span.name === "routing");
+    assertEquals(routing?.status, SpanStatusCode.ERROR);
+    assertEquals(routing?.attributes["agent.id"], "assistant-1");
+    assertEquals(routing?.attributes["run.id"], "run_1");
+    assertEquals(routing?.attributes["project.id"], "proj-1");
   });
 
   it("returns 400 for malformed internal agent stream payloads", async () => {
@@ -6367,25 +6386,16 @@ describe("server/handlers/request/agent-stream.handler", () => {
       },
     });
 
-    const body = createAgentStreamRequestBody();
-    const { jws, publicKeyPem } = await createControlPlaneSignature(body, { requestId: "run_1" });
-
-    const result = await handler.handle(
-      new Request("https://example.com/api/control-plane/runs/run_1/stream", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-veryfront-control-plane-jws": jws,
-        },
-        body,
-      }),
-      createCtx(publicKeyPem),
-    );
-
-    assertExists(result.response);
-    assertEquals(result.response.status, 500);
-    assertEquals(await result.response.json(), { error: "Internal agent stream failed" });
+    const { result: response, spans } = await traceAgentStream(handler);
+    assertEquals(response.status, 500);
+    assertEquals(await response.json(), { error: "Internal agent stream failed" });
     assertEquals(sessionManager.getRunStatus("run_1"), null);
+    const failed = spans.filter((span) => span.status === SpanStatusCode.ERROR);
+    assertEquals(failed.length, 1);
+    assertEquals(failed[0]?.name, "routing");
+    assertEquals(failed[0]?.attributes["agent.id"], "assistant-1");
+    assertEquals(failed[0]?.attributes["run.id"], "run_1");
+    assertEquals(failed[0]?.attributes["project.id"], "proj-1");
   });
 
   it("keeps an untyped owner-conflict lookalike failure at 500", async () => {

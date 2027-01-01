@@ -72,6 +72,16 @@ runtime grants, private credentials or host capability IDs, and rejects unknown
 fields. This profile exposes neither runtime preparation nor agent streaming;
 the trusted broker owns the agent loop and privileged operations.
 
+For a project with a canonical run, the host opts in to console output with
+`project.tool-console`. The executor sends redacted `console` frames on the
+corresponding `tool.execute` stream, separately from progress events. The host
+derives the project, run and tool from the admitted call. It shares the
+project's line limit with worker and server output; lines below the log level
+are kept under a smaller budget and logged at the lowest enabled level. The host
+ignores console frames past the progress-event limit for a call, and output that
+a tool produces after it settles is dropped. A peer without console support can
+still execute tools.
+
 The fixed context also accepts optional `userId` and `projectSlug` from the approved
 execution grant. Project tools receive those captured values; caller conflicts fail.
 A signed invocation with `requestedByUserId: null` requires the canonical broker,

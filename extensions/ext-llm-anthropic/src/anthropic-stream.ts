@@ -571,6 +571,7 @@ function anthropicUsageCostFields(
   >,
 ): RuntimeUsage {
   return {
+    // These four USD fields are internal provider costs. Customer-facing usage uses costCredits.
     ...(sums.costUsd === undefined ? {} : { costUsd: sums.costUsd }),
     ...(sums.providerInputCostUsd === undefined
       ? {}
@@ -579,6 +580,7 @@ function anthropicUsageCostFields(
       ? {}
       : { providerOutputCostUsd: sums.providerOutputCostUsd }),
     ...(sums.providerCostUsd === undefined ? {} : { providerCostUsd: sums.providerCostUsd }),
+    // Deprecated customer USD fields are preserved for compatibility.
     ...(sums.veryfrontInputChargeUsd === undefined
       ? {}
       : { veryfrontInputChargeUsd: sums.veryfrontInputChargeUsd }),
@@ -654,6 +656,7 @@ export function addAnthropicUsage(
     sanitizedCurrent.billableOutputTokens,
     sanitizedNext.billableOutputTokens,
   );
+  // Sum internal provider costs in USD independently of customer charges.
   const costUsd = addOptionalCost(
     sanitizedCurrent.costUsd,
     sanitizedNext.costUsd,
@@ -670,6 +673,7 @@ export function addAnthropicUsage(
     sanitizedCurrent.providerCostUsd,
     sanitizedNext.providerCostUsd,
   );
+  // Sum deprecated customer USD fields for compatibility.
   const veryfrontInputChargeUsd = addOptionalCost(
     sanitizedCurrent.veryfrontInputChargeUsd,
     sanitizedNext.veryfrontInputChargeUsd,

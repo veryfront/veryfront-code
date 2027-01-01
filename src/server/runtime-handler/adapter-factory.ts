@@ -28,6 +28,7 @@ import {
 } from "#veryfront/config/request-cancellation.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import {
+  CONTROL_PLANE_AGENTS_LIST_PATH,
   isConfigOptionalControlPlaneRunRequest,
   isControlPlaneRuntimeCapabilitiesRequest,
 } from "#veryfront/channels/control-plane.ts";
@@ -175,6 +176,12 @@ export function hasNotFoundStatus(error: unknown): boolean {
     current = cause.value;
   }
   return false;
+}
+
+/** Discovery mints a credential per listing, so a distributed upload has little reuse. */
+export function usesSingleUseCredential(method: string, pathname: string): boolean {
+  return isProjectRunExecutionRoute(method, pathname) ||
+    (method.toUpperCase() === "POST" && pathname === CONTROL_PLANE_AGENTS_LIST_PATH);
 }
 
 function usesExactSourceConfig(opts: AdapterResolutionOptions): boolean {
@@ -668,7 +675,7 @@ export async function resolveAdapter(
                   // config-bound marker.
                   environmentName: hosted.sourceContext.environmentName ??
                     opts.environmentName ?? null,
-                  ...(isProjectRunExecutionRoute(
+                  ...(usesSingleUseCredential(
                       opts.req.method,
                       opts.pathname ?? new URL(opts.req.url).pathname,
                     )

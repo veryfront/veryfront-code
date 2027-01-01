@@ -8,17 +8,17 @@
  * @example
  * ```typescript
  * // Create OAuth routes with pre-configured providers
- * import { createOAuthInitHandler, createOAuthCallbackHandler, gmailConfig } from "veryfront/oauth";
+ * import { createOAuthInitHandler, createOAuthCallbackHandler, googleGmailConfig } from "veryfront/oauth";
  * import { tokenStore } from "./persistent-token-store.ts";
  *
  * // app/api/auth/gmail/route.ts
- * export const GET = createOAuthInitHandler(gmailConfig, {
+ * export const GET = createOAuthInitHandler(googleGmailConfig, {
  *   tokenStore,
  *   getUserId: (request) => getSessionUserId(request),
  * });
  *
  * // app/api/auth/gmail/callback/route.ts
- * export const GET = createOAuthCallbackHandler(gmailConfig, { tokenStore });
+ * export const GET = createOAuthCallbackHandler(googleGmailConfig, { tokenStore });
  * ```
  *
  * @module oauth
@@ -62,35 +62,35 @@ export {
 export {
   airtableConfig,
   asanaConfig,
-  bitbucketConfig,
+  atlassianBitbucketConfig,
+  atlassianConfluenceConfig,
+  atlassianJiraConfig,
   boxConfig,
-  calendarConfig,
   clickupConfig,
-  confluenceConfig,
-  docsGoogleConfig,
-  driveConfig,
   figmaConfig,
   freshdeskConfig,
   githubConfig,
   gitlabConfig,
-  gmailConfig,
+  googleCalendarConfig,
+  googleDocsConfig,
+  googleDriveConfig,
+  googleGmailConfig,
+  googleSheetsConfig,
   hubspotConfig,
   intercomConfig,
-  jiraConfig,
   linearConfig,
   mailchimpConfig,
+  microsoftOneDriveConfig,
+  microsoftOutlookConfig,
+  microsoftSharePointConfig,
+  microsoftTeamsConfig,
   mondayConfig,
   notionConfig,
-  oneDriveConfig,
-  outlookConfig,
   pipedriveConfig,
   quickbooksConfig,
   salesforceConfig,
-  sharePointConfig,
-  sheetsConfig,
   shopifyConfig,
   slackConfig,
-  teamsConfig,
   trelloConfig,
   twitterConfig,
   webexConfig,

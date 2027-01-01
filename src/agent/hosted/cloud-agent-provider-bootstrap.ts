@@ -1,5 +1,5 @@
 /** Default provider bootstrap (schema / auth / telemetry / bash) for the cloud agent service. */
-import type { AgentServiceSandboxToolsOptions } from "#veryfront/sandbox";
+import type { AgentServiceSandboxToolsOptions } from "#veryfront/sandbox/agent-service-tools.ts";
 import type { RemoteMCPToolSourceConfig, RemoteToolSource } from "#veryfront/tool";
 import { register, tryResolve } from "#veryfront/extensions/contracts.ts";
 import { MISSING_EXTENSION_ERROR } from "#veryfront/extensions/errors.ts";

@@ -1,7 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { bitbucketConfig, confluenceConfig, jiraConfig } from "./atlassian.ts";
+import {
+  atlassianBitbucketConfig,
+  atlassianConfluenceConfig,
+  atlassianJiraConfig,
+} from "./atlassian.ts";
 
 async function readConfluenceConnectorScopes(): Promise<string[]> {
   const connector = JSON.parse(
@@ -12,16 +16,16 @@ async function readConfluenceConnectorScopes(): Promise<string[]> {
 
 describe("Atlassian OAuth provider configs", () => {
   it("keeps Confluence runtime scopes aligned with the connector surface", async () => {
-    assertEquals(confluenceConfig.defaultScopes, await readConfluenceConnectorScopes());
+    assertEquals(atlassianConfluenceConfig.defaultScopes, await readConfluenceConnectorScopes());
   });
 
   it("uses Atlassian's JSON token protocol for Jira and Confluence", () => {
-    assertEquals(jiraConfig.tokenRequestFormat, "json");
-    assertEquals(confluenceConfig.tokenRequestFormat, "json");
+    assertEquals(atlassianJiraConfig.tokenRequestFormat, "json");
+    assertEquals(atlassianConfluenceConfig.tokenRequestFormat, "json");
   });
 
   it("keeps each scaffold on its generated product callback", async () => {
-    for (const config of [jiraConfig, confluenceConfig]) {
+    for (const config of [atlassianJiraConfig, atlassianConfluenceConfig]) {
       const connector = JSON.parse(
         await Deno.readTextFile(
           `templates/integrations/${config.serviceId}/connector.json`,
@@ -52,7 +56,9 @@ describe("Atlassian OAuth provider configs", () => {
   });
 
   it("keeps every Atlassian runtime scope set aligned with its connector", async () => {
-    for (const config of [jiraConfig, confluenceConfig, bitbucketConfig]) {
+    for (
+      const config of [atlassianJiraConfig, atlassianConfluenceConfig, atlassianBitbucketConfig]
+    ) {
       const connector = JSON.parse(
         await Deno.readTextFile(
           `templates/integrations/${config.serviceId}/connector.json`,

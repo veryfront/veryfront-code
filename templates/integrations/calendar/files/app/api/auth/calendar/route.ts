@@ -1,8 +1,8 @@
-import { calendarConfig, createOAuthInitHandler } from "veryfront/oauth";
+import { googleCalendarConfig, createOAuthInitHandler } from "veryfront/oauth";
 import { tokenStore } from "../../../../lib/token-store.ts";
 import { requireUserIdFromRequest } from "../../../../lib/user-id.ts";
 
-export const GET = createOAuthInitHandler(calendarConfig, {
+export const GET = createOAuthInitHandler(googleCalendarConfig, {
   tokenStore,
   getUserId: requireUserIdFromRequest,
 });
