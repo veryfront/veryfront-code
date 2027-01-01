@@ -147,31 +147,35 @@ describe("project execution console", () => {
   it("captures workflow callbacks with their own run ids", async () => {
     const lines: Line[] = [];
     const client = createWorkflowClient({ backend: new MemoryBackend() });
-    client.register({
-      id: "printing",
-      steps: [step("print", {
-        input: (ctx) => {
-          console.error(ctx.input);
-          return ctx.input;
-        },
-        tool: {
-          id: "print",
-          description: "Fixture",
-          execute: async (input: unknown) => {
-            await tick();
-            console.error(input);
-            return "done";
+    try {
+      client.register({
+        id: "printing",
+        steps: [step("print", {
+          input: (ctx) => {
+            console.error(ctx.input);
+            return ctx.input;
           },
-        } as Tool,
-      })],
-    });
-    await inProject(lines, () =>
-      Promise.all(["one", "two"].map(async (id) => {
-        const handle = await client.start("printing", id, { runId: `workflow-${id}` });
-        await handle.result();
-      })));
-    assertEquals(lines.length, 4);
-    for (const line of lines) assertEquals(line.fields.run_id, `workflow-${line.message}`);
+          tool: {
+            id: "print",
+            description: "Fixture",
+            execute: async (input: unknown) => {
+              await tick();
+              console.error(input);
+              return "done";
+            },
+          } as Tool,
+        })],
+      });
+      await inProject(lines, () =>
+        Promise.all(["one", "two"].map(async (id) => {
+          const handle = await client.start("printing", id, { runId: `workflow-${id}` });
+          await handle.result();
+        })));
+      assertEquals(lines.length, 4);
+      for (const line of lines) assertEquals(line.fields.run_id, `workflow-${line.message}`);
+    } finally {
+      await client.destroy();
+    }
   });
 
   it("redacts and bounds output, shares the project budget and tolerates logger failure", async () => {
