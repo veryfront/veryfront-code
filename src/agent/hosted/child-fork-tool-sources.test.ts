@@ -11,6 +11,8 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import type {
   AgentServiceSandboxToolsOptions,
   AgentServiceSandboxToolsResult,
+} from "#veryfront/sandbox/agent-service-tools.ts";
+import type {
   BackgroundCommand,
   BackgroundCommandOutput,
   CreateSandboxBashTool,

@@ -163,7 +163,7 @@ async function findRunWorkflow(
     });
   }
   assertProjectRunHasProcess(ctx, "workflow-run");
-  const { findWorkerWorkflow } = await import("./project-run/worker-workflow-execution.ts");
+  const { findWorkerWorkflow } = await import("./worker-workflow-execution.ts");
   try {
     return await findWorkerWorkflow(ctx, workflowId, {
       projectId: request.projectId,
@@ -190,7 +190,7 @@ async function findRunWorkflow(
 
 async function wasInputCheckNeverStarted(error: unknown): Promise<boolean> {
   if (!isInterruptedProjectCall(error)) return false;
-  const { wasCallNeverStarted } = await import("./project-run/worker-workflow-execution.ts");
+  const { wasCallNeverStarted } = await import("./worker-workflow-execution.ts");
   return wasCallNeverStarted((error as Error).cause);
 }
 

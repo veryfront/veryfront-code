@@ -42,34 +42,11 @@ export {
   type SandboxStatus,
   type SandboxWorkspaceStorage,
 } from "./sandbox.ts";
-export {
-  LazySandbox,
-  type LazySandboxOptions,
-  resolveDefaultSandboxRuntimeEndpoint,
-} from "./lazy-sandbox.ts";
+export { LazySandbox, type LazySandboxOptions } from "./lazy-sandbox.ts";
 export {
   type BashToolSandboxLike,
   type CreateSandboxBashTool,
   createSandboxShellTools,
-  normalizeBashToolSet,
-  renameSandboxFileTools,
   type SandboxShellToolDefinition,
   type SandboxShellToolSet,
 } from "./shell-tools.ts";
-export {
-  type AgentServiceSandboxBackgroundCommandClient,
-  type AgentServiceSandboxClient,
-  type AgentServiceSandboxClientOptions,
-  type AgentServiceSandboxToolsOptions,
-  type AgentServiceSandboxToolsResult,
-  createAgentServiceSandboxClient,
-  createAgentServiceSandboxTools,
-  createHostedSandboxClient,
-  createHostedSandboxTools,
-  type HostedSandboxBackgroundCommandClient,
-  type HostedSandboxClient,
-  type HostedSandboxClientOptions,
-  type HostedSandboxToolsOptions,
-  type HostedSandboxToolsResult,
-  unwrapSandboxWorkingDirectoryCommand,
-} from "./agent-service-tools.ts";

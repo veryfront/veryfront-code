@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { createAgentServiceSandboxTools } from "#veryfront/sandbox";
+import { createAgentServiceSandboxTools } from "#veryfront/sandbox/agent-service-tools.ts";
 import { importFirstPartyExtensionModule } from "#veryfront/extensions/first-party-import.ts";
 import { canonicalPlatformHostTools } from "../platform-host-tools.ts";
 import { markTrustedHostToolSet } from "#veryfront/tool/host-tool-provenance.ts";

@@ -74,20 +74,20 @@ function makeClient(
   overrides: Partial<ReleaseAssetBuildClient> = {},
 ): ReleaseAssetBuildClient {
   return {
-    beginReleaseAssetManifestBuild: () => {
+    startReleaseAssetManifestBuild: () => {
       rec.began = true;
       return Promise.resolve({ id: "b1", manifest_version: 7, state: "building" });
     },
     listAllReleaseFiles: () => Promise.resolve(files),
-    uploadReleaseAsset: (_v, hash, contentType, bytes) => {
+    writeReleaseAsset: (_v, hash, contentType, bytes) => {
       rec.uploads.push({ hash, contentType, text: new TextDecoder().decode(bytes) });
       return Promise.resolve({ stored: true, existed: false });
     },
-    putReleaseAssetManifest: (_v, manifest) => {
+    writeReleaseAssetManifest: (_v, manifest) => {
       rec.manifest = manifest;
       return Promise.resolve({ state: "ready", manifest_version: 7 });
     },
-    reportReleaseAssetManifestState: (_v, state, error) => {
+    updateReleaseAssetManifestState: (_v, state, error) => {
       rec.states.push({ state, error });
       return Promise.resolve(undefined);
     },
@@ -403,7 +403,7 @@ describe("release asset build executor", () => {
       const puts: Array<{ manifest: unknown; uploads: number }> = [];
       const result = await build(rec, {
         lookupReleaseAssets: (_version, hashes) => Promise.resolve([...hashes]),
-        putReleaseAssetManifest: (_version, manifest) => {
+        writeReleaseAssetManifest: (_version, manifest) => {
           puts.push({ manifest, uploads: rec.uploads.length });
           return puts.length === 1
             ? Promise.reject(refusal(400))
@@ -432,7 +432,7 @@ describe("release asset build executor", () => {
         let puts = 0;
         const result = await build(rec, {
           lookupReleaseAssets: (_version, hashes) => Promise.resolve(skips ? [...hashes] : []),
-          putReleaseAssetManifest: () => {
+          writeReleaseAssetManifest: () => {
             puts++;
             return Promise.reject(refusal(status));
           },
@@ -6904,7 +6904,7 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
     for (const state of ["queued", "building"] as const) {
       const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
       const client = makeClient([], rec, {
-        beginReleaseAssetManifestBuild: () => {
+        startReleaseAssetManifestBuild: () => {
           rec.began = true;
           return Promise.resolve({ id: `build-${state}`, manifest_version: 7, state });
         },
@@ -6925,7 +6925,7 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const client = makeClient([], rec, {
       listAllReleaseFiles: () => Promise.reject(new Error("primary source listing failure")),
-      reportReleaseAssetManifestState: () =>
+      updateReleaseAssetManifestState: () =>
         Promise.reject(new Error("secondary state reporting failure")),
     });
 
@@ -6939,11 +6939,11 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
   });
 
   // H1: PUT failure also reports failed.
-  it("reports failed when putReleaseAssetManifest throws (H1)", async () => {
+  it("reports failed when writeReleaseAssetManifest throws (H1)", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [{ path: "pages/index.tsx", content: "export default () => null;" }];
     const client = makeClient(files, rec, {
-      putReleaseAssetManifest: () => Promise.reject(new Error("PUT failed /secret")),
+      writeReleaseAssetManifest: () => Promise.reject(new Error("PUT failed /secret")),
     });
     const transform = (s: string) => Promise.resolve(s);
 
@@ -6957,15 +6957,15 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
   });
 
   // H2: manifestVersion from begin is used in the manifest body.
-  it("uses manifest_version from beginReleaseAssetManifestBuild (H2)", async () => {
+  it("uses manifest_version from startReleaseAssetManifestBuild (H2)", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [{ path: "pages/index.tsx", content: "export default () => null;" }];
     const client = makeClient(files, rec, {
-      beginReleaseAssetManifestBuild: () => {
+      startReleaseAssetManifestBuild: () => {
         rec.began = true;
         return Promise.resolve({ id: "b2", manifest_version: 42, state: "building" });
       },
-      putReleaseAssetManifest: (_v, manifest) => {
+      writeReleaseAssetManifest: (_v, manifest) => {
         rec.manifest = manifest;
         return Promise.resolve({ state: "ready", manifest_version: 42 });
       },
@@ -7005,7 +7005,7 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
       [{ path: "pages/index.tsx", content: "export default null;" }],
       rec,
       {
-        uploadReleaseAsset: () => Promise.resolve({ stored: false, existed: false }),
+        writeReleaseAsset: () => Promise.resolve({ stored: false, existed: false }),
       },
     );
 
@@ -7034,7 +7034,7 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
       [{ path: "pages/index.tsx", content: "export default null;" }],
       rec,
       {
-        uploadReleaseAsset: () =>
+        writeReleaseAsset: () =>
           Promise.resolve(
             forgedAcknowledgement as unknown as { stored: boolean; existed: boolean },
           ),
@@ -7057,7 +7057,7 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
       [{ path: "pages/index.tsx", content: "export default null;" }],
       rec,
       {
-        putReleaseAssetManifest: (_version, manifest) => {
+        writeReleaseAssetManifest: (_version, manifest) => {
           rec.manifest = manifest;
           return Promise.resolve({ state: "failed", manifest_version: 99 });
         },
@@ -7080,7 +7080,7 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
       [{ path: "pages/index.tsx", content: "export default null;" }],
       rec,
       {
-        putReleaseAssetManifest: (_version, manifest) => {
+        writeReleaseAssetManifest: (_version, manifest) => {
           rec.manifest = manifest;
           return Promise.resolve({ state: "ready" });
         },
@@ -7112,7 +7112,7 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
       [{ path: "pages/index.tsx", content: "export default null;" }],
       rec,
       {
-        putReleaseAssetManifest: (_version, manifest) => {
+        writeReleaseAssetManifest: (_version, manifest) => {
           rec.manifest = manifest;
           return Promise.resolve(
             forgedAcknowledgement as unknown as { state: string; manifest_version?: number },
@@ -7135,7 +7135,7 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     let listed = false;
     const client = makeClient([], rec, {
-      beginReleaseAssetManifestBuild: () =>
+      startReleaseAssetManifestBuild: () =>
         Promise.resolve({ id: "build-1", manifest_version: Number.NaN, state: "building" }),
       listAllReleaseFiles: () => {
         listed = true;
@@ -7169,7 +7169,7 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
       },
     });
     const client = makeClient([], rec, {
-      beginReleaseAssetManifestBuild: () =>
+      startReleaseAssetManifestBuild: () =>
         Promise.resolve(
           forgedAcknowledgement as unknown as {
             id: string;
@@ -7199,7 +7199,7 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
       const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
       let listed = false;
       const client = makeClient([], rec, {
-        beginReleaseAssetManifestBuild: () => {
+        startReleaseAssetManifestBuild: () => {
           rec.began = true;
           return Promise.resolve({ id: `build-${state}`, manifest_version: 7, state });
         },
@@ -7226,7 +7226,7 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     let listed = false;
     const client = makeClient([], rec, {
-      beginReleaseAssetManifestBuild: () => Promise.reject(new Error("build start unavailable")),
+      startReleaseAssetManifestBuild: () => Promise.reject(new Error("build start unavailable")),
       listAllReleaseFiles: () => {
         listed = true;
         return Promise.resolve([]);

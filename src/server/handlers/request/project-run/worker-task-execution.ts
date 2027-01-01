@@ -7,6 +7,7 @@
  *
  * @module server/handlers/request/project-run/worker-task-execution
  */
+import { runProjectCode } from "#veryfront/routing/api/project-console.ts";
 
 import { createAgentHostService } from "#veryfront/agent/hosted/worker-agent-host-service.ts";
 import { createProjectApiServices } from "#veryfront/agent/hosted/worker-agent-project-services.ts";
@@ -216,13 +217,14 @@ export async function executeWorkerTaskRun(
       debug: ctx.debug,
       recordsSchemas: options.captureSchemas !== undefined,
     };
-    const output = await task.run(work, {
-      signal,
-      timeoutMs: PROJECT_RUN_TIMEOUT_MS,
-      hostServices: createTaskHostServices(options, progress),
-      // Whoever cancelled the run is told that its code has stopped.
-      waitForStop: true,
-    });
+    const output = await runProjectCode(() =>
+      task.run(work, {
+        signal,
+        timeoutMs: PROJECT_RUN_TIMEOUT_MS,
+        hostServices: createTaskHostServices(options, progress),
+        // Whoever cancelled the run is told that its code has stopped.
+        waitForStop: true,
+      }), { run_id: request.runId, tool_name: undefined });
     const parsed = parseWorkerTaskResult(output);
     if (!parsed) throw INVALID_ARGUMENT.create({ detail: "The task returned an invalid result" });
     result = parsed;

@@ -14,7 +14,7 @@ import {
   bindHostedKnowledgeSelector,
   type HostedKnowledgeLookup,
 } from "./hosted-runtime-lookup.ts";
-import type { ProjectKnowledgeScopeSelector } from "./index.ts";
+import type { KnowledgeScopeSelector } from "./knowledge.ts";
 
 type Scope = { lookup: HostedKnowledgeLookup | null; revoke: () => void };
 const storage = new AsyncLocalStorage<Scope>();
@@ -37,7 +37,7 @@ for (const name of ["disable", "enterWith", "getStore", "run"] as const) {
 export function runWithVerifiedHostedKnowledge<T>(
   claims: VerifiedControlPlaneRequestClaims,
   fn: () => T,
-  hostSelector: ProjectKnowledgeScopeSelector | undefined,
+  hostSelector: KnowledgeScopeSelector | undefined,
 ): T {
   const consumed = consumeVerifiedControlPlaneKnowledgeLookup(claims);
   const nativeLookup = consumed ? bindHostedKnowledgeSelector(consumed, hostSelector) : null;

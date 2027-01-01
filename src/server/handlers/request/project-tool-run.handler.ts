@@ -28,7 +28,7 @@ import {
 import { ensureProjectDiscovery } from "./api/project-discovery.ts";
 import { missingToolEnvironmentVariable } from "./tool-environment.ts";
 import type { Tool } from "#veryfront/tool/types.ts";
-import { isToolVisibleTo } from "#veryfront/tool/executor.ts";
+import { executeProjectTool, isToolVisibleTo } from "#veryfront/tool/executor.ts";
 import { isToolResultErrorOutput, readToolResultOwnDataProperty } from "#veryfront/tool/result.ts";
 import { compileJsonSchemaValidator } from "#veryfront/schemas/json-schema.ts";
 import {
@@ -161,7 +161,7 @@ export class ProjectToolRunHandler extends BaseHandler {
           }
           if (stopped()) return failed();
           // No approval channel is granted to a one-shot call. The tool's own gate refuses it.
-          const output = await selected.execute(payload.arguments, {
+          const output = await executeProjectTool(selected, payload.arguments, {
             ...toolTestContext,
             projectId: ctx.projectId,
             projectSlug: ctx.projectSlug,

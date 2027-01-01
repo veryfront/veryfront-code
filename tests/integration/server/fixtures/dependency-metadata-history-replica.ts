@@ -28,7 +28,7 @@ adapter.fs.stat = async () => {
   };
 };
 adapter.fs.readFile = async () => (await (await fetch(`${origin}/metadata`)).json()).content;
-adapter.fs.readDependencyMetadataHistory = async () => {
+adapter.fs.getDependencyMetadataHistory = async () => {
   const response = await fetch(`${origin}/metadata-history`);
   if (!response.ok) throw new Error("Metadata history read failed");
   return await response.json();

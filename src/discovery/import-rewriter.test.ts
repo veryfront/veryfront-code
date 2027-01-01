@@ -92,7 +92,7 @@ describe("discovery/import-rewriter", () => {
         'import { createValidatedHandler } from "veryfront";',
         'import { defineSchema } from "veryfront/schemas";',
         'import { tool } from "veryfront/tool";',
-        'import { projectKnowledge } from "veryfront/knowledge";',
+        'import { knowledge } from "veryfront/knowledge";',
         'import { step, workflow } from "veryfront/workflow";',
         'import { evalAgent } from "veryfront/eval";',
         'import { runRemoteIntegrationTool } from "veryfront/integrations";',
@@ -128,7 +128,7 @@ describe("discovery/import-rewriter", () => {
         'import { createValidatedHandler } from "veryfront";',
         'import { defineSchema } from "veryfront/schemas";',
         'import { tool } from "veryfront/tool";',
-        'import { projectKnowledge } from "veryfront/knowledge";',
+        'import { knowledge } from "veryfront/knowledge";',
         'import { step, workflow } from "veryfront/workflow";',
         'import { evalAgent } from "veryfront/eval";',
         'import { runRemoteIntegrationTool } from "veryfront/integrations";',
@@ -151,7 +151,7 @@ describe("discovery/import-rewriter", () => {
     );
     assertStringIncludes(
       transformed,
-      'const { projectKnowledge } = globalThis.__VERYFRONT_MODULES__["veryfront/knowledge"]',
+      'const { knowledge } = globalThis.__VERYFRONT_MODULES__["veryfront/knowledge"]',
     );
     assertStringIncludes(
       transformed,

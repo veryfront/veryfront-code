@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { jiraConfig } from "./atlassian.ts";
+import { atlassianJiraConfig } from "./atlassian.ts";
 import { OAuthProvider, OAuthService } from "./base.ts";
 import { figmaConfig, hubspotConfig, linearConfig, notionConfig, slackConfig } from "./common.ts";
 import type { OAuthServiceConfig, TokenExchangeResult } from "../types.ts";
@@ -85,7 +85,7 @@ describe("built-in OAuth provider wire contracts", () => {
   });
 
   it("sends Atlassian's JSON token request with body credentials", async () => {
-    const { request } = await captureExchange(jiraConfig);
+    const { request } = await captureExchange(atlassianJiraConfig);
 
     assertEquals(request.url, "https://auth.atlassian.com/oauth/token");
     assertEquals(request.headers.get("content-type"), "application/json");
