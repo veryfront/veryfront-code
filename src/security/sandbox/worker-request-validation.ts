@@ -82,6 +82,7 @@ export function requirePlainDataRecord(
   value: unknown,
   field: string,
   maxEntries = MAX_WORKER_RECORD_ENTRIES,
+  ignoredSymbol?: symbol,
 ): { record: DataRecord; keys: string[] } {
   if (
     value === null ||
@@ -100,7 +101,10 @@ export function requirePlainDataRecord(
   const record = value as DataRecord;
   const keys = objectKeys(record);
   const reflectedKeys = ownKeys(record);
-  if (keys.length > maxEntries || reflectedKeys.length !== keys.length) {
+  const ignoredKeys = ignoredSymbol !== undefined && getOwnPropertyDescriptor(record, ignoredSymbol)
+    ? 1
+    : 0;
+  if (keys.length > maxEntries || reflectedKeys.length !== keys.length + ignoredKeys) {
     return invalidWorkerRequest(field);
   }
 
