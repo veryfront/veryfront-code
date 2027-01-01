@@ -82,8 +82,8 @@ export interface ProjectContextOptions {
   branch?: string | null;
   environmentName?: string | null;
   /**
-   * True when the credential belongs to one project run and no later request
-   * will carry it. Storage only: it never changes what the credential may read.
+   * True for a credential minted for one project run or agent listing.
+   * This affects storage only and never changes what the credential may read.
    */
   singleUseCredential?: boolean;
   /** Cancels only this caller's wait for eager release initialization. */

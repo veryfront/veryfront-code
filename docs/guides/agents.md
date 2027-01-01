@@ -1244,16 +1244,21 @@ The runtime resolves the reference when it serves the agent's metadata
 | Label         | `mcp.title`, `description`, the prompt id |
 | Sent text     | `suggestion`                              |
 
-Studio saves the button name as the description and the request as both
-`suggestion` and `content`. For a saved Studio prompt with a null description,
-the factory uses `suggestion` as the name and static `content` as the message
-when the name produces the saved id. Otherwise it keeps the suggestion as
-the message and labels the button with the id.
+A prompt can explicitly set `suggestionSource: "content"` to send its static
+`content` as the message. The button still uses `mcp.title`, `description`, or
+the prompt id as its label. This option requires non-empty static content.
+Without the marker, the message stays `suggestion`, including saved prompts
+with a null description and an id derived from the suggestion.
+Saved prompts with a null description still require a non-empty `suggestion`
+and an explicit id for the label fallback, including when the marker is set.
+Marked content is included in public agent metadata and sent verbatim. It does
+not expand placeholders, including optional or undeclared arguments. Use text
+that is safe to show to users and send without substitutions.
 
 The runtime never renders the prompt's content for a starter, so a prompt
-needs a `suggestion` to show as one. The runtime leaves out a reference when no
-prompt has that id, when the prompt has a required argument, or when the prompt
-has no `suggestion`. It logs a warning that names the agent and the prompt id.
+needs a `suggestion` or an explicit content marker to show as one. The runtime
+leaves out a reference when no prompt has that id, when the prompt has a required
+argument, or when the resolved starter message is empty. It logs a warning that names the agent and the prompt id.
 The agent's other starters still show.
 
 ## Agent configuration
