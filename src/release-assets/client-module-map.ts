@@ -2,7 +2,10 @@ import { isValidContentHash, RELEASE_ASSET_CONTENT_TYPES, releaseAssetUrl } from
 import type { ReleaseAssetManifest } from "./manifest-schema.ts";
 import { normalizeLogicalPath } from "./route-path.ts";
 
-/** What each file imports as server code and as browser code. */
+/**
+ * What each file imports as server code and as browser code. A server entry can also stand
+ * for a folder. Its name starts with a NUL character, so it is never a file's.
+ */
 export interface ModuleLinks {
   server: ReadonlyMap<string, readonly string[]>;
   browser: ReadonlyMap<string, readonly string[]>;

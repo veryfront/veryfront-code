@@ -1352,6 +1352,9 @@ function createFileFinder(project: ProjectFiles): BrowserModules["findFile"] {
 
 const findNoFile = () => undefined;
 
+/** Stands for all files that a computed import with this fixed start can name. */
+const folderLink = (start: string) => `\0${start}`;
+
 class BrowserModuleCollector {
   readonly #browser = new Set<string>();
   /** Files with `use server` or `import "server-only"`, which the browser never loads. */
@@ -1371,7 +1374,7 @@ class BrowserModuleCollector {
   readonly #addressPatterns = new Set<string>();
   /** Patterns in files that could not be read. */
   readonly #unreadPatterns = new Set<string>();
-  readonly #computedStarts = new Map<string, readonly string[]>();
+  readonly #computedStarts = new Set<string>();
   readonly #protected = new Map<string, boolean>();
   #queue: Array<
     { path: string; audience: Audience; folder: string; textPath?: readonly string[] }
@@ -1852,7 +1855,7 @@ class BrowserModuleCollector {
 
   #reportFailure(message: string, path: string, error: unknown): void {
     this.#complete = false;
-    this.#links.open.add(path);
+    this.#markOpen(path);
     logger.warn(message, { path, error: error instanceof Error ? error.message : String(error) });
   }
 
@@ -2012,7 +2015,7 @@ class BrowserModuleCollector {
     this.#addStarts(new Set(this.#findStarts(imports.prefixes, address)), path, audience);
     const openImports = this.#countOpenImports(imports, address);
     if (isBrowser && openImports > 0) this.#computed.set(path, openImports);
-    if (!isBrowser && openImports > 0) this.#links.open.add(path);
+    if (!isBrowser && openImports > 0) this.#markOpen(path);
     this.#addAddresses(imports);
     this.#addAddresses(imports.passed, isOpenFolder);
     if (isBrowser) this.#addCompleted(imports, address);
@@ -2025,10 +2028,11 @@ class BrowserModuleCollector {
       this.#starts.set(path, new Set([...this.#starts.get(path) ?? [], ...starts]));
     }
     for (const start of starts) {
-      const targets = this.#addComputedStart(start, audience);
-      if (audience === "server") this.#links.server.get(path)?.push(...targets);
-      // The browser imports these by an address that it completes itself.
-      else for (const target of targets) this.#markAddressed(target);
+      this.#addComputedStart(start, audience);
+      // Importers of the same folder share one entry for its files.
+      if (audience === "server" && start !== "") {
+        this.#links.server.get(path)?.push(folderLink(start));
+      }
     }
   }
 
@@ -2040,17 +2044,21 @@ class BrowserModuleCollector {
     }
   }
 
-  /** Add every file that a computed import can name. Returns those in its fixed folder. */
-  #addComputedStart(start: string, audience: Audience): readonly string[] {
+  /** Add every file that a computed import can name. */
+  #addComputedStart(start: string, audience: Audience): void {
     const key = `${audience}\0${start}`;
-    if (start === "") return [];
-    const known = this.#computedStarts.get(key);
-    if (known) return known;
-    const targets = findImportable(this.#sortedPaths, start);
-    this.#computedStarts.set(key, targets);
-    for (const target of targets) this.#add(target, audience);
+    if (start === "" || this.#computedStarts.has(key)) return;
+    this.#computedStarts.add(key);
     const { looseFilesFor, withPageFiles } = this.#input;
-    if (audience === "server" || !(looseFilesFor || withPageFiles)) return targets;
+    const targets = findImportable(this.#sortedPaths, start);
+    for (const target of targets) this.#add(target, audience);
+    if (audience === "server") {
+      if (withPageFiles) this.#links.server.set(folderLink(start), targets);
+      return;
+    }
+    if (!looseFilesFor && !withPageFiles) return;
+    // The browser imports these by an address that it completes itself.
+    for (const target of targets) this.#markAddressed(target);
     // A lookup finds a name that is missing in this folder in some other folders.
     for (const stem of listModuleSourceStems(start, this.#input.hostedRelease).slice(1)) {
       for (const path of findImportable(this.#sortedPaths, stem)) {
@@ -2062,7 +2070,6 @@ class BrowserModuleCollector {
         }
       }
     }
-    return targets;
   }
 
   #addOtherFolder(path: string, folder: string): void {
@@ -2117,6 +2124,11 @@ class BrowserModuleCollector {
     this.#add(path, "browser", folder);
   }
 
+  /** A page that reaches this file can load files that are not known here. */
+  #markOpen(path: string): void {
+    if (this.#input.withPageFiles) this.#links.open.add(path);
+  }
+
   #markAddressed(path: string): void {
     if (this.#input.withPageFiles) this.#addressed.add(path);
   }
@@ -2152,7 +2164,7 @@ class BrowserModuleCollector {
     if (this.#input.withPageFiles) this.#addUnreadAddresses(source);
     if (error instanceof UncheckedFileError) {
       this.#provisional = true;
-      this.#links.open.add(path);
+      this.#markOpen(path);
     } else this.#reportFailure("Imports could not be read", path, error);
   }
 

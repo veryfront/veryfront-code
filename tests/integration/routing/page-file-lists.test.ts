@@ -389,6 +389,22 @@ describe("files that a published page lists", () => {
     }
   });
 
+  it("keeps a page's frontmatter out of answers for its code", async () => {
+    const files = {
+      ...makeFiles("pages"),
+      "pages/notes.mdx": "---\ntitle: Notes\nnote: TEXT_frontmatter\n---\n\n# TEXT_notes",
+      "lib/widgets/chart.tsx": `import "/_vf_modules/pages/notes.js";`,
+    };
+    await withSite("pages", files, async ({ request }) => {
+      const code = await (await request("/_vf_modules/pages/notes.js")).text();
+      assertStringIncludes(code, "TEXT_notes");
+      assert(!code.includes("TEXT_frontmatter"), code);
+      const response = await request("/_veryfront/pages/notes.js");
+      assertEquals(response.status, 404);
+      await response.body?.cancel();
+    });
+  });
+
   it("sends no listed file while the release's list can't be read", async () => {
     for (const mode of ["pages", "app"] as const) {
       await withSite(mode, makeFiles(mode), async ({ request, releaseId }) => {

@@ -2592,6 +2592,18 @@ describe("browser modules", () => {
     const open = { ...files, "lib/load.ts": `export const load = (name) => import(name);` };
     assertEquals((await collect(open)).addressed.size > 1, true);
     assertEquals((await collect(open, undefined, false, undefined, false)).addressed.size, 0);
+    const onServer = {
+      "app/page.tsx":
+        `export default async ({ k }) => [(await import("../views/" + k)).default, await import(k)];`,
+      "views/first.tsx": `export default () => null;`,
+    };
+    for (const withPageFiles of [true, false]) {
+      const { links } = await collect(onServer, undefined, true, undefined, withPageFiles);
+      assertEquals([links.server.size > 0, links.open.size], [
+        withPageFiles,
+        withPageFiles ? 1 : 0,
+      ]);
+    }
     assertEquals(plain.findFile("/_vf_modules/lib/named.js"), undefined);
   });
 
@@ -2612,8 +2624,9 @@ describe("browser modules", () => {
       true,
     );
     const views = ["views/first.tsx", "views/second.tsx"];
-    assertEquals(links.server.get("app/fixed/page.tsx"), views);
-    assertEquals(links.server.get("app/same/page.tsx"), views);
+    for (const page of ["app/fixed/page.tsx", "app/same/page.tsx"]) {
+      assertEquals(links.server.get(page)?.flatMap((link) => links.server.get(link)), views);
+    }
     assertEquals(links.server.get("views/first.tsx"), ["ui/Island.tsx"]);
     assertEquals([...links.open], ["app/any/page.tsx"]);
     assertEquals([...addressed], []);

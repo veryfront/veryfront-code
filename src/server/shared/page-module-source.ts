@@ -83,7 +83,12 @@ export async function checkPageAddress(
   const { entity } = await resolver.resolvePage(slug, { signal });
   const path = toProjectPath(entity.path, projectDir);
   if (path === null) return { access: "open" };
-  return await checkModuleAddress({ adapter, projectDir, projectId, releaseId, config }, path);
+  const address = await checkModuleAddress(
+    { adapter, projectDir, projectId, releaseId, config },
+    path,
+  );
+  // The code of a Markdown page also holds its frontmatter, which its module address leaves out.
+  return address.access === "named" && /\.mdx?$/.test(path) ? { access: "closed" } : address;
 }
 
 /**
