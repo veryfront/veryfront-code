@@ -11,7 +11,7 @@ import type { DataResponseMetadata, DataResult, StaticDataResult } from "./types
  * `postMessage`. Worker-side code normalises a thrown control result before it
  * is posted back, while the object is still in-realm.
  */
-const DATA_CONTROL_RESULT = Symbol.for("veryfront.dataControlResult");
+export const DATA_CONTROL_RESULT = Symbol.for("veryfront.dataControlResult");
 
 /**
  * Mark a result as framework-produced control flow.

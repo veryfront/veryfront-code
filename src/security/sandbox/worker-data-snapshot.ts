@@ -1,3 +1,4 @@
+import { DATA_CONTROL_RESULT } from "#veryfront/data/helpers.ts";
 import type { SerializedDataResult } from "./worker-types.ts";
 import {
   arrayElement,
@@ -304,9 +305,13 @@ function appendDataResultContent(
 
 export function snapshotDataResultForBoundary(value: unknown): SerializedDataResult {
   try {
+    // `redirect()` and `notFound()` brand their result with a hidden symbol.
+    // It is the only hidden key a result may carry, and it is not copied.
     const { record: result } = requirePlainDataRecord(
       value,
       "data result",
+      undefined,
+      DATA_CONTROL_RESULT,
     );
     const rawProps = readOptionalDataProperty(result, "props");
     const rawRedirect = readOptionalDataProperty(result, "redirect");
