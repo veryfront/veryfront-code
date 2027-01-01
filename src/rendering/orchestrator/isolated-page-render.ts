@@ -66,6 +66,7 @@ import {
   firstIsolatedRenderBlocker,
   type IsolatedRenderSupportInput,
 } from "./isolated-render-blockers/index.ts";
+import { loadProjectReact } from "../isolated-dependencies.ts";
 import { clientErrorBoundaryProps } from "../rsc/page-island.ts";
 import { findAppRouterComponents } from "./isolated-app-router.ts";
 import { errorBoundaryRendered, isSSRControlOutcome, resolveSSRFailure } from "../ssr-outcome.ts";
@@ -312,6 +313,19 @@ export async function prepareIsolatedPageModules(
   input: IsolatedPageModulesInput,
   within: <T>(work: Promise<T>) => Promise<T> = (work) => work,
 ) {
+  const { options } = input;
+  const renderer = await loadProjectReact(
+    {
+      cacheKey: options.dependencyPinningCacheKey,
+      dependencies: options.dependencyPinningDependencies,
+      configuredVersions: options.dependencyPinningConfiguredVersions,
+    },
+    within,
+    {
+      readyOnly: input.provisional !== undefined,
+      givesWay: input.giveWay !== undefined || input.checkedSources !== undefined,
+    },
+  );
   const prepare = input.prepareModule ?? ((modulePath, layoutPaths) =>
     prepareRenderModule({
       projectDir: input.projectDir,
@@ -320,6 +334,7 @@ export async function prepareIsolatedPageModules(
       adapter: input.adapter,
       config: input.config,
       dependencies: input.options.dependencyPinningDependencies,
+      reactVersion: renderer?.version,
       content: contentInputs(input),
       clientBoundaries: input.options.clientBoundaries,
       nodePositions: input.options.environment === "preview",
@@ -366,7 +381,16 @@ export async function prepareIsolatedPageModules(
     throw isolatedRenderUnsupported(`the component "${registered}" without an import in MDX`);
   }
   const prepared = await build(pagePath);
-  return { prepared, build, contentBundle, layoutPaths, wrapperPaths, loadingPath, errorPath };
+  return {
+    prepared,
+    renderer,
+    build,
+    contentBundle,
+    layoutPaths,
+    wrapperPaths,
+    loadingPath,
+    errorPath,
+  };
 }
 
 /**
@@ -421,6 +445,7 @@ function renderInProjectWorker(
     const pagePath = pageFile(input);
     const {
       prepared,
+      renderer,
       build,
       contentBundle,
       wrapperPaths,
@@ -476,6 +501,7 @@ function renderInProjectWorker(
         keepWorker: true,
         signal,
         provisional: input.provisional,
+        renderer,
       });
 
     // The error component replaces the page inside the same layouts, which get

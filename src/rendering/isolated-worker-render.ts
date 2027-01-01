@@ -18,6 +18,7 @@ import type { ProvisionalRender } from "#veryfront/security/sandbox/provisional-
 import type {
   IsolatedHeadRegistration,
   IsolatedPageRenderContext,
+  PreparedReactRenderer,
   RenderSSRRequest,
 } from "#veryfront/security/sandbox/worker-types.ts";
 import type { DataWorkerAdmission } from "#veryfront/data/server-data-fetcher.ts";
@@ -162,6 +163,8 @@ export interface WorkerRenderInput {
   signal?: AbortSignal;
   /** Set when the caller may throw the result away and render the page elsewhere. */
   provisional?: ProvisionalRender;
+  /** The project's React, when the built-in renderer has another version. */
+  renderer?: PreparedReactRenderer;
 }
 
 /** What a project's component threw, including its sanitized worker stack. */
@@ -218,6 +221,7 @@ export async function renderPreparedModuleInWorker(
     pool.execute(admission.workerId, readPaths, renderRequest(), {
       signal: cancel.signal,
       ...(input.provisional ? { provisional: input.provisional } : {}),
+      ...(input.renderer ? { renderer: input.renderer } : {}),
       // The host-owned worker scope names the project; the shared base
       // directory of a hosted runtime does not.
       projectKey: input.workerScope === "" ? undefined : input.workerScope,

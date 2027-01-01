@@ -61,6 +61,7 @@ import type {
 } from "./worker-types.ts";
 import {
   MAX_PROJECT_WORK_JSON_BYTES,
+  MAX_REACT_MODULE_URL_CHARS,
   MAX_WORKER_BODY_BYTES,
   MAX_WORKER_HOST_CALL_NAME_CHARS,
   MAX_WORKER_REQUEST_ID_CHARS,
@@ -212,6 +213,8 @@ installWorkerConsole((message) => sendControlMessage(message));
 type InitializeEgressMessage = {
   type: "initialize-egress";
   rendererModuleUrl?: string;
+  /** Holds the React to render with instead of that renderer's. */
+  reactModuleUrl?: string;
   /** Start without the code for agents, models and skills, which no page can use. */
   rendersPagesOnly?: boolean;
   options: InstalledWorkerEgressGuardOptions;
@@ -591,6 +594,8 @@ export function makeProjectPathGuard(projectDir: string): (path: string) => Prom
 // workers never receive or resolve a renderer, and there is deliberately no
 // implicit framework fallback.
 let isolatedSsrRendererModuleUrl: string | null = null;
+/** The React the host prepared for this worker, as a `data:` address. */
+let reactModuleUrl: string | null = null;
 let isolatedSsrRendererPromise: Promise<Readonly<IsolatedSsrRenderer>> | null = null;
 
 function rendererBoundaryError(stage: "import" | "initialization", cause: unknown): Error {
@@ -681,7 +686,21 @@ function snapshotIsolatedSsrRenderer(value: unknown): Readonly<IsolatedSsrRender
   });
 }
 
+/** The renderer of the React that the host prepared. It loads before any project module. */
+async function initializeReactRenderer(moduleUrl: string): Promise<Readonly<IsolatedSsrRenderer>> {
+  try {
+    const { createReactSsrRendererFactory } = await import(
+      "#veryfront/extensions/rendering/react-ssr-renderer.ts"
+    );
+    const modules = await withImportContextReset(moduleUrl, (address) => import(address));
+    return snapshotIsolatedSsrRenderer(createReactSsrRendererFactory(modules)());
+  } catch (cause) {
+    throw rendererBoundaryError("import", cause);
+  }
+}
+
 async function initializeIsolatedSsrRenderer(): Promise<Readonly<IsolatedSsrRenderer>> {
+  if (reactModuleUrl !== null) return await initializeReactRenderer(reactModuleUrl);
   const moduleUrl = isolatedSsrRendererModuleUrl;
   if (moduleUrl === null) {
     throw new NativeError(
@@ -2866,7 +2885,7 @@ async function startFromBootstrap(event: MessageEvent<InitializeEgressMessage>):
   const bootstrap = requireRecordShape(
     message,
     ["type", "options", "controlPort"],
-    ["rendererModuleUrl", "rendersPagesOnly"],
+    ["rendererModuleUrl", "reactModuleUrl", "rendersPagesOnly"],
     "bootstrap",
   );
   if (readDataProperty(bootstrap, "type") !== "initialize-egress") return;
@@ -2883,6 +2902,17 @@ async function startFromBootstrap(event: MessageEvent<InitializeEgressMessage>):
   isolatedSsrRendererModuleUrl = rendererModuleUrlProperty.present
     ? validateIsolatedSsrRendererModuleUrl(rendererModuleUrlProperty.value)
     : null;
+  const reactModuleUrlProperty = readOptionalDataProperty(bootstrap, "reactModuleUrl");
+  if (reactModuleUrlProperty.present) {
+    const { value } = reactModuleUrlProperty;
+    if (
+      typeof value !== "string" || value.length > MAX_REACT_MODULE_URL_CHARS ||
+      !apply(stringStartsWith, value, ["data:text/javascript;"])
+    ) {
+      throw new NativeTypeError("Invalid React module of a worker");
+    }
+    reactModuleUrl = value;
+  }
 
   workerControlPort = port;
   postControlPortMessage = (

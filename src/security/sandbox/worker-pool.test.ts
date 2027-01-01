@@ -215,6 +215,7 @@ class ControlledWorker {
   readonly allowInternalEgress: boolean | undefined;
   readonly permissions: ProjectWorkerOptions["permissions"];
   readonly isolatedSsrRendererModuleUrl: string | undefined;
+  readonly reactRenderer: ProjectWorkerOptions["reactRenderer"];
   readonly rendersPagesOnly: boolean | undefined;
   readonly requestTimeoutMs: number;
   readonly runner: ProjectWorkerOptions["runner"];
@@ -256,6 +257,7 @@ class ControlledWorker {
     this.allowInternalEgress = options.allowInternalEgress;
     this.permissions = options.permissions;
     this.isolatedSsrRendererModuleUrl = options.isolatedSsrRendererModuleUrl;
+    this.reactRenderer = options.reactRenderer;
     this.rendersPagesOnly = options.rendersPagesOnly;
     this.requestTimeoutMs = options.requestTimeoutMs;
     this.runner = options.runner;
@@ -649,6 +651,56 @@ testSuite("WorkerPool", () => {
     );
     assertEquals(getterCalls, 0);
     assertEquals(pool.getStats().poolSize, 0);
+  });
+
+  it("gives a worker another React without any folder to read it from", async () => {
+    const controlled = createControlledPool();
+    await pool.shutdown();
+    pool = controlled.pool;
+    const react = (version: string) => ({
+      version,
+      sha256: version,
+      moduleUrl: `data:text/javascript;base64,${btoa(version)}`,
+    });
+    const render = (id: string, renderer?: ReturnType<typeof react>) => {
+      const response = pool.execute("own-react", ["/tmp"], makeSSRRequest(id), { renderer });
+      const worker = latestWorker(controlled.workers, "own-react");
+      worker.complete(id);
+      return response.then(() => worker);
+    };
+    const first = await render("first", react("19.9.1"));
+    assertEquals(first.reactRenderer, react("19.9.1"));
+    assertEquals(first.isolatedSsrRendererModuleUrl, undefined);
+    const plain = pool.getOrCreateWorker("no-renderer", ["/tmp"]) as unknown as ControlledWorker;
+    assertEquals(first.permissions.read, plain.permissions.read);
+    // A worker keeps its React. Another version gets another worker.
+    assert(await render("second", react("19.9.1")) === first);
+    const other = await render("third", react("19.9.2"));
+    assert(other !== first);
+    assertEquals(other.reactRenderer?.version, "19.9.2");
+    const builtIn = await render("fourth");
+    assertEquals(builtIn.reactRenderer, undefined);
+    assertExists(builtIn.isolatedSsrRendererModuleUrl);
+  });
+
+  it("takes no place from another project for a request that gives way", async () => {
+    const controlled = createControlledPool({ maxPoolSize: 1 });
+    await pool.shutdown();
+    pool = controlled.pool;
+    const render = (project: string, id: string, givesWay: boolean) => {
+      const response = pool.execute(project, ["/tmp"], makeSSRRequest(id), {
+        givesWay,
+        projectKey: project,
+      });
+      controlled.workers.get(project)?.at(-1)?.complete(id);
+      return response;
+    };
+    await render("first", "a", false);
+    await assertRejects(() => render("other", "b", true), WorkerPoolLimitError);
+    assertEquals(latestWorker(controlled.workers, "first").terminateCalls, 0);
+    // Without it, an idle worker is replaced.
+    await render("other", "c", false);
+    assertEquals(pool.getStats().poolSize, 1);
   });
 
   it("adds canonical extension read roots and module URL only to SSR workers", async () => {

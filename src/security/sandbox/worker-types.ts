@@ -108,6 +108,18 @@ export interface SerializedDataResult {
 // Worker Request / Response Protocol
 // ---------------------------------------------------------------------------
 
+/** The longest address of a prepared React. The host and the worker both check it. */
+export const MAX_REACT_MODULE_URL_CHARS = 4 * 1024 * 1024;
+
+/** A version of React that a worker renders with instead of the built-in one. */
+export interface PreparedReactRenderer {
+  readonly version: string;
+  /** Of the module's source. Tells workers with different renderers apart. */
+  readonly sha256: string;
+  /** A `data:` address that holds the whole module, so a worker reads no file for it. */
+  readonly moduleUrl: string;
+}
+
 /**
  * Immutable, host-prepared JavaScript sent across the worker boundary.
  *

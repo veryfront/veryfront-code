@@ -150,32 +150,36 @@ function decodedVersion(version: string): string {
  * React, so a module never gets a second copy, and `react-dom` likewise. A
  * version the renderer does not satisfy is refused.
  */
-export const selectRenderPackageSource: PackageSourceSelector = (request, { url, store }) => {
-  const { name, version } = request;
-  if (isReactPackage(name)) {
-    const subpath = request.subpath.replace(/\.js$/, "");
-    const provided = name === "react" ? RENDERER_REACT_SUBPATHS : RENDERER_REACT_DOM_SUBPATHS;
-    if (!provided.has(subpath)) {
-      throw new Error(unsupportedMessage(`"${name}${subpath}"`));
+export function renderPackageSourceSelector(
+  reactVersion: string = REACT_DEFAULT_VERSION,
+): PackageSourceSelector {
+  return (request, { url, store }) => {
+    const { name, version } = request;
+    if (isReactPackage(name)) {
+      const subpath = request.subpath.replace(/\.js$/, "");
+      const provided = name === "react" ? RENDERER_REACT_SUBPATHS : RENDERER_REACT_DOM_SUBPATHS;
+      if (!provided.has(subpath)) {
+        throw new Error(unsupportedMessage(`"${name}${subpath}"`));
+      }
+      const range = version === null ? "*" : decodedVersion(version);
+      if (versionAdmission(reactVersion, range) !== true) {
+        throw new Error(unsupportedMessage(`"${name}@${range}"`));
+      }
+      return { specifier: `${name}${subpath}` };
     }
-    const range = version === null ? "*" : decodedVersion(version);
-    if (versionAdmission(REACT_DEFAULT_VERSION, range) !== true) {
-      throw new Error(unsupportedMessage(`"${name}@${range}"`));
+    const built = ESM_SH_BUILD_PATH.test(request.subpath);
+    // The remote import plugin loads what the store cannot link by URL.
+    if (url) return built || !store.acceptsVersion(version) ? "remote" : "store";
+    if (built) throw new Error(unsupportedMessage(`"${name}${request.subpath}"`));
+    if (!store.acceptsVersion(version)) {
+      const what = `the package "${name}" at "${
+        version ?? "latest"
+      }", which is not an exact version,`;
+      throw new Error(unsupportedMessage(what));
     }
-    return { specifier: `${name}${subpath}` };
-  }
-  const built = ESM_SH_BUILD_PATH.test(request.subpath);
-  // The remote import plugin loads what the store cannot link by URL.
-  if (url) return built || !store.acceptsVersion(version) ? "remote" : "store";
-  if (built) throw new Error(unsupportedMessage(`"${name}${request.subpath}"`));
-  if (!store.acceptsVersion(version)) {
-    const what = `the package "${name}" at "${
-      version ?? "latest"
-    }", which is not an exact version,`;
-    throw new Error(unsupportedMessage(what));
-  }
-  return "store";
-};
+    return "store";
+  };
+}
 
 function isReactPackage(name: string | undefined): boolean {
   return name === "react" || name === "react-dom";

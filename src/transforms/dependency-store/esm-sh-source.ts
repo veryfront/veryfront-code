@@ -210,7 +210,7 @@ async function fetchOnce(url: string): Promise<RegistryResponse> {
   }
 }
 
-const fetchFromEsmSh: RegistryFetch = async (url) => {
+export const fetchFromEsmSh: RegistryFetch = async (url) => {
   let lastError: unknown;
   for (let attempt = 1; attempt <= FETCH_ATTEMPTS; attempt += 1) {
     try {

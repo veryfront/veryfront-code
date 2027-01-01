@@ -54,6 +54,7 @@ import { deserializeWorkerError } from "./worker-error-boundary.ts";
 import { isRouteStreamMessageType, RouteRequestStream } from "./route-request-stream.ts";
 import type {
   IsolatedHeadRegistration,
+  PreparedReactRenderer,
   RouteStreamBreach,
   RouteStreamLimits,
   SerializedError,
@@ -331,6 +332,8 @@ export interface ProjectWorkerOptions {
   workerScriptUrl?: string;
   /** Extension-owned renderer module imported only for isolated SSR requests. */
   isolatedSsrRendererModuleUrl?: string;
+  /** The React to render with instead of that renderer's. */
+  reactRenderer?: PreparedReactRenderer;
   /** Start without the code for agents, models and skills, which no page can use. */
   rendersPagesOnly?: boolean;
   /**
@@ -690,6 +693,7 @@ export class ProjectWorker {
   private readonly runner: "worker" | "process";
   private readonly runnerSpares: ProjectWorkerOptions["runnerSpares"];
   private readonly isolatedSsrRendererModuleUrl?: string;
+  private readonly reactModuleUrl?: string;
   private readonly rendersPagesOnly: boolean;
   private egressResolveHost?: ResolveWorkerHost;
   private readonly allowInternalEgress: boolean;
@@ -715,6 +719,7 @@ export class ProjectWorker {
     this.isolatedSsrRendererModuleUrl = options.isolatedSsrRendererModuleUrl === undefined
       ? undefined
       : validateIsolatedSsrRendererModuleUrl(options.isolatedSsrRendererModuleUrl);
+    this.reactModuleUrl = options.reactRenderer?.moduleUrl;
     this.egressResolveHost = options.egressResolveHost;
     if (typeof options.allowInternalEgress !== "boolean") {
       throw new TypeError("Project worker allowInternalEgress must be a boolean");
@@ -900,6 +905,7 @@ export class ProjectWorker {
             ...(this.isolatedSsrRendererModuleUrl === undefined
               ? {}
               : { rendererModuleUrl: this.isolatedSsrRendererModuleUrl }),
+            ...(this.reactModuleUrl === undefined ? {} : { reactModuleUrl: this.reactModuleUrl }),
             ...(this.rendersPagesOnly ? { rendersPagesOnly: true } : {}),
             options: {
               allowInternalEgress,

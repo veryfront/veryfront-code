@@ -147,6 +147,7 @@ import {
   ISOLATED_API_PREPARATION_UNSUPPORTED_REASON,
 } from "./isolation-capability.ts";
 import type {
+  PreparedReactRenderer,
   PreparedWorkerModule,
   ProjectWorkKind,
   RenderSSRRequest,
@@ -703,6 +704,13 @@ export interface WorkerExecuteOptions {
    */
   provisional?: ProvisionalRender;
   /**
+   * Takes a free place, or an idle one of its own project, and nothing from
+   * another project. Its worker ends first when a place is needed.
+   */
+  givesWay?: boolean;
+  /** The React a page render needs instead of the one of the registered renderer. */
+  renderer?: PreparedReactRenderer;
+  /**
    * Rejects a cancelled request only once its project code has ended or its
    * worker stopped, for a caller that reports the code as stopped.
    */
@@ -809,8 +817,16 @@ function readProcessMemory(): WorkerPoolMemorySample {
 }
 
 interface IsolatedSsrRendererAdmission {
+  /** What a worker with this renderer is known by. */
   readonly moduleUrl: string;
   readonly readPaths: readonly string[];
+  readonly reactRenderer?: PreparedReactRenderer;
+}
+
+/** A worker gets such a renderer when it starts, and no folder to read it from. */
+function admitReactRenderer(reactRenderer: PreparedReactRenderer): IsolatedSsrRendererAdmission {
+  const { version, sha256 } = reactRenderer;
+  return { moduleUrl: `react:${version}:${sha256}`, readPaths: [], reactRenderer };
 }
 
 function canonicalizePath(path: string): string {
@@ -1413,7 +1429,9 @@ export class WorkerPool {
       requestTimeoutMs: this.config.requestTimeoutMs,
       routeStreamLimits: this.routeStreamLimits(),
       allowInternalEgress: disposable?.offline ? false : this.config.allowInternalEgress,
-      isolatedSsrRendererModuleUrl: rendererModuleUrl ?? undefined,
+      ...(renderer?.reactRenderer
+        ? { reactRenderer: renderer.reactRenderer }
+        : { isolatedSsrRendererModuleUrl: rendererModuleUrl ?? undefined }),
       rendersPagesOnly: kind === "render",
       runner,
       ...(runner === "process" && this.runnerSpares ? { runnerSpares: this.runnerSpares } : {}),
@@ -1537,9 +1555,7 @@ export class WorkerPool {
       "workerPool.execute",
       async () => {
         const renderer = request.type === "render-ssr"
-          ? captureIsolatedSsrRendererAdmission(
-            this.resolveIsolatedSsrRendererProvider(),
-          )
+          ? this.admitRenderer(options.renderer)
           : undefined;
         const admittedReadPaths = renderer ? [...readPaths, ...renderer.readPaths] : readPaths;
         const projectKey = callerProjectKey ??
@@ -1590,7 +1606,7 @@ export class WorkerPool {
               kind,
               signal,
               callBudget,
-              provisional !== undefined,
+              provisional !== undefined || options.givesWay === true,
             );
             if (callBudget !== undefined && admitted instanceof Promise) queuedAt = Date.now();
             // Immediate admission stays synchronous so the worker receives the
@@ -2504,6 +2520,12 @@ export class WorkerPool {
         `Worker pool capacity reached (${size}/${this.config.maxPoolSize}); all workers are busy or retiring`,
       );
     }
+  }
+
+  private admitRenderer(reactRenderer?: PreparedReactRenderer): IsolatedSsrRendererAdmission {
+    return reactRenderer
+      ? admitReactRenderer(reactRenderer)
+      : captureIsolatedSsrRendererAdmission(this.resolveIsolatedSsrRendererProvider());
   }
 
   /**
