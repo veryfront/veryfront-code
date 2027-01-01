@@ -6,6 +6,22 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Rename the filesystem dependency history capability
+
+Custom filesystem adapters that implement `readDependencyMetadataHistory` must
+rename that optional method to `getDependencyMetadataHistory`. Its arguments,
+return value and request behavior are unchanged. The internal API client uses
+`dependencies.getHistory({ branch, signal })` for the same operation.
+
+Affected exports
+
+- `src/platform/adapters/base#FileSystemAdapter changed`
+
+The optional `APIRoute.maxBodySize` setting remains compatible. Its declaration
+also references the renamed filesystem capability.
+
+- `.#APIRoute changed`
+
 ### Breaking: `veryfront/knowledge` no longer repeats "Project" in its names
 
 Rename `projectKnowledge()` to `knowledge()`. It takes the same options and

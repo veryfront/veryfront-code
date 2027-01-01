@@ -633,7 +633,7 @@ export class VeryfrontAPIOperations {
     return getProjectSchema().parse(raw);
   }
 
-  async readDependencyMetadataHistory(
+  async getDependencyMetadataHistory(
     projectRef: string,
     expectedProjectId: string,
     requestedBranch: string | null,
@@ -1269,28 +1269,6 @@ export class VeryfrontAPIOperations {
     );
   }
 
-  /** @deprecated Use `getStyleArtifact`. */
-  resolveStyleArtifact(projectRef: string, input: GetStyleArtifactInput): Promise<StyleArtifact> {
-    return this.getStyleArtifact(projectRef, input);
-  }
-
-  /** @deprecated Use `startStyleArtifactBuild`. */
-  ensureStyleArtifactBuild(
-    projectRef: string,
-    input: StartStyleArtifactBuildInput,
-  ): Promise<StyleArtifact> {
-    return this.startStyleArtifactBuild(projectRef, input);
-  }
-
-  /** @deprecated Use `updateStyleArtifact`. */
-  upsertStyleArtifact(
-    projectRef: string,
-    input: UpdateStyleArtifactInput,
-    signal?: AbortSignal,
-  ): Promise<StyleArtifact> {
-    return this.updateStyleArtifact(projectRef, input, signal);
-  }
-
   // ===========================================================================
   // Dependency artifact build operations
   // ===========================================================================
@@ -1478,56 +1456,6 @@ export class VeryfrontAPIOperations {
       replaySafe: true,
     });
     return getReleaseAssetManifestStateResponseSchema().parse(raw);
-  }
-
-  /** @deprecated Use `startReleaseAssetManifestBuild`. */
-  beginReleaseAssetManifestBuild(
-    projectRef: string,
-    version: string,
-    signal?: AbortSignal,
-  ): Promise<ReleaseAssetManifestBuildResponse> {
-    return this.startReleaseAssetManifestBuild(projectRef, version, signal);
-  }
-
-  /** @deprecated Use `writeReleaseAsset`. */
-  uploadReleaseAsset(
-    projectRef: string,
-    version: string,
-    contentHash: string,
-    contentType: string,
-    bytes: Uint8Array,
-    signal?: AbortSignal,
-  ): Promise<ReleaseAssetUploadResponse> {
-    return this.writeReleaseAsset(projectRef, version, contentHash, contentType, bytes, signal);
-  }
-
-  /** @deprecated Use `writeReleaseAssetManifest`. */
-  putReleaseAssetManifest(
-    projectRef: string,
-    version: string,
-    manifest: unknown,
-    signal?: AbortSignal,
-  ): Promise<ReleaseAssetManifestStateResponse> {
-    return this.writeReleaseAssetManifest(projectRef, version, manifest, signal);
-  }
-
-  /** @deprecated Use `updateReleaseAssetManifestState`. */
-  reportReleaseAssetManifestState(
-    projectRef: string,
-    version: string,
-    state: "partial" | "failed",
-    error?: string,
-    signal?: AbortSignal,
-    manifestVersion?: number,
-  ): Promise<ReleaseAssetManifestStateResponse> {
-    return this.updateReleaseAssetManifestState(
-      projectRef,
-      version,
-      state,
-      error,
-      signal,
-      manifestVersion,
-    );
   }
 
   async getReleaseAssetManifest(
