@@ -64,7 +64,6 @@ import {
   MAX_PROJECT_WORK_JSON_BYTES,
   MAX_WORKER_BODY_BYTES,
   MAX_WORKER_HOST_CALL_NAME_CHARS,
-  MAX_WORKER_MODULE_SOURCE_BYTES,
   MAX_WORKER_REQUEST_ID_CHARS,
   MAX_WORKER_RETAINED_MODULE_SOURCE_BYTES,
   MAX_WORKER_RETAINED_MODULES,
@@ -137,7 +136,6 @@ import {
   publishWorkerRenderReact,
 } from "./worker-page-render.ts";
 import { encodeSandboxBytesAsBase64, encodeSandboxBytesAsHex } from "./worker-byte-encoding.ts";
-import { snapshotApplicationIdentity } from "#veryfront/security/application-auth/identity.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 import {
   enableHostAgentHandoff,
@@ -179,7 +177,6 @@ import {
   includesExpectedKey,
   invalidWorkerRequest,
   matches,
-  MAX_WORKER_HEADER_UTF8_BYTES,
   MAX_WORKER_RECORD_ENTRIES,
   MAX_WORKER_STRING_COLLECTION_UTF8_BYTES,
   MAX_WORKER_URL_CHARS,
@@ -205,6 +202,18 @@ import {
   snapshotDataResultForBoundary,
   snapshotStructuredDataRecord,
 } from "./worker-data-snapshot.ts";
+
+import {
+  copyUint8Array,
+  LOWERCASE_SHA256_PATTERN,
+  MAX_SAFE_INTEGER,
+  prevalidateWorkerRequestApplicationIdentity,
+  snapshotDataContext,
+  snapshotPagesContext,
+  snapshotPreparedWorkerModule,
+  snapshotSerializedRequest,
+  snapshotWorkerApplicationIdentity,
+} from "./worker-request-fields.ts";
 
 installWorkerConsole((message) => sendControlMessage(message));
 
@@ -310,7 +319,6 @@ const regexpReplace = RegExp.prototype[Symbol.replace];
 const defineProperty = Object.defineProperty;
 const objectFreeze = Object.freeze;
 const numberIsSafeInteger = Number.isSafeInteger;
-const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
 const denoReadDir = Deno.readDir.bind(Deno);
 const denoReadFile = Deno.readFile.bind(Deno);
 const denoReadTextFile = Deno.readTextFile.bind(Deno);
@@ -318,7 +326,6 @@ const denoRealPath = Deno.realPath.bind(Deno);
 const denoStat = Deno.stat.bind(Deno);
 const nativeWorkerClose = typeof globalThis.close === "function" ? globalThis.close : undefined;
 const WORKER_EXIT_MESSAGE = objectFreeze({ type: "worker-exit" as const });
-const LOWERCASE_SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const CANONICAL_ROUTE_METHOD_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Z]{1,64}$/;
 const CANONICAL_DEPENDENCY_PINNING_CACHE_KEY_PATTERN = /^on:(0|[1-9a-z][0-9a-z]{0,12})$/;
 const MAX_DEPENDENCY_PINNING_HASH = "3w5e11264sgsf";
@@ -331,8 +338,6 @@ const DATA_JAVASCRIPT_URL_PRESENCE_PATTERN =
 const STACK_LOCATION_PATTERN = /:(\d+):(\d+)\)?$/;
 const SANITIZED_DATA_MODULE_LABEL_PATTERN = /vf-api:(?:[0-9a-f]{64}|unknown)(?::\d+:\d+)?/;
 const MAX_WORKER_PATH_CHARS = 32 * 1024;
-const MAX_WORKER_HEADER_COUNT = 1_024;
-const MAX_WORKER_HEADER_FIELD_CHARS = 64 * 1024;
 const MAX_WORKER_PROJECT_ENV_UTF8_BYTES = 1024 * 1024;
 const MAX_WORKER_ROUTE_METHOD_COUNT = 128;
 
@@ -770,106 +775,6 @@ function getIsolatedSsrRenderer(): Promise<Readonly<IsolatedSsrRenderer>> {
 // Trusted Control-Channel Request Snapshots
 // ---------------------------------------------------------------------------
 
-function copyUint8Array(
-  value: unknown,
-  field: string,
-  maxBytes: number,
-): Uint8Array {
-  if (
-    value === null ||
-    typeof value !== "object" ||
-    isProxy(value) ||
-    getPrototypeOf(value) !== uint8ArrayPrototype ||
-    !typedArrayByteLengthGetter
-  ) {
-    return invalidWorkerRequest(field);
-  }
-
-  let byteLength: number;
-  let copy: Uint8Array;
-  try {
-    byteLength = apply(typedArrayByteLengthGetter, value, []) as number;
-    if (byteLength > maxBytes) return invalidWorkerRequest(field);
-    copy = new NativeUint8Array(byteLength);
-    apply(setBytes, copy, [value]);
-  } catch {
-    return invalidWorkerRequest(field);
-  }
-  if (byteLength !== apply(typedArrayByteLengthGetter, copy, [])) {
-    return invalidWorkerRequest(field);
-  }
-  return copy;
-}
-
-function snapshotPreparedWorkerModule(value: unknown): PreparedWorkerModule {
-  const record = requireRecordShape(
-    value,
-    ["source", "sha256"],
-    [],
-    "module",
-  );
-  const source = requireString(
-    readDataProperty(record, "source"),
-    "module.source",
-    MAX_SAFE_INTEGER,
-  );
-  const sha256 = requireString(
-    readDataProperty(record, "sha256"),
-    "module.sha256",
-    64,
-    false,
-  );
-  if (
-    !matches(LOWERCASE_SHA256_PATTERN, sha256) ||
-    byteLengthOf(encodeUtf8(source)) > MAX_WORKER_MODULE_SOURCE_BYTES
-  ) {
-    return invalidWorkerRequest("module");
-  }
-  return { source, sha256 };
-}
-
-function snapshotWorkerApplicationIdentity(value: unknown): ApplicationIdentity | null {
-  if (value === null) return null;
-  try {
-    return snapshotApplicationIdentity(value);
-  } catch {
-    return invalidWorkerRequest("applicationIdentity");
-  }
-}
-
-function prevalidateWorkerRequestApplicationIdentity(value: unknown): void {
-  const envelope = requirePlainDataRecord(value, "payload", 16).record;
-  const type = requireString(
-    readDataProperty(envelope, "type"),
-    "type",
-    64,
-    false,
-  );
-
-  if (type === "execute-app-route") {
-    const applicationIdentity = readOptionalDataProperty(
-      envelope,
-      "applicationIdentity",
-    );
-    if (!applicationIdentity.present) {
-      return invalidWorkerRequest("applicationIdentity");
-    }
-    snapshotWorkerApplicationIdentity(applicationIdentity.value);
-    return;
-  }
-
-  if (type === "execute-pages-route") {
-    const applicationIdentity = readOptionalDataProperty(
-      envelope,
-      "applicationIdentity",
-    );
-    if (!applicationIdentity.present) {
-      return invalidWorkerRequest("applicationIdentity");
-    }
-    snapshotWorkerApplicationIdentity(applicationIdentity.value);
-  }
-}
-
 function snapshotProjectEnv(
   value: unknown,
 ): Record<string, string> | undefined {
@@ -878,7 +783,6 @@ function snapshotProjectEnv(
     value,
     "projectEnv",
     false,
-    MAX_WORKER_PROJECT_ENV_UTF8_BYTES,
   );
   const keys = objectKeys(env);
   for (let index = 0; index < keys.length; index++) {
@@ -893,137 +797,6 @@ function snapshotProjectEnv(
     }
   }
   return env;
-}
-
-function snapshotHeaders(value: unknown): [string, string][] {
-  const rawHeaders = requireDenseArray(
-    value,
-    "headers",
-    MAX_WORKER_HEADER_COUNT,
-  );
-  const headers = new NativeArray<[string, string]>(rawHeaders.length);
-  const budget: StringSnapshotBudget = {
-    values: 0,
-    utf8Bytes: 0,
-    maxValues: MAX_WORKER_HEADER_COUNT * 2,
-    maxUtf8Bytes: MAX_WORKER_HEADER_UTF8_BYTES,
-  };
-
-  for (let index = 0; index < rawHeaders.length; index++) {
-    const rawPair = requireDenseArray(
-      arrayElement(rawHeaders, index, "headers"),
-      "header",
-      2,
-    );
-    if (rawPair.length !== 2) return invalidWorkerRequest("header");
-    const name = requireString(
-      arrayElement(rawPair, 0, "header"),
-      "header.name",
-      MAX_WORKER_HEADER_FIELD_CHARS,
-    );
-    const headerValue = requireString(
-      arrayElement(rawPair, 1, "header"),
-      "header.value",
-      MAX_WORKER_HEADER_FIELD_CHARS,
-    );
-    consumeStringBudget(budget, name, "headers");
-    consumeStringBudget(budget, headerValue, "headers");
-    const pair: [string, string] = [
-      name,
-      headerValue,
-    ];
-    defineDataProperty(headers, NativeString(index), pair);
-  }
-  return headers;
-}
-
-function snapshotSerializedRequest(value: unknown): SerializedRequest {
-  const record = requireRecordShape(
-    value,
-    ["url", "method", "headers", "body"],
-    [],
-    "request",
-  );
-  const rawBody = readDataProperty(record, "body");
-  return {
-    url: requireString(
-      readDataProperty(record, "url"),
-      "request.url",
-      MAX_WORKER_URL_CHARS,
-      false,
-    ),
-    method: requireString(
-      readDataProperty(record, "method"),
-      "request.method",
-      64,
-      false,
-    ),
-    headers: snapshotHeaders(readDataProperty(record, "headers")),
-    body: rawBody === null ? null : copyUint8Array(rawBody, "request.body", MAX_WORKER_BODY_BYTES),
-  };
-}
-
-function snapshotPagesContext(value: unknown): SerializedPagesContext {
-  const record = requireRecordShape(
-    value,
-    ["url", "method", "headers", "body", "params", "cookies"],
-    [],
-    "context",
-  );
-  const request = snapshotSerializedRequest({
-    url: readDataProperty(record, "url"),
-    method: readDataProperty(record, "method"),
-    headers: readDataProperty(record, "headers"),
-    body: readDataProperty(record, "body"),
-  });
-  return {
-    ...request,
-    params: snapshotStringRecord(
-      readDataProperty(record, "params"),
-      "context.params",
-      true,
-    ),
-    cookies: snapshotStringRecord(
-      readDataProperty(record, "cookies"),
-      "context.cookies",
-      false,
-    ) as Record<string, string>,
-  };
-}
-
-function snapshotDataContext(value: unknown): SerializedDataContext {
-  const record = requireRecordShape(
-    value,
-    ["params", "query", "request", "url"],
-    ["applicationIdentity"],
-    "context",
-  );
-  const applicationIdentity = readOptionalDataProperty(
-    record,
-    "applicationIdentity",
-  );
-  return {
-    params: snapshotStringRecord(
-      readDataProperty(record, "params"),
-      "context.params",
-      true,
-    ),
-    query: requireString(
-      readDataProperty(record, "query"),
-      "context.query",
-      MAX_WORKER_URL_CHARS,
-    ),
-    request: snapshotSerializedRequest(readDataProperty(record, "request")),
-    url: requireString(
-      readDataProperty(record, "url"),
-      "context.url",
-      MAX_WORKER_URL_CHARS,
-      false,
-    ),
-    applicationIdentity: applicationIdentity.present
-      ? snapshotWorkerApplicationIdentity(applicationIdentity.value)
-      : null,
-  };
 }
 
 function snapshotSSRDependencyPinning(
