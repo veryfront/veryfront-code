@@ -118,6 +118,7 @@ import {
 } from "#veryfront/routing/api/module-loader/loader.ts";
 import {
   assertOwnProcess,
+  isEnforced,
   projectExecutionUnavailableDetail,
   rendersOnlyInWorker,
 } from "../ssr-isolation-gate.ts";
@@ -169,6 +170,7 @@ import {
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { assembleRenderResult } from "./render-result-assembly.ts";
 import { QueryReads } from "../query-reads.ts";
+import { UnfinishedBuilds } from "../unfinished-builds.ts";
 import { isContentModulePath } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import {
   isMdxEsmExportMismatchError,
@@ -469,6 +471,21 @@ function throwCriticalModuleFailures(
   }
 }
 
+/** The build of a data module that its visits share. */
+interface DataModuleBuild {
+  readonly module: Promise<PreparedDataModule>;
+  readonly unfinished: UnfinishedBuilds;
+}
+
+/** Whether visits need the builds of the release check, as they take only finished ones or must wait. */
+function keepsPageBuilds({ projectId, environment }: RenderOptions): boolean {
+  const stage = getProjectRenderStage(
+    projectId,
+    environment === "preview" ? "preview" : "production",
+  );
+  return stage === "trial" || stage === "enforced";
+}
+
 function throwFetchedDataError(error: Error, responseMetadata: DataResponseMetadata): never {
   if (responseMetadata.headers || responseMetadata.cookies) {
     throw wrapDataResponseMetadataError(error, responseMetadata);
@@ -511,7 +528,7 @@ export class RenderPipeline {
   private readonly dataFetcher: DataFetcher;
   private readonly moduleLoaderConfig: ModuleLoaderConfig;
   /** Prepared (built, never host-evaluated) data module sources. */
-  private readonly preparedDataModules = new Map<string, Promise<PreparedDataModule>>();
+  private readonly preparedDataModules = new Map<string, DataModuleBuild>();
 
   constructor(config: RenderPipelineConfig) {
     this.config = config;
@@ -782,21 +799,26 @@ export class RenderPipeline {
   private prepareDataModule(
     modulePath: string,
     options: RenderOptions | undefined,
-  ): Promise<PreparedDataModule> {
+  ): DataModuleBuild {
     // The page renders in the worker with these versions, so its data does too.
     const dependencies = rendersOnlyInWorker(options)
       ? options?.dependencyPinningDependencies
       : undefined;
-    const prepare = () =>
-      prepareDataModule({
+    const prepare = (): DataModuleBuild => {
+      const unfinished = new UnfinishedBuilds();
+      const module = prepareDataModule({
         projectDir: this.config.projectDir,
         modulePath,
         adapter: this.config.adapter,
         config: this.config.config,
         dependencies,
+        onUnfinished: isEnforced(options) ? unfinished.note : undefined,
       }).catch((error: unknown) => {
         throw unsupportedImportRefusal(error) ?? error;
       });
+      module.then(() => unfinished.clear(), () => {});
+      return { module, unfinished };
+    };
     if (this.config.mode === "development") return prepare();
 
     const key = JSON.stringify([
@@ -814,7 +836,7 @@ export class RenderPipeline {
     }
     const pending = prepare();
     this.preparedDataModules.set(key, pending);
-    pending.catch(() => {
+    pending.module.catch(() => {
       if (this.preparedDataModules.get(key) === pending) this.preparedDataModules.delete(key);
     });
     return pending;
@@ -1168,6 +1190,7 @@ export class RenderPipeline {
               const remainingMs = Math.floor(deadline - performance.now());
               // A resolver may give the page relative to the project folder.
               const modulePath = pathHelper.resolve(this.config.projectDir, job.path);
+              let build: DataModuleBuild | undefined;
               try {
                 // Once the shared budget is spent, no further module is built
                 // or started.
@@ -1180,7 +1203,10 @@ export class RenderPipeline {
                     modulePath,
                     projectDir: this.config.projectDir,
                     select,
-                    prepareModule: () => this.prepareDataModule(modulePath, options),
+                    prepareModule: () => {
+                      build = this.prepareDataModule(modulePath, options);
+                      return build.module;
+                    },
                     skipsWithoutDataFunction: rendersOnlyInWorker(options),
                     timeoutMs: remainingMs,
                     repeatsFailure: options.repeatsFailure,
@@ -1195,8 +1221,15 @@ export class RenderPipeline {
                   error: null,
                   serverData: fetcher === "server",
                 });
-              } catch (error) {
+              } catch (cause) {
                 throwIfAborted(dataContext.signal);
+                const error = build
+                  ? build.unfinished.answer(
+                    cause,
+                    `Build of ${job.type} data`,
+                    DATA_FETCH_TIMEOUT_MS,
+                  )
+                  : cause;
                 results.push({ type: job.type, id: job.id, result: null, error: error as Error });
                 // A failed module decides the render; later modules would
                 // only spend the project's budget on a page that cannot be
@@ -1632,6 +1665,7 @@ export class RenderPipeline {
               timeoutMs: attempt?.timeoutMs,
               provisional: attempt?.provisional,
               onRender: attempt?.onRender,
+              keepsBuilds: isEnforced(options),
             }),
         );
       };
@@ -2160,10 +2194,7 @@ export class RenderPipeline {
       pageInfo.resolvedRouter ? { ...directories, router: pageInfo.resolvedRouter } : directories,
     );
     return await checkIsolatedPage({
-      lasting: getProjectRenderStage(
-        options.projectId,
-        options.environment === "preview" ? "preview" : "production",
-      ) === "trial",
+      lasting: keepsPageBuilds(options),
       giveWay,
       onBuildTime,
       pageInfo,
