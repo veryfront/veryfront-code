@@ -786,5 +786,16 @@
     "digests": {
       "./eval#EvalGateFailureSummary changed": "e122f8355902"
     }
+  },
+  {
+    "reason": "PromptConfig adds the optional suggestionSource content selection while keeping unmarked prompts unchanged.",
+    "migration": "No application change is required. The optional marker selects non-empty static content for a starter.",
+    "compatible": true,
+    "breaks": [
+      "src/prompt/schemas/prompt.schema#getPromptConfigSchema changed"
+    ],
+    "digests": {
+      "src/prompt/schemas/prompt.schema#getPromptConfigSchema changed": "a5ed76e441d6"
+    }
   }
 ]

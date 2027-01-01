@@ -156,15 +156,6 @@ export function snapshotPromptMCPConfig(
   return parsePromptMCPConfig(config);
 }
 
-/** Match the id Studio derives from the name, including file ids with underscores. */
-function matchesStudioPromptId(id: string, name: string): boolean {
-  const title = name.trim();
-  const slug = /^[a-z0-9][a-z0-9_-]*$/.test(title) && !title.endsWith("-")
-    ? title
-    : title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(?:^-)|(?:-$)/g, "") || "my-prompt";
-  return id === slug.slice(0, 128).replace(/-+$/, "");
-}
-
 /** Validate and snapshot the construction boundary without invoking caller code. */
 export function normalizePromptConfig(value: unknown): NormalizedPromptConfig {
   if (!isObjectRecord(value)) {
@@ -175,6 +166,11 @@ export function normalizePromptConfig(value: unknown): NormalizedPromptConfig {
   const description = readOwnDataProperty(value, "description", "Prompt description");
   const suggestion = readOwnDataProperty(value, "suggestion", "Prompt suggestion");
   const content = readOwnDataProperty(value, "content", "Prompt content");
+  const suggestionSource = readOwnDataProperty(
+    value,
+    "suggestionSource",
+    "Prompt suggestion source",
+  );
   const generate = readOwnDataProperty(value, "generate", "Prompt generator");
   const mcp = readOwnDataProperty(value, "mcp", "Prompt MCP configuration");
 
@@ -183,16 +179,19 @@ export function normalizePromptConfig(value: unknown): NormalizedPromptConfig {
       throw new TypeError("Prompt id must not be empty");
     }
   }
-  // Structured writes can omit a description. Only a matching Studio name identifies
-  // a label, so an unrelated starter never sends the prompt's instructions.
+  if (suggestionSource.value !== undefined && suggestionSource.value !== "content") {
+    throw new TypeError('Prompt suggestion source must be "content"');
+  }
+  const usesContent = suggestionSource.value === "content";
+  if (usesContent && (typeof content.value !== "string" || content.value.trim().length === 0)) {
+    throw new TypeError("A content suggestion must define non-empty static content");
+  }
   const staticId = description.value === null && typeof id.value === "string" &&
       typeof suggestion.value === "string" && suggestion.value.length > 0 &&
       typeof content.value === "string" && content.value.length > 0
     ? id.value
     : undefined;
-  const studio = staticId !== undefined && typeof suggestion.value === "string" &&
-    matchesStudioPromptId(staticId, suggestion.value);
-  const label = studio ? suggestion.value : staticId ?? description.value;
+  const label = staticId ?? description.value;
   if (typeof label !== "string") {
     throw new TypeError("Prompt description must be a string");
   }
@@ -210,7 +209,7 @@ export function normalizePromptConfig(value: unknown): NormalizedPromptConfig {
   return ObjectFreeze({
     id: id.value as string | undefined,
     description: label,
-    suggestion: (studio ? content.value : suggestion.value) as string | undefined,
+    suggestion: (usesContent ? content.value : suggestion.value) as string | undefined,
     content: content.value as string | undefined,
     generate: generate.value as PromptConfig["generate"],
     mcp: snapshotPromptMCPConfig(mcp.value as PromptMCPConfig | undefined),
