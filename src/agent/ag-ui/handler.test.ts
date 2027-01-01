@@ -17,7 +17,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createError, toError } from "#veryfront/errors/veryfront-error.ts";
-import { type AgUiCompletion, AgUiRequestSchema, createAgUiHandler } from "./handler.ts";
+import { type AgUiCompletion, createAgUiHandler, getAgUiRequestSchema } from "./handler.ts";
 import { AGENT_CHECK_HEADER, AGENT_NOT_FOUND_RESPONSE_ERROR } from "./agent-check.ts";
 import {
   type ApplicationInferenceAdmission,
@@ -360,7 +360,7 @@ describe("agent/ag-ui-handler", () => {
   });
 
   it("applies defaults for optional AG-UI fields", () => {
-    const parsed = AgUiRequestSchema.parse({
+    const parsed = getAgUiRequestSchema().parse({
       messages: [{
         id: "msg-1",
         role: "user",

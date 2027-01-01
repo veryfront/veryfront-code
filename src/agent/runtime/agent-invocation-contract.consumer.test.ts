@@ -1,10 +1,13 @@
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertStrictEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { RuntimeAgentRunInvocationSchema } from "./agent-invocation-contract.ts";
+import * as contract from "./agent-invocation-contract.ts";
 
 describe("agent/runtime-agent-invocation-contract consumer defaults", () => {
   it("parses exported schemas without requiring consumers to bootstrap extensions first", () => {
-    const parsed = RuntimeAgentRunInvocationSchema.parse({
+    const schema = contract.getRuntimeAgentRunInvocationSchema();
+    assertEquals("RuntimeAgentRunInvocationSchema" in contract, false);
+    assertStrictEquals(schema, contract.getRuntimeAgentRunInvocationSchema());
+    const parsed = schema.parse({
       run: {
         agentServiceId: "veryfront-platform-agent",
         agentId: "assistant",

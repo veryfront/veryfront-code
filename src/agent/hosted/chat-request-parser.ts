@@ -27,8 +27,8 @@ import type {
 import { stringifyUnknown } from "#veryfront/chat/conversation.ts";
 import {
   buildHostedChatRequestInputFromRuntimeAgentInvocation,
+  getHostedChatRequestSchema,
   type HostedChatRequest,
-  hostedChatRequestSchema,
 } from "./chat-request.ts";
 import {
   type RuntimeAgentRunInvocation,
@@ -1034,7 +1034,7 @@ export async function parseHostedChatRequestFromRequest(
   const requestBody = await parseRequestJson(request, DEFAULT_MAX_BODY_SIZE_BYTES);
   if (requestBody instanceof Response) return requestBody;
 
-  const parsed = hostedChatRequestSchema.safeParse(requestBody.value);
+  const parsed = getHostedChatRequestSchema().safeParse(requestBody.value);
   if (!parsed.success) {
     return createValidationErrorResponse({
       messagePrefix: "Invalid request",
@@ -1208,7 +1208,7 @@ export async function parseRuntimeAgentRunInvocationHostedChatRequestFromRequest
     return Response.json({ errorCode: "INVALID_RUN_EVENT_APPEND_TOKEN" }, { status: 403 });
   }
 
-  const chatRequest = hostedChatRequestSchema.safeParse(
+  const chatRequest = getHostedChatRequestSchema().safeParse(
     buildHostedChatRequestInputFromRuntimeAgentInvocation(invocation.data),
   );
   if (!chatRequest.success) {

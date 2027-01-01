@@ -24,8 +24,8 @@ import {
 } from "#veryfront/internal-agents/run-stream.ts";
 import { AgentRuntime } from "#veryfront/agent/runtime/index.ts";
 import {
+  getRuntimeAgentRunInvocationSchema,
   parseRuntimeAgentRunInvocationValue,
-  RuntimeAgentRunInvocationSchema,
 } from "#veryfront/agent/runtime/agent-invocation-contract.ts";
 import { parseAgUiJsonBody } from "#veryfront/agent/ag-ui/request-shared.ts";
 import { readBodyWithLimit } from "#veryfront/security/input-validation/limits.ts";
@@ -187,11 +187,12 @@ describe("run-scoped inference credential", () => {
     assertEquals(JSON.stringify(runtime).includes(inferenceAuthToken), false);
   });
 
-  it("keeps trusted invocation parsing off the public schema facade", () => {
+  it("keeps trusted invocation parsing independent of changes to the exported schema", () => {
     const inferenceAuthToken = "run-scoped-inference-token";
-    const originalParse = RuntimeAgentRunInvocationSchema.parse;
+    const schema = getRuntimeAgentRunInvocationSchema();
+    const originalParse = schema.parse;
     let publicParserCalled = false;
-    RuntimeAgentRunInvocationSchema.parse = (value: unknown) => {
+    schema.parse = (value: unknown) => {
       publicParserCalled = true;
       throw new Error(`public parser received ${String(value)}`);
     };
@@ -202,7 +203,7 @@ describe("run-scoped inference credential", () => {
       );
       assertEquals(parsed.credentials?.inferenceAuthToken, inferenceAuthToken);
     } finally {
-      RuntimeAgentRunInvocationSchema.parse = originalParse;
+      schema.parse = originalParse;
     }
 
     assertEquals(publicParserCalled, false);
@@ -1607,7 +1608,7 @@ describe("run-scoped inference credential", () => {
 
     let capturedAuthorization: string | null = null;
     try {
-      RuntimeAgentRunInvocationSchema.parse(runtimeAgentInvocation(inferenceToken));
+      getRuntimeAgentRunInvocationSchema().parse(runtimeAgentInvocation(inferenceToken));
       const wrappedFetch = createVeryfrontCloudFetch(
         inferenceToken,
         "https://93.184.216.34/ai/gateway/openai/v1",

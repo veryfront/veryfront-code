@@ -1,4 +1,4 @@
-import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { isUuid, toConversationPartsFromUiMessage } from "#veryfront/chat/conversation.ts";
 import type { ChatUiMessage } from "#veryfront/chat/types.ts";
@@ -37,22 +37,12 @@ export const getConversationRecordSchema = defineSchema((v) =>
     })
 );
 
-/** Schema for conversation record.
- * @deprecated Use getConversationRecordSchema()
- */
-export const ConversationRecordSchema = lazySchema(getConversationRecordSchema);
-
 /** Zod schema for get conversation message record. */
 export const getConversationMessageRecordSchema = defineSchema((v) =>
   v.object({
     id: v.string().uuid(),
   })
 );
-
-/** Schema for conversation message record.
- * @deprecated Use getConversationMessageRecordSchema()
- */
-export const ConversationMessageRecordSchema = lazySchema(getConversationMessageRecordSchema);
 
 /** Record shape for conversation message. */
 export type ConversationMessageRecord = InferSchema<
@@ -138,7 +128,7 @@ async function requestConversationRecord(input: {
   return controlPlaneJson({
     authToken: input.authToken,
     url: buildConversationPath(input.apiUrl, input.conversationId),
-    responseSchema: ConversationRecordSchema,
+    responseSchema: getConversationRecordSchema(),
     operation: "Fetch conversation",
   });
 }
@@ -178,7 +168,7 @@ export async function ensureConversationProjectLink(input: {
     url: buildConversationPath(input.apiUrl, input.conversationId),
     method: "PATCH",
     body: { project_reference: input.projectId },
-    responseSchema: ConversationRecordSchema,
+    responseSchema: getConversationRecordSchema(),
     operation: "Link conversation to project",
   });
 }
@@ -197,7 +187,7 @@ async function requestCreateConversationRecord(input: {
     url: `${input.apiUrl}/conversations`,
     method: "POST",
     body: input.body,
-    responseSchema: ConversationRecordSchema,
+    responseSchema: getConversationRecordSchema(),
     operation: "Create conversation",
   });
 }
@@ -232,7 +222,7 @@ async function requestCreateConversationMessage(input: {
     url: buildConversationMessagesPath(input.apiUrl, input.conversationId),
     method: "POST",
     body: input.body,
-    responseSchema: ConversationMessageRecordSchema,
+    responseSchema: getConversationMessageRecordSchema(),
     operation: input.operation ?? "Create conversation message",
     onResponseError: input.onResponseError,
   });

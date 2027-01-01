@@ -5,7 +5,7 @@ import {
 } from "#veryfront/security/private-text.ts";
 import { privateByteLength } from "#veryfront/security/private-bytes.ts";
 import { privateJsonParse } from "#veryfront/security/private-json.ts";
-import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import { NETWORK_ERROR } from "#veryfront/errors";
 import {
@@ -186,15 +186,6 @@ const getStrictApiErrorBodySchema = defineSchema((v) =>
     error: v.string().max(MAX_PROJECT_FILES_ERROR_MESSAGE_CHARACTERS).optional(),
   }).passthrough()
 );
-
-/** Schema for runtime project file.
- * @deprecated Use getRuntimeProjectFileSchema()
- */
-export const runtimeProjectFileSchema = lazySchema(getRuntimeProjectFileSchema);
-/** Schema for runtime project file list item.
- * @deprecated Use getRuntimeProjectFileListItemSchema()
- */
-export const runtimeProjectFileListItemSchema = lazySchema(getRuntimeProjectFileListItemSchema);
 
 /** Public API contract for runtime project file. */
 export type RuntimeProjectFile = InferSchema<ReturnType<typeof getRuntimeProjectFileSchema>>;

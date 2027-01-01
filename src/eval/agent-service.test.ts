@@ -12,7 +12,7 @@ import {
   HEADER_METHODS,
   installCredentialProbes,
 } from "#veryfront/security/http/credential-probes.test-helpers.ts";
-import { AgUiRequestSchema } from "veryfront/agent";
+import { getAgUiRequestSchema } from "veryfront/agent";
 import { datasets, evalAgent, type EvalAgentAdapterResult, metrics, runEval } from "veryfront/eval";
 import { defineSchema } from "veryfront/schemas";
 import { type Tool, tool } from "veryfront/tool";
@@ -214,7 +214,7 @@ describe("eval/agent-service", () => {
         parts: [{ type: "text", text: "List files" }],
       },
     ]);
-    const parsedAgUiRequest = AgUiRequestSchema.parse(body);
+    const parsedAgUiRequest = getAgUiRequestSchema().parse(body);
     assertEquals(parsedAgUiRequest.messages[0]?.parts, [{ type: "text", text: "List files" }]);
     assertEquals(body.forwardedProps, {
       veryfront: {

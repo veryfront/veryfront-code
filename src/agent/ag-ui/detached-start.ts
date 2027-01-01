@@ -1,6 +1,6 @@
 import { runWithHostedChildTaskInputExecution } from "../hosted/accepted-child-input-scope.ts";
 import { getAgentExecutionConfig, getModelOverrideError } from "../runtime/execution-config.ts";
-import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import { CONFIG_INVALID, INITIALIZATION_ERROR, INVALID_ARGUMENT } from "#veryfront/errors";
 import { agentLogger } from "#veryfront/utils";
@@ -96,15 +96,6 @@ export const getAgUiDetachedStartAcceptedSchema = defineSchema((v) =>
     threadId: v.string().uuid(),
   })
 );
-
-/** Schema for AG-UI detached start request.
- * @deprecated Use getAgUiDetachedStartRequestSchema()
- */
-export const AgUiDetachedStartRequestSchema = lazySchema(getAgUiDetachedStartRequestSchema);
-/** Schema for AG-UI detached start accepted.
- * @deprecated Use getAgUiDetachedStartAcceptedSchema()
- */
-export const AgUiDetachedStartAcceptedSchema = lazySchema(getAgUiDetachedStartAcceptedSchema);
 
 /** Request payload for AG-UI detached start. */
 export type AgUiDetachedStartRequest = InferSchema<
