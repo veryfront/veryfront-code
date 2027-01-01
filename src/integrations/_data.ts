@@ -93728,8 +93728,13 @@ export const connectors: IntegrationConfig[] = [
             "description": "Records per page (max 200)",
             "default": 50,
           },
+          "page_token": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "info.next_page_token from the previous page; needed beyond 2,000 records",
+          },
         },
-        "response": { "transform": "data" },
       },
     }, {
       "id": "zoho-crm__list_record_notes",
@@ -93772,8 +93777,13 @@ export const connectors: IntegrationConfig[] = [
             "description": "Records per page (max 200)",
             "default": 50,
           },
+          "page_token": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "info.next_page_token from the previous page; needed beyond 2,000 records",
+          },
         },
-        "response": { "transform": "data" },
       },
     }, {
       "id": "zoho-crm__create_notes",

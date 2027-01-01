@@ -68,8 +68,14 @@ describe("Zoho CRM notes and related records", () => {
     const [id, args, path] of [
       [
         "list_related_records",
-        { module: "Accounts", recordId: "42", relatedList: "Contacts", fields: "Email" },
-        "Accounts/42/Contacts?fields=Email&page=1&per_page=50",
+        {
+          module: "Accounts",
+          recordId: "42",
+          relatedList: "Contacts",
+          fields: "Email",
+          page_token: "t1",
+        },
+        "Accounts/42/Contacts?fields=Email&page=1&per_page=50&page_token=t1",
       ],
       [
         "list_record_notes",
@@ -78,14 +84,23 @@ describe("Zoho CRM notes and related records", () => {
       ],
     ] as const
   ) {
-    it("reads " + id + " for one record", async () => {
-      const rows = [{ id: "7" }];
+    it("reads " + id + " with its next page token", async () => {
+      const page = { data: [{ id: "7" }], info: { more_records: true, next_page_token: "t2" } };
       const result = await execute(id, args, ({ url, init }) => {
         assertEquals(String(url), origin + "/crm/v8/" + path);
         assertEquals(init.method, "GET");
-        return Promise.resolve(Response.json({ data: rows, info: { more_records: false } }));
+        return Promise.resolve(Response.json(page));
       });
-      assertEquals(result, rows);
+      assertEquals(result, page);
+    });
+
+    it("reads " + id + " for a record without entries", async () => {
+      const result = await execute(
+        id,
+        args,
+        () => Promise.resolve(new Response(null, { status: 204 })),
+      );
+      assertEquals(result, null);
     });
   }
 
