@@ -5,7 +5,6 @@ import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
 import type { DiscoveryResult } from "#veryfront/discovery";
 import { datasets, evalAgent, evalTool, metrics, runEval } from "#veryfront/eval";
 import type { AgentServiceEvalAdapterConfig } from "#veryfront/eval/agent-service.ts";
-import { withEnv } from "#veryfront/testing/deno-compat.ts";
 import { runTask } from "#veryfront/task/runner.ts";
 import type { HandlerContext } from "../../types.ts";
 import type { ProjectRunExecuteRequest } from "./contract.ts";
@@ -95,38 +94,34 @@ async function agentAdapterConfig(
     ...target,
     config: { eval_id: "agent-check" },
   };
-  const response = await withEnv(
-    { VERYFRONT_API_BASE_URL: "https://api.example.test/", PORT: "4311" },
-    () =>
-      executeEvalTaskRun(
-        request,
-        {
-          projectDir: "/project",
-          adapter: { fs: {} },
-          projectSlug: "demo-project",
-          proxyToken: "runtime-token",
-          ...context,
-        } as unknown as HandlerContext,
-        new Request("http://localhost/run"),
-        new AbortController().signal,
-        {
-          runTask: (options) => runTask(options),
-          runEval,
-          findEvalById: (id) =>
-            Promise.resolve(
-              id === "agent-check"
-                ? { id, name: id, filePath: "evals/agent.ts", definition: agentDefinition } as never
-                : null,
-            ),
-          createEvalAgentAdapter: (config) => {
-            received = config;
-            return () => Promise.resolve({ text: "Paris" });
-          },
-          uploadEvalReport: (input) => Promise.resolve(input.reportPath),
-          ensureProjectDiscovery: () => Promise.resolve({ tools: new Map() } as never),
-          now: () => 0,
-        },
-      ),
+  const response = await executeEvalTaskRun(
+    request,
+    {
+      projectDir: "/project",
+      adapter: { fs: {} },
+      projectSlug: "demo-project",
+      proxyToken: "runtime-token",
+      ...context,
+    } as unknown as HandlerContext,
+    new Request("http://localhost:4311/run"),
+    new AbortController().signal,
+    {
+      runTask: (options) => runTask(options),
+      runEval,
+      findEvalById: (id) =>
+        Promise.resolve(
+          id === "agent-check"
+            ? { id, name: id, filePath: "evals/agent.ts", definition: agentDefinition } as never
+            : null,
+        ),
+      createEvalAgentAdapter: (config) => {
+        received = config;
+        return () => Promise.resolve({ text: "Paris" });
+      },
+      uploadEvalReport: (input) => Promise.resolve(input.reportPath),
+      ensureProjectDiscovery: () => Promise.resolve({ tools: new Map() } as never),
+      now: () => 0,
+    },
   );
   assertEquals(response.error, undefined);
   return received!;
