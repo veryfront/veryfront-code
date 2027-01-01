@@ -24,6 +24,7 @@ import {
   isNegatedThreshold,
   joinReasons,
   listReasonNames,
+  meetsThreshold,
   type MetricReason,
   mustBeAbsent,
   NO_CITATIONS_REASON,
@@ -720,15 +721,11 @@ function withSeverity(
         return explainMiss(next);
       }
 
-      const minPass = normalizedThreshold.min === undefined ||
-        next.score >= normalizedThreshold.min;
-      const maxPass = normalizedThreshold.max === undefined ||
-        next.score <= normalizedThreshold.max;
-      const thresholdPass = minPass && maxPass;
+      // A threshold decides the verdict, so `max: 0` negates a check that scores 0 or 1.
       return explainMiss(
         {
           ...next,
-          pass: next.pass === undefined ? thresholdPass : next.pass && thresholdPass,
+          pass: meetsThreshold(next.score, normalizedThreshold),
         },
         normalizedThreshold,
         next.pass === undefined,
@@ -746,7 +743,7 @@ function withSeverity(
   };
 }
 
-function normalizeMetricThreshold(
+export function normalizeMetricThreshold(
   threshold: EvalMetricThreshold | undefined,
 ): EvalMetricThreshold | undefined {
   if (threshold === undefined) return undefined;
