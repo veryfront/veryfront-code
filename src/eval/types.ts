@@ -195,7 +195,7 @@ export type EvalUsageCaptureStatus = "complete" | "partial" | "missing";
 /** Billing boundary for gateway-backed eval usage. */
 export type EvalUsageBillingMode = "direct" | "deferred";
 
-/** Token and cost usage captured for one eval record. */
+/** Token usage, customer charges in `costCredits`, and internal provider costs for one record. */
 export interface EvalUsage {
   inputTokens?: number;
   outputTokens?: number;
@@ -215,14 +215,6 @@ export interface EvalUsage {
   providerOutputCostUsd?: number;
   /** Internal provider cost in USD. */
   providerCostUsd?: number;
-  /** @deprecated Eval records omit this charge. Use costCredits. */
-  veryfrontInputChargeUsd?: number;
-  /** @deprecated Eval records omit this charge. Use costCredits. */
-  veryfrontOutputChargeUsd?: number;
-  /** @deprecated Eval records omit this charge. Use costCredits. */
-  veryfrontChargeUsd?: number;
-  /** @deprecated Eval records omit this charge. Use costCredits. */
-  veryfrontBilledUsd?: number;
   costCredits?: number;
   costSource?: EvalUsageCostSource;
   billingMode?: EvalUsageBillingMode;
@@ -730,14 +722,6 @@ export interface EvalUsageSummary {
   providerOutputCostUsd?: number;
   /** Internal provider cost in USD. */
   providerCostUsd?: number;
-  /** @deprecated Eval records omit this charge. Use costCredits. */
-  veryfrontInputChargeUsd?: number;
-  /** @deprecated Eval records omit this charge. Use costCredits. */
-  veryfrontOutputChargeUsd?: number;
-  /** @deprecated Eval records omit this charge. Use costCredits. */
-  veryfrontChargeUsd?: number;
-  /** @deprecated Eval records omit this charge. Use costCredits. */
-  veryfrontBilledUsd?: number;
   costCredits?: number;
   costSource?: EvalUsageCostSource;
   billingMode?: EvalUsageBillingMode;
@@ -899,14 +883,6 @@ export interface EvalModelReportSummary {
   providerOutputCostUsd?: number;
   /** Internal provider cost in USD. */
   providerCostUsd?: number;
-  /** @deprecated Eval records omit this charge. Use costCredits. */
-  veryfrontInputChargeUsd?: number;
-  /** @deprecated Eval records omit this charge. Use costCredits. */
-  veryfrontOutputChargeUsd?: number;
-  /** @deprecated Eval records omit this charge. Use costCredits. */
-  veryfrontChargeUsd?: number;
-  /** @deprecated Eval records omit this charge. Use costCredits. */
-  veryfrontBilledUsd?: number;
   costCredits?: number;
   costSource?: EvalUsageCostSource;
   billingMode?: EvalUsageBillingMode;
@@ -953,7 +929,7 @@ export interface EvalModelComparison {
   };
 }
 
-/** Metric names available to model comparison constraints and objectives. */
+/** Metrics for constraints and objectives. Use `costCredits` for customer charges. */
 export type EvalModelComparisonMetricName =
   | "passRate"
   | "failed"
@@ -964,22 +940,12 @@ export type EvalModelComparisonMetricName =
   | "totalTokens"
   | "billableInputTokens"
   | "billableOutputTokens"
-  /** @deprecated USD charge metrics are unmeasured. Use costCredits with credit thresholds. */
-  | "costUsd"
   /** Internal provider cost for input tokens in USD, not a customer charge. */
   | "providerInputCostUsd"
   /** Internal provider cost for output tokens in USD, not a customer charge. */
   | "providerOutputCostUsd"
   /** Internal total provider cost in USD, not a customer charge. */
   | "providerCostUsd"
-  /** @deprecated USD charges are unmeasured, so this metric is never met. Use costCredits. */
-  | "veryfrontInputChargeUsd"
-  /** @deprecated USD charges are unmeasured, so this metric is never met. Use costCredits. */
-  | "veryfrontOutputChargeUsd"
-  /** @deprecated USD charges are unmeasured, so this metric is never met. Use costCredits. */
-  | "veryfrontChargeUsd"
-  /** @deprecated USD charges are unmeasured, so this metric is never met. Use costCredits. */
-  | "veryfrontBilledUsd"
   /** Veryfront credits charged for the run. */
   | "costCredits"
   | "p95Ms";

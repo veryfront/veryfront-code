@@ -9,10 +9,10 @@ import {
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   buildRuntimeAgentControlPlaneStreamRequestFromInvocation,
+  getRuntimeAgentRunInvocationSchema,
   parseRuntimeAgentRunInvocation,
   parseRuntimeAgentRunInvocationOrError,
   type RuntimeAgentControlPlaneStreamRequest,
-  RuntimeAgentRunInvocationSchema,
 } from "../index.ts";
 import {
   parseRuntimeAgentRunInvocationValue,
@@ -89,14 +89,14 @@ describe("agent/runtime-agent-invocation-contract", () => {
       latestEventId: 42,
       latestExternalEventSequence: 17,
     };
-    const parsed = RuntimeAgentRunInvocationSchema.parse({
+    const parsed = getRuntimeAgentRunInvocationSchema().parse({
       ...invocation,
       run: { ...invocation.run, eventCursor },
     });
     assertEquals(parsed.run.eventCursor, eventCursor);
     const initialCursor = { ...eventCursor, latestEventId: 0, latestExternalEventSequence: 0 };
     assertEquals(
-      RuntimeAgentRunInvocationSchema.parse({
+      getRuntimeAgentRunInvocationSchema().parse({
         ...invocation,
         run: { ...invocation.run, eventCursor: initialCursor },
       }).run.eventCursor,
@@ -104,7 +104,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
     );
     for (const latestExternalEventSequence of [undefined, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
       assertThrows(() =>
-        RuntimeAgentRunInvocationSchema.parse({
+        getRuntimeAgentRunInvocationSchema().parse({
           ...invocation,
           run: { ...invocation.run, eventCursor: { ...eventCursor, latestExternalEventSequence } },
         })
@@ -113,7 +113,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
   });
 
   it("preserves an exact agent entrypoint through the signed invocation and stream adapter", () => {
-    const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+    const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
       agentEntrypoint: { path: "agents/shared/selected.ts" },
     }));
     assertEquals(parsed.agentEntrypoint, { path: "agents/shared/selected.ts" });
@@ -135,18 +135,18 @@ describe("agent/runtime-agent-invocation-contract", () => {
       ]
     ) {
       assertThrows(() =>
-        RuntimeAgentRunInvocationSchema.parse(createInvocation({ agentEntrypoint: { path } }))
+        getRuntimeAgentRunInvocationSchema().parse(createInvocation({ agentEntrypoint: { path } }))
       );
     }
     assertThrows(() =>
-      RuntimeAgentRunInvocationSchema.parse(createInvocation({
+      getRuntimeAgentRunInvocationSchema().parse(createInvocation({
         agentEntrypoint: { path: "agents/selected.ts", agentId: "another" },
       }))
     );
   });
 
   it("keeps an exact pending tool invocation in the trusted envelope", () => {
-    const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+    const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
       resumeToolCall: {
         id: `${"x".repeat(128)}:resume-1`,
         name: "outlook__list_messages",
@@ -165,7 +165,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
     let deepInput: Record<string, unknown> = { value: null };
     for (let depth = 0; depth < 127; depth++) deepInput = { value: deepInput };
     for (const input of [deepInput, { values: Array.from({ length: 99_995 }, () => null) }]) {
-      const parsed = RuntimeAgentRunInvocationSchema.safeParse(createInvocation({
+      const parsed = getRuntimeAgentRunInvocationSchema().safeParse(createInvocation({
         resumeToolCall: { id: "call-1:resume-1", name: "outlook__list_messages", input },
       }));
       assertEquals(parsed.success, false);
@@ -182,7 +182,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
       runtimeTargetKind: "environment",
       runtimeTargetEnvironmentId: environmentId,
     } as const;
-    const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+    const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
       sourceProject,
       run: {
         ...createInvocation().run,
@@ -205,9 +205,11 @@ describe("agent/runtime-agent-invocation-contract", () => {
       projectSlug: "source-project",
       runtimeTargetKind: "main_branch",
     };
-    assertThrows(() => RuntimeAgentRunInvocationSchema.parse(createInvocation({ sourceProject })));
     assertThrows(() =>
-      RuntimeAgentRunInvocationSchema.parse(createInvocation({
+      getRuntimeAgentRunInvocationSchema().parse(createInvocation({ sourceProject }))
+    );
+    assertThrows(() =>
+      getRuntimeAgentRunInvocationSchema().parse(createInvocation({
         sourceProject,
         agentSource: { type: "release", releaseId: "release-1" },
       }))
@@ -225,7 +227,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
     ) {
       const invocation = createInvocation();
       assertThrows(() =>
-        RuntimeAgentRunInvocationSchema.parse({
+        getRuntimeAgentRunInvocationSchema().parse({
           ...invocation,
           run: {
             ...invocation.run,
@@ -245,7 +247,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
 
   it("preserves a consuming project's nonstandard default branch for shared execution", () => {
     const invocation = createInvocation();
-    const parsed = RuntimeAgentRunInvocationSchema.parse({
+    const parsed = getRuntimeAgentRunInvocationSchema().parse({
       ...invocation,
       run: {
         ...invocation.run,
@@ -287,7 +289,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
   });
 
   it("exports the control-plane runtime agent invocation schema from veryfront/agent", () => {
-    const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation());
+    const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation());
 
     assertEquals(parsed.run.agentServiceId, "1-runtime-provider");
     assertEquals(parsed.run.project.runtimeTargetKind, "preview_branch");
@@ -299,7 +301,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
   });
 
   it("accepts a separate bounded inference credential without changing legacy calls", () => {
-    const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+    const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
       credentials: {
         authToken: "request-scoped-user-token",
         inferenceAuthToken: "run-scoped-inference-token",
@@ -317,7 +319,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
     const overByteLimit = "x".repeat(16_385);
     const legacyOverByteLimit = "é".repeat(8_193);
 
-    const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+    const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
       credentials: {
         authToken: exactByteLimit,
         inferenceAuthToken: exactByteLimit,
@@ -326,14 +328,14 @@ describe("agent/runtime-agent-invocation-contract", () => {
     assertEquals(parsed.credentials?.authToken, exactByteLimit);
     assertEquals(parsed.credentials?.inferenceAuthToken, exactByteLimit);
 
-    const legacyParsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+    const legacyParsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
       credentials: { authToken: legacyOverByteLimit },
     }));
     assertEquals(legacyParsed.credentials?.authToken, legacyOverByteLimit);
 
     assertThrows(
       () =>
-        RuntimeAgentRunInvocationSchema.parse(createInvocation({
+        getRuntimeAgentRunInvocationSchema().parse(createInvocation({
           credentials: {
             authToken: "request-scoped-user-token",
             inferenceAuthToken: "é",
@@ -344,7 +346,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
     );
 
     assertThrows(() =>
-      RuntimeAgentRunInvocationSchema.parse(createInvocation({
+      getRuntimeAgentRunInvocationSchema().parse(createInvocation({
         credentials: {
           authToken: "request-scoped-user-token",
           inferenceAuthToken: overByteLimit,
@@ -378,7 +380,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
       const invocation = createInvocation({
         credentials: { authToken: "request-scoped-user-token", inferenceAuthToken },
       });
-      const expected = RuntimeAgentRunInvocationSchema.safeParse(invocation);
+      const expected = getRuntimeAgentRunInvocationSchema().safeParse(invocation);
       const actual = safeParseRuntimeAgentRunInvocationValue(invocation);
 
       assertEquals(expected.success, false);
@@ -410,7 +412,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
   });
 
   it("preserves explicit delegation denial across the control-plane transform", () => {
-    const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+    const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
       allowDelegation: false,
     }));
     const request = buildRuntimeAgentControlPlaneStreamRequestFromInvocation(parsed);
@@ -420,7 +422,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
   });
 
   it("preserves durable task identity across the control-plane transform", () => {
-    const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+    const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
       taskId: "issue-27-veryfront-studio-agent-implementation",
     }));
     const request = buildRuntimeAgentControlPlaneStreamRequestFromInvocation(parsed);
@@ -431,14 +433,14 @@ describe("agent/runtime-agent-invocation-contract", () => {
 
   it("rejects malformed durable task identity at the runtime boundary", () => {
     assertThrows(
-      () => RuntimeAgentRunInvocationSchema.parse(createInvocation({ taskId: "issue 27" })),
+      () => getRuntimeAgentRunInvocationSchema().parse(createInvocation({ taskId: "issue 27" })),
       Error,
       "taskId",
     );
   });
 
   it("accepts main branch runtime targets without branch or environment selectors", () => {
-    const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+    const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
       run: {
         agentServiceId: "1-runtime-provider",
         agentId: "builder",
@@ -462,12 +464,12 @@ describe("agent/runtime-agent-invocation-contract", () => {
     }));
 
     assertEquals(parsed.run.project.runtimeTargetKind, "main_branch");
-    const nonMainDefault = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+    const nonMainDefault = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
       agentSource: { type: "branch", branch: "trunk" },
     }));
     assertEquals(nonMainDefault.agentSource, { type: "branch", branch: "trunk" });
     assertThrows(() =>
-      RuntimeAgentRunInvocationSchema.parse(createInvocation({
+      getRuntimeAgentRunInvocationSchema().parse(createInvocation({
         run: {
           agentServiceId: "1-runtime-provider",
           agentId: "builder",
@@ -504,19 +506,19 @@ describe("agent/runtime-agent-invocation-contract", () => {
       },
     });
     assertThrows(
-      () => RuntimeAgentRunInvocationSchema.parse(unpinned),
+      () => getRuntimeAgentRunInvocationSchema().parse(unpinned),
       Error,
       "releaseId",
       "environment agent sources must be pinned to an immutable release",
     );
-    const unpinnedResult = RuntimeAgentRunInvocationSchema.safeParse(unpinned);
+    const unpinnedResult = getRuntimeAgentRunInvocationSchema().safeParse(unpinned);
     assertEquals(
       unpinnedResult.success ? [] : unpinnedResult.issues.map((issue) => issue.path),
       [["agentSource", "releaseId"]],
       "the only rejection must be the missing releaseId, not the target binding rule",
     );
 
-    const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+    const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
       run: {
         ...createInvocation().run,
         project: {
@@ -551,7 +553,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
         },
       ]
     ) {
-      const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+      const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
         run: {
           ...createInvocation().run,
           project: { projectId, projectSlug: "demo-project", ...project },
@@ -570,7 +572,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
         { runtimeTargetKind: "environment", runtimeTargetEnvironmentId: environmentId },
       ]
     ) {
-      const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+      const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
         run: {
           ...createInvocation().run,
           project: { projectId, projectSlug: "demo-project", ...project },
@@ -594,9 +596,9 @@ describe("agent/runtime-agent-invocation-contract", () => {
       },
       agentSource: { type: "branch", branch: "feature/source" },
     });
-    assertThrows(() => RuntimeAgentRunInvocationSchema.parse(invocation));
+    assertThrows(() => getRuntimeAgentRunInvocationSchema().parse(invocation));
     assertEquals(
-      RuntimeAgentRunInvocationSchema.parse({
+      getRuntimeAgentRunInvocationSchema().parse({
         ...invocation,
         run: {
           ...invocation.run,
@@ -610,7 +612,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
   it("rejects an environment source without its own or legacy environment ID", () => {
     assertThrows(
       () =>
-        RuntimeAgentRunInvocationSchema.parse(createInvocation({
+        getRuntimeAgentRunInvocationSchema().parse(createInvocation({
           run: {
             ...createInvocation().run,
             project: { projectId, projectSlug: "demo-project", runtimeTargetKind: "main_branch" },
@@ -623,7 +625,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
   });
 
   it("accepts a release agent source on a main-branch runtime target", () => {
-    const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+    const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
       run: {
         ...createInvocation().run,
         project: { projectId, projectSlug: "demo-project" },
@@ -645,7 +647,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
   });
 
   it("requires an exact source for every runtime invocation", () => {
-    const result = RuntimeAgentRunInvocationSchema.safeParse(
+    const result = getRuntimeAgentRunInvocationSchema().safeParse(
       createInvocation({ agentSource: undefined }),
     );
     assertEquals(
@@ -665,7 +667,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
   });
 
   it("enforces child-run lineage before invoking a runtime agent service", () => {
-    const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+    const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
       run: {
         agentServiceId: "veryfront-platform-agent",
         agentId: "builder",
@@ -686,7 +688,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
     assertEquals(parsed.run.parentRunId, "run_root_1");
 
     assertThrows(() =>
-      RuntimeAgentRunInvocationSchema.parse(createInvocation({
+      getRuntimeAgentRunInvocationSchema().parse(createInvocation({
         run: {
           agentServiceId: "veryfront-platform-agent",
           agentId: "builder",
@@ -705,7 +707,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
     );
 
     assertThrows(() =>
-      RuntimeAgentRunInvocationSchema.parse(createInvocation({
+      getRuntimeAgentRunInvocationSchema().parse(createInvocation({
         run: {
           agentServiceId: "veryfront-platform-agent",
           agentId: "builder",
@@ -726,7 +728,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
 
   it("rejects project claims that do not match the selected project context", () => {
     assertThrows(() =>
-      RuntimeAgentRunInvocationSchema.parse(createInvocation({
+      getRuntimeAgentRunInvocationSchema().parse(createInvocation({
         run: {
           agentServiceId: "veryfront-platform-agent",
           agentId: "builder",
@@ -749,7 +751,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
   });
 
   it("builds the control-plane stream request from a runtime invocation", () => {
-    const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+    const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
       run: {
         agentServiceId: "veryfront-platform-agent",
         agentId: "builder",
@@ -789,7 +791,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
   });
 
   it("preserves the verified target environment on control-plane stream requests", () => {
-    const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+    const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
       run: {
         agentServiceId: "veryfront-platform-agent",
         agentId: "builder",
@@ -819,7 +821,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
   });
 
   it("preserves the selected project agent config on control-plane stream requests", () => {
-    const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+    const parsed = getRuntimeAgentRunInvocationSchema().parse(createInvocation({
       agentConfig: {
         id: "builder",
         name: "Builder",
@@ -895,7 +897,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
   });
 
   it("rejects a raw deny-all selector in the exported invocation schema", () => {
-    const parsed = RuntimeAgentRunInvocationSchema.safeParse(createInvocation({
+    const parsed = getRuntimeAgentRunInvocationSchema().safeParse(createInvocation({
       agentConfig: {
         id: "builder",
         name: "Builder",
@@ -1196,7 +1198,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
   it("rejects request-scoped agent config for a different agent", () => {
     assertThrows(
       () =>
-        RuntimeAgentRunInvocationSchema.parse(createInvocation({
+        getRuntimeAgentRunInvocationSchema().parse(createInvocation({
           agentConfig: {
             id: "other-agent",
             name: "Other Agent",
@@ -1212,7 +1214,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
   it("rejects oversized request-scoped agent config", () => {
     assertThrows(
       () =>
-        RuntimeAgentRunInvocationSchema.parse(createInvocation({
+        getRuntimeAgentRunInvocationSchema().parse(createInvocation({
           agentConfig: {
             id: "builder",
             name: "Builder",

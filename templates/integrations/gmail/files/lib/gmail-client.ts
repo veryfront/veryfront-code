@@ -5,7 +5,7 @@
  * using the veryfront/oauth module for authentication.
  */
 
-import { gmailConfig, OAuthService } from "veryfront/oauth";
+import { googleGmailConfig, OAuthService } from "veryfront/oauth";
 import { tokenStore } from "./token-store.ts";
 
 export type GmailMessageFormat = "full" | "metadata" | "minimal" | "raw";
@@ -239,7 +239,7 @@ export interface GmailClient {
 
 // Keep the full refresh-capable contract: OAuthService uses the store's
 // distributed lock and revisioned compare-and-set when access tokens expire.
-const gmailService = new OAuthService(gmailConfig, tokenStore);
+const gmailService = new OAuthService(googleGmailConfig, tokenStore);
 
 function formatAddresses(addresses: string | string[] | undefined): string {
   if (!addresses) return "";
@@ -299,7 +299,7 @@ export function createGmailClient(userId: string): GmailClient {
       throw new Error("Gmail not connected");
     }
 
-    const url = endpoint.startsWith("http") ? endpoint : `${gmailConfig.apiBaseUrl}${endpoint}`;
+    const url = endpoint.startsWith("http") ? endpoint : `${googleGmailConfig.apiBaseUrl}${endpoint}`;
     const response = await fetch(url, {
       ...options,
       headers: {

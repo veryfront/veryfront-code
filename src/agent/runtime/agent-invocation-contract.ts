@@ -4,7 +4,7 @@ import { snapshotHostedTaskInput } from "../hosted/task-input.ts";
 import { encodePrivateText, PrivateTextEncoder } from "#veryfront/security/private-text.ts";
 import { privateByteLength } from "#veryfront/security/private-bytes.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
-import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema, RefinementCtx } from "#veryfront/extensions/schema/index.ts";
 import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-extensions.ts";
 import { parseAgUiJsonBody, parseAgUiJsonRequestOrError } from "../ag-ui/request-shared.ts";
@@ -58,11 +58,6 @@ export const getRuntimeAgentRunIdSchema = defineSchema((v) =>
   v.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/)
 );
 
-/** Schema for runtime agent run ID.
- * @deprecated Use getRuntimeAgentRunIdSchema()
- */
-export const RuntimeAgentRunIdSchema = lazySchema(getRuntimeAgentRunIdSchema);
-
 export const getRuntimeAgentToolCallIdSchema = defineSchema((v) => v.string().min(1).max(128));
 
 const getRuntimeAgentResumeToolCallIdSchema = defineSchema((v) => v.string().min(1).max(256));
@@ -88,11 +83,6 @@ export const getRuntimeAgentTaskIdSchema = defineSchema((v) =>
   v.string().min(1).max(200).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/)
 );
 
-/** Schema for runtime agent tool call ID.
- * @deprecated Use getRuntimeAgentToolCallIdSchema()
- */
-export const RuntimeAgentToolCallIdSchema = lazySchema(getRuntimeAgentToolCallIdSchema);
-
 export const getRuntimeAgentServiceIdSchema = defineSchema((v) =>
   v.string().min(1).max(128).regex(
     /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/,
@@ -100,17 +90,7 @@ export const getRuntimeAgentServiceIdSchema = defineSchema((v) =>
   )
 );
 
-/** Schema for runtime agent service ID.
- * @deprecated Use getRuntimeAgentServiceIdSchema()
- */
-export const RuntimeAgentServiceIdSchema = lazySchema(getRuntimeAgentServiceIdSchema);
-
 export const getRuntimeAgentIdSchema = defineSchema((v) => v.string().min(1).max(128));
-
-/** Schema for runtime agent ID.
- * @deprecated Use getRuntimeAgentIdSchema()
- */
-export const RuntimeAgentIdSchema = lazySchema(getRuntimeAgentIdSchema);
 
 export const getRuntimeAgentToolNameSchema = defineSchema((v) =>
   v.string().min(1).max(128).regex(
@@ -118,11 +98,6 @@ export const getRuntimeAgentToolNameSchema = defineSchema((v) =>
     "Tool names must start with a letter and use a valid client-tool format",
   )
 );
-
-/** Schema for runtime agent tool name.
- * @deprecated Use getRuntimeAgentToolNameSchema()
- */
-export const RuntimeAgentToolNameSchema = lazySchema(getRuntimeAgentToolNameSchema);
 
 const getRuntimeAgentToolJsonSchemaDocumentSchema = defineSchema((v) =>
   v.record(v.string(), v.unknown()).refine(
@@ -143,11 +118,6 @@ export const getRuntimeAgentToolSchema = defineSchema((v) =>
     outputSchema: getRuntimeAgentToolJsonSchemaDocumentSchema().optional(),
   })
 );
-
-/** Schema for runtime agent tool.
- * @deprecated Use getRuntimeAgentToolSchema()
- */
-export const RuntimeAgentToolSchema = lazySchema(getRuntimeAgentToolSchema);
 
 export const getRuntimeAgentContextItemSchema = defineSchema((v) =>
   v.discriminatedUnion("type", [
@@ -174,11 +144,6 @@ export const getRuntimeAgentContextItemSchema = defineSchema((v) =>
   ])
 );
 
-/** Schema for runtime agent context item.
- * @deprecated Use getRuntimeAgentContextItemSchema()
- */
-export const RuntimeAgentContextItemSchema = lazySchema(getRuntimeAgentContextItemSchema);
-
 export const getRuntimeAgentSourceContextSchema = defineSchema((v) =>
   v.discriminatedUnion("type", [
     v.object({
@@ -197,19 +162,9 @@ export const getRuntimeAgentSourceContextSchema = defineSchema((v) =>
   ])
 );
 
-/** Schema for runtime agent source context.
- * @deprecated Use getRuntimeAgentSourceContextSchema()
- */
-export const RuntimeAgentSourceContextSchema = lazySchema(getRuntimeAgentSourceContextSchema);
-
 export const getRuntimeAgentTargetKindSchema = defineSchema((v) =>
   v.enum(["main_branch", "environment", "preview_branch"])
 );
-
-/** Schema for runtime agent target kind.
- * @deprecated Use getRuntimeAgentTargetKindSchema()
- */
-export const RuntimeAgentTargetKindSchema = lazySchema(getRuntimeAgentTargetKindSchema);
 
 export type RuntimeAgentTargetSelectionInput = {
   runtimeTargetKind?: InferSchema<ReturnType<typeof getRuntimeAgentTargetKindSchema>> | null;
@@ -308,11 +263,6 @@ export const getRuntimeAgentProjectContextSchema = defineSchema((v) =>
   }).superRefine(validateRuntimeAgentTargetSelection)
 );
 
-/** Schema for runtime agent project context.
- * @deprecated Use getRuntimeAgentProjectContextSchema()
- */
-export const RuntimeAgentProjectContextSchema = lazySchema(getRuntimeAgentProjectContextSchema);
-
 export const getRuntimeAgentValidatedClaimsSchema = defineSchema((v) =>
   v.object({
     subject: v.string().min(1).max(256),
@@ -321,11 +271,6 @@ export const getRuntimeAgentValidatedClaimsSchema = defineSchema((v) =>
     scopes: v.array(v.string().min(1).max(128)).max(50).default([]),
   })
 );
-
-/** Schema for runtime agent validated claims.
- * @deprecated Use getRuntimeAgentValidatedClaimsSchema()
- */
-export const RuntimeAgentValidatedClaimsSchema = lazySchema(getRuntimeAgentValidatedClaimsSchema);
 
 export const getRuntimeAgentRunContextSchema = defineSchema((v) =>
   v.object({
@@ -395,11 +340,6 @@ export const getRuntimeAgentRunContextSchema = defineSchema((v) =>
     }
   })
 );
-
-/** Schema for runtime agent run context.
- * @deprecated Use getRuntimeAgentRunContextSchema()
- */
-export const RuntimeAgentRunContextSchema = lazySchema(getRuntimeAgentRunContextSchema);
 
 export const getRuntimeAgentCredentialsSchema = defineSchema((v) => {
   const credential = () => v.string().min(1).max(MAX_CREDENTIAL_BYTES);
@@ -565,8 +505,8 @@ export const getRuntimeAgentRunInvocationSchema = defineSchema((v) =>
   })
 );
 
-// Capture the trusted ingress methods before project code can mutate the public
-// compatibility facade or the materialized schema instance.
+// Capture the trusted ingress methods before project code can mutate the
+// materialized schema instance.
 const trustedRuntimeAgentRunInvocationSchema = getRuntimeAgentRunInvocationSchema();
 const TrustedRuntimeAgentRunInvocationParse = trustedRuntimeAgentRunInvocationSchema.parse;
 const TrustedRuntimeAgentRunInvocationSafeParse = trustedRuntimeAgentRunInvocationSchema.safeParse;
@@ -1347,11 +1287,6 @@ export function safeParseRuntimeAgentRunInvocationValue(
   result.data = ownDataInvocation(parsed.data, credentialValues) as typeof parsed.data;
   return result;
 }
-
-/** Schema for runtime agent run invocation.
- * @deprecated Use getRuntimeAgentRunInvocationSchema()
- */
-export const RuntimeAgentRunInvocationSchema = lazySchema(getRuntimeAgentRunInvocationSchema);
 
 /** Public API contract for runtime agent tool. */
 export type RuntimeAgentTool = InferSchema<ReturnType<typeof getRuntimeAgentToolSchema>>;

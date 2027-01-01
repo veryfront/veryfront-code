@@ -363,7 +363,7 @@ function knowledgeIngestResponse(
   return {
     success: failedCount === 0 && ingestedCount > 0,
     result,
-    error: knowledgeIngestFailureMessage(failedCount, ingestedCount),
+    error: knowledgeIngestFailureMessage(result.failed, ingestedCount),
     logs: logLines.length > 0 ? logLines.join("\n") : null,
     duration_ms: Date.now() - startedAt,
     ...(retryable ? { retryable: true as const } : {}),

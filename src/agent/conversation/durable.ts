@@ -24,13 +24,11 @@ import type {
   ActiveConversationRunStatus,
   AppendConversationRunEventsResponse,
   BoundConversationAgentRunFinalizer,
-  ConversationRunAppendCursorResyncResult,
   ConversationRunAppendFailureOutcome,
   ConversationRunAppendRecoveryOutcome,
   ConversationRunEventQueueController,
   ConversationRunProjection,
   ConversationRunToolCallAdmissionStart,
-  CreateConversationAgentRunInput,
   FinalizeConversationAgentRunInput,
   TerminalConversationRunStatus,
 } from "./durable-contracts.ts";
@@ -60,11 +58,6 @@ import {
 } from "./durable-append-errors.ts";
 
 export {
-  AppendConversationRunEventsResponseSchema,
-  CompleteConversationRunResponseSchema,
-  ConversationRunProjectionSchema,
-  ConversationRunStatusSchema,
-  ConversationRunTargetsSchema,
   CreateConversationRunAcceptedSchema,
   getAppendConversationRunEventsResponseSchema,
   getCompleteConversationRunResponseSchema,
@@ -695,49 +688,6 @@ export function isTerminalConversationRunProjection(run: ConversationRunProjecti
     run.status === "failed" ||
     run.status === "cancelled"
   );
-}
-
-/** @deprecated Use authenticated append receipts and cursor mismatch headers. */
-export async function resyncConversationRunAppendCursor(input: {
-  authToken: string;
-  apiUrl: string;
-  conversationId: string;
-  runId: string;
-  previousLatestExternalEventSequence: number;
-  abortSignal?: AbortSignal;
-  /** Host-owned transport used by trusted capability-backed callers. */
-  fetch?: ConversationRunApiFetch;
-}): Promise<{
-  result: ConversationRunAppendCursorResyncResult;
-  run: ConversationRunProjection;
-}> {
-  const run = await getConversationRun({
-    authToken: input.authToken,
-    apiUrl: input.apiUrl,
-    conversationId: input.conversationId,
-    runId: input.runId,
-    abortSignal: input.abortSignal,
-    fetch: input.fetch,
-  });
-
-  if (!isAppendableConversationRunProjection(run)) {
-    return {
-      result: "non_appendable",
-      run,
-    };
-  }
-
-  if (run.latestExternalEventSequence > input.previousLatestExternalEventSequence) {
-    return {
-      result: "advanced",
-      run,
-    };
-  }
-
-  return {
-    result: "unchanged",
-    run,
-  };
 }
 
 /** Recover conversation run cursor mismatch helper. */
@@ -1790,22 +1740,6 @@ async function controlPlaneJson<T>(input: {
   }
 }
 
-/** @deprecated Use getCanonicalRunStatus with the canonical UUID. Legacy projection reads are removed. */
-export async function getConversationRun(input: {
-  authToken: string;
-  apiUrl: string;
-  conversationId: string;
-  runId: string;
-  abortSignal?: AbortSignal;
-  /** Host-owned transport used by trusted capability-backed callers. */
-  fetch?: ConversationRunApiFetch;
-}): Promise<ConversationRunProjection> {
-  void input;
-  throw new Error(
-    "Legacy durable projection reads were removed. Use getCanonicalRunStatus with the canonical UUID; append cursors are supplied by admission and authenticated append receipts.",
-  );
-}
-
 /** Read lifecycle state without inventing durable append cursors absent from the public resource. */
 export async function getCanonicalRunStatus(input: {
   authToken: string;
@@ -2236,16 +2170,6 @@ export async function appendConversationRunEvents(input: {
     timedAbort.cleanup();
     appendSpan?.end();
   }
-}
-
-/** @deprecated Use canonical POST /runs admission and its API-issued runtime descriptor. */
-export async function createConversationAgentRun(
-  input: CreateConversationAgentRunInput,
-): Promise<ConversationRunProjection> {
-  void input;
-  throw new Error(
-    "Standalone durable self-admission was removed. Create a canonical run through POST /runs and execute only the API-issued durable_root_run descriptor; local inherited children require the bound admission capability.",
-  );
 }
 
 /** Require the private exact-run finalizer instead of falling back to a credential-free request. */

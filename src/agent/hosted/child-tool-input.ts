@@ -1,4 +1,4 @@
-import { defineSchema, getJsonValueSchema, lazySchema } from "#veryfront/schemas/index.ts";
+import { defineSchema, getJsonValueSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import { withDefaultResearchArtifactPath } from "../artifacts/default-research-artifact-policy.ts";
 import type { ChildRunResultMode } from "../child-run/result-summary.ts";
@@ -69,11 +69,6 @@ export const getHostedChildForkToolInputSchema = defineSchema((v) =>
     ),
   })
 );
-
-/** Schema for hosted child fork tool input.
- * @deprecated Use getHostedChildForkToolInputSchema()
- */
-export const hostedChildForkToolInputSchema = lazySchema(getHostedChildForkToolInputSchema);
 
 /** Input payload for hosted child fork tool. */
 type ParsedHostedChildForkToolInput = InferSchema<

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd";
 import { assertEquals } from "#veryfront/testing/assert";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { resource } from "./factory.ts";
-import { resourceRegistry } from "./registry.ts";
+import { getAllResources, getResource, registerResource, resourceRegistry } from "./registry.ts";
 
 describe("resource registry", () => {
   beforeEach(() => {
@@ -23,7 +23,11 @@ describe("resource registry", () => {
         load: async () => ({}),
       });
 
-      resourceRegistry.register(userPosts.id, userPosts);
+      registerResource(userPosts.id, userPosts);
+      const snapshot = getAllResources();
+      assertEquals(snapshot.get(userPosts.id), userPosts);
+      snapshot.delete(userPosts.id);
+      assertEquals(getResource(userPosts.id), userPosts);
 
       assertEquals(resourceRegistry.findByPattern("/users/42/posts/7"), userPosts);
     });

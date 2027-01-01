@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import { createRunBoundAgentManualPause } from "#veryfront/agent/hosted/manual-pause-credential.ts";
 import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
 import { toolRegistryInternal, toolToProviderDefinition } from "#veryfront/tool/registry.ts";
@@ -39,8 +40,8 @@ import {
 import type {
   AgentServiceSandboxToolsOptions,
   AgentServiceSandboxToolsResult,
-  CreateSandboxBashTool,
-} from "#veryfront/sandbox";
+} from "#veryfront/sandbox/agent-service-tools.ts";
+import type { CreateSandboxBashTool } from "#veryfront/sandbox";
 import { registerSkill } from "#veryfront/skill/registry.ts";
 import { type ModelRuntime, registerModelProvider } from "#veryfront/provider";
 import {
@@ -5183,7 +5184,7 @@ describe("internal-agents/run-stream", () => {
                 billableInputTokens: 15,
                 billableOutputTokens: 10,
                 providerCostUsd: 0.012,
-                veryfrontChargeUsd: 0.014,
+                ...legacyCharges,
                 costCredits: 2,
                 costSource: "gateway",
                 billingMode: "deferred",

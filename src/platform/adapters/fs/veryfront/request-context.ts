@@ -74,13 +74,12 @@ function runWithRequestContextStore<T>(
 }
 
 /**
- * Contexts whose credential belongs to one project run, so no later request
- * will carry it. Kept beside the context because `RequestContext` is part of
- * the public API. Storage only: it never changes what the credential may read.
+ * Keep the storage hint for project runs and agent listings separate from
+ * the public `RequestContext`. It never changes what the credential may read.
  */
 const singleUseCredentialContexts = createPrivateWeakStore<RequestContext, true>();
 
-/** True inside a request whose credential no later request will carry. */
+/** True when the credential is minted for this operation. */
 export function hasSingleUseCredential(): boolean {
   const store = getRequestContextStore();
   return store !== undefined && singleUseCredentialContexts.get(store) === true;

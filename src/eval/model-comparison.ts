@@ -1,3 +1,4 @@
+import { hasLegacyCharge, isLegacyCharge } from "#veryfront/provider/legacy-usage.ts";
 import { compareEvalReports } from "./baseline.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import type {
@@ -48,26 +49,25 @@ const LOWER_IS_BETTER = new Set<EvalModelComparisonMetricName>([
   "costCredits",
   "p95Ms",
 ]);
-const LEGACY_USD_METRICS = [
-  "costUsd",
-  "veryfrontInputChargeUsd",
-  "veryfrontOutputChargeUsd",
-  "veryfrontChargeUsd",
-  "veryfrontBilledUsd",
-] as const;
 const MODEL_COMPARISON_METRICS = new Set<EvalModelComparisonMetricName>([
   "passRate",
   "groundednessScore",
   ...LOWER_IS_BETTER,
-  // Accept historical policy keys so an unavailable USD budget fails as unmeasured.
-  ...LEGACY_USD_METRICS,
 ]);
+
+function assertComparisonMetric(metric: string, kind: "constraint" | "objective"): void {
+  if (MODEL_COMPARISON_METRICS.has(metric as EvalModelComparisonMetricName)) return;
+  const hint = metric === "costUsd" || isLegacyCharge(metric)
+    ? ". Use costCredits and specify amounts in credits."
+    : "";
+  throw createEvalValidationError(`Unknown eval model comparison ${kind} "${metric}"${hint}`);
+}
 
 function hasCostData(usage: EvalUsage): boolean {
   return usage.costCredits !== undefined || usage.costSource !== undefined ||
     usage.providerCostUsd !== undefined || usage.providerInputCostUsd !== undefined ||
     usage.providerOutputCostUsd !== undefined ||
-    LEGACY_USD_METRICS.some((key) => usage[key] !== undefined);
+    usage.costUsd !== undefined || hasLegacyCharge(usage);
 }
 
 function reportHasCostData(report: EvalReport): boolean {
@@ -605,9 +605,7 @@ function normalizeConstraints(
   }
   const normalized: NonNullable<EvalModelComparisonOptions["constraints"]> = {};
   for (const [metric, rawConstraint] of Object.entries(constraints)) {
-    if (!MODEL_COMPARISON_METRICS.has(metric as EvalModelComparisonMetricName)) {
-      throw createEvalValidationError(`Unknown eval model comparison constraint "${metric}"`);
-    }
+    assertComparisonMetric(metric, "constraint");
     if (!isEvalRecord(rawConstraint)) {
       throw createEvalValidationError(
         `Eval model comparison constraint "${metric}" must be an object`,
@@ -651,9 +649,7 @@ function normalizeObjectives(
   }
   const normalized: NonNullable<EvalModelComparisonOptions["objectives"]> = {};
   for (const [metric, rawObjective] of Object.entries(objectives)) {
-    if (!MODEL_COMPARISON_METRICS.has(metric as EvalModelComparisonMetricName)) {
-      throw createEvalValidationError(`Unknown eval model comparison objective "${metric}"`);
-    }
+    assertComparisonMetric(metric, "objective");
     if (!isEvalRecord(rawObjective)) {
       throw createEvalValidationError(
         `Eval model comparison objective "${metric}" must be an object`,

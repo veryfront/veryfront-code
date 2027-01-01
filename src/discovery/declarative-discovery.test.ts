@@ -6,7 +6,7 @@ import { skillRegistry, skillRegistryInternal } from "#veryfront/skill/registry.
 import { createSkillTestAdapter } from "#veryfront/skill/testing.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { toolRegistry } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { discoverProjectSkills } from "./declarative-discovery.ts";
 import { DiscoveryUnavailableError } from "./types.ts";
 

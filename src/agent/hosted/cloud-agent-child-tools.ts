@@ -9,15 +9,15 @@ import { inheritHostedChildInferenceAuthority } from "./inference-credential.ts"
  * Hosted child tool assembly — MCP server resolution, delegation binding,
  * invoke-agent tool, and project steering/skill accessors for the cloud agent service.
  */
-import { createAgentServiceSandboxTools } from "#veryfront/sandbox";
+import { createAgentServiceSandboxTools } from "#veryfront/sandbox/agent-service-tools.ts";
 import {
   createToolsFromRemoteDefinitions,
   type HostToolSet,
   isToolVisibleTo,
   type RemoteMCPToolSourceConfig,
   type RemoteToolSource,
-  toolRegistry,
 } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { isSkillInfrastructureToolId } from "#veryfront/skill/types.ts";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { parseProviderError } from "../../chat/provider-errors.ts";

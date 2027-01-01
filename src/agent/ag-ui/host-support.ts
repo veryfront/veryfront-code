@@ -148,11 +148,6 @@ export const getAgUiRequestSchema = defineSchema((v) =>
 export const AgUiInjectedToolSchema = lazySchema(getAgUiInjectedToolSchema);
 /** @deprecated Use getAgUiContextItemSchema() */
 export const AgUiContextItemSchema = lazySchema(getAgUiContextItemSchema);
-/** Schema for AG-UI request.
- * @deprecated Use getAgUiRequestSchema()
- */
-export const AgUiRequestSchema = lazySchema(getAgUiRequestSchema);
-
 /** Public API contract for AG-UI injected tool. */
 export type AgUiInjectedTool = InferSchema<ReturnType<typeof getAgUiInjectedToolSchema>>;
 /** Public API contract for AG-UI context item. */

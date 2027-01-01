@@ -3,6 +3,7 @@
  *
  * Main orchestrator for executing durable workflows
  **************************/
+import { runWithConsoleRun } from "#veryfront/agent/runtime/project-console.ts";
 
 import { canJoinSettledSave } from "#veryfront/workflow/backends/settled-save.ts";
 import { logger as baseLogger, sleep } from "#veryfront/utils";
@@ -476,7 +477,7 @@ export class WorkflowExecutor {
 
     await runWithWorkflowSourceIntegrationPolicy(
       run,
-      () => this.resumeRun(run, fromCheckpoint, executionWorkerId),
+      () => runWithConsoleRun(run.id, () => this.resumeRun(run, fromCheckpoint, executionWorkerId)),
     );
   }
 
@@ -784,7 +785,7 @@ export class WorkflowExecutor {
 
     await runWithWorkflowSourceIntegrationPolicy(
       run,
-      () => this.executeRun(run, startFromNode, executionWorkerId),
+      () => runWithConsoleRun(run.id, () => this.executeRun(run, startFromNode, executionWorkerId)),
     );
   }
 

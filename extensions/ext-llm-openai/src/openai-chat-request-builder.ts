@@ -1,6 +1,5 @@
 import {
   type ModelRuntimeCallOptions,
-  type ModelRuntimeToolDefinition,
   type OpenAICompatibleChatRequest,
   type RemoteFileUrlPolicy,
   toOpenAICompatibleMessages,
@@ -37,9 +36,6 @@ export type OpenAIChatRequestCapabilities = {
    */
   readonly defaultReasoning?: boolean;
 };
-
-/** @deprecated Import `ModelRuntimeToolDefinition` from `veryfront/provider` instead. */
-export type RuntimeToolDefinition = ModelRuntimeToolDefinition;
 
 type WarningCollector = {
   push(warning: {

@@ -143,7 +143,7 @@ function failureCodeOf(error: unknown): string {
 }
 
 type ReleaseAssetBuildStart = Awaited<
-  ReturnType<ReleaseAssetBuildClient["beginReleaseAssetManifestBuild"]>
+  ReturnType<ReleaseAssetBuildClient["startReleaseAssetManifestBuild"]>
 >;
 
 /** What one attempt did through its client. */
@@ -170,25 +170,25 @@ function createHostedBuildAttempt(
     start: options.resumedStart,
     publishStarted: false,
     client: {
-      beginReleaseAssetManifestBuild: async (version) =>
-        attempt.start ??= await source.beginReleaseAssetManifestBuild(version),
+      startReleaseAssetManifestBuild: async (version) =>
+        attempt.start ??= await source.startReleaseAssetManifestBuild(version),
       listAllReleaseFiles: (version) => source.listAllReleaseFiles(version),
       // A lookup publishes nothing, so a source retry stays possible after it.
       ...(lookupReleaseAssets ? { lookupReleaseAssets } : {}),
-      uploadReleaseAsset: (version, hash, contentType, bytes) => {
+      writeReleaseAsset: (version, hash, contentType, bytes) => {
         attempt.publishStarted = true;
-        return source.uploadReleaseAsset(version, hash, contentType, bytes);
+        return source.writeReleaseAsset(version, hash, contentType, bytes);
       },
-      putReleaseAssetManifest: async (version, manifest) => {
+      writeReleaseAssetManifest: async (version, manifest) => {
         attempt.publishStarted = true;
-        const acknowledgement = await source.putReleaseAssetManifest(version, manifest);
+        const acknowledgement = await source.writeReleaseAssetManifest(version, manifest);
         attempt.publishedDependencyCount = countManifestDependencies(manifest);
         return acknowledgement;
       },
-      reportReleaseAssetManifestState: (version, state, error, manifestVersion) =>
+      updateReleaseAssetManifestState: (version, state, error, manifestVersion) =>
         options.mayRetry && state === "failed" && canRetryInSourceMode(attempt)
           ? Promise.resolve(undefined)
-          : source.reportReleaseAssetManifestState(version, state, error, manifestVersion),
+          : source.updateReleaseAssetManifestState(version, state, error, manifestVersion),
       compileProjectCss: (candidates, stylesheet, cssOptions) =>
         source.compileProjectCss(candidates, stylesheet, cssOptions),
     },

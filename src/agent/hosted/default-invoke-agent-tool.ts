@@ -36,8 +36,8 @@ import { withPlatformHostToolAliases } from "../platform-host-tools.ts";
 import type {
   AgentServiceSandboxToolsOptions,
   AgentServiceSandboxToolsResult,
-} from "#veryfront/sandbox";
-import { createAgentServiceSandboxTools } from "#veryfront/sandbox";
+} from "#veryfront/sandbox/agent-service-tools.ts";
+import { createAgentServiceSandboxTools } from "#veryfront/sandbox/agent-service-tools.ts";
 import {
   createRemoteMCPToolSource,
   createToolsFromRemoteDefinitions,
@@ -47,7 +47,7 @@ import {
   sleepTool,
   type ToolExecutionContext,
 } from "#veryfront/tool";
-import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import type { AgentSystem } from "#veryfront/agent/types.ts";
 import { buildExecuteToolTraceAttributes } from "./trace-attributes.ts";
@@ -310,22 +310,8 @@ export const getDefaultHostedInvokeAgentSelectionSchema = defineSchema((v) =>
   v.object(defaultHostedInvokeAgentSelectionFields(v))
 );
 
-/** Schema for default hosted invoke agent selection.
- * @deprecated Use getDefaultHostedInvokeAgentSelectionSchema()
- */
-export const defaultHostedInvokeAgentSelectionSchema = lazySchema(
-  getDefaultHostedInvokeAgentSelectionSchema,
-);
-
 export const getDefaultHostedInvokeAgentInputSchema = defineSchema((v) =>
   getHostedChildForkToolInputSchema().extend(defaultHostedInvokeAgentSelectionFields(v))
-);
-
-/** Schema for default hosted invoke agent input.
- * @deprecated Use getDefaultHostedInvokeAgentInputSchema()
- */
-export const defaultHostedInvokeAgentInputSchema = lazySchema(
-  getDefaultHostedInvokeAgentInputSchema,
 );
 
 /** Input payload for default hosted invoke agent. */
@@ -1402,7 +1388,7 @@ export function createDefaultHostedInvokeAgentTool<
     DefaultHostedInvokeAgentToolCallInput,
     DefaultHostedInvokeAgentToolResult
   >({
-    inputSchema: defaultHostedInvokeAgentInputSchema,
+    inputSchema: getDefaultHostedInvokeAgentInputSchema(),
     additionalDescriptionParts: [
       "agent_id is required. Use it to target a specific built-in or custom child agent.",
       'result_mode defaults to "summary"; "structured" extracts contract ids from a bounded 128,000-character head-and-tail window; use "full" only when exact delegated output is required.',

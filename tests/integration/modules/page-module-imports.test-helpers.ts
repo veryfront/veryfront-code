@@ -151,21 +151,21 @@ export async function buildRelease(project: TestProject): Promise<BuiltRelease> 
   const uploads: string[] = [];
   let body: unknown;
   const client: ReleaseAssetBuildClient = {
-    beginReleaseAssetManifestBuild: () =>
+    startReleaseAssetManifestBuild: () =>
       Promise.resolve({ id: "build", manifest_version: 1, state: "building" }),
     listAllReleaseFiles: () =>
       Promise.resolve(
         Object.entries(project.files).map(([path, content]) => ({ path, content })),
       ),
-    uploadReleaseAsset: (_version, _hash, _type, bytes) => {
+    writeReleaseAsset: (_version, _hash, _type, bytes) => {
       uploads.push(new TextDecoder().decode(bytes));
       return Promise.resolve({ stored: true, existed: false });
     },
-    putReleaseAssetManifest: (_version, manifest) => {
+    writeReleaseAssetManifest: (_version, manifest) => {
       body = manifest;
       return Promise.resolve({ state: "ready", manifest_version: 1 });
     },
-    reportReleaseAssetManifestState: () => Promise.resolve(undefined),
+    updateReleaseAssetManifestState: () => Promise.resolve(undefined),
     compileProjectCss: createCompileProjectCss({ projectScope: releaseId }),
   };
   const result = await runReleaseAssetBuild({

@@ -1,5 +1,5 @@
 import { getAgent, getAllAgentIds } from "veryfront/agent";
-import { toolRegistry } from "veryfront/tool";
+import { getTool } from "veryfront/tool";
 import { createWorkflowClient } from "veryfront/workflow";
 import contentPipeline from "../workflows/content-pipeline.ts";
 
@@ -13,7 +13,7 @@ export const workflows = createWorkflowClient({
   executor: {
     stepExecutor: {
       agentRegistry: { get: getAgent, list: getAllAgentIds },
-      toolRegistry,
+      toolRegistry: { get: getTool },
     },
   },
 });

@@ -3,7 +3,6 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import {
   DEFAULT_HOSTED_CHILD_AGENT_ID,
   getHostedChildForkToolInputSchema,
-  hostedChildForkToolInputSchema,
   MAX_HOSTED_CHILD_DELEGATION_DEPTH,
   MAX_HOSTED_CHILD_PROJECT_REFERENCE_INPUT_CODE_UNITS,
   resolveHostedChildForkRuntimeConfig,
@@ -14,8 +13,8 @@ import { schemaToJsonSchema } from "#veryfront/schemas/index.ts";
 import { INVALID_AGENT_PROJECT_REFERENCE_MESSAGE } from "../project/context.ts";
 import { MAX_OPAQUE_ID_CODE_UNITS } from "#veryfront/utils/project-identity.ts";
 
-Deno.test("hostedChildForkToolInputSchema accepts the hosted child fork fields", () => {
-  const parsed = hostedChildForkToolInputSchema.parse({
+Deno.test("getHostedChildForkToolInputSchema() accepts the hosted child fork fields", () => {
+  const parsed = getHostedChildForkToolInputSchema().parse({
     description: "review auth flow",
     prompt: "Review the authentication flow and report issues.",
     context: {
@@ -110,8 +109,8 @@ Deno.test("resolveHostedChildForkRuntimeConfig does not append evidence refs", (
   assertEquals(result.effectivePrompt.includes('"result_path":"$.records[0]"'), false);
 });
 
-Deno.test("hostedChildForkToolInputSchema defaults omitted structured child context", () => {
-  const parsed = hostedChildForkToolInputSchema.parse({
+Deno.test("getHostedChildForkToolInputSchema() defaults omitted structured child context", () => {
+  const parsed = getHostedChildForkToolInputSchema().parse({
     description: "write tests",
     prompt: "Add focused tests for the changed helper.",
   });
@@ -123,8 +122,8 @@ Deno.test("hostedChildForkToolInputSchema defaults omitted structured child cont
   });
 });
 
-Deno.test("hostedChildForkToolInputSchema preserves omitted optional fork controls", () => {
-  const parsed = hostedChildForkToolInputSchema.parse({
+Deno.test("getHostedChildForkToolInputSchema() preserves omitted optional fork controls", () => {
+  const parsed = getHostedChildForkToolInputSchema().parse({
     description: "write tests",
     prompt: "Add focused tests for the changed helper.",
     context: {},
@@ -137,8 +136,8 @@ Deno.test("hostedChildForkToolInputSchema preserves omitted optional fork contro
   });
 });
 
-Deno.test("hostedChildForkToolInputSchema rejects negative thinking budgets", () => {
-  const result = hostedChildForkToolInputSchema.safeParse({
+Deno.test("getHostedChildForkToolInputSchema() rejects negative thinking budgets", () => {
+  const result = getHostedChildForkToolInputSchema().safeParse({
     description: "bad budget",
     prompt: "Try an invalid budget.",
     context: {},
@@ -148,7 +147,7 @@ Deno.test("hostedChildForkToolInputSchema rejects negative thinking budgets", ()
   assertEquals(result.success, false);
 });
 
-Deno.test("hostedChildForkToolInputSchema rejects unsafe project references", () => {
+Deno.test("getHostedChildForkToolInputSchema() rejects unsafe project references", () => {
   for (
     const projectReference of [
       "",
@@ -156,7 +155,7 @@ Deno.test("hostedChildForkToolInputSchema rejects unsafe project references", ()
       "p".repeat(MAX_OPAQUE_ID_CODE_UNITS + 1),
     ]
   ) {
-    const result = hostedChildForkToolInputSchema.safeParse({
+    const result = getHostedChildForkToolInputSchema().safeParse({
       description: "invalid project",
       prompt: "Try an invalid project reference.",
       context: {},
@@ -177,8 +176,8 @@ Deno.test("hostedChildForkToolInputSchema rejects unsafe project references", ()
   }
 });
 
-Deno.test("hostedChildForkToolInputSchema trims project references", () => {
-  const result = hostedChildForkToolInputSchema.parse({
+Deno.test("getHostedChildForkToolInputSchema() trims project references", () => {
+  const result = getHostedChildForkToolInputSchema().parse({
     description: "switch project",
     prompt: "Open the requested project.",
     project_reference: "  project-123  ",
@@ -187,9 +186,9 @@ Deno.test("hostedChildForkToolInputSchema trims project references", () => {
   assertEquals(result.project_reference, "project-123");
 });
 
-Deno.test("hostedChildForkToolInputSchema trims project references before enforcing canonical length", () => {
+Deno.test("getHostedChildForkToolInputSchema() trims project references before enforcing canonical length", () => {
   const canonicalReference = "p".repeat(MAX_OPAQUE_ID_CODE_UNITS);
-  const result = hostedChildForkToolInputSchema.parse({
+  const result = getHostedChildForkToolInputSchema().parse({
     description: "switch project",
     prompt: "Open the requested project.",
     project_reference: ` ${canonicalReference} `,
@@ -198,8 +197,8 @@ Deno.test("hostedChildForkToolInputSchema trims project references before enforc
   assertEquals(result.project_reference, canonicalReference);
 });
 
-Deno.test("hostedChildForkToolInputSchema rejects raw project-reference payloads beyond the DoS bound", () => {
-  const result = hostedChildForkToolInputSchema.safeParse({
+Deno.test("getHostedChildForkToolInputSchema() rejects raw project-reference payloads beyond the DoS bound", () => {
+  const result = getHostedChildForkToolInputSchema().safeParse({
     description: "switch project",
     prompt: "Open the requested project.",
     project_reference: `${

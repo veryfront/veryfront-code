@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { sharePointConfig } from "../oauth/providers/microsoft.ts";
+import { microsoftSharePointConfig } from "../oauth/providers/microsoft.ts";
 import { connectors } from "./_data.ts";
 import { executeLocalIntegrationEndpoint } from "./local-endpoint-executor.ts";
 
@@ -207,7 +207,7 @@ describe("SharePoint high-priority coverage", () => {
   });
   it("requests the delegated workbook scope in both OAuth configurations", () => {
     assertEquals(connector.auth.scopes?.includes("Files.ReadWrite"), true);
-    assertEquals(sharePointConfig.defaultScopes?.includes("Files.ReadWrite"), true);
+    assertEquals(microsoftSharePointConfig.defaultScopes?.includes("Files.ReadWrite"), true);
   });
   it("refuses missing required identifiers before transport", async () => {
     await assertRejects(() =>

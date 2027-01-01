@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
@@ -1096,10 +1097,7 @@ describe("agent/ag-ui-encoder", () => {
           providerInputCostUsd: 0.0004,
           providerOutputCostUsd: 0.0006,
           providerCostUsd: 0.001,
-          veryfrontInputChargeUsd: 0.001,
-          veryfrontOutputChargeUsd: 0.0015,
-          veryfrontChargeUsd: 0.0025,
-          veryfrontBilledUsd: 0.003,
+          ...legacyCharges,
           costCredits: 2,
           costSource: "gateway",
           billingMode: "deferred",
@@ -1108,10 +1106,7 @@ describe("agent/ag-ui-encoder", () => {
         metadata: {
           finishReason: "stop",
           costUsd: 0.004,
-          veryfrontInputChargeUsd: 0.004,
-          veryfrontOutputChargeUsd: 0.005,
-          veryfrontChargeUsd: 0.009,
-          veryfrontBilledUsd: 0.01,
+          ...legacyCharges,
         },
       }),
       [
@@ -1370,10 +1365,7 @@ describe("agent/ag-ui-encoder", () => {
           outputTokens: 3,
           reasoningTokens: 1,
           costUsd: 0.002,
-          veryfrontInputChargeUsd: 0.001,
-          veryfrontOutputChargeUsd: 0.002,
-          veryfrontChargeUsd: 0.003,
-          veryfrontBilledUsd: 0.004,
+          ...legacyCharges,
           providerInputCostUsd: 0.0004,
           providerOutputCostUsd: 0.0006,
           providerCostUsd: 0.001,
@@ -2324,10 +2316,7 @@ describe("buildAgUiFinalizeResponse", () => {
         providerInputCostUsd: 0.008,
         providerOutputCostUsd: 0.012,
         providerCostUsd: 0.02,
-        veryfrontInputChargeUsd: 0.02,
-        veryfrontOutputChargeUsd: 0.03,
-        veryfrontChargeUsd: 0.05,
-        veryfrontBilledUsd: 0.2,
+        ...legacyCharges,
         costCredits: 2,
         costSource: "gateway",
         billingMode: "direct",

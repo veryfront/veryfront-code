@@ -3,7 +3,14 @@ import { afterEach, describe, it } from "#veryfront/testing/bdd";
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "./factory.ts";
-import { toolRegistry, toolRegistryInternal, toolToProviderDefinition } from "./registry.ts";
+import {
+  getAllTools,
+  getTool,
+  registerTool,
+  toolRegistry,
+  toolRegistryInternal,
+  toolToProviderDefinition,
+} from "./registry.ts";
 import type { RemoteToolSource, Tool } from "./types.ts";
 import { createToolsFromRemoteDefinitions } from "./remote-source-tools.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
@@ -289,7 +296,11 @@ describe("tool registry", () => {
       toolRegistryInternal.registerShared("shadowed-tool", sharedTool);
       // Project-scoped registration with a different definition must NOT
       // conflict with the shared entry — projects shadow shared tools.
-      toolRegistry.register("shadowed-tool", projectTool);
+      registerTool("shadowed-tool", projectTool);
+      const snapshot = getAllTools();
+      assertEquals(snapshot.get("shadowed-tool")?.description, "project version");
+      snapshot.clear();
+      assertEquals(getTool("shadowed-tool")?.description, "project version");
 
       assertEquals(toolRegistry.get("shadowed-tool")?.description, "project version");
     });

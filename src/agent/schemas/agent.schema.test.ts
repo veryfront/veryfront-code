@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -564,7 +565,7 @@ describe("agent/schema", () => {
       assertEquals(result.success, true);
     });
 
-    it("keeps every USD usage field alongside credits", () => {
+    it("discards old customer charges and keeps credits and provider costs", () => {
       const usage = {
         promptTokens: 100,
         completionTokens: 50,
@@ -573,10 +574,6 @@ describe("agent/schema", () => {
         providerInputCostUsd: 0.001,
         providerOutputCostUsd: 0.0005,
         providerCostUsd: 0.0015,
-        veryfrontInputChargeUsd: 0.0012,
-        veryfrontOutputChargeUsd: 0.0007,
-        veryfrontChargeUsd: 0.0019,
-        veryfrontBilledUsd: 0.002,
         costCredits: 2,
       };
       const result = getAgentResponseSchema().safeParse({
@@ -584,7 +581,7 @@ describe("agent/schema", () => {
         messages: [],
         toolCalls: [],
         status: "completed",
-        usage,
+        usage: { ...usage, ...legacyCharges },
       });
       assertEquals(result.success, true);
       assertEquals(result.success && result.data.usage, usage);

@@ -93,7 +93,8 @@
         "getAllAgentIds",
         "registerAgent",
         "veryfrontApiMcpServer",
-        "veryfrontStudioMcpServer"
+        "veryfrontStudioMcpServer",
+        "getAllAgents"
       ]
     },
     "./agent/service": {
@@ -264,9 +265,11 @@
         "ToolDisplay",
         "ToolExecutionContext",
         "ToolExecutionDataEvent",
-        "toolRegistry",
         "ToolSet",
-        "user"
+        "user",
+        "getTool",
+        "getAllTools",
+        "registerTool"
       ]
     },
     "./workflow": {
@@ -459,7 +462,6 @@
         "Skill",
         "SkillContent",
         "SkillMetadata",
-        "skillRegistry",
         "SkillSelector"
       ]
     },
@@ -670,53 +672,13 @@
       ]
     },
     "./sandbox": {
-      "status": "stable",
-      "unstableExports": [
-        "AgentServiceSandboxBackgroundCommandClient",
-        "AgentServiceSandboxClient",
-        "AgentServiceSandboxClientOptions",
-        "AgentServiceSandboxToolsOptions",
-        "AgentServiceSandboxToolsResult",
-        "createAgentServiceSandboxClient",
-        "createAgentServiceSandboxTools",
-        "createHostedSandboxClient",
-        "createHostedSandboxTools",
-        "HostedSandboxBackgroundCommandClient",
-        "HostedSandboxClient",
-        "HostedSandboxClientOptions",
-        "HostedSandboxToolsOptions",
-        "HostedSandboxToolsResult",
-        "normalizeBashToolSet",
-        "renameSandboxFileTools",
-        "resolveDefaultSandboxRuntimeEndpoint",
-        "unwrapSandboxWorkingDirectoryCommand"
-      ]
+      "status": "stable"
     },
     "./embedding": {
       "status": "stable"
     },
     "./knowledge": {
-      "status": "stable",
-      "stableExports": [
-        "createSearchKnowledgeTool",
-        "CreateSearchKnowledgeToolOptions",
-        "inspectOkfDocument",
-        "OkfDocumentDiagnostic",
-        "OkfDocumentInspection",
-        "ProjectKnowledge",
-        "projectKnowledge",
-        "ProjectKnowledgeConfig",
-        "ProjectKnowledgeLookupFrontmatterField",
-        "ProjectKnowledgeLookupInput",
-        "ProjectKnowledgeLookupItem",
-        "ProjectKnowledgeLookupOutput",
-        "ProjectKnowledgeLookupPageInfo",
-        "ProjectKnowledgeLookupShard",
-        "ProjectKnowledgeResult",
-        "ProjectKnowledgeRetrieveOptions",
-        "ProjectKnowledgeScopeSelector",
-        "SearchKnowledgeTool"
-      ]
+      "status": "stable"
     },
     "./conversations": {
       "status": "stable"

@@ -93,12 +93,12 @@
  * const researcher = agent({ system: "Research topics thoroughly." });
  * const writer = agent({ system: "Write clear prose." });
  *
- * registerAgent(researcher);
- * registerAgent(writer);
+ * registerAgent("researcher", researcher);
+ * registerAgent("writer", writer);
  *
  * const orchestrator = agent({
  *   system: "Coordinate research and writing.",
- *   tools: getAgentsAsTools(["researcher", "writer"]),
+ *   tools: getAgentsAsTools(),
  *   maxSteps: 8,
  * });
  * ```
@@ -114,6 +114,7 @@ export {
   getAgent,
   getAgentsAsTools,
   getAllAgentIds,
+  getAllAgents,
   registerAgent,
   SummaryMemory,
   veryfrontApiMcpServer,

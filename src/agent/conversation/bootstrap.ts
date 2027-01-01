@@ -1,8 +1,8 @@
-import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { isUuid, toConversationPartsFromUiMessage } from "#veryfront/chat/conversation.ts";
 import type { ChatUiMessage } from "#veryfront/chat/types.ts";
-import type { ConversationRunProjection, createConversationAgentRun } from "./durable.ts";
+import type { ConversationRunProjection, CreateConversationAgentRunInput } from "./durable.ts";
 import {
   INPUT_VALIDATION_FAILED,
   INVALID_ARGUMENT,
@@ -37,22 +37,12 @@ export const getConversationRecordSchema = defineSchema((v) =>
     })
 );
 
-/** Schema for conversation record.
- * @deprecated Use getConversationRecordSchema()
- */
-export const ConversationRecordSchema = lazySchema(getConversationRecordSchema);
-
 /** Zod schema for get conversation message record. */
 export const getConversationMessageRecordSchema = defineSchema((v) =>
   v.object({
     id: v.string().uuid(),
   })
 );
-
-/** Schema for conversation message record.
- * @deprecated Use getConversationMessageRecordSchema()
- */
-export const ConversationMessageRecordSchema = lazySchema(getConversationMessageRecordSchema);
 
 /** Record shape for conversation message. */
 export type ConversationMessageRecord = InferSchema<
@@ -138,22 +128,9 @@ async function requestConversationRecord(input: {
   return controlPlaneJson({
     authToken: input.authToken,
     url: buildConversationPath(input.apiUrl, input.conversationId),
-    responseSchema: ConversationRecordSchema,
+    responseSchema: getConversationRecordSchema(),
     operation: "Fetch conversation",
   });
-}
-
-/**
- * Deprecated. Use `Conversation.get` from `veryfront/conversations`. Fetches a conversation
- * record.
- * @deprecated Use `Conversation.get` from `veryfront/conversations`.
- */
-export async function fetchConversationRecord(input: {
-  authToken: string;
-  apiUrl: string;
-  conversationId: string;
-}): Promise<ConversationRecord> {
-  return requestConversationRecord(input);
 }
 
 /** Ensure conversation project link helper. */
@@ -178,7 +155,7 @@ export async function ensureConversationProjectLink(input: {
     url: buildConversationPath(input.apiUrl, input.conversationId),
     method: "PATCH",
     body: { project_reference: input.projectId },
-    responseSchema: ConversationRecordSchema,
+    responseSchema: getConversationRecordSchema(),
     operation: "Link conversation to project",
   });
 }
@@ -197,22 +174,9 @@ async function requestCreateConversationRecord(input: {
     url: `${input.apiUrl}/conversations`,
     method: "POST",
     body: input.body,
-    responseSchema: ConversationRecordSchema,
+    responseSchema: getConversationRecordSchema(),
     operation: "Create conversation",
   });
-}
-
-/**
- * Deprecated. Use `Conversation.create` from `veryfront/conversations`. Creates a
- * conversation record from an untyped request body.
- * @deprecated Use `Conversation.create` from `veryfront/conversations`.
- */
-export async function createConversationRecord(input: {
-  authToken: string;
-  apiUrl: string;
-  body: unknown;
-}): Promise<ConversationRecord> {
-  return requestCreateConversationRecord(input);
 }
 
 /**
@@ -232,26 +196,10 @@ async function requestCreateConversationMessage(input: {
     url: buildConversationMessagesPath(input.apiUrl, input.conversationId),
     method: "POST",
     body: input.body,
-    responseSchema: ConversationMessageRecordSchema,
+    responseSchema: getConversationMessageRecordSchema(),
     operation: input.operation ?? "Create conversation message",
     onResponseError: input.onResponseError,
   });
-}
-
-/**
- * Deprecated. Use `conversation.createMessage` from `veryfront/conversations`. Creates a
- * conversation message from an untyped request body.
- * @deprecated Use `conversation.createMessage` from `veryfront/conversations`.
- */
-export async function createConversationMessage(input: {
-  authToken: string;
-  apiUrl: string;
-  conversationId: string;
-  body: unknown;
-  operation?: string;
-  onResponseError?: (error: ConversationControlPlaneResponseError) => void;
-}): Promise<ConversationMessageRecord> {
-  return requestCreateConversationMessage(input);
 }
 
 /** Message shape for persist conversation user. */
@@ -364,7 +312,7 @@ export interface BootstrapConversationAgentRunResult {
 
 /** Bootstrap conversation agent run helper. */
 export async function bootstrapConversationAgentRun(input: {
-  admitRun?: typeof createConversationAgentRun;
+  admitRun?: (input: CreateConversationAgentRunInput) => Promise<ConversationRunProjection>;
   authToken: string;
   apiUrl: string;
   parentConversationId?: string;

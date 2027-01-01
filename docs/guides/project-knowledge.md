@@ -187,10 +187,10 @@ are directed Markdown links, without invented typed-edge metadata.
 Create one helper and call `lookup()`:
 
 ```ts
-import { projectKnowledge } from "veryfront/knowledge";
+import { knowledge } from "veryfront/knowledge";
 
-const knowledge = projectKnowledge({ projectDir: "." });
-const page = await knowledge.lookup({
+const docs = knowledge({ projectDir: "." });
+const page = await docs.lookup({
   query: "SSO recovery",
   limit: 8,
 });
@@ -242,7 +242,7 @@ Pass the opaque `page_info.next` cursor back with the same query and pagination
 options:
 
 ```ts
-const first = await knowledge.lookup({
+const first = await docs.lookup({
   query: "incident",
   limit: 8,
   shard_count: 4,
@@ -250,7 +250,7 @@ const first = await knowledge.lookup({
 });
 
 const second = first.page_info.next
-  ? await knowledge.lookup({
+  ? await docs.lookup({
     query: "incident",
     cursor: first.page_info.next,
     limit: 8,
@@ -279,7 +279,7 @@ fails with an error that says there are no further pages.
 Use `lookup_target` when the caller already knows the canonical path:
 
 ```ts
-const result = await knowledge.lookup({
+const result = await docs.lookup({
   lookup_target: { path: "knowledge/support/sso.md" },
 });
 
@@ -349,22 +349,22 @@ Indexing is an explicit setup or deployment operation. Keep it out of a chat
 request path:
 
 ```ts
-import { projectKnowledge } from "veryfront/knowledge";
+import { knowledge } from "veryfront/knowledge";
 
-const knowledge = projectKnowledge({
+const docs = knowledge({
   projectDir: ".",
   contentDir: "knowledge",
   storagePath: "data/knowledge-index.json",
   topK: 5,
 });
 
-await knowledge.index();
+await docs.index();
 ```
 
 Retrieve semantic matches and formatted context later:
 
 ```ts
-const result = await knowledge.retrieve("How do I restore SSO?", {
+const result = await docs.retrieve("How do I restore SSO?", {
   topK: 5,
   threshold: 0.65,
 });

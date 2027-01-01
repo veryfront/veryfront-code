@@ -495,7 +495,7 @@ describe("external-import-rewriter", () => {
       });
 
       const out = await rewriteNodeExternalImports(
-        `import { toolRegistry } from "veryfront/tool";`,
+        `import { getTool } from "veryfront/tool";`,
         "/srv/app",
         fs,
         new Map(),
@@ -527,7 +527,7 @@ describe("external-import-rewriter", () => {
 
       const out = await rewriteNodeExternalImports(
         [
-          `import { toolRegistry } from "veryfront/tool";`,
+          `import { getTool } from "veryfront/tool";`,
           `import { ingest } from "veryfront/knowledge";`,
         ].join("\n"),
         "/srv/app",
@@ -550,7 +550,7 @@ describe("external-import-rewriter", () => {
       it(`keeps earlier framework imports of a hosted project on ${host}`, async () => {
         const out = await rewriteImports(
           [
-            `import { createConversationRecord } from "veryfront/agent";`,
+            `import { bootstrapConversationAgentRun } from "veryfront/agent";`,
             `import { NOT_FOUND } from "veryfront/errors/general";`,
           ].join("\n"),
           "/srv/app",
@@ -612,7 +612,7 @@ describe("external-import-rewriter", () => {
       });
 
       const out = await rewriteNodeExternalImports(
-        `import { toolRegistry } from "veryfront/tool";`,
+        `import { getTool } from "veryfront/tool";`,
         "/srv/app",
         fs,
         new Map(),
@@ -630,7 +630,7 @@ describe("external-import-rewriter", () => {
       });
 
       const out = await rewriteNodeExternalImports(
-        `import { toolRegistry } from "veryfront/tool";`,
+        `import { getTool } from "veryfront/tool";`,
         "/srv/app",
         fs,
         new Map(),

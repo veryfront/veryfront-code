@@ -42,10 +42,8 @@ Custom runtimes must keep execution credentials private and stop inherited
 local children when their lease expires or renewal is rejected. Persist final
 output through `POST /runs/{run_id}/finalize`.
 
-The retired `createConversationAgentRun`, `getConversationRun` and
-`resyncConversationRunAppendCursor` helpers fail with migration guidance. Use
-canonical run admission and `getCanonicalRunStatus` for lifecycle reads. Read
-append cursors from append receipts or authenticated conflict headers. An event
+Use `getCanonicalRunStatus` for lifecycle reads. Read append cursors from
+append receipts or authenticated conflict headers. An event
 writer credential does not grant event-read access.
 
 Hosted `veryfront__form_input` pauses the turn until the user submits the form,

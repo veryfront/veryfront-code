@@ -117,14 +117,6 @@ export interface AgUiRunFinishedMetadata {
   providerOutputCostUsd?: number;
   /** Internal provider cost in USD. */
   providerCostUsd?: number;
-  /** @deprecated Customer charges are reported in costCredits. */
-  veryfrontInputChargeUsd?: number;
-  /** @deprecated Customer charges are reported in costCredits. */
-  veryfrontOutputChargeUsd?: number;
-  /** @deprecated Customer charges are reported in costCredits. */
-  veryfrontChargeUsd?: number;
-  /** @deprecated Customer charges are reported in costCredits. */
-  veryfrontBilledUsd?: number;
   costCredits?: number;
   costSource?: "gateway" | "missing" | "partial";
   billingMode?: "direct" | "deferred";

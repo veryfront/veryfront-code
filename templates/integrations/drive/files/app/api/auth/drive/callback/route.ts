@@ -1,8 +1,8 @@
-import { createOAuthCallbackHandler, driveConfig } from "veryfront/oauth";
+import { createOAuthCallbackHandler, googleDriveConfig } from "veryfront/oauth";
 import { tokenStore } from "../../../../../lib/token-store.ts";
 import { requireUserIdFromRequest } from "../../../../../lib/user-id.ts";
 
-export const GET = createOAuthCallbackHandler(driveConfig, {
+export const GET = createOAuthCallbackHandler(googleDriveConfig, {
   tokenStore,
   getUserId: requireUserIdFromRequest,
 });

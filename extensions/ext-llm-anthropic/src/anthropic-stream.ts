@@ -563,14 +563,11 @@ function anthropicUsageCostFields(
     | "providerInputCostUsd"
     | "providerOutputCostUsd"
     | "providerCostUsd"
-    | "veryfrontInputChargeUsd"
-    | "veryfrontOutputChargeUsd"
-    | "veryfrontChargeUsd"
-    | "veryfrontBilledUsd"
     | "costCredits"
   >,
 ): RuntimeUsage {
   return {
+    // These four USD fields are internal provider costs. Customer-facing usage uses costCredits.
     ...(sums.costUsd === undefined ? {} : { costUsd: sums.costUsd }),
     ...(sums.providerInputCostUsd === undefined
       ? {}
@@ -579,18 +576,6 @@ function anthropicUsageCostFields(
       ? {}
       : { providerOutputCostUsd: sums.providerOutputCostUsd }),
     ...(sums.providerCostUsd === undefined ? {} : { providerCostUsd: sums.providerCostUsd }),
-    ...(sums.veryfrontInputChargeUsd === undefined
-      ? {}
-      : { veryfrontInputChargeUsd: sums.veryfrontInputChargeUsd }),
-    ...(sums.veryfrontOutputChargeUsd === undefined
-      ? {}
-      : { veryfrontOutputChargeUsd: sums.veryfrontOutputChargeUsd }),
-    ...(sums.veryfrontChargeUsd === undefined
-      ? {}
-      : { veryfrontChargeUsd: sums.veryfrontChargeUsd }),
-    ...(sums.veryfrontBilledUsd === undefined
-      ? {}
-      : { veryfrontBilledUsd: sums.veryfrontBilledUsd }),
     ...(sums.costCredits === undefined ? {} : { costCredits: sums.costCredits }),
   };
 }
@@ -654,6 +639,7 @@ export function addAnthropicUsage(
     sanitizedCurrent.billableOutputTokens,
     sanitizedNext.billableOutputTokens,
   );
+  // Sum internal provider costs in USD independently of customer charges.
   const costUsd = addOptionalCost(
     sanitizedCurrent.costUsd,
     sanitizedNext.costUsd,
@@ -669,22 +655,6 @@ export function addAnthropicUsage(
   const providerCostUsd = addOptionalCost(
     sanitizedCurrent.providerCostUsd,
     sanitizedNext.providerCostUsd,
-  );
-  const veryfrontInputChargeUsd = addOptionalCost(
-    sanitizedCurrent.veryfrontInputChargeUsd,
-    sanitizedNext.veryfrontInputChargeUsd,
-  );
-  const veryfrontOutputChargeUsd = addOptionalCost(
-    sanitizedCurrent.veryfrontOutputChargeUsd,
-    sanitizedNext.veryfrontOutputChargeUsd,
-  );
-  const veryfrontChargeUsd = addOptionalCost(
-    sanitizedCurrent.veryfrontChargeUsd,
-    sanitizedNext.veryfrontChargeUsd,
-  );
-  const veryfrontBilledUsd = addOptionalCost(
-    sanitizedCurrent.veryfrontBilledUsd,
-    sanitizedNext.veryfrontBilledUsd,
   );
   const costCredits = addOptionalCost(
     sanitizedCurrent.costCredits,
@@ -708,10 +678,6 @@ export function addAnthropicUsage(
       providerInputCostUsd,
       providerOutputCostUsd,
       providerCostUsd,
-      veryfrontInputChargeUsd,
-      veryfrontOutputChargeUsd,
-      veryfrontChargeUsd,
-      veryfrontBilledUsd,
       costCredits,
     }),
     ...(costSource === undefined ? {} : { costSource }),

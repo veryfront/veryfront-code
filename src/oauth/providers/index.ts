@@ -7,23 +7,28 @@
 export { type EnvReader, OAuthProvider, OAuthService } from "./base.ts";
 
 export {
-  calendarConfig,
-  docsGoogleConfig,
-  driveConfig,
-  gmailConfig,
+  googleCalendarConfig,
+  googleDocsConfig,
+  googleDriveConfig,
+  googleGmailConfig,
   googleServices,
-  sheetsConfig,
+  googleSheetsConfig,
 } from "./google.ts";
 
 export {
+  microsoftOneDriveConfig,
+  microsoftOutlookConfig,
   microsoftServices,
-  oneDriveConfig,
-  outlookConfig,
-  sharePointConfig,
-  teamsConfig,
+  microsoftSharePointConfig,
+  microsoftTeamsConfig,
 } from "./microsoft.ts";
 
-export { atlassianServices, bitbucketConfig, confluenceConfig, jiraConfig } from "./atlassian.ts";
+export {
+  atlassianBitbucketConfig,
+  atlassianConfluenceConfig,
+  atlassianJiraConfig,
+  atlassianServices,
+} from "./atlassian.ts";
 
 export {
   airtableConfig,

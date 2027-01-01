@@ -126,7 +126,7 @@ export interface ExtendedFileSystemAdapter extends FileSystemAdapter {
   ) => Promise<Uint8Array>;
   readonly createFileBytesExclusive?: (path: string, content: Uint8Array) => Promise<void>;
   readOptionalTextFile(path: string, options?: { signal?: AbortSignal }): Promise<string>;
-  readonly readDependencyMetadataHistory?: (
+  readonly getDependencyMetadataHistory?: (
     signal?: AbortSignal,
   ) => Promise<DependencyMetadataHistory>;
   readdir(path: string): Promise<DirectoryEntry[]>;
@@ -201,7 +201,7 @@ export class FSAdapterWrapper implements ExtendedFileSystemAdapter {
     | undefined
     | Promise<string | undefined>;
   readonly getSourceSnapshotIdentity?: () => string | undefined | Promise<string | undefined>;
-  readonly readDependencyMetadataHistory?: (
+  readonly getDependencyMetadataHistory?: (
     signal?: AbortSignal,
   ) => Promise<DependencyMetadataHistory>;
   #textFileReader: CapturedTextFileReader;
@@ -316,10 +316,10 @@ export class FSAdapterWrapper implements ExtendedFileSystemAdapter {
     }
     const dependencyMetadataHistory = captureOptionalMethod(
       fsAdapter,
-      "readDependencyMetadataHistory",
+      "getDependencyMetadataHistory",
     );
     if (dependencyMetadataHistory !== undefined) {
-      this.readDependencyMetadataHistory = (signal?: AbortSignal) =>
+      this.getDependencyMetadataHistory = (signal?: AbortSignal) =>
         IntrinsicReflectApply(dependencyMetadataHistory, fsAdapter, [signal]) as Promise<
           DependencyMetadataHistory
         >;
@@ -363,7 +363,7 @@ export class FSAdapterWrapper implements ExtendedFileSystemAdapter {
         "getSourceSnapshotVersion",
         "getSourceSnapshotFingerprint",
         "getSourceSnapshotIdentity",
-        "readDependencyMetadataHistory",
+        "getDependencyMetadataHistory",
       ] as const
     ) {
       publishFrozen(this, key, this[key]);

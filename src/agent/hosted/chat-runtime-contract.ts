@@ -51,14 +51,6 @@ export type HostedChatRuntimeFinishPart = {
     providerOutputCostUsd?: number;
     /** Total internal provider cost in USD. Report `costCredits` to customers. */
     providerCostUsd?: number;
-    /** @deprecated Use `costCredits` for customer charges. */
-    veryfrontInputChargeUsd?: number;
-    /** @deprecated Use `costCredits` for customer charges. */
-    veryfrontOutputChargeUsd?: number;
-    /** @deprecated Use `costCredits` for customer charges. */
-    veryfrontChargeUsd?: number;
-    /** @deprecated Use `costCredits` for customer charges. */
-    veryfrontBilledUsd?: number;
     costCredits?: number;
     costSource?: "gateway" | "missing" | "partial";
     billingMode?: "direct" | "deferred";

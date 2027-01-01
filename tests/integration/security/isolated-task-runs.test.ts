@@ -39,6 +39,8 @@ import {
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import type { WorkerRequest } from "#veryfront/security/sandbox/worker-types.ts";
+import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
+import type { Logger } from "#veryfront/utils/logger/logger.ts";
 import { runTask } from "#veryfront/task/runner.ts";
 
 function it(name: string, fn: () => void | Promise<void>): void {
@@ -77,6 +79,12 @@ const PROJECT_FILES: Record<string, string> = {
     export const first = { run: (ctx) => "first of " + ctx.config.team };
     export const second = { run: () => "second" };
   `,
+  "tasks/console.ts": `export default { run: async (ctx) => {
+    console.error(ctx.runId);
+    await Promise.resolve();
+    console.error(ctx.runId);
+    throw new Error("fixture failure");
+  } };`,
   "tasks/broken.ts": `throw new Error("cannot load");`,
   "tasks/invalid.ts": `export default { run: "not a function" };`,
   "tasks/parent.ts": `
@@ -253,6 +261,40 @@ describe("task runs in the project worker", () => {
       dataDir: null,
     });
     assertEquals(steps, ["started", "finished:true"]);
+  });
+
+  it("attributes failing worker task output to concurrent runs", async () => {
+    const lines: { message: string; fields: Record<string, unknown> }[] = [];
+    function recording(fields: Record<string, unknown>): Logger {
+      const write = (message: string) => {
+        if (fields.event_kind === "route_console") lines.push({ message, fields });
+      };
+      return {
+        debug: write,
+        info: write,
+        warn: write,
+        error: write,
+        child: (extra) => recording({ ...fields, ...extra }),
+        component: () => recording(fields),
+        time: (_label, fn) => fn(),
+      };
+    }
+    await runWithRequestContext({
+      requestId: "console",
+      projectId: PROJECT_ID,
+      logger: recording({ project_id: PROJECT_ID }),
+    }, () =>
+      Promise.all(
+        ["worker-one", "worker-two"].map(async (runId) => {
+          const response = await run("console", { runId });
+          assertEquals(response.success, false);
+        }),
+      ));
+    assertEquals(lines.length, 4);
+    for (const line of lines) {
+      assertEquals(line.fields.project_id, PROJECT_ID);
+      assertEquals(line.fields.run_id, line.message);
+    }
   });
 
   it("refuses input its schema rejects before the task starts", async () => {

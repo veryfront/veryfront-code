@@ -8,7 +8,6 @@ import {
   isControlPlaneRuntimeCapabilitiesRequest,
   isSignedControlPlaneDispatch,
 } from "#veryfront/channels/control-plane.ts";
-import { isProjectRunExecutionRoute } from "#veryfront/channels/control-plane-routes.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import {
   INGRESS_API_TOKEN_HEADER,
@@ -39,7 +38,7 @@ import {
   getEffectiveRequestHost,
   getEffectiveRequestOrigin,
 } from "../utils/request-host.ts";
-import { resolveAdapter } from "./adapter-factory.ts";
+import { resolveAdapter, usesSingleUseCredential } from "./adapter-factory.ts";
 import { resolveEnvironment } from "./environment-resolution.ts";
 import { buildHandlerContext } from "./handler-context-builder.ts";
 import { parseProxyEnvironment } from "./proxy-environment.ts";
@@ -497,7 +496,7 @@ export async function resolveProjectRuntimeContext(
       adapterRes.configOutcome !== "deferred"
     ? await deriveProjectCspOrigins({
       signal: input.req.signal,
-      singleUseCredential: isProjectRunExecutionRoute(input.req.method, input.url.pathname),
+      singleUseCredential: usesSingleUseCredential(input.req.method, input.url.pathname),
       adapter: adapterRes.adapter,
       projectSlug: projectRes.projectSlug,
       projectId: projectRes.projectId,

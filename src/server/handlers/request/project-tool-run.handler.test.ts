@@ -1,3 +1,5 @@
+import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
+import type { Logger } from "#veryfront/utils/logger/logger.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -129,6 +131,36 @@ describe("project tool single execution", () => {
       parses,
     };
   }
+  it("captures what a directly run tool prints", async () => {
+    const lines: { message: string; fields: Record<string, unknown> }[] = [];
+    function recording(fields: Record<string, unknown>): Logger {
+      const write = (message: string) => {
+        if (fields.event_kind === "route_console") lines.push({ message, fields });
+      };
+      return {
+        debug: write,
+        info: write,
+        warn: write,
+        error: write,
+        child: (extra) => recording({ ...fields, ...extra }),
+        component: () => recording(fields),
+        time: (_label, fn) => fn(),
+      };
+    }
+    const result = await runWithRequestContext({
+      requestId: "direct-console",
+      projectId: "proj-1",
+      logger: recording({ project_id: "proj-1" }),
+    }, () =>
+      invoke({
+        onExecute: () => console.error("direct tool marker"),
+      }));
+    assertEquals(result.body.isError, false);
+    assertEquals(
+      lines.map(({ message, fields }) => [message, fields.project_id, fields.tool_name]),
+      [["direct tool marker", "proj-1", "echo"]],
+    );
+  });
   it("never invokes a tool after the caller cancelled during discovery", async () => {
     const caller = new AbortController();
     const result = await invoke({

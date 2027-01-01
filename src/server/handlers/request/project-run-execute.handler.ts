@@ -1,16 +1,11 @@
 import { claimCacheSpaces } from "#veryfront/security/cache-storage.ts";
 import { assertProjectModulesRunHere } from "#veryfront/discovery/host-evaluation.ts";
 import {
-  readRunReply,
-  type RunEgressReply,
-  type RunEventAppend,
   type RunHostWrite,
   type RunStopTransport,
 } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
-import { validateProjectRunObservationReceipt } from "./project-run/observation-receipts.ts";
-import { selectRunEventAppendEndpoint } from "#veryfront/runtime/embedding-model-call-context.ts";
-import type { AgentRunModelCallCaptureReceipt } from "#veryfront/runtime/model-call-capture-receipt.ts";
+import { createProjectRunObservationMirror } from "./project-run/observation-mirror.ts";
 import { requiresProjectRunSchemaCapture } from "#veryfront/agent/runtime/project-run-schema-capture.ts";
 import { getTrustedProjectEnvIdentity } from "#veryfront/server/project-env/storage.ts";
 import {
@@ -19,7 +14,6 @@ import {
   parseExecutorInstallation,
 } from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
 import {
-  isRecord,
   parseExecuteRequest,
   validateRuntimeTargetSelection,
 } from "./project-run/execute-request.ts";
@@ -52,7 +46,6 @@ import { runWithVeryfrontCloudContextAsync } from "#veryfront/provider/veryfront
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { createTaskChildRunner } from "./task-child.ts";
 import { readProjectExecutionParent } from "./project-run-parent.ts";
-import { bindCodeToolCallEventWriter } from "#veryfront/runtime/code-tool-call-writer.ts";
 import {
   createWorkflowAgentNodeRunner,
   workflowStepEventId,
@@ -89,18 +82,6 @@ import {
   primordialPromiseResolve,
   primordialPromiseThen,
 } from "#veryfront/platform/compat/primordials/promise.ts";
-import {
-  primordialArrayPush,
-  primordialArraySlice,
-  primordialArrayValues,
-} from "#veryfront/platform/compat/primordials/array.ts";
-import { normalizeConversationRunEvents } from "#veryfront/agent/conversation/run-event-normalization.ts";
-import { createPrivateMap } from "#veryfront/security/private-map.ts";
-import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
-import {
-  buildConversationRunEventBatches,
-  MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES,
-} from "#veryfront/agent/conversation/run-event-limits.ts";
 import {
   createRunPauseAcknowledger,
   createRunStopAcknowledger,
@@ -147,7 +128,7 @@ import type {
   EvalReport,
   RunEvalOptions,
 } from "#veryfront/eval/types.ts";
-import { computeHash, computeHash as computeObservationHash } from "#veryfront/utils/hash-utils.ts";
+import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { type DiscoveredWorkflow, findWorkflowById } from "#veryfront/workflow/discovery";
 import {
   createProgressBackendOpener,
@@ -167,30 +148,12 @@ import {
   runWithProjectRunInferenceCredential,
 } from "#veryfront/agent/runtime/project-run-inference-credential.ts";
 import { requireInferenceProviderCredential } from "#veryfront/provider/runtime-loader/provider-request-init.ts";
-import type { ConversationRunChunkMirror } from "#veryfront/agent/conversation/run-chunk-mirror.ts";
 import {
-  createDurableRunEventSink,
-  DurableRunEventPersistenceError,
-} from "#veryfront/agent/hosted/durable-run-event-sink.ts";
-import {
-  getActiveRunEventSinks,
-  runWithMandatoryRunEventSink,
-} from "#veryfront/runtime/run-event-sink-context.ts";
-import {
-  bindRuntimeObservationWriterCapability,
-  createRuntimeObservationWriterCapability,
-  revokeRuntimeObservationWriterCapability,
-} from "#veryfront/runtime/runtime-observation-carrier.ts";
-import { withLocalChildExecution } from "#veryfront/agent/composition/local-child-execution.ts";
-import {
-  createProjectRunObserver,
-  type ProjectRunObservationEvent,
-} from "./project-run/observation-events.ts";
-import {
-  type AgentRunEventSink,
-  createTimedAgentRunEventSink,
-} from "#veryfront/runtime/model-call-context.ts";
-import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+  createKnowledgeRuntimeProgressBridge,
+  readRuntimeOwnershipEventAuthorityCanonicalRunId,
+  shouldObserveProjectRunRuntime,
+  withProjectRunRuntimeObservations,
+} from "./project-run/runtime-observations.ts";
 import {
   createExecutionFailure,
   createInputValidationFailure,
@@ -210,15 +173,7 @@ import {
   waitKeys,
   type WorkflowRunView,
 } from "./project-run/workflow-wait.ts";
-import {
-  cancelAcknowledgementBody,
-  createDirectRunEventAppend,
-  getProjectRunObservationAbortReason,
-  PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
-  readRejectionCode,
-  requireProjectRunObservationParent,
-  withProjectRunObservationDeadline,
-} from "./project-run/observation-request.ts";
+import { requireProjectRunObservationParent } from "./project-run/observation-request.ts";
 import {
   executeDependencyArtifactBuildRun,
   executeReleaseAssetBuildRun,
@@ -239,22 +194,14 @@ import {
   executeEvalTaskRun,
   serializeEvalReportFile,
 } from "./project-run/eval-execution.ts";
-import { createKnowledgeProgressWriter } from "./project-run/knowledge-progress.ts";
-import {
-  createKnowledgeEventLogger,
-  type KnowledgeRuntimeProgressBridge,
-} from "./project-run/event-logger.ts";
+import { createKnowledgeEventLogger } from "./project-run/event-logger.ts";
 import { getRuntimeApiToken } from "./project-run/run-credentials.ts";
 import { createRuntimeApiClient } from "./project-run/runtime-api-client.ts";
 import { executeKnowledgeIngestRun } from "./project-run/knowledge-ingest.ts";
-import {
-  bindProjectRunStepEventWriter,
-  readActiveProjectRunStepEventWriter,
-} from "./project-run/step-event-writers.ts";
+import { readActiveProjectRunStepEventWriter } from "./project-run/step-event-writers.ts";
 import {
   isTerminalWorkflowStatus,
   readPendingWaits,
-  sleepUntilAborted,
   waitForWorkflowResult,
 } from "./project-run/workflow-polling.ts";
 import {
@@ -266,7 +213,11 @@ import {
 
 const cacheSpaces = claimCacheSpaces();
 
-export { createKnowledgeEventLogger, createRuntimeWorkflowClient };
+export {
+  createKnowledgeEventLogger,
+  createKnowledgeRuntimeProgressBridge,
+  createRuntimeWorkflowClient,
+};
 
 export {
   projectWorkflowRedisConfig,
@@ -310,19 +261,9 @@ const DEFAULT_WORKFLOW_CLIENT_DESTROY_TIMEOUT_MS = 5_000;
 const WORKFLOW_RESUME_RECHECK_MS = 30_000;
 /** At most one pause acknowledgement per run in this window; a boundary inside it skips the call. */
 const WORKFLOW_PAUSE_CHECK_INTERVAL_MS = 1_000;
-/**
- * The Idempotency-Key makes it safe to retry a dropped connection without
- * appending twice. Both the attempt count and the append deadline bound retries.
- */
-const PROJECT_RUN_OBSERVATION_APPEND_ATTEMPTS = 3;
-const PROJECT_RUN_OBSERVATION_APPEND_RETRY_BASE_MS = 250;
-const PROJECT_RUN_OBSERVATION_APPEND_BATCH_EVENT_COUNT = 100;
-const PROJECT_RUN_OBSERVATION_FLUSH_DELAY_MS = 50;
-const PROJECT_RUN_OBSERVATION_MAX_QUEUED_EVENT_COUNT = 300;
 const WORKFLOW_PERSISTENCE_REQUIRED_ERROR =
   "Workflow paused but runtime workflow persistence is not configured";
 const ReflectApply = Reflect.apply;
-const NumberIsSafeInteger = Number.isSafeInteger;
 const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ObjectHasOwn = Object.hasOwn;
 const NativeRequest = Request;
@@ -1132,7 +1073,6 @@ const HeadersEntries = Headers.prototype.entries;
 const HeadersIteratorNext = Object.getPrototypeOf(new Headers().entries()).next as (
   this: IterableIterator<[string, string]>,
 ) => IteratorResult<[string, string]>;
-const StringSlice = String.prototype.slice;
 const StringToLowerCase = String.prototype.toLowerCase;
 const NativeHeaders = Headers;
 
@@ -1192,43 +1132,6 @@ function readProjectRunInferenceToken(req: Request): string | undefined {
   return requireInferenceProviderCredential(value, "Inference token header");
 }
 
-function projectRunObservationBatchRequiresCursor(
-  events: readonly Record<string, unknown>[],
-): boolean {
-  for (const event of primordialArrayValues(events)) {
-    if (event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED") return true;
-  }
-  return false;
-}
-
-/**
- * Rejections that say the writer may no longer append to this run. They stay
- * fatal even for advisory events; any other failed advisory append is dropped.
- */
-function isProjectRunObservationTransientStatus(status: number): boolean {
-  return status === 502 || status === 503 || status === 504 || status === 520;
-}
-
-/** Waits before the next append attempt; an abort ends the wait at once and is thrown. */
-async function waitForProjectRunObservationRetry(
-  attempt: number,
-  signal: AbortSignal,
-): Promise<void> {
-  const ms = PROJECT_RUN_OBSERVATION_APPEND_RETRY_BASE_MS * 2 ** (attempt - 1);
-  await sleepUntilAborted(
-    (delay) => new IntrinsicPromise<void>((resolve) => void TaskSetTimeout(resolve, delay)),
-    ms,
-    [signal],
-  );
-  if (isAbortSignalAborted(signal)) throw getProjectRunObservationAbortReason(signal);
-}
-
-function isProjectRunObservationAuthorityRejection(status: number): boolean {
-  return status === 401 || status === 403 || status === 404 || status === 409;
-}
-
-const projectRunAdvisoryEventSinks = createPrivateWeakStore<AgentRunEventSink, AgentRunEventSink>();
-
 /**
  * Step lifecycle hooks that put a workflow's code steps on its run as STEP_STARTED
  * and STEP_FINISHED. Agent nodes are left to their own runner, which must commit the
@@ -1272,624 +1175,6 @@ function createWorkflowCodeStepEventHooks(
       await finish(nodeId, step, { status: "failed", errorMessage: error.message });
     },
   };
-}
-
-function isPositiveSafeInteger(value: unknown): value is number {
-  return typeof value === "number" && NumberIsSafeInteger(value) && value > 0;
-}
-
-function snapshotProjectRunObservationEvent(
-  event: Record<string, unknown>,
-): ProjectRunObservationEvent {
-  const encoded = privateJsonStringify(
-    event,
-    null,
-    undefined,
-    MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES,
-  );
-  if (typeof encoded !== "string") {
-    throw new DurableRunEventPersistenceError("Project run observation event is invalid");
-  }
-  const snapshot: unknown = privateJsonParse(encoded);
-  if (!isRecord(snapshot) || typeof snapshot.type !== "string") {
-    throw new DurableRunEventPersistenceError("Project run observation event is invalid");
-  }
-  return { ...snapshot, type: snapshot.type };
-}
-
-function createProjectRunObservationMirror(input: {
-  stepName: "task" | "tool";
-  projectId: string;
-  runId: string;
-  canonicalRunId: string;
-  attemptId: string;
-  send: RunEventAppend;
-  abortSignal: AbortSignal;
-  timeoutMs?: number;
-}): ConversationRunChunkMirror & {
-  appendExecutionEntry(): Promise<void>;
-  appendTaskStep(started: boolean, success?: boolean): Promise<void>;
-  appendAdvisoryEvent(event: Record<string, unknown>): Promise<void>;
-} {
-  let latestEventId = 0;
-  let disabled = false;
-  let advisoryLaneClosed = false;
-  let appendOrdinal = 0;
-  let pendingEvents: Record<string, unknown>[] = [];
-  let appendQueue: Promise<void> = primordialPromiseResolve(undefined);
-  let appendFailure: unknown;
-  let scheduledAppendCount = 0;
-  let queuedEventCount = 0;
-  let flushTimer: ReturnType<typeof setTimeout> | undefined;
-  const modelCallCaptureReceipts = createPrivateMap<
-    string,
-    AgentRunModelCallCaptureReceipt
-  >();
-  const append = async (
-    events: Record<string, unknown>[],
-    executionEntryOccurrenceId?: string,
-    stepObservation?: { kind: "step_started" | "step_ended"; step_id: string; event_index: number },
-    advisory?: { rejectedStatus?: number },
-    callerSignal?: AbortSignal,
-  ) => {
-    if (disabled || events.length === 0) return;
-    // An advisory batch may be lost without losing the lane, unless the rejection
-    // says this writer no longer holds authority over the run.
-    let fatal = advisory === undefined;
-    // Classify a rejection from its status alone, before any body is read, so a
-    // writer whose authority was refused is disabled even if the body stalls.
-    function markAppendRejected(status: number): void {
-      if (advisory) advisory.rejectedStatus = status;
-      if (isProjectRunObservationAuthorityRejection(status)) fatal = true;
-      if (fatal) disabled = true;
-    }
-    function rejectAppend(status: number, code?: string): never {
-      const suffix = code ? `: ${code}` : "";
-      throw new DurableRunEventPersistenceError(
-        `Project run observation append failed (${status})${suffix}`,
-      );
-    }
-
-    const ordinal = ++appendOrdinal;
-    const requiresCursor = projectRunObservationBatchRequiresCursor(events);
-    if (requiresCursor && latestEventId <= 0) {
-      disabled = true;
-      throw new DurableRunEventPersistenceError(
-        "Project run observation append cursor is unavailable",
-      );
-    }
-    let body: unknown;
-    try {
-      const endpoint = selectRunEventAppendEndpoint(events);
-      const logicalPayload = {
-        events,
-        ...(executionEntryOccurrenceId || stepObservation
-          ? {
-            runtime_observations: {
-              version: 1,
-              observations: stepObservation ? [stepObservation] : [{
-                kind: "execution_entry",
-                occurrence_id: executionEntryOccurrenceId,
-                event_index: 0,
-              }],
-            },
-          }
-          : {}),
-      };
-      const encodedLogicalPayload = privateJsonStringify(
-        logicalPayload,
-        null,
-        undefined,
-        MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES,
-      );
-      const encodedBody = requiresCursor
-        ? privateJsonStringify(
-          {
-            expected_previous_event_id: latestEventId,
-            ...logicalPayload,
-          },
-          null,
-          undefined,
-          MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES,
-        )
-        : encodedLogicalPayload;
-      if (typeof encodedLogicalPayload !== "string" || typeof encodedBody !== "string") {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation append body is invalid",
-        );
-      }
-      // Hash the logical event payload, not the cursor wrapper; fresh model facts never reuse an old key.
-      const scopeHash = await computeObservationHash(privateJsonStringify([
-        "project-runtime-observation-v1",
-        input.runId,
-        input.canonicalRunId,
-        input.attemptId,
-        ordinal,
-      ]));
-      const payloadHash = await computeObservationHash(encodedLogicalPayload);
-      const digest = await computeObservationHash(`${scopeHash}:${payloadHash}`);
-      body = await withProjectRunObservationDeadline({
-        operationName: endpoint,
-        abortSignal: callerSignal
-          ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[
-            input.abortSignal,
-            callerSignal,
-          ]]) as AbortSignal
-          : input.abortSignal,
-        timeoutMs: input.timeoutMs ?? PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
-        operation: async (signal, timing) => {
-          let response: RunEgressReply | undefined;
-          for (let attempt = 1;; attempt++) {
-            const last = attempt >= PROJECT_RUN_OBSERVATION_APPEND_ATTEMPTS;
-            try {
-              // Every attempt sends the same body under the same Idempotency-Key.
-              response = await input.send(endpoint, encodedBody, signal, digest);
-            } catch (error) {
-              // A network error may be retried; an abort or the deadline never is.
-              if (last || isAbortSignalAborted(signal)) throw error;
-              timing.retryWait();
-              await waitForProjectRunObservationRetry(attempt, signal);
-              continue;
-            }
-            if (response.status >= 200 && response.status < 300) break;
-            if (last || !isProjectRunObservationTransientStatus(response.status)) {
-              markAppendRejected(response.status);
-              rejectAppend(response.status, await readRejectionCode(response));
-            }
-            await cancelAcknowledgementBody(response);
-            timing.retryWait();
-            await waitForProjectRunObservationRetry(attempt, signal);
-          }
-          // An accepted append must still describe this run, advisory or not.
-          fatal = true;
-          const body = await readRunReply(response);
-          if (isAbortSignalAborted(signal)) throw getProjectRunObservationAbortReason(signal);
-          return body;
-        },
-      });
-      const receipt = validateProjectRunObservationReceipt(
-        input,
-        endpoint,
-        events,
-        body,
-        modelCallCaptureReceipts,
-      );
-      if (isAbortSignalAborted(input.abortSignal)) {
-        throw getProjectRunObservationAbortReason(input.abortSignal);
-      }
-      if (callerSignal && isAbortSignalAborted(callerSignal)) {
-        throw getProjectRunObservationAbortReason(callerSignal);
-      }
-      if (isPositiveSafeInteger(receipt.latest_event_id)) {
-        latestEventId = receipt.latest_event_id;
-      } else if (requiresCursor) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation append receipt cursor is invalid",
-        );
-      }
-    } catch (error) {
-      if (fatal || isAbortSignalAborted(input.abortSignal)) disabled = true;
-      throw error;
-    }
-  };
-  const appendAdvisory = async (event: Record<string, unknown>) => {
-    if (advisoryLaneClosed) return;
-    const attempt: { rejectedStatus?: number } = {};
-    try {
-      await append([snapshotProjectRunObservationEvent(event)], undefined, undefined, attempt);
-    } catch (error) {
-      if (disabled) throw error;
-      // Stop offering advisory events; each further attempt would hold the
-      // mandatory queue behind a write that is already known to fail.
-      advisoryLaneClosed = true;
-      serverLogger.warn(
-        "[project-run-execute] Advisory run event was not recorded; continuing without it",
-        {
-          runId: input.runId,
-          error: telemetryErrorType(error),
-          // The response status tells a rejected write from one that never arrived.
-          ...(attempt.rejectedStatus === undefined ? {} : { status: attempt.rejectedStatus }),
-        },
-      );
-    }
-  };
-  const scheduleAppend = (events: Record<string, unknown>[], callerSignal?: AbortSignal) => {
-    if (disabled || events.length === 0) return;
-    clearFlushTimer();
-    scheduledAppendCount++;
-    queuedEventCount += events.length;
-    appendQueue = primordialPromiseThen(
-      appendQueue,
-      async () => {
-        try {
-          await append(events, undefined, undefined, undefined, callerSignal);
-        } finally {
-          scheduledAppendCount--;
-          queuedEventCount -= events.length;
-        }
-      },
-      (error) => {
-        scheduledAppendCount--;
-        queuedEventCount -= events.length;
-        throw error;
-      },
-    );
-    void primordialPromiseCatch(appendQueue, (error) => {
-      disabled = true;
-      appendFailure ??= error;
-    });
-  };
-  const startFlushTimer = () => {
-    if (disabled || flushTimer !== undefined || pendingEvents.length === 0) return;
-    flushTimer = TaskSetTimeout(() => {
-      flushTimer = undefined;
-      schedulePendingBatches(true);
-    }, PROJECT_RUN_OBSERVATION_FLUSH_DELAY_MS);
-  };
-  const clearFlushTimer = () => {
-    if (flushTimer === undefined) return;
-    TaskClearTimeout(flushTimer);
-    flushTimer = undefined;
-  };
-  const schedulePendingBatches = (flushAll: boolean) => {
-    if (flushAll) clearFlushTimer();
-    let scheduledEventCount = 0;
-    for (
-      const batch of primordialArrayValues(
-        buildConversationRunEventBatches({
-          events: pendingEvents,
-          maxEventsPerBatch: PROJECT_RUN_OBSERVATION_APPEND_BATCH_EVENT_COUNT,
-        }),
-      )
-    ) {
-      const isTailBatch = scheduledEventCount + batch.length === pendingEvents.length;
-      if (
-        !flushAll && isTailBatch &&
-        batch.length < PROJECT_RUN_OBSERVATION_APPEND_BATCH_EVENT_COUNT
-      ) break;
-      scheduleAppend(batch);
-      scheduledEventCount += batch.length;
-    }
-    if (scheduledEventCount > 0) {
-      pendingEvents = primordialArraySlice(pendingEvents, scheduledEventCount);
-    }
-    if (!flushAll) startFlushTimer();
-  };
-  return {
-    appendEvents: async (events, options) => {
-      if (options?.abortSignal && isAbortSignalAborted(options.abortSignal)) {
-        throw getProjectRunObservationAbortReason(options.abortSignal);
-      }
-      if (appendFailure !== undefined) throw appendFailure;
-      if (disabled || events.length === 0) return;
-      const snapshots: Record<string, unknown>[] = [];
-      for (const event of primordialArrayValues(events)) {
-        primordialArrayPush(snapshots, snapshotProjectRunObservationEvent(event));
-      }
-      if (selectRunEventAppendEndpoint(snapshots) === "embedding-contexts") {
-        // Reserve the private batch synchronously, before another producer can
-        // add public observations. It never shares the pending public buffer.
-        schedulePendingBatches(true);
-        for (
-          const batch of primordialArrayValues(buildConversationRunEventBatches({
-            events: snapshots,
-            maxEventsPerBatch: PROJECT_RUN_OBSERVATION_APPEND_BATCH_EVENT_COUNT,
-          }))
-        ) scheduleAppend(batch, options?.abortSignal);
-        await appendQueue;
-        if (appendFailure !== undefined) throw appendFailure;
-        return;
-      }
-      for (
-        const batch of primordialArrayValues(
-          buildConversationRunEventBatches({
-            events: snapshots,
-            maxEventsPerBatch: PROJECT_RUN_OBSERVATION_APPEND_BATCH_EVENT_COUNT,
-          }),
-        )
-      ) {
-        for (const event of primordialArrayValues(batch)) primordialArrayPush(pendingEvents, event);
-        schedulePendingBatches(false);
-        if (queuedEventCount >= PROJECT_RUN_OBSERVATION_MAX_QUEUED_EVENT_COUNT) {
-          try {
-            await appendQueue;
-          } catch (error) {
-            disabled = true;
-            appendFailure ??= error;
-            throw error;
-          }
-        }
-      }
-      if (appendFailure !== undefined) throw appendFailure;
-    },
-    appendAdvisoryEvent: async (event) => {
-      if (appendFailure !== undefined) throw appendFailure;
-      if (disabled) {
-        throw new DurableRunEventPersistenceError("Project run observation sink is disabled");
-      }
-      // Ordered behind earlier appends so the mirror's cursor stays coherent.
-      scheduledAppendCount++;
-      const attempt = primordialPromiseThen(
-        appendQueue,
-        async () => {
-          try {
-            await appendAdvisory(event);
-          } finally {
-            scheduledAppendCount--;
-          }
-        },
-        (error) => {
-          scheduledAppendCount--;
-          throw error;
-        },
-      );
-      appendQueue = attempt;
-      void primordialPromiseCatch(attempt, (error) => {
-        disabled = true;
-        appendFailure ??= error;
-      });
-      await attempt;
-    },
-    appendTaskStep: async (started, success) => {
-      if (disabled) {
-        throw new DurableRunEventPersistenceError("Project run observation sink is disabled");
-      }
-      const failure = input.stepName === "tool" ? "Tool execution failed" : "Task execution failed";
-      // Same signed attempt replays the same source identity; retries have distinct attempt IDs.
-      const hash = await computeObservationHash(privateJsonStringify([
-        "project-task-step-v1",
-        input.runId,
-        input.canonicalRunId,
-        input.attemptId,
-      ]));
-      const segment = (start: number, end: number) =>
-        IntrinsicReflectApply(StringSlice, hash, [start, end]) as string;
-      const stepId = `${segment(0, 8)}-${segment(8, 12)}-8${segment(13, 16)}-8${segment(17, 20)}-${
-        segment(20, 32)
-      }`;
-      await append(
-        [{
-          type: started ? "STEP_STARTED" : "STEP_FINISHED",
-          stepId,
-          stepName: input.stepName,
-          ...(!started
-            ? {
-              status: success ? "completed" : "failed",
-              exitCode: success ? 0 : 1,
-              errorMessage: success ? null : failure,
-            }
-            : {}),
-        }],
-        undefined,
-        { kind: started ? "step_started" : "step_ended", step_id: stepId, event_index: 0 },
-      );
-    },
-    appendExecutionEntry: async () => {
-      // A redelivered trusted attempt records the same logical entry and exact payload.
-      const hash = await computeObservationHash(privateJsonStringify([
-        "project-runtime-execution-entry-v1",
-        input.runId,
-        input.canonicalRunId,
-        input.attemptId,
-      ]));
-      const segment = (start: number, end: number) =>
-        IntrinsicReflectApply(StringSlice, hash, [start, end]) as string;
-      const occurrenceId = `${segment(0, 8)}-${segment(8, 12)}-8${segment(13, 16)}-8${
-        segment(17, 20)
-      }-${segment(20, 32)}`;
-      await append([{
-        type: "RUNTIME_EVENT_RECORDED",
-        runtime: "veryfront",
-        kind: "runtime_context",
-        value: { runId: input.runId },
-      }], occurrenceId);
-    },
-    handleChunk: async () => {},
-    takeModelCallCaptureReceipt(modelCallId) {
-      const key = IntrinsicReflectApply(StringToLowerCase, modelCallId, []) as string;
-      const receipt = modelCallCaptureReceipts.get(key);
-      if (receipt) modelCallCaptureReceipts.delete(key);
-      return receipt;
-    },
-    async flush() {
-      for (;;) {
-        schedulePendingBatches(true);
-        const queue = appendQueue;
-        try {
-          await queue;
-        } catch (error) {
-          disabled = true;
-          appendFailure ??= error;
-          throw error;
-        }
-        if (pendingEvents.length === 0 && scheduledAppendCount === 0 && appendQueue === queue) {
-          break;
-        }
-      }
-      return {
-        disabled,
-        latestEventId,
-        latestExternalEventSequence: 0,
-        inFlight: scheduledAppendCount > 0,
-        pendingEventCount: pendingEvents.length,
-        hasFlushTimer: flushTimer !== undefined,
-        hasRetryTimer: false,
-        consecutiveFailures: 0,
-      };
-    },
-    getSnapshot() {
-      return {
-        disabled,
-        latestEventId,
-        latestExternalEventSequence: 0,
-        inFlight: scheduledAppendCount > 0,
-        pendingEventCount: pendingEvents.length,
-        hasFlushTimer: flushTimer !== undefined,
-        hasRetryTimer: false,
-        consecutiveFailures: 0,
-      };
-    },
-    dispose() {
-      clearFlushTimer();
-      disabled = true;
-    },
-  };
-}
-
-function readRuntimeOwnershipEventAuthorityCanonicalRunId(
-  request: ProjectRunExecuteRequest,
-  eventToken: string | undefined,
-): string | undefined {
-  if (eventToken === undefined) return undefined;
-  try {
-    return readProjectExecutionParent(
-      eventToken,
-      request.runId,
-      request.projectId,
-    ).canonicalRunId;
-  } catch {
-    return undefined;
-  }
-}
-
-function shouldObserveProjectRunRuntime(request: ProjectRunExecuteRequest): boolean {
-  if (request.kind === "workflow") return true;
-  switch (request.target) {
-    case "task:eval":
-    case "task:release-asset-build":
-    case "task:dependency-artifact-build":
-    case "task:style-artifact-build":
-      return false;
-    default:
-      return true;
-  }
-}
-
-async function withProjectRunRuntimeObservations<T>(
-  input: {
-    request: ProjectRunExecuteRequest;
-    abortSignal: AbortSignal;
-    eventToken: string | undefined;
-    hostAppend: RunEventAppend | undefined;
-    entry?: "runtime_ownership_index_probe";
-    operation: (lifecycle?: TaskExecutionLifecycle) => Promise<T>;
-  },
-): Promise<T> {
-  const parent = requireProjectRunObservationParent(input.request, input.eventToken);
-
-  const mirror = createProjectRunObservationMirror({
-    stepName: input.request.kind === "tool" ? "tool" : "task",
-    projectId: input.request.projectId,
-    runId: input.request.runId,
-    canonicalRunId: parent.canonicalRunId,
-    attemptId: parent.attemptId,
-    send: input.hostAppend ?? createDirectRunEventAppend(parent.canonicalRunId, parent.eventToken),
-    abortSignal: input.abortSignal,
-  });
-
-  const runtimeObservationWriterCapability = createRuntimeObservationWriterCapability({
-    scope: {
-      runId: input.request.runId,
-      canonicalRunId: parent.canonicalRunId,
-      projectId: input.request.projectId,
-    },
-    assertActive: () => {
-      if (mirror.getSnapshot().disabled) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation sink is no longer active",
-        );
-      }
-    },
-  });
-  const sink = createDurableRunEventSink({
-    mirror,
-    abortSignal: input.abortSignal,
-  });
-  bindRuntimeObservationWriterCapability(sink, runtimeObservationWriterCapability);
-  // Progress-style events share the run's writer but must not take the mandatory
-  // lane down with them when one write is lost. The advisory lane is ordered on the
-  // mirror's queue only, not on the mandatory sink's persistence tail, so it suits
-  // work that emits no mandatory-sink events of its own while it reports progress.
-  projectRunAdvisoryEventSinks.set(
-    sink,
-    createTimedAgentRunEventSink((event) => mirror.appendAdvisoryEvent({ ...event })),
-  );
-  bindProjectRunStepEventWriter(sink, (event) => mirror.appendAdvisoryEvent(event));
-  // Integration calls made by workflow or task code go on the advisory lane too,
-  // bounded like an agent's tool events so an oversized result cannot be refused.
-  bindCodeToolCallEventWriter(sink, async (events) => {
-    for (const event of primordialArrayValues(normalizeConversationRunEvents(events as never))) {
-      await mirror.appendAdvisoryEvent(event);
-    }
-  });
-  const createObserver = () => createProjectRunObserver(mirror);
-
-  try {
-    // This host boundary observes entry into the runtime, before project code runs.
-    // The API binds the accepted source occurrence to the current signed attempt.
-    if (input.entry === "runtime_ownership_index_probe") {
-      // Establish the signed attempt's cursor without claiming project execution.
-      await mirror.appendEvents([{
-        type: "RUNTIME_EVENT_RECORDED",
-        runtime: "veryfront",
-        kind: "runtime_ownership_index_probe_started",
-        value: { runId: input.request.runId },
-      }]);
-      await mirror.flush({ abortSignal: input.abortSignal, throwOnTimeoutRetry: true });
-    } else {
-      await mirror.appendExecutionEntry();
-    }
-    const executeChild: Parameters<typeof withLocalChildExecution>[0] = (invocation) =>
-      withLocalChildExecution(
-        executeChild,
-        () => invocation.execute({ onEvent: createObserver() }),
-        undefined,
-        undefined,
-        createObserver,
-      );
-    const result = await runWithMandatoryRunEventSink(
-      sink,
-      () =>
-        withLocalChildExecution(
-          executeChild,
-          () =>
-            input.operation({
-              started: async () => {
-                await mirror.flush({ abortSignal: input.abortSignal, throwOnTimeoutRetry: true });
-                await mirror.appendTaskStep(true);
-              },
-              finished: async (success) => {
-                await mirror.flush({ abortSignal: input.abortSignal, throwOnTimeoutRetry: true });
-                await mirror.appendTaskStep(false, success);
-              },
-            }),
-          undefined,
-          undefined,
-          createObserver,
-        ),
-    );
-    const snapshot = await mirror.flush({
-      abortSignal: input.abortSignal,
-      throwOnTimeoutRetry: true,
-    });
-    const failedExecution = isRecord(result) && result.success === false;
-    if (snapshot.disabled && !failedExecution) {
-      throw new DurableRunEventPersistenceError("Project run observation sink is disabled");
-    }
-    return result;
-  } catch (error) {
-    const snapshot = mirror.getSnapshot();
-    if (!snapshot.disabled || snapshot.pendingEventCount > 0 || snapshot.inFlight) {
-      await mirror.flush({
-        abortSignal: input.abortSignal,
-        throwOnTimeoutRetry: true,
-      });
-    }
-    throw error;
-  } finally {
-    revokeRuntimeObservationWriterCapability(runtimeObservationWriterCapability);
-    mirror.dispose();
-  }
 }
 
 function createDirectRunStopTransport(req: Request, runId: string): RunStopTransport | undefined {
@@ -1955,15 +1240,6 @@ export async function uploadEvalReportToProjectFiles(
   );
   input.signal?.throwIfAborted();
   return response.path ?? input.reportPath;
-}
-
-export function createKnowledgeRuntimeProgressBridge(): KnowledgeRuntimeProgressBridge | undefined {
-  const mandatory = getActiveRunEventSinks().mandatory;
-  if (!mandatory) return undefined;
-  // Progress is advisory: the host's advisory lane reports only failures that end
-  // the run's writer authority. A sink without that lane keeps every failure fatal.
-  const sink = projectRunAdvisoryEventSinks.get(mandatory) ?? mandatory;
-  return createKnowledgeProgressWriter(sink);
 }
 
 function resolveRuntimeOwnershipCanonicalBranchId(
@@ -2397,6 +1673,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                   embed: async (text, signal) => {
                     const probeSignal = TaskAbortSignalAny([signal, executionSignal]);
                     return await withProjectRunRuntimeObservations({
+                      createMirror: createProjectRunObservationMirror,
                       request,
                       abortSignal: probeSignal,
                       eventToken,
@@ -2533,6 +1810,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                   observeRuntime
                     ? (operation, signal) => {
                       return withProjectRunRuntimeObservations({
+                        createMirror: createProjectRunObservationMirror,
                         request,
                         abortSignal: signal,
                         eventToken,

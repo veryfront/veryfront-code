@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { buildProviderError } from "#veryfront/provider/runtime-loader/provider-http.ts";
 import { AGENT_CONTEXT_WINDOW_EXCEEDED } from "#veryfront/errors";
@@ -2321,10 +2322,7 @@ describe("chat-stream-handler", () => {
               providerInputCostUsd: 0.01,
               providerOutputCostUsd: 0.02,
               providerCostUsd: 0.03,
-              veryfrontInputChargeUsd: 0.04,
-              veryfrontOutputChargeUsd: 0.05,
-              veryfrontChargeUsd: 0.09,
-              veryfrontBilledUsd: 0.09,
+              ...legacyCharges,
             },
           },
         ]);

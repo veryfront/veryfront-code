@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -21,10 +22,6 @@ describe("agent/ag-ui-finalize-tracker", () => {
       providerCostUsd?: number;
       providerInputCostUsd?: number;
       providerOutputCostUsd?: number;
-      veryfrontChargeUsd?: number;
-      veryfrontInputChargeUsd?: number;
-      veryfrontOutputChargeUsd?: number;
-      veryfrontBilledUsd?: number;
       costCredits?: number;
       finishReason?: string;
     }>({
@@ -39,13 +36,10 @@ describe("agent/ag-ui-finalize-tracker", () => {
         cacheReadInputTokens: chunk.usage?.cacheReadInputTokens,
         reasoningTokens: chunk.usage?.reasoningTokens,
         costUsd: chunk.costUsd,
+        ...legacyCharges,
         providerCostUsd: chunk.providerCostUsd,
         providerInputCostUsd: chunk.providerInputCostUsd,
         providerOutputCostUsd: chunk.providerOutputCostUsd,
-        veryfrontChargeUsd: chunk.veryfrontChargeUsd,
-        veryfrontInputChargeUsd: chunk.veryfrontInputChargeUsd,
-        veryfrontOutputChargeUsd: chunk.veryfrontOutputChargeUsd,
-        veryfrontBilledUsd: chunk.veryfrontBilledUsd,
         costCredits: chunk.costCredits,
         costSource: "gateway",
         finishReason: chunk.finishReason,
@@ -68,10 +62,6 @@ describe("agent/ag-ui-finalize-tracker", () => {
       providerCostUsd: 0.001,
       providerInputCostUsd: 0.0004,
       providerOutputCostUsd: 0.0006,
-      veryfrontChargeUsd: 0.0025,
-      veryfrontInputChargeUsd: 0.001,
-      veryfrontOutputChargeUsd: 0.0015,
-      veryfrontBilledUsd: 0.1,
       costCredits: 1,
       finishReason: "stop",
     });
@@ -114,6 +104,28 @@ describe("agent/ag-ui-finalize-tracker", () => {
         reasoningTokens: 1,
       },
     });
+  });
+
+  it("preserves internal provider costs across metadata updates", () => {
+    const tracker = createAgUiFinalizeTracker<{
+      providerCostUsd?: number;
+      providerInputCostUsd?: number;
+      providerOutputCostUsd?: number;
+      costCredits?: number;
+    }>({
+      getMetadataFromChunk: (chunk) => chunk,
+    });
+
+    tracker.observeChunk({ providerInputCostUsd: 0.0004 });
+    tracker.observeChunk({ providerOutputCostUsd: 0.0006 });
+    tracker.observeChunk({ providerCostUsd: 0.001 });
+    tracker.observeChunk({ costCredits: 1 });
+
+    const metadata = tracker.getFinalResponse()?.metadata;
+    assertEquals(metadata?.providerInputCostUsd, 0.0004);
+    assertEquals(metadata?.providerOutputCostUsd, 0.0006);
+    assertEquals(metadata?.providerCostUsd, 0.001);
+    assertEquals(metadata?.costCredits, 1);
   });
 
   it("keeps deferred billing sticky across later chunks", () => {

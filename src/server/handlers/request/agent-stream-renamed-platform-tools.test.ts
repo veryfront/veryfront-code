@@ -11,7 +11,8 @@ import {
   type createRuntimeAgentStreamResponse,
 } from "#veryfront/internal-agents/run-stream.ts";
 import { defineSchema } from "#veryfront/schemas";
-import { type RemoteToolSource, tool, type ToolDefinition, toolRegistry } from "#veryfront/tool";
+import { type RemoteToolSource, tool, type ToolDefinition } from "#veryfront/tool";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { withVeryfrontPlatformRemoteTools } from "./agent-stream.handler.ts";
 
 type RunInput = Parameters<typeof createRuntimeAgentStreamResponse>[0];

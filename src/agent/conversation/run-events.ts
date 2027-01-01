@@ -1,6 +1,6 @@
 import { TOOL_RESULT_OWNERSHIP_CORRECTION } from "./tool-result-ownership.ts";
 import { isObservedToolResultStart } from "#veryfront/runtime/tool-call-occurrence-carrier.ts";
-import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import { type ChatStreamEvent } from "#veryfront/chat/protocol.ts";
 import { buildNativeRunEventFrame, nativeRunEventTypes } from "../ag-ui/native-run-events.ts";
@@ -33,11 +33,6 @@ export const getConversationRunEventSchema = defineSchema((v) =>
     type: v.string().min(1),
   }).passthrough()
 );
-
-/** Schema for conversation run event.
- * @deprecated Use getConversationRunEventSchema()
- */
-export const ConversationRunEventSchema = lazySchema(getConversationRunEventSchema);
 
 /** Event emitted for conversation run. */
 export type ConversationRunEvent =
