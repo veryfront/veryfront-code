@@ -37,22 +37,22 @@ function hasOkfDocumentClassification(metadata: Record<string, unknown>): boolea
 
 function collectOkfBundleRoots(
   files: readonly OkfSyncFile[],
-): Set<string> {
-  const roots = new Set<string>();
+): Map<string, string> {
+  const roots = new Map<string, string>();
   for (const file of files) {
     if (!file.path.endsWith("/index.md") && file.path !== "index.md") continue;
     if (typeof file.content !== "string") continue;
     const inspected = inspectOkfDocument(file.path, file.content);
     if (!hasOkfVersionDeclaration(inspected.metadata)) continue;
     const root = dirname(file.path).replaceAll("\\", "/");
-    roots.add(root === "." ? "" : root);
+    roots.set(root === "." ? "" : root, String(inspected.metadata.okf_version).trim());
   }
   return roots;
 }
 
 function collectOkfBundleRootCandidates(
   documentPath: string,
-  declaredBundleRoots: ReadonlySet<string>,
+  declaredBundleRoots: ReadonlyMap<string, string>,
   availablePaths: ReadonlySet<string>,
 ): string[] {
   const segments = documentPath.split("/");
@@ -214,15 +214,27 @@ export function collectReferencedOkfCompanions(
       !isMarkdownPath(file.path) ||
       typeof file.content !== "string"
     ) continue;
-    const inspected = inspectOkfDocument(file.path, file.content);
+    const roots = collectOkfBundleRootCandidates(file.path, bundleRoots, visiblePaths);
+    const bundleRoot = roots[0] ?? "";
+    const bundleVersion = bundleRoots.get(bundleRoot);
+    const inspected = inspectOkfDocument(file.path, file.content, {
+      bundleRoot,
+      bundleVersion,
+      availablePaths: visiblePaths,
+    });
     if (!hasOkfDocumentClassification(inspected.metadata)) continue;
+    // Legacy native bundles can contain literal percent names and implicit roots.
+    if (bundleVersion && !/^0\.[012]$/.test(bundleVersion)) {
+      for (const path of inspected.companionPaths) referencedPaths.add(path);
+      continue;
+    }
     collectOkfReferencesFromValue({
       documentPath: file.path,
       value: inspected.metadata,
       insideCompanionField: false,
       referencedPaths,
       availablePaths: visiblePaths,
-      bundleRoots: collectOkfBundleRootCandidates(file.path, bundleRoots, visiblePaths),
+      bundleRoots: roots,
     });
   }
   return referencedPaths;

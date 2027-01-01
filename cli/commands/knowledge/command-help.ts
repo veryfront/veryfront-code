@@ -33,7 +33,7 @@ export const knowledgeHelp: CommandHelp = {
     {
       flag: "--okf-bundle",
       description:
-        "Preserve an OKF bundle byte-for-byte while retaining bundle-relative Markdown paths",
+        "Preserve OKF bundle bytes and paths. Reject OKF and Veryfront errors. Allow warnings.",
     },
     {
       flag: "--no-upload-original",
