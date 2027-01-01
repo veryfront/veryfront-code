@@ -46,7 +46,13 @@ describe("routed asset responses", () => {
     const first = await handleRoutedAssetRequest(new Request(url), url, options);
     assertEquals(first?.status, 200);
     assertEquals(first?.headers.get("cache-control"), "private, no-store");
-    const second = await handleRoutedAssetRequest(new Request(url), url, options);
+    const second = await handleRoutedAssetRequest(
+      new Request(url, {
+        headers: { "If-None-Match": hash },
+      }),
+      url,
+      options,
+    );
     assertEquals(second?.status, 403);
     assertEquals(second?.headers.get("cache-control"), "no-store");
     assertEquals(reads, 1);
@@ -144,4 +150,24 @@ describe("routed asset page responses", () => {
     assertStringIncludes(html, "<style>");
     assertEquals(html.includes("/_vf/assets/"), false);
   });
+});
+
+it("serves routed stylesheet responses", async () => {
+  const css = new TextEncoder().encode("body { color: blue; }");
+  const cssHash = await computeHashBytes(css);
+  const cssUrl = new URL(`https://sample.example/_vf/assets/${cssHash}.css`);
+  const response = await handleRoutedAssetRequest(new Request(cssUrl), cssUrl, {
+    apiBaseUrl: "https://api.example",
+    resolveContext: async () => context,
+    fetchImpl: (() =>
+      Promise.resolve(
+        new Response(css, {
+          headers: { "Content-Type": "text/css", "Cache-Control": "private, no-store" },
+        }),
+      )) as typeof fetch,
+  });
+  assertEquals(response?.status, 200);
+  assertEquals(response?.headers.get("content-type"), "text/css");
+  assertEquals(response?.headers.get("cache-control"), "private, no-store");
+  assertEquals(await response?.text(), "body { color: blue; }");
 });
