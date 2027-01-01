@@ -77664,6 +77664,358 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "sendcloud__list_orders",
+      "name": "List Orders",
+      "description": "List orders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/orders",
+        "params": {
+          "order_number": {
+            "type": "string",
+            "in": "query",
+            "description": "Only orders with this order number (case insensitive)",
+          },
+          "order_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Only the order with this shop order ID",
+          },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description": "Only orders with this status, e.g. unshipped (case sensitive)",
+          },
+          "integration": {
+            "type": "string",
+            "in": "query",
+            "description": "Only orders from these integration IDs, comma-separated, e.g. 41,68",
+          },
+          "order_created_at_min": {
+            "type": "string",
+            "in": "query",
+            "description": "Only orders created on or after this day, YYYY-MM-DD (Amsterdam time)",
+          },
+          "order_created_at_max": {
+            "type": "string",
+            "in": "query",
+            "description": "Only orders created on or before this day, YYYY-MM-DD (Amsterdam time)",
+          },
+          "order_updated_at_min": {
+            "type": "string",
+            "in": "query",
+            "description": "Only orders updated on or after this day, YYYY-MM-DD (Amsterdam time)",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort field, prefix - for descending, e.g. -order_created_at",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 200)",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor returned as cursor by the previous page",
+          },
+        },
+        "response": { "linkCursor": "cursor", "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__get_order",
+      "name": "Get Order",
+      "description": "Get order",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/orders/{orderId}",
+        "params": {
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sendcloud order ID from List Orders",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__list_returns",
+      "name": "List Returns",
+      "description": "List returns",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/returns",
+        "params": {
+          "from_date": {
+            "type": "string",
+            "in": "query",
+            "description": "Only returns from this date and time, e.g. 2026-12-01 00:00:00",
+            "required": true,
+          },
+          "to_date": {
+            "type": "string",
+            "in": "query",
+            "description": "Only returns up to this date and time, e.g. 2026-12-31 23:59:59",
+            "required": true,
+          },
+          "parent_parcel_status": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only returns whose parcel has this status, e.g. announced, delayed, delivery-failed",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 40)",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from the next link of the previous page",
+          },
+        },
+      },
+    }, {
+      "id": "sendcloud__get_return",
+      "name": "Get Return",
+      "description": "Get return",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/returns/{returnId}",
+        "params": {
+          "returnId": {
+            "type": "string",
+            "in": "path",
+            "description": "Return ID from List Returns",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sendcloud__list_pickups",
+      "name": "List Pickups",
+      "description": "List carrier pickups",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/pickups/",
+        "params": {
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 100)",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor returned as cursor by the previous page",
+          },
+        },
+        "response": { "linkCursor": "cursor", "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__get_pickup",
+      "name": "Get Pickup",
+      "description": "Get pickup",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/pickups/{pickupId}",
+        "params": {
+          "pickupId": {
+            "type": "string",
+            "in": "path",
+            "description": "Pickup ID from List Pickups",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__list_sender_addresses",
+      "name": "List Sender Addresses",
+      "description": "List sender addresses",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/addresses/sender-addresses/",
+        "params": {
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 100)",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor returned as cursor by the previous page",
+          },
+        },
+        "response": { "linkCursor": "cursor", "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__get_sender_address",
+      "name": "Get Sender Address",
+      "description": "Get sender address",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/addresses/sender-addresses/{senderAddressId}",
+        "params": {
+          "senderAddressId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sender address ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__list_brands",
+      "name": "List Brands",
+      "description": "List brands",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/brands",
+        "params": {
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 100)",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor returned as cursor by the previous page",
+          },
+        },
+        "response": { "linkCursor": "cursor", "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__list_contracts",
+      "name": "List Carrier Contracts",
+      "description": "List carrier contracts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/contracts/",
+        "params": {
+          "carrier_code": {
+            "type": "string",
+            "in": "query",
+            "description": "Only contracts for this carrier code, e.g. dhl",
+          },
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only active (true) or inactive (false) contracts",
+          },
+          "country_code": {
+            "type": "string",
+            "in": "query",
+            "description": "Only contracts for this ISO 3166-1 alpha-2 country, e.g. NL",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 100)",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor returned as cursor by the previous page",
+          },
+        },
+        "response": { "linkCursor": "cursor", "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__list_parcel_statuses",
+      "name": "List Parcel Statuses",
+      "description": "List parcel statuses",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/parcels/statuses",
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__list_service_points",
+      "name": "List Service Points",
+      "description": "Find carrier service points",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/service-points",
+        "params": {
+          "country_code": {
+            "type": "string",
+            "in": "query",
+            "description": "ISO 3166-1 alpha-2 country to search in, e.g. NL",
+            "required": true,
+          },
+          "carrier_code": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Carrier codes to search, e.g. dhl, postnl",
+            "required": true,
+          },
+          "address": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Address to search around, e.g. Stadhuisplein 10, Eindhoven; give an address or latitude and longitude, not both",
+          },
+          "address_postal_code": {
+            "type": "string",
+            "in": "query",
+            "description": "Postal code to search around, as an address alternative to address",
+          },
+          "latitude": {
+            "type": "number",
+            "in": "query",
+            "description": "Latitude to search around, with longitude, instead of an address",
+          },
+          "longitude": {
+            "type": "number",
+            "in": "query",
+            "description": "Longitude to search around, with latitude, instead of an address",
+          },
+          "radius": {
+            "type": "number",
+            "in": "query",
+            "description": "Search radius in meters (100-50000)",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum service points to return (max 200)",
+          },
+        },
+        "response": { "transform": "data" },
+      },
     }],
     "prompts": [{
       "id": "track_parcel",
