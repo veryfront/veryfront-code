@@ -4,6 +4,7 @@
  * Dispatches incoming Studio messages to the appropriate bridge functions.
  */
 
+import { connectKnowledgeLinks } from "./knowledge-links.ts";
 import { logger } from "./bridge-logger.ts";
 import { state } from "./bridge-state.ts";
 import { getConfig } from "./bridge-config.ts";
@@ -117,6 +118,12 @@ export function handleStudioMessage(event: MessageEvent): void {
   const config = getConfig();
 
   switch (message.action) {
+    case "connectKnowledgeLinks":
+      if (event.ports?.[0] && /^\/?knowledge\//.test(config.pagePath)) {
+        connectKnowledgeLinks(event.ports[0]);
+      }
+      return;
+
     case "routeChange": {
       const safeUrl = sanitizeNavigationUrl(message.url);
       if (!safeUrl) {
