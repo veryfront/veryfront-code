@@ -1841,54 +1841,73 @@ async function nextRcJob() {
   );
 }
 
-it("opens the next RC only after a successful stable publication on main", async () => {
+it("prepares the next RC alongside the stable publisher and releases it only after publication", async () => {
+  const workflow = await parseYamlFile(`${WORKFLOWS_DIR}/cicd.yml`);
+  const jobs = asRecord(workflow.jobs, "jobs");
   const job = await nextRcJob();
-  assertEquals(job.needs, [
-    "version-check",
+  const release = asRecord(jobs.release, "release");
+  assertEquals(job.needs, release.needs);
+  assertEquals(job.if, release.if);
+  const enable = asRecord(jobs["enable-next-rc"], "enable-next-rc");
+  assertEquals(enable.needs, [
+    "prepare-next-rc",
     "release",
     "publish-public-release",
   ]);
   assertEquals(
-    job.if,
-    "${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref == 'refs/heads/main' && inputs.maintenance_release_number == '' && needs.version-check.outputs.is_stable == 'true' && needs.version-check.outputs.stable_release_requested == 'true' && needs.release.result == 'success' && needs.publish-public-release.result == 'success' }}",
+    enable.if,
+    "${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.prepare-next-rc.result == 'success' && needs.release.result == 'success' && needs.publish-public-release.result == 'success' && needs.prepare-next-rc.outputs.pr_number != '' }}",
   );
-  assertEquals(job.permissions, {});
-  assertEquals(job.environment, "pull-request-auto-merge");
-  assertEquals(job.concurrency, {
-    group: "prepare-next-rc",
-    "cancel-in-progress": false,
+  assertEquals(job.outputs, {
+    pr_number: "${{ steps.prepare.outputs.pr_number }}",
   });
-  assertEquals(job["timeout-minutes"], 5);
-  const steps = asSteps(job.steps, "RC preparation steps");
-  assertEquals(
-    steps.length,
-    3,
-    "no checked-out or downloaded code may run with the App key",
-  );
-  assertStringIncludes(
-    String(steps[0].uses),
-    "actions/create-github-app-token@",
-  );
-  assertEquals(steps[0].with, {
-    "client-id": "${{ vars.VERYFRONT_AUTO_MERGE_APP_CLIENT_ID }}",
-    "private-key": "${{ secrets.VERYFRONT_AUTO_MERGE_APP_PRIVATE_KEY }}",
-    owner: "veryfront",
-    repositories: "veryfront-code",
-    "permission-contents": "write",
-    "permission-pull-requests": "write",
+  for (const [phase, count] of [[job, 2], [enable, 3]] as const) {
+    assertEquals(phase.permissions, {});
+    assertEquals(phase.environment, "pull-request-auto-merge");
+    assertEquals(phase.concurrency, {
+      group: "prepare-next-rc",
+      "cancel-in-progress": false,
+    });
+    assertEquals(phase["timeout-minutes"], 5);
+    const steps = asSteps(phase.steps, "RC preparation steps");
+    assertEquals(
+      steps.length,
+      count,
+      "no checked-out or downloaded code may run with the App key",
+    );
+    assertStringIncludes(
+      String(steps[0].uses),
+      "actions/create-github-app-token@",
+    );
+    assertEquals(steps[0].with, {
+      "client-id": "${{ vars.VERYFRONT_AUTO_MERGE_APP_CLIENT_ID }}",
+      "private-key": "${{ secrets.VERYFRONT_AUTO_MERGE_APP_PRIVATE_KEY }}",
+      owner: "veryfront",
+      repositories: "veryfront-code",
+      "permission-contents": "write",
+      "permission-pull-requests": "write",
+    });
+    assertStringIncludes(String(steps[1].uses), "actions/github-script@");
+    const inputs = asRecord(steps[1].with, "script inputs");
+    assertEquals(inputs.retries, 0);
+    assertEquals(
+      inputs["github-token"],
+      "${{ steps.app-token.outputs.token }}",
+    );
+  }
+  assertEquals(asSteps(job.steps, "prepare steps")[1].env, {
+    STABLE_VERSION: "${{ needs.version-check.outputs.version }}",
   });
-  assertStringIncludes(String(steps[1].uses), "actions/github-script@");
-  const inputs = asRecord(steps[1].with, "script inputs");
-  assertEquals(inputs.retries, 0);
-  assertEquals(inputs["github-token"], "${{ steps.app-token.outputs.token }}");
-  assertEquals(steps[2].env, {
-    GH_TOKEN: "${{ steps.app-token.outputs.token }}",
-    PR_URL: "${{ steps.prepare.outputs.pr_url }}",
-  });
+  const steps = asSteps(enable.steps, "enable steps");
   assertEquals(steps[1].env, {
     STABLE_VERSION: "${{ needs.release.outputs.version }}",
+    PR_NUMBER: "${{ needs.prepare-next-rc.outputs.pr_number }}",
   });
-  assertEquals(steps[2].if, "${{ steps.prepare.outputs.pr_url != '' }}");
+  assertEquals(steps[2].env, {
+    GH_TOKEN: "${{ steps.app-token.outputs.token }}",
+    PR_URL: "${{ steps.unblock.outputs.pr_url }}",
+  });
+  assertEquals(steps[2].if, "${{ steps.unblock.outputs.pr_url != '' }}");
   assertStringIncludes(
     String(steps[2].run),
     'gh pr merge "$PR_URL" --repo "$GITHUB_REPOSITORY" --auto',
@@ -1907,6 +1926,7 @@ type NextRcFixtureOptions = {
   movedMain?: boolean;
   readError?: number;
   createError?: number;
+  missingLabel?: boolean;
   effects?: string[];
 };
 
@@ -1962,8 +1982,15 @@ async function runNextRcFixture(options: NextRcFixtureOptions = {}) {
       pulls: {
         list: "open-pulls",
         create: recordWrite("createPull", {
+          number: 42,
           html_url: "https://github.com/example/code/pull/42",
         }),
+      },
+      issues: {
+        addLabels: recordWrite(
+          "addLabels",
+          options.missingLabel ? [] : [{ name: "blocked" }],
+        ),
       },
       search: { issuesAndPullRequests: "merged-pulls" },
       repos: {
@@ -2066,6 +2093,7 @@ it("prepares precisely the four RC version files and opens the normal gated PR",
     "createCommit",
     "createRef",
     "createPull",
+    "addLabels",
   ]);
   const tree = writes[0].args.tree as Array<
     { path: string; content: string; mode: string; type: string }
@@ -2098,7 +2126,33 @@ it("prepares precisely the four RC version files and opens the normal gated PR",
     String(writes[3].args.body),
     "\nRefs veryfront/veryfront-issue-inbox#6686\n",
   );
-  assertEquals(outputs.pr_url, "https://github.com/example/code/pull/42");
+  assertStringIncludes(
+    String(writes[3].args.body),
+    "<!-- stable-publication-hold:0.1.1295 -->",
+  );
+  assertEquals(writes[4].args, {
+    owner: "example",
+    repo: "code",
+    issue_number: 42,
+    labels: ["blocked"],
+  });
+  assertEquals(outputs.pr_number, 42);
+});
+
+it("does not expose a preparation PR when its blocked label could not be applied", async () => {
+  const effects: string[] = [];
+  await assertRejects(
+    () => runNextRcFixture({ missingLabel: true, effects }),
+    Error,
+    "missing the blocked label",
+  );
+  assertEquals(effects, [
+    "createTree",
+    "createCommit",
+    "createRef",
+    "createPull",
+    "addLabels",
+  ]);
 });
 
 it("leaves an existing open or merged preparation PR alone even on a manual branch", async () => {
@@ -2136,9 +2190,9 @@ it("recognizes differently titled preparation PRs by their immutable version fil
     open,
     openVersions: { "open-sha": "0.1.1295" },
   });
-  assertEquals(unrelated.writes.at(-1)?.name, "createPull");
+  assertEquals(unrelated.writes.at(-1)?.name, "addLabels");
   const unreadable = await runNextRcFixture({ open });
-  assertEquals(unreadable.writes.at(-1)?.name, "createPull");
+  assertEquals(unreadable.writes.at(-1)?.name, "addLabels");
   const fork = await runNextRcFixture({
     open: [{
       ...open[0],
@@ -2146,12 +2200,16 @@ it("recognizes differently titled preparation PRs by their immutable version fil
     }],
     openVersions: { "open-sha": "0.1.1296-rc" },
   });
-  assertEquals(fork.writes.at(-1)?.name, "createPull");
+  assertEquals(fork.writes.at(-1)?.name, "addLabels");
 });
 
 it("can finish an interrupted run without rewriting its prepared branch", async () => {
   const { writes } = await runNextRcFixture({ orphan: "next-tree" });
-  assertEquals(writes.map((write) => write.name), ["createTree", "createPull"]);
+  assertEquals(writes.map((write) => write.name), [
+    "createTree",
+    "createPull",
+    "addLabels",
+  ]);
   await assertRejects(
     () => runNextRcFixture({ orphan: "foreign-tree" }),
     Error,
@@ -2184,43 +2242,210 @@ it("does not turn a failed read or an uncertain branch write into a retry", asyn
   assertEquals(effects, ["createTree", "createCommit", "createRef"]);
 });
 
-it("resumes auto-merge only for its own generated PR and preserves explicit holds", async () => {
-  const pr = {
-    number: 42,
-    title: "chore(release): prepare 0.1.1296-rc",
-    user: { login: "veryfront-code-auto-merge[bot]" },
-    head: {
-      ref: "release/prepare-0.1.1296-rc",
-      repo: { full_name: "example/code" },
-    },
-    html_url: "https://github.com/example/code/pull/42",
-    draft: false,
-    labels: [],
-  };
-  assertEquals(
-    (await runNextRcFixture({ open: [pr] })).outputs.pr_url,
-    pr.html_url,
-  );
+const heldRcPr = {
+  number: 42,
+  title: "chore(release): prepare 0.1.1296-rc",
+  user: { login: "veryfront-code-auto-merge[bot]" },
+  head: {
+    ref: "release/prepare-0.1.1296-rc",
+    repo: { full_name: "example/code" },
+  },
+  base: { ref: "main" },
+  state: "open",
+  body: "<!-- stable-publication-hold:0.1.1295 -->",
+  html_url: "https://github.com/example/code/pull/42",
+  draft: false,
+  labels: [{ name: "blocked" }],
+};
+
+it("resumes its own publication hold and preserves unrelated holds", async () => {
+  const existing = await runNextRcFixture({ open: [heldRcPr] });
+  assertEquals(existing.outputs.pr_number, heldRcPr.number);
+  assertEquals(existing.writes, []);
   const renamed = await runNextRcFixture({
-    open: [{ ...pr, title: "Start next release" }],
+    open: [{ ...heldRcPr, title: "Start next release", labels: [] }],
   });
-  assertEquals(renamed.outputs.pr_url, pr.html_url);
-  assertEquals(renamed.writes, []);
+  assertEquals(renamed.outputs.pr_number, heldRcPr.number);
+  assertEquals(renamed.writes.map((write) => write.name), ["addLabels"]);
   for (
     const held of [
-      { ...pr, draft: true },
-      { ...pr, auto_merge: { merge_method: "squash" } },
-      { ...pr, labels: [{ name: "blocked" }] },
-      { ...pr, user: { login: "maintainer" } },
-      { ...pr, head: { ...pr.head, ref: "manual/rc" } },
+      { ...heldRcPr, draft: true },
+      { ...heldRcPr, auto_merge: { merge_method: "squash" } },
+      { ...heldRcPr, body: "manual hold" },
+      { ...heldRcPr, user: { login: "maintainer" } },
+      { ...heldRcPr, head: { ...heldRcPr.head, ref: "manual/rc" } },
     ]
   ) {
     assertEquals((await runNextRcFixture({ open: [held] })).outputs, {});
   }
   const fork = await runNextRcFixture({
-    open: [{ ...pr, head: { ...pr.head, repo: { full_name: "fork/code" } } }],
+    open: [{
+      ...heldRcPr,
+      head: { ...heldRcPr.head, repo: { full_name: "fork/code" } },
+    }],
   });
-  assertEquals(fork.writes.at(-1)?.name, "createPull");
+  assertEquals(fork.writes.at(-1)?.name, "addLabels");
+});
+
+const botLabelEvent = {
+  event: "labeled",
+  actor: heldRcPr.user,
+  label: { name: "blocked" },
+};
+
+async function runEnableRcFixture(options: {
+  pr?: Record<string, unknown>;
+  events?: Array<Record<string, unknown>>;
+  stableResult?: string;
+  publicResult?: string;
+  prepareResult?: string;
+  fork?: boolean;
+  cancelled?: boolean;
+  prNumber?: string;
+} = {}) {
+  const workflow = await parseYamlFile(`${WORKFLOWS_DIR}/cicd.yml`);
+  const job = asRecord(
+    asRecord(workflow.jobs, "jobs")["enable-next-rc"],
+    "enable-next-rc",
+  );
+  // Evaluate the actual job condition with the fixture's upstream results.
+  const needs = {
+    "prepare-next-rc": {
+      result: options.prepareResult ?? "success",
+      outputs: { pr_number: options.prNumber ?? "42" },
+    },
+    release: { result: options.stableResult ?? "success" },
+    "publish-public-release": { result: options.publicResult ?? "success" },
+  };
+  const condition = String(job.if).slice(3, -2).trim()
+    .replace(/needs\.([a-z-]+)\./g, 'needs["$1"].');
+  const writes: Array<Record<string, unknown>> = [];
+  const outputs: Record<string, unknown> = {};
+  if (
+    !new Function("needs", "cancelled", "github", `return (${condition});`)(
+      needs,
+      () => options.cancelled ?? false,
+      {
+        event_name: options.fork ? "pull_request" : "push",
+        repository: "example/code",
+        event: { pull_request: { head: { repo: { full_name: "fork/code" } } } },
+      },
+    )
+  ) {
+    return { writes, outputs };
+  }
+  const step = asSteps(job.steps, "enable steps")[1];
+  const script = String(asRecord(step.with, "unblock script").script);
+  await new Function(
+    "github",
+    "context",
+    "core",
+    "process",
+    `return (async () => {${script}\n})();`,
+  )(
+    {
+      rest: {
+        pulls: {
+          get: (args: Record<string, unknown>) => {
+            assertEquals(args, {
+              owner: "example",
+              repo: "code",
+              pull_number: 42,
+            });
+            return { data: options.pr ?? heldRcPr };
+          },
+        },
+        issues: {
+          listEvents: "events",
+          removeLabel: (args: Record<string, unknown>) => {
+            writes.push(args);
+          },
+        },
+      },
+      paginate: () => options.events ?? [botLabelEvent],
+    },
+    { repo: { owner: "example", repo: "code" } },
+    {
+      info: () => {},
+      setOutput: (name: string, value: unknown) => outputs[name] = value,
+    },
+    {
+      env: { STABLE_VERSION: "0.1.1295", PR_NUMBER: options.prNumber ?? "42" },
+    },
+  );
+  return { writes, outputs };
+}
+
+it("leaves the early PR blocked if the stable or public publisher fails", async () => {
+  const prepared = await runNextRcFixture();
+  assertEquals(prepared.writes.at(-1)?.args.labels, ["blocked"]);
+  for (const outcome of ["failure", "cancelled", "skipped"]) {
+    for (
+      const options of [{ stableResult: outcome }, { publicResult: outcome }, {
+        prepareResult: outcome,
+      }]
+    ) {
+      assertEquals(await runEnableRcFixture(options), {
+        writes: [],
+        outputs: {},
+      });
+    }
+  }
+  assertEquals(await runEnableRcFixture({ cancelled: true }), {
+    writes: [],
+    outputs: {},
+  });
+  assertEquals(await runEnableRcFixture({ prNumber: "" }), {
+    writes: [],
+    outputs: {},
+  });
+});
+
+it("keeps the publication hold on fork pull requests even with successful upstream results", async () => {
+  assertEquals(await runEnableRcFixture({ fork: true }), { writes: [], outputs: {} });
+});
+
+it("releases only the bot's own publication hold after both publishers succeed", async () => {
+  const enabled = await runEnableRcFixture();
+  assertEquals(enabled.writes, [{
+    owner: "example",
+    repo: "code",
+    issue_number: 42,
+    name: "blocked",
+  }]);
+  assertEquals(enabled.outputs.pr_url, heldRcPr.html_url);
+  const resumed = await runEnableRcFixture({
+    pr: { ...heldRcPr, labels: [] },
+    events: [botLabelEvent, { ...botLabelEvent, event: "unlabeled" }],
+  });
+  assertEquals(resumed.writes, []);
+  assertEquals(resumed.outputs.pr_url, heldRcPr.html_url);
+  for (
+    const pr of [
+      { ...heldRcPr, state: "closed" },
+      { ...heldRcPr, draft: true },
+      { ...heldRcPr, auto_merge: {} },
+      { ...heldRcPr, base: { ref: "other" } },
+      { ...heldRcPr, body: "manual hold" },
+      { ...heldRcPr, user: { login: "maintainer" } },
+      { ...heldRcPr, head: { ...heldRcPr.head, ref: "manual/rc" } },
+    ]
+  ) {
+    assertEquals(await runEnableRcFixture({ pr }), { writes: [], outputs: {} });
+  }
+  assertEquals(await runEnableRcFixture({ events: [] }), {
+    writes: [],
+    outputs: {},
+  });
+  assertEquals(
+    await runEnableRcFixture({
+      events: [botLabelEvent, {
+        ...botLabelEvent,
+        actor: { login: "maintainer" },
+      }],
+    }),
+    { writes: [], outputs: {} },
+  );
 });
 
 it("recovers an orphan branch against its original parent after unrelated main merges", async () => {
@@ -2228,6 +2453,10 @@ it("recovers an orphan branch against its original parent after unrelated main m
     orphan: "next-tree",
     movedMain: true,
   });
-  assertEquals(writes.map((write) => write.name), ["createTree", "createPull"]);
+  assertEquals(writes.map((write) => write.name), [
+    "createTree",
+    "createPull",
+    "addLabels",
+  ]);
   assertEquals(writes[0].args.base_tree, "old-main-tree");
 });
