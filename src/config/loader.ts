@@ -1,4 +1,3 @@
-import { createFreshDefaults, mergeConfigWithDefaults } from "./loader-config-merge.ts";
 import type { VeryfrontConfig } from "./schemas/index.ts";
 import { validateVeryfrontConfig } from "./schemas/index.ts";
 import {
@@ -39,6 +38,7 @@ import { SpanNames } from "#veryfront/observability/tracing/span-names.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process/env.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { registerLRUCache } from "#veryfront/cache/registry.ts";
+import { createFreshDefaults, mergeConfigWithDefaults } from "./loader-config-merge.ts";
 import { VERYFRONT_CONFIG_FILES } from "./config-files.ts";
 import {
   currentRequestContext,
