@@ -1379,6 +1379,8 @@ export class WorkerPool {
     }
 
     const projectKey = callerProjectKey ?? projectKeyOf(projectId, normalizedReadPaths);
+    const disposable = this.disposableEntries.get(callerWorkerKey(projectId));
+    if (kind === "eval" && disposable?.offline) this.ensureRoomForEvalTool(projectKey);
     if (!successorOf) this.ensureCapacityForAdmission(projectKey, kind, provisional);
 
     const runner = getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false) ? "process" : "worker";
@@ -1391,7 +1393,6 @@ export class WorkerPool {
     if (runner === "process" && this.config.runnerSpareCount > 0) {
       this.runnerSpares ??= this.createRunnerSpares(this.config.runnerSpareCount);
     }
-    const disposable = this.disposableEntries.get(callerWorkerKey(projectId));
     // With no network permission ProjectWorker starts neither the HTTP nor the socket broker.
     if (disposable?.offline) permissions.net = false;
     const worker = this.createWorker({
@@ -2421,6 +2422,30 @@ export class WorkerPool {
       if (idleTime > this.config.idleTimeoutMs && !this.isBusy(entry)) {
         this.requestRetirement(projectId, entry, "idle_timeout");
       }
+    }
+  }
+
+  /** Each grading worker waits on a separate tool worker. Keep room for one to make progress. */
+  private ensureRoomForEvalTool(projectKey: string): void {
+    let total = 0;
+    let project = 0;
+    for (const entry of this.pool.values()) {
+      if (
+        entry.kind !== "eval" ||
+        !this.disposableEntries.get(callerWorkerKey(entry.workerKey))?.offline
+      ) continue;
+      total++;
+      if (entry.projectKey === projectKey) project++;
+    }
+    // Project work also leaves a worker for serving requests.
+    if (project >= this.config.maxWorkersPerProject - 2) {
+      throw new WorkerPoolLimitError(
+        "project_worker_limit",
+        "A tool eval needs a worker for its tool",
+      );
+    }
+    if (total >= this.config.maxPoolSize - 1) {
+      throw new WorkerPoolLimitError("pool_capacity", "Tool evals need a worker for their tools");
     }
   }
 

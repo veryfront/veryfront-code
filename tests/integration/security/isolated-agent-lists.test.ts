@@ -6,6 +6,7 @@
  * the same as when it loads the project itself, or it refuses and says why.
  */
 import "#veryfront/schemas/_test-setup.ts";
+import { withEnv } from "#veryfront/testing";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterAll, afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
@@ -527,7 +528,10 @@ describe("a project described by its own worker", () => {
           });
         `,
       });
-      const { body } = await runTool("network", {}, ctx);
+      const { body } = await withEnv(
+        { WORKER_ISOLATION_PROCESS: "1", WORKER_ISOLATION_PROCESS_LAUNCHER: "/usr/bin/env" },
+        () => runTool("network", {}, ctx),
+      );
       assertEquals(body.structuredContent, { results: ["blocked", "blocked", "blocked"] });
       assertEquals(requests, 0);
       assertEquals(access, [

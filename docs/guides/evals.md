@@ -199,6 +199,12 @@ network sockets. These workers cannot use the project sandbox or knowledge
 APIs. Veryfront lists tools that declare integration operations but refuses
 to run them in isolated tests.
 
+Each isolated tool eval uses a grading worker and calls its tool in a
+separate worker. Allow at least three workers per project, including one
+for serving requests. With the default thread limit on a server with up to
+three CPUs, a project runs one tool eval at a time. Additional evals wait
+up to the pool's queue timeout, then report a retryable capacity error.
+
 Each hosted tool case has 25 seconds for input mapping, execution, and grading.
 If a case exceeds this limit, the runner marks it as failed and signals
 cancellation. A timeout during grading keeps the tool output.
