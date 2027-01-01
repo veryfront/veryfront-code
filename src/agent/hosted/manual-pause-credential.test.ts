@@ -650,6 +650,31 @@ it("asks again at the first boundary when the early answer is too old", async ()
   assertEquals(counts.probes, 2);
 });
 
+it("answers the first boundary from a slow early probe that just arrived", async () => {
+  const { authority, counts } = earlyProbeAuthority({
+    signal: new AbortController().signal,
+    load: loaded,
+    probe: (attempt) => {
+      if (attempt > 1) {
+        return Response.json({ stop: false, checkpoint: null, pauseRequested: true });
+      }
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          controller.enqueue(
+            new TextEncoder().encode('{"stop":false,"checkpoint":null,"pauseRequested":false}'),
+          );
+          controller.close();
+        },
+      });
+      return new Response(body, { headers: { "content-type": "application/json" } });
+    },
+  });
+  assertEquals(await authority.load(), null);
+  assertEquals(await authority.requested?.(), false);
+  assertEquals(counts.probes, 1);
+});
+
 it("stops at the first boundary when the early probe reports a stop", async () => {
   const { authority, counts } = earlyProbeAuthority({
     signal: new AbortController().signal,

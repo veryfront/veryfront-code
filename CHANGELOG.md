@@ -15,6 +15,14 @@ another resource declares a matching pattern. Nested resource names now include
 the folder path, such as `menus::list` instead of `list`. Update clients that
 use the names or addresses from resource and template listings.
 
+### Fixed: Prompt starters require an explicit choice to send content
+
+A prompt with a null description keeps sending its `suggestion`, including
+when its id matches that text. Set `suggestionSource: "content"` to send
+non-empty static content instead. Unmarked prompts and published snapshots
+keep their starter messages. The button label comes from `mcp.title`,
+`description`, or the prompt id.
+
 ### Fixed: Pages can use packages that look up `import.meta.env`
 
 Pages and API routes that run in a project worker failed to build when a
@@ -30,7 +38,8 @@ to build. The error now names the package and what it does.
 ### Fixed: Show what an agent's tools print in project logs
 
 What your tools print with `console` during an agent run now appears in the
-project's logs, with the run and the tool's name. Output of the agent's own
+project's logs, with the run and the tool's name. This includes project tools
+that run in a dedicated executor. Output of the agent's own
 callbacks, such as `system`, `middleware` and `onToolResult`, appears with the
 run. The redaction, size and rate limits of captured console output apply.
 Remove any output from your tools that you do not want in the project's logs.

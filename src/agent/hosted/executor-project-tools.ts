@@ -1,6 +1,11 @@
 import { readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { describeToolApproval } from "#veryfront/tool/approval.ts";
 import type { BoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import {
+  createToolConsoleTransport,
+  PROJECT_TOOL_CONSOLE,
+  recordToolConsole,
+} from "./executor-tool-console.ts";
 import { projectToolChannelAdmission } from "./project-tool-channel-admission.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import {
@@ -407,7 +412,9 @@ export function createExecutorProjectToolOperations(
     toolApproval: true,
     personActions: true,
   });
+  const transport = createToolConsoleTransport();
   const operations = copyPrivateMap(createExecutorToolBroker({
+    runWithConsole: transport.run,
     scope: options.scope,
     sources,
     maxCalls: options.maxCalls,
@@ -435,6 +442,10 @@ export function createExecutorProjectToolOperations(
       "Project person action declarations are unavailable",
       () => parseProjectPersonActionDeclarations({ tools: declarations }),
     ),
+  );
+  operations.set(
+    PROJECT_TOOL_CONSOLE,
+    describeOnce(scope, "Console unavailable", transport.enable),
   );
   operations.set(PROJECT_TOOL_APPROVAL_DECISION, approvalReceiver.operation);
   operations.set(PROJECT_TOOL_APPROVAL_REQUEST, approvalReceiver.requestOperation);
@@ -543,7 +554,21 @@ export async function createExecutorProjectToolSource(
   ) {
     throw new TypeError("Project tool metadata owner mismatch");
   }
+  const { projectId, runId } = fixed;
+  let consoleEnabled = false;
+  if (projectId && runId) {
+    try {
+      consoleEnabled = await channel.request(PROJECT_TOOL_CONSOLE, {}, { signal }) === true;
+    } catch {
+      // Executors without this operation send only progress and terminal frames.
+      check();
+    }
+  }
   const sources = await createExecutorRemoteToolSources({
+    onConsole: (name, frame) => {
+      check();
+      if (consoleEnabled && projectId && runId) recordToolConsole(projectId, runId, name, frame);
+    },
     channel,
     signal,
     limits: { ...limits, maxMetadataBytes: remainingMetadataBytes },

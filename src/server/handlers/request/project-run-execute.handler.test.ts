@@ -6854,6 +6854,7 @@ export default tool({
       requiresKey = false,
       firstCall?: (signal: AbortSignal) => Promise<string>,
       runCreatedByUserId?: string,
+      evalTarget?: { kind: "tool" | "agent"; id: string },
     ) {
       const discovery = createEmptyDiscoveryResult();
       const calls: {
@@ -6941,8 +6942,10 @@ export default tool({
           target: "task:eval",
           projectId: "proj-1",
           runCreatedByUserId,
+          evalTarget,
           config: {
             eval_id: "eval:shout-tool",
+            evalTarget: { kind: "tool", id: "shout" },
             runCreatedByUserId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
           },
         },
@@ -6953,6 +6956,34 @@ export default tool({
       assertEquals(result.response.status, 200);
       return { payload: await result.response.json(), calls, reports, recordTimeoutMs };
     }
+
+    for (
+      const admitted of [{ kind: "tool", id: "other" }, { kind: "agent", id: "shout" }] as const
+    ) {
+      it(`refuses a switch from ${admitted.kind}:${admitted.id} to tool:shout before execution`, async () => {
+        const { payload, calls, reports } = await runToolEval(
+          "shout",
+          false,
+          false,
+          false,
+          undefined,
+          creator,
+          admitted,
+        );
+        assertEquals(calls, []);
+        assertEquals(reports, []);
+        assertEquals(payload.success, false);
+        assertStringIncludes(payload.error, "Eval target changed");
+      });
+    }
+
+    it("matches the signed tool ID to a prefixed target", async () => {
+      const { calls } = await runToolEval("tool:shout", false, false, false, undefined, creator, {
+        kind: "tool",
+        id: "shout",
+      });
+      assertEquals(calls.map((call) => call.text), ["one", "two", "three"]);
+    });
 
     it("passes the signed run creator to every tool example", async () => {
       const { calls } = await runToolEval("shout", false, false, false, undefined, creator);
