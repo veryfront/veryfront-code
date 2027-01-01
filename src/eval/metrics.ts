@@ -719,7 +719,7 @@ function withSeverity(
   };
 }
 
-function normalizeMetricThreshold(
+export function normalizeMetricThreshold(
   threshold: EvalMetricThreshold | undefined,
 ): EvalMetricThreshold | undefined {
   if (threshold === undefined) return undefined;

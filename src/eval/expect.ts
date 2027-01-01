@@ -1,4 +1,4 @@
-import { getOutputText } from "./metrics.ts";
+import { getOutputText, normalizeMetricThreshold } from "./metrics.ts";
 import { describeThresholdMiss, meetsThreshold, quoteReasonText } from "./metric-reasons.ts";
 import { RECORD_INCOMPLETE_EXPLANATION } from "./report.ts";
 import {
@@ -23,16 +23,16 @@ function createExpectation(
   checks: EvalMetricResult[],
   base: Omit<EvalMetricResult, "severity">,
 ): EvalExpectation {
-  function record(severity: EvalSeverity, threshold?: EvalMetricThreshold): EvalMetricResult {
+  function record(severity: EvalSeverity, bounds?: EvalMetricThreshold): EvalMetricResult {
+    const threshold = normalizeMetricThreshold(bounds);
     const { explanation: ownExplanation, ...rest } = base;
-    const thresholded = threshold && typeof base.score === "number";
-    const explanation = thresholded
-      ? describeThresholdMiss(base.score!, threshold)
-      : ownExplanation;
+    const score = base.score;
+    const thresholded = threshold && typeof score === "number";
+    const explanation = thresholded ? describeThresholdMiss(score, threshold) : ownExplanation;
     const check: EvalMetricResult = {
       ...rest,
       severity,
-      ...(thresholded ? { pass: meetsThreshold(base.score!, threshold) } : {}),
+      ...(thresholded ? { pass: meetsThreshold(score, threshold) } : {}),
       ...(explanation ? { explanation } : {}),
       ...(threshold ? { evidence: { ...(base.evidence ?? {}), threshold } } : {}),
     };
