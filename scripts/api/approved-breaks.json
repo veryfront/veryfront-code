@@ -172,7 +172,7 @@
   },
   {
     "reason": "Keep only promised names in the chat, integrations, mcp, oauth, schedule, task and webhook entry points",
-    "migration": "Use createIntegrationClient() for integration tools, discoverSourceTriggers from veryfront/trigger for schedules and webhooks, veryfront task <name> to run a task, and getAllTools, getAllPrompts and getAllResources for registered MCP items. The schemas and framework helpers have no public replacement.",
+    "migration": "Use createIntegrationClient() for integration tools, with an explicit apiUrl, authToken and projectReference; it does not record calls on the current run. Use discoverSourceTriggers from veryfront/trigger for schedules and webhooks, with your configured folders as triggerDirs. Use veryfront task <name> to run a task, and getAllTools, getAllPrompts and getAllResources to read registered MCP items. clearMCPRegistry, the schemas and the other framework helpers have no public replacement.",
     "breaks": [
       "./chat#HostedStreamPartForUiChunkMapping export-removed",
       "./chat#HostedUiChunkMappingOptions export-removed",

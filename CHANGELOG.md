@@ -12,16 +12,25 @@ versions are listed at
 `veryfront/schedule`, `veryfront/task` and `veryfront/webhook` no longer export
 framework helpers that carried a beta mark. Replace the ones you use:
 
-| Removed                                                                                                   | Use                                                                                                                     |
-| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `runRemoteIntegrationTool`, `getRemoteIntegrationToolDefinitions` and `getRemoteIntegrationToolDiscovery` | `createIntegrationClient()` with `runTool()`, `listTools()` and `listIntegrations()`                                    |
-| `discoverSchedules`, `discoverWebhooks`                                                                   | `discoverSourceTriggers` from `veryfront/trigger`                                                                       |
-| `runTask` and the project task discovery functions                                                        | `veryfront task <name>`                                                                                                 |
-| `getMCPRegistry`, `getMCPStats`, `clearMCPRegistry`                                                       | `getAllTools`, `getAllPrompts` and `getAllResources` from `veryfront/tool`, `veryfront/prompt` and `veryfront/resource` |
+| Removed                                                                                                | Use                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `runRemoteIntegrationTool`, `getRemoteIntegrationToolDefinitions`, `getRemoteIntegrationToolDiscovery` | `createIntegrationClient()` with `runTool()`, `listTools()` and `listIntegrations()`                                      |
+| `discoverSchedules`, `discoverWebhooks`                                                                | `discoverSourceTriggers` from `veryfront/trigger`                                                                         |
+| `runTask` and the project task discovery functions                                                     | `veryfront task <name>`                                                                                                   |
+| `getMCPRegistry`, `getMCPStats`                                                                        | `getAllTools` from `veryfront/tool`, `getAllPrompts` from `veryfront/prompt`, `getAllResources` from `veryfront/resource` |
+
+Check two differences before you switch:
+
+- `createIntegrationClient()` needs an explicit `apiUrl`, `authToken` and
+  `projectReference`. It does not record the call on the current run or apply
+  the source integration policy of the current run. `listTools()` lists one
+  integration at a time.
+- `discoverSourceTriggers` does not read the schedule and webhook folders from
+  your configuration. Pass them as `triggerDirs`.
 
 The Zod schemas of `veryfront/oauth` and `veryfront/integrations`, the MCP
-session, task and SSE helpers, the integration error context helpers,
-`prepareWebhookInvocation`, `legacyScheduleTargetDiagnostic` and
+session, task and SSE helpers, `clearMCPRegistry`, the integration error context
+helpers, `prepareWebhookInvocation`, `legacyScheduleTargetDiagnostic` and
 `mapHostedStreamPartToChatUiChunks` have no public replacement. The option and
 result types of the removed functions go with them. Projects that run on
 Veryfront Cloud can still import the earlier names, except the three from
