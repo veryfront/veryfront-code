@@ -1,8 +1,8 @@
-import { createOAuthInitHandler, jiraConfig } from "veryfront/oauth";
+import { createOAuthInitHandler, atlassianJiraConfig } from "veryfront/oauth";
 import { tokenStore } from "../../../../lib/token-store.ts";
 import { requireUserIdFromRequest } from "../../../../lib/user-id.ts";
 
-export const GET = createOAuthInitHandler(jiraConfig, {
+export const GET = createOAuthInitHandler(atlassianJiraConfig, {
   tokenStore,
   getUserId: requireUserIdFromRequest,
 });

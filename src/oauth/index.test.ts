@@ -20,18 +20,18 @@ const expectedRuntimeExports = [
   "TokenExchangeResultSchema",
   "airtableConfig",
   "asanaConfig",
-  "bitbucketConfig",
+  "atlassianBitbucketConfig",
   "boxConfig",
-  "calendarConfig",
+  "googleCalendarConfig",
   "clickupConfig",
-  "confluenceConfig",
+  "atlassianConfluenceConfig",
   "createOAuthCallbackDispatcher",
   "createOAuthCallbackHandler",
   "createOAuthDisconnectHandler",
   "createOAuthInitHandler",
   "createOAuthStatusHandler",
-  "docsGoogleConfig",
-  "driveConfig",
+  "googleDocsConfig",
+  "googleDriveConfig",
   "figmaConfig",
   "freshdeskConfig",
   "getAuthorizationUrlOptionsSchema",
@@ -43,25 +43,25 @@ const expectedRuntimeExports = [
   "getTokenExchangeResultSchema",
   "githubConfig",
   "gitlabConfig",
-  "gmailConfig",
+  "googleGmailConfig",
   "hubspotConfig",
   "intercomConfig",
   "isSupersededOAuthGrant",
-  "jiraConfig",
+  "atlassianJiraConfig",
   "linearConfig",
   "mailchimpConfig",
   "mondayConfig",
   "notionConfig",
-  "oneDriveConfig",
-  "outlookConfig",
+  "microsoftOneDriveConfig",
+  "microsoftOutlookConfig",
   "pipedriveConfig",
   "quickbooksConfig",
   "salesforceConfig",
-  "sharePointConfig",
-  "sheetsConfig",
+  "microsoftSharePointConfig",
+  "googleSheetsConfig",
   "shopifyConfig",
   "slackConfig",
-  "teamsConfig",
+  "microsoftTeamsConfig",
   "trelloConfig",
   "twitterConfig",
   "webexConfig",
@@ -73,6 +73,27 @@ describe("oauth/index.ts exports", () => {
   it("preserves the exact runtime surface for veryfront/oauth", () => {
     assertEquals(Object.keys(oauthModule).sort(), expectedRuntimeExports);
     assertEquals(Object.keys(publicOAuthModule).sort(), expectedRuntimeExports);
+  });
+
+  it("wires every provider-qualified config to its owning service", () => {
+    const providers = [
+      ["googleCalendarConfig", providerModule.googleServices.calendar],
+      ["googleDocsConfig", providerModule.googleServices["docs-google"]],
+      ["googleDriveConfig", providerModule.googleServices.drive],
+      ["googleGmailConfig", providerModule.googleServices.gmail],
+      ["googleSheetsConfig", providerModule.googleServices.sheets],
+      ["microsoftOneDriveConfig", providerModule.microsoftServices.onedrive],
+      ["microsoftOutlookConfig", providerModule.microsoftServices.outlook],
+      ["microsoftSharePointConfig", providerModule.microsoftServices.sharepoint],
+      ["microsoftTeamsConfig", providerModule.microsoftServices.teams],
+      ["atlassianBitbucketConfig", providerModule.atlassianServices.bitbucket],
+      ["atlassianConfluenceConfig", providerModule.atlassianServices.confluence],
+      ["atlassianJiraConfig", providerModule.atlassianServices.jira],
+    ] as const;
+    for (const [name, config] of providers) {
+      assertStrictEquals(oauthModule[name], config);
+      assertStrictEquals(publicOAuthModule[name], config);
+    }
   });
 
   it("keeps representative public exports wired to their owning modules", () => {

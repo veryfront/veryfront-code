@@ -86,7 +86,7 @@ Integration templates include this check.
 
 Pre-configured provider exports are available for the supported default
 end-user integrations: GitHub, Slack, Notion, Figma, Linear, GitLab, Airtable,
-Asana, Gmail, Google Calendar (`calendarConfig`), Sheets, Google Drive, Jira,
+Asana, Gmail, Google Calendar (`googleCalendarConfig`), Sheets, Google Drive, Jira,
 Confluence, Outlook, Teams, SharePoint, and OneDrive.
 
 Some provider configs are retained for source compatibility but require a
@@ -94,7 +94,9 @@ provider-specific runtime adapter. Those configs cannot be passed to the
 generic handlers. An integration becomes scaffoldable only after its adapter
 implements the provider's complete wire protocol.
 
-Each provider exports a config object (e.g., `githubConfig`, `gmailConfig`).
+Each provider exports a config object (e.g., `githubConfig`, `googleGmailConfig`).
+Google, Microsoft, and Atlassian product configs start with their provider name:
+`googleCalendarConfig`, `microsoftTeamsConfig`, and `atlassianJiraConfig`.
 Use the matching export from
 [`veryfront/oauth`](../api-reference/veryfront/oauth.md) as the source of truth
 for exact config names.
@@ -263,10 +265,10 @@ require the authenticated user's id so tokens are looked up from that user's
 slot:
 
 ```ts
-import { gmailConfig, OAuthService } from "veryfront/oauth";
+import { googleGmailConfig, OAuthService } from "veryfront/oauth";
 import { tokenStore } from "../../lib/token-store.ts";
 
-const gmail = new OAuthService(gmailConfig, tokenStore);
+const gmail = new OAuthService(googleGmailConfig, tokenStore);
 
 // Pass the signed-in user's id: never a hardcoded constant.
 const response = await gmail.fetch(session.userId, "/users/me/messages");

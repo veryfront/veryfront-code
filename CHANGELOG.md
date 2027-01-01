@@ -91,6 +91,43 @@ before. If you gave one of these checks a threshold that its own verdict used
 to override, review it: a judge that returns `pass: false` with a score of 0.9
 now passes `.gate({ min: 0.8 })`.
 
+### Breaking: OAuth configuration names identify their provider
+
+Update imports from `veryfront/oauth` to use these names. The old names have
+no aliases. Service IDs, scopes, routes and token storage are unchanged.
+
+| Old name | New name |
+| --- | --- |
+| `calendarConfig` | `googleCalendarConfig` |
+| `driveConfig` | `googleDriveConfig` |
+| `sheetsConfig` | `googleSheetsConfig` |
+| `docsGoogleConfig` | `googleDocsConfig` |
+| `gmailConfig` | `googleGmailConfig` |
+| `outlookConfig` | `microsoftOutlookConfig` |
+| `teamsConfig` | `microsoftTeamsConfig` |
+| `oneDriveConfig` | `microsoftOneDriveConfig` |
+| `sharePointConfig` | `microsoftSharePointConfig` |
+| `jiraConfig` | `atlassianJiraConfig` |
+| `confluenceConfig` | `atlassianConfluenceConfig` |
+| `bitbucketConfig` | `atlassianBitbucketConfig` |
+
+`veryfront/index.client` remains available for browser and SSR consumers.
+
+Approved breaks:
+
+- `./oauth#bitbucketConfig export-removed`
+- `./oauth#calendarConfig export-removed`
+- `./oauth#confluenceConfig export-removed`
+- `./oauth#docsGoogleConfig export-removed`
+- `./oauth#driveConfig export-removed`
+- `./oauth#gmailConfig export-removed`
+- `./oauth#jiraConfig export-removed`
+- `./oauth#oneDriveConfig export-removed`
+- `./oauth#outlookConfig export-removed`
+- `./oauth#sharePointConfig export-removed`
+- `./oauth#sheetsConfig export-removed`
+- `./oauth#teamsConfig export-removed`
+
 ### Changed: Isolated tool tests and evals run without network access
 
 If your server isolates agents and tools in project workers, use local fixtures
