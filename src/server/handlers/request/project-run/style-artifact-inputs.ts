@@ -52,7 +52,7 @@ export function resolveStyleArtifactBuildSelector(
     (value: unknown) => typeof value === "string" && value.length > 0,
   ]) as boolean;
   const selector: StyleArtifactBuildSelector = hasExplicitSelector ? explicitSelector : {
-    branch: optionalString(ctx.parsedDomain?.branch),
+    branch: optionalString(ctx.requestContext?.branch || ctx.parsedDomain?.branch),
     environmentName: optionalString(ctx.environmentName),
     releaseId: optionalString(ctx.releaseId),
   };
