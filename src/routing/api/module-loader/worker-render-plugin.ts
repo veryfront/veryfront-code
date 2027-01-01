@@ -231,6 +231,15 @@ async function readPackageManifest(
   }
 }
 
+type UnsupportedUse = "React" | "the framework";
+
+function unsupportedDependencyOf(
+  dependencies: readonly { name: string }[],
+): UnsupportedUse | undefined {
+  if (dependencies.some(({ name }) => REACT_PACKAGES.has(name))) return "React";
+  return dependencies.some(({ name }) => name === "veryfront") ? "the framework" : undefined;
+}
+
 /**
  * What an installed package reaches through its dependencies that a render
  * cannot give it. The build leaves such a package external, so in the worker
@@ -243,7 +252,7 @@ async function unsupportedUseOf(
   sourceSnapshot: Pick<ProjectSourceSnapshot, "read">,
   projectDir: string,
   name: string,
-): Promise<"React" | "the framework" | undefined> {
+): Promise<UnsupportedUse | undefined> {
   const nodeModules = pathHelper.join(projectDir, "node_modules");
   const pending: PendingPackage[] = [
     { candidates: [pathHelper.join(nodeModules, name)], required: true },
@@ -260,8 +269,8 @@ async function unsupportedUseOf(
     seen.add(found.directory);
     if (seen.size > MAX_PACKAGES_WALKED) return "React";
     const dependencies = manifestDependencies(found.manifest);
-    if (dependencies.some((dependency) => REACT_PACKAGES.has(dependency.name))) return "React";
-    if (dependencies.some((dependency) => dependency.name === "veryfront")) return "the framework";
+    const use = unsupportedDependencyOf(dependencies);
+    if (use !== undefined) return use;
     for (const dependency of dependencies) {
       pending.push({
         // Nested under its dependent first (a version it pinned), else hoisted.
