@@ -194,7 +194,7 @@ async function wasInputCheckNeverStarted(error: unknown): Promise<boolean> {
   return wasCallNeverStarted((error as Error).cause);
 }
 
-export async function executeWorkflowRun(
+export async function executeWorkflowRun( // NOSONAR: schema capture and stop settlement share one owned-execution flag.
   request: ProjectRunExecuteRequest,
   ctx: HandlerContext,
   signal: AbortSignal,
@@ -297,7 +297,7 @@ export async function executeWorkflowRun(
   }
 }
 
-async function runDiscoveredWorkflow(
+async function runDiscoveredWorkflow( // NOSONAR: one client, stop and pause state span the run; splitting it would thread that state through every step.
   request: ProjectRunExecuteRequest,
   ctx: HandlerContext,
   workflow: DiscoveredWorkflow,
@@ -558,7 +558,7 @@ async function runDiscoveredWorkflow(
         }
         throw error;
       }
-      preserveClientUntilStopped = true;
+      preserveClientUntilStopped = true; // NOSONAR: read by the finally block when polling throws.
       let cancellation: Promise<void> | undefined;
       const cancelLocalRun = () =>
         cancellation ??= (async () => {
