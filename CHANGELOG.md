@@ -6,6 +6,18 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: A threshold on an eval check decides pass or fail
+
+`.gate()`, `.soft()` and `.budget()` with a `min` or `max` now decide the result
+by the check's score alone. Before, a check that set its own `pass` (`contains`,
+`regex`, `exactMatch`, `jsonMatch`, `agent.*`, the judge metrics, and
+`ctx.expect` checks, which ignored thresholds) also had to pass on its own, so
+`metrics.answer.contains({ text: "x" }).gate({ max: 0 })` could never pass.
+That call now passes when "x" is absent. A check with no threshold behaves as
+before. If you gave one of these checks a threshold that its own verdict used
+to override, review it: a judge that returns `pass: false` with a score of 0.9
+now passes `.gate({ min: 0.8 })`.
+
 ### Changed: Isolated tool tests and evals run without network access
 
 If your server isolates agents and tools in project workers, use local fixtures
@@ -130,11 +142,16 @@ include the `label`, and `report.md` lists failed checks. In JUnit reports, the
 explanation replaces the evidence JSON as the failure text. The evidence stays
 in `results.jsonl`.
 
-To export these explanations, set `includeMetricExplanations` and
-`includeMetricEvidence`. Explanations from `answer.exactMatch` and
-`answer.jsonMatch` also need `includeReferences`, because they can quote the
-reference. Judge and custom metric explanations need only
-`includeMetricExplanations`.
+A check that fails because its threshold negates it says what it found. For
+example, `metrics.answer.contains({ text: "TODO" }).gate({ max: 0 })` gives
+`Found "TODO" in the answer, but it must be absent.`
+
+To export explanations, set `includeMetricExplanations`. That is enough for
+judge and custom metric explanations, and for built-in explanations that quote
+nothing, such as `Score 1 is below the minimum of 2.` or
+`Metric evaluation failed: ...`. Built-in explanations that quote expected
+text, tool names, or source names also need `includeMetricEvidence`. Those from
+`answer.exactMatch` and `answer.jsonMatch` also need `includeReferences`.
 
 The new `label` on gate failures is optional, so application code needs no change.
 

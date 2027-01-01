@@ -46,8 +46,9 @@ export interface EvalReportExportRedaction {
   includeCitations?: boolean;
   /**
    * Include metric/check explanations. Defaults to false. Applies to record results and to the
-   * summary gate failures that copy them. A built-in check's reason can quote expected values, so
-   * it also requires `includeMetricEvidence`, and `includeReferences` when it quotes the reference.
+   * summary gate failures that copy them. A built-in check's reason that can quote expected values
+   * or names also requires `includeMetricEvidence`, and `includeReferences` when it can quote the
+   * reference.
    */
   includeMetricExplanations?: boolean;
   /**
@@ -965,13 +966,21 @@ export type EvalModelComparisonMetricName =
   | "billableOutputTokens"
   /** @deprecated USD charge metrics are unmeasured. Use costCredits with credit thresholds. */
   | "costUsd"
+  /** Internal provider cost for input tokens in USD, not a customer charge. */
   | "providerInputCostUsd"
+  /** Internal provider cost for output tokens in USD, not a customer charge. */
   | "providerOutputCostUsd"
+  /** Internal total provider cost in USD, not a customer charge. */
   | "providerCostUsd"
+  /** @deprecated USD charges are unmeasured, so this metric is never met. Use costCredits. */
   | "veryfrontInputChargeUsd"
+  /** @deprecated USD charges are unmeasured, so this metric is never met. Use costCredits. */
   | "veryfrontOutputChargeUsd"
+  /** @deprecated USD charges are unmeasured, so this metric is never met. Use costCredits. */
   | "veryfrontChargeUsd"
+  /** @deprecated USD charges are unmeasured, so this metric is never met. Use costCredits. */
   | "veryfrontBilledUsd"
+  /** Veryfront credits charged for the run. */
   | "costCredits"
   | "p95Ms";
 

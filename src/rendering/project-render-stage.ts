@@ -10,8 +10,9 @@
  * (`ssr-isolation-gate.ts`).
  *
  * `WORKER_ISOLATION_SSR_PREVIEW_PROJECTS` lists projects in the same way for
- * their previews. Neither setting affects the other. Only `enforced` has an
- * effect on previews so far.
+ * their previews. Neither setting affects the other. Of a preview only the
+ * pages that are visited are checked, again after each edit
+ * (`preview-page-checks.ts`).
  *
  * @module rendering/project-render-stage
  */

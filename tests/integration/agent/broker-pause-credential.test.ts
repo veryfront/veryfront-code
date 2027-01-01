@@ -51,9 +51,14 @@ it("binds a deferred cloud pause before streaming and stops it with the watchdog
     runId: "run-1",
     token: "synthetic-stop-token",
     signal: undefined,
-    fetch: (_url, init) => {
-      requests++;
+    fetch: (url, init) => {
       assertEquals(init?.signal?.aborted, false);
+      if (String(url).endsWith("?boundary=true")) {
+        return Promise.resolve(
+          Response.json({ stop: false, checkpoint: null, pauseRequested: false }),
+        );
+      }
+      requests++;
       return Promise.resolve(Response.json({ stop: false, checkpoint: null }));
     },
   });

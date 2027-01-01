@@ -1447,18 +1447,23 @@ export class RenderPipeline {
       const internalPreResolvedData = (options as InternalRenderOptions | undefined)?.[
         PRE_RESOLVED_DATA
       ];
-      const { trialStartedAt } = options;
+      const { trialStartedAt, previewVisit } = options;
+      const path = pathHelper.resolve(this.config.projectDir, pageInfo.entity.path);
+      // Also for a visit that isn't tried itself, such as one with tracking parameters.
+      previewVisit?.onPage(path);
       if (
-        trialStartedAt !== undefined && !isolatedRender && !options.studioEmbed &&
-        !internalPreResolvedData
+        trialStartedAt !== undefined && !isolatedRender && !internalPreResolvedData &&
+        (previewVisit || !options.studioEmbed)
       ) {
         trial = startRenderTrial({
           projectId: options.projectId,
           projectSlug: options.projectSlug,
           releaseId: options.releaseId,
+          preview: previewVisit,
           environment: options.environment,
-          path: pathHelper.resolve(this.config.projectDir, pageInfo.entity.path),
+          path,
           page: sourceFile,
+          embedded: options.studioEmbed,
           startedAt: trialStartedAt,
         });
       }
@@ -1636,6 +1641,7 @@ export class RenderPipeline {
           options: {
             clientBoundaries,
             studioEmbed: mergedOptions.studioEmbed,
+            environment: mergedOptions.environment,
             dependencyPinningDependencies: mergedOptions.dependencyPinningDependencies,
           },
         }),
@@ -2022,11 +2028,12 @@ export class RenderPipeline {
     options: RenderOptions = {},
     results: IsolatedPageCheckResult[] = [],
     whileWaiting?: WhileWaiting,
+    onlyPath?: string,
   ): Promise<IsolatedPageCheckResult[]> {
     const { projectDir, adapter, config } = this.config;
     const signal = options.abortSignal ?? new AbortController().signal;
     const files = await runInSpareTime(
-      async () => {
+      async (giveWay) => {
         // Import rewriting and dependency pinning may open these outside the module graph.
         for (const name of ["deno.json", "package.json"]) {
           signal.throwIfAborted();
@@ -2036,12 +2043,19 @@ export class RenderPipeline {
             if (!isCanonicalNotFoundError(error)) throw error;
           }
         }
-        return await listProjectPageFiles({ projectDir, adapter, config, signal });
+        return await listProjectPageFiles({
+          projectDir,
+          adapter,
+          config,
+          signal,
+          giveWay: () => giveWay(signal),
+        });
       },
       signal,
       whileWaiting,
     );
     for (const file of files) {
+      if (onlyPath !== undefined && file.path !== onlyPath) continue;
       try {
         const problems = await runInSpareTime(
           (giveWay) =>
@@ -2133,7 +2147,10 @@ export class RenderPipeline {
       pageInfo.resolvedRouter ? { ...directories, router: pageInfo.resolvedRouter } : directories,
     );
     return await checkIsolatedPage({
-      lasting: getProjectRenderStage(options.projectId) === "trial",
+      lasting: getProjectRenderStage(
+        options.projectId,
+        options.environment === "preview" ? "preview" : "production",
+      ) === "trial",
       giveWay,
       pageInfo,
       nestedLayouts,

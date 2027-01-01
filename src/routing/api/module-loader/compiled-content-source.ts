@@ -4,6 +4,7 @@
  * @module routing/api/module-loader/compiled-content-source
  */
 
+import { injectNodePositions } from "#veryfront/transforms/plugins/babel-node-positions.ts";
 import * as pathHelper from "#veryfront/compat/path";
 import {
   assertContentLimit,
@@ -145,6 +146,39 @@ export function withCompiledContent(
     if (contents === undefined) {
       contents = takeTurn(() => compile(file));
       compiled.set(file.logicalPath, contents);
+    }
+    return { ...file, contents: await contents };
+  }
+
+  return {
+    ...snapshot,
+    read,
+    readTextFile: async (path) => (await read(path)).contents,
+  };
+}
+
+/**
+ * `snapshot`, with the place of each element of a `.tsx` or `.jsx` file in its
+ * attributes. Studio selects elements by it. The server adds the same to the
+ * pages of a preview that it renders itself.
+ */
+export function withNodePositions(
+  snapshot: ProjectSourceSnapshot,
+  projectDir: string,
+  takeTurn: TakeTurn = (work) => work(),
+): ProjectSourceSnapshot {
+  const root = pathHelper.resolve(projectDir);
+  const positioned = new Map<string, Promise<string>>();
+
+  async function read(path: string): Promise<ProjectSourceFile> {
+    const file = await snapshot.read(path);
+    const { logicalPath } = file;
+    if (!/\.[jt]sx$/i.test(logicalPath)) return file;
+    let contents = positioned.get(logicalPath);
+    if (contents === undefined) {
+      const filePath = pathHelper.relative(root, pathHelper.resolve(logicalPath));
+      contents = takeTurn(() => Promise.resolve(injectNodePositions(file.contents, { filePath })));
+      positioned.set(logicalPath, contents);
     }
     return { ...file, contents: await contents };
   }

@@ -1,3 +1,4 @@
+import type { PreviewVersion } from "../project-render-trial.ts";
 import type { QueryReads } from "../query-reads.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
@@ -10,6 +11,12 @@ import type { DependencyPinningSourceInput } from "#veryfront/transforms/esm/pac
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 
 export type { RenderResult };
+
+/** A visit to a preview whose pages are checked or tried in the project's worker. */
+export interface PreviewVisit extends PreviewVersion {
+  /** Hears which file the visited page is. */
+  onPage(path: string): void;
+}
 
 export interface RendererOptions {
   projectDir: string;
@@ -103,6 +110,8 @@ export interface RenderOptions {
    * project's worker. Missing for a render whose result may not be the answer.
    */
   trialStartedAt?: number;
+  /** Internal: the visited preview, when its project's previews have a stage. */
+  previewVisit?: PreviewVisit;
   /** Internal SSR module-tracking session id for first-response manifest preloads */
   renderSessionId?: string;
   /** Project-relative layout props serialized for browser reconstruction. */

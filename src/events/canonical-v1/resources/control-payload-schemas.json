@@ -1593,6 +1593,9 @@
             "role": {
               "const": "assistant"
             },
+            "providerMetadata": {
+              "$ref": "#/$defs/JsonObject"
+            },
             "content": {
               "type": "array",
               "items": {

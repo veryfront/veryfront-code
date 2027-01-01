@@ -474,6 +474,37 @@ describe("eval/model-comparison", () => {
     assertEquals(weighted.recommendation.decision, "needs-review");
   });
 
+  it("leaves every deprecated charge metric unmeasured while costCredits is measured", () => {
+    const usage = {
+      veryfrontInputChargeUsd: 1,
+      veryfrontOutputChargeUsd: 1,
+      veryfrontChargeUsd: 1,
+      veryfrontBilledUsd: 1,
+      costCredits: 1,
+    };
+    const reports = [createReport("baseline", usage), createReport("candidate", usage)];
+    const chargeMetrics = [
+      "veryfrontInputChargeUsd",
+      "veryfrontOutputChargeUsd",
+      "veryfrontChargeUsd",
+      "veryfrontBilledUsd",
+    ] as const;
+    for (const metric of chargeMetrics) {
+      const comparison = compareEvalModelReports(reports, {
+        baselineModel: "baseline",
+        constraints: { [metric]: { max: 0.5 } },
+      });
+      assertEquals(comparison.candidates[0]?.constraintFailures, [`${metric} was not measured`]);
+    }
+    const credits = compareEvalModelReports(reports, {
+      baselineModel: "baseline",
+      constraints: { costCredits: { max: 0.5 } },
+    });
+    assertEquals(credits.candidates[0]?.constraintFailures, [
+      "costCredits 1 is above the allowed 0.5",
+    ]);
+  });
+
   it("compares gateway credits without USD measurements", () => {
     const comparison = compareEvalModelReports(
       [

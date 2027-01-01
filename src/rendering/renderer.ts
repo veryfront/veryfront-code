@@ -99,10 +99,21 @@ import {
 } from "./orchestrator/isolated-page-check.ts";
 import { ReleaseCheckQueue } from "./release-check-queue.ts";
 import { getProjectRenderStage } from "./project-render-stage.ts";
-import { recordReadyPages } from "./project-render-trial.ts";
+import {
+  isPreviewPageChecked,
+  recordCheckedPreviewPage,
+  recordEditedPreviewPage,
+  recordReadyPages,
+} from "./project-render-trial.ts";
+import { PreviewPageChecks } from "./preview-page-checks.ts";
 import { rendersOnlyInWorker } from "./ssr-isolation-gate.ts";
 import { createLayoutComponentCache } from "./layouts/utils/component-loader.ts";
-import type { PageDataResponse, RenderOptions, RenderResult } from "./orchestrator/types.ts";
+import type {
+  PageDataResponse,
+  PreviewVisit,
+  RenderOptions,
+  RenderResult,
+} from "./orchestrator/types.ts";
 import type { HandlerContext } from "#veryfront/types";
 import type { EntityResolutionOptions } from "#veryfront/types/entities/getEntityInfo.ts";
 import { isRequestFailure } from "./query-reads.ts";
@@ -371,6 +382,19 @@ function selectPrewarmSlugs(
   return candidates.map(({ comparable }) => comparable);
 }
 
+/** What checking a page needs, and nothing else of the visit that asks for it. */
+function isolatedRenderCheckOptions(ctx: RenderContext, options: RenderOptions): RenderOptions {
+  return {
+    projectId: ctx.projectId,
+    releaseId: ctx.releaseId,
+    environment: ctx.environment,
+    dependencyPinningSource: options.dependencyPinningSource,
+    dependencyPinningCacheKey: options.dependencyPinningCacheKey,
+    dependencyPinningDependencies: options.dependencyPinningDependencies,
+    dependencyPinningConfiguredVersions: options.dependencyPinningConfiguredVersions,
+  };
+}
+
 /**
  * Renderer - Shared renderer for all projects
  *
@@ -410,6 +434,15 @@ export class Renderer {
     maxPending: MAX_PENDING_RELEASE_CHECKS,
     maxRunning: MAX_RUNNING_RELEASE_CHECKS,
   });
+  /** Apart from the releases, so that neither takes the other's places. Both build one page at a time. */
+  private readonly previewChecks = new PreviewPageChecks(
+    new ReleaseCheckQueue({
+      timeoutMs: RELEASE_CHECK_TIMEOUT_MS,
+      lateMs: RELEASE_CHECK_LATE_MS,
+      maxPending: MAX_PENDING_RELEASE_CHECKS,
+      maxRunning: MAX_RUNNING_RELEASE_CHECKS,
+    }),
+  );
   /** Clock captured before tenant modules can replace `Date.now`. */
   private prewarmNow = IntrinsicDateNow;
 
@@ -457,6 +490,8 @@ export class Renderer {
         }
 
         const startTime = performance.now();
+        // Before anything of the preview is read.
+        const previewVersion = await this.readPreviewVersion(ctx);
         logger.debug("Rendering page", {
           slug,
           projectId: ctx.projectId,
@@ -500,7 +535,7 @@ export class Renderer {
           options?.dependencyPinningDependencies,
           options?.dependencyPinningConfiguredVersions,
         );
-        const effectiveOptions = {
+        const effectiveOptions: RenderOptions = {
           ...options,
           trialStartedAt: startTime,
           reactPeers,
@@ -511,6 +546,8 @@ export class Renderer {
           dependencyPinningConfiguredVersions: dependencyPinningSnapshot.configuredVersions,
           dependencyPinningSource,
         };
+        effectiveOptions.previewVisit = previewVersion &&
+          this.describePreviewVisit(effectiveCtx, effectiveOptions, previewVersion.version);
         const sharedOptions = this.getSharedRenderOptions(slug, effectiveCtx, effectiveOptions);
         // The entry and every render that fills it belong to the address without the
         // params that the key leaves out.
@@ -803,15 +840,7 @@ export class Renderer {
     if (ctx.environment !== "production" || ctx.mode !== "production" || !releaseId) return;
     if (!getProjectRenderStage(projectId)) return;
 
-    const checkOptions: RenderOptions = {
-      projectId,
-      releaseId,
-      environment: ctx.environment,
-      dependencyPinningSource: options.dependencyPinningSource,
-      dependencyPinningCacheKey: options.dependencyPinningCacheKey,
-      dependencyPinningDependencies: options.dependencyPinningDependencies,
-      dependencyPinningConfiguredVersions: options.dependencyPinningConfiguredVersions,
-    };
+    const checkOptions = isolatedRenderCheckOptions(ctx, options);
     const release = { projectId, releaseId };
     const pages: IsolatedPageCheckResult[] = [];
     this.releaseChecks.add(
@@ -833,6 +862,65 @@ export class Renderer {
       },
       () => logIsolatedRenderCheckLate(release),
     );
+  }
+
+  /** The version of a preview whose project's previews are checked or tried. */
+  private async readPreviewVersion(
+    ctx: RenderContext,
+  ): Promise<{ version: number | undefined } | undefined> {
+    if (ctx.environment !== "preview" || ctx.isLocalProject) return undefined;
+    const stage = getProjectRenderStage(ctx.projectId, "preview");
+    if (stage !== "check" && stage !== "trial") return undefined;
+    try {
+      return { version: await ctx.adapter.fs.getSourceSnapshotVersion?.() };
+    } catch {
+      return { version: undefined };
+    }
+  }
+
+  /** Check a page of the preview in this process once it is visited. No visitor waits for it. */
+  private describePreviewVisit(
+    ctx: RenderContext,
+    options: RenderOptions,
+    version: number | undefined,
+  ): PreviewVisit {
+    const { projectId, contentSourceId: source } = ctx;
+    const isCurrent = async () =>
+      version !== undefined && await ctx.adapter.fs.getSourceSnapshotVersion?.() === version;
+    const preview = { source, version, isCurrent };
+    if (version === undefined) return { ...preview, onPage: () => {} };
+
+    const release = { projectId, releaseId: undefined, preview };
+    const logged = { projectId, preview: source };
+    const checkOptions = {
+      ...isolatedRenderCheckOptions(ctx, options),
+      // The embedded view compiles some pages differently.
+      studioEmbed: options.studioEmbed,
+    };
+    const onPage = (path: string) => {
+      if (isPreviewPageChecked(release, path)) return;
+      this.previewChecks.add({ projectId, source, version, path }, {
+        isCurrent,
+        run: async (abortSignal, paused) => {
+          const { pipeline } = this.createServicesForContext(ctx);
+          const pages: IsolatedPageCheckResult[] = [];
+          await pipeline.checkIsolatedRender({ ...checkOptions, abortSignal }, pages, paused, path);
+          return pages;
+        },
+        onChecked: (pages) => {
+          logIsolatedRenderCheck(logged, pages, ctx.projectDir);
+          // Without a result the file is no page on its own.
+          const problems = pages.length === 0 ? undefined : pages[0]?.problems;
+          if (problems === null) return false;
+          recordCheckedPreviewPage(release, path, problems?.length === 0);
+          return true;
+        },
+        onEdited: () => recordEditedPreviewPage(release, path),
+        onError: (error) => logIsolatedRenderCheckFailure(logged, error),
+        onLate: () => logIsolatedRenderCheckLate(logged),
+      });
+    };
+    return { ...preview, onPage };
   }
 
   private shouldScheduleProductionPrewarm(
@@ -1618,7 +1706,12 @@ export class Renderer {
   async clearCache(ctx: RenderContext, slug?: string): Promise<void> {
     // Each environment has its own copies of an isolated page, whose names this
     // context doesn't know, so everything stored for the project goes.
-    if (rendersOnlyInWorker(ctx) || getProjectRenderStage(ctx.projectId) === "trial") {
+    const tries = (environment: "preview" | "production") =>
+      getProjectRenderStage(ctx.projectId, environment) === "trial";
+    if (
+      rendersOnlyInWorker(ctx) || tries("production") ||
+      ctx.environment === "preview" && tries("preview")
+    ) {
       await this.cache.clearForProject(ctx.projectId);
       return;
     }

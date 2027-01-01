@@ -1,7 +1,7 @@
 import "../test-setup.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
-import { parseRunReadMemberV1 } from "./parser.ts";
+import { parseRunReadMemberV1, parseStreamMemberV1 } from "./parser.ts";
 
 function requested(fields: Record<string, unknown>) {
   return {
@@ -95,56 +95,88 @@ describe("canonical producer source refinements", () => {
   });
 });
 
-it("retains complete native provider buckets through canonical model input decoding", async () => {
+function captured(fields: Record<string, unknown>, view = "diagnostic") {
   const base = requested({});
+  const type = "com.veryfront.model-call.input.captured";
+  return {
+    ...base,
+    metadata: { ...base.metadata, view },
+    event: {
+      ...base.event,
+      type,
+      dataschema: `urn:veryfront:events:1:data:model-call.input.captured:${view}`,
+      data: { type, ...fields },
+    },
+  };
+}
+
+it("retains assistant provider metadata in captured history and streams", async () => {
+  const assistant = {
+    role: "assistant",
+    content: [{ type: "tool-call", toolCallId: "call", toolName: "invoke_agent", input: {} }],
+  };
+  const providerMetadata = {
+    google: { rawAssistantParts: [{ thoughtSignature: "test-signature" }] },
+    anthropic: { rawAssistantMessages: [[{ type: "text", text: "Invoke child" }]] },
+    futureProvider: { nested: [null, false, 0, "", { enabled: false }] },
+  };
+  const member = captured({
+    messages: [
+      assistant,
+      { ...assistant, providerMetadata: {} },
+      { ...assistant, providerMetadata },
+    ],
+  });
+  assertEquals<unknown>(await parseRunReadMemberV1(member), member);
+  assertEquals<unknown>(await parseStreamMemberV1(member), member);
+});
+
+it("accepts only JSON objects on assistant messages and keeps public inputs type-only", async () => {
+  const assistant = { role: "assistant", content: [], providerMetadata: {} };
+  for (
+    const message of [
+      ...[null, [], false, 0, "metadata"].map((providerMetadata) => ({
+        ...assistant,
+        providerMetadata,
+      })),
+      { ...assistant, providerMetadata: { nested: [undefined] } },
+      { ...assistant, role: "system", content: "system" },
+      { ...assistant, role: "user" },
+      { ...assistant, role: "tool" },
+      { ...assistant, unsupportedControl: {} },
+    ]
+  ) {
+    await assertRejects(() => parseRunReadMemberV1(captured({ messages: [message] })), TypeError);
+  }
+  const visible = captured({}, "public");
+  assertEquals<unknown>(await parseRunReadMemberV1(visible), visible);
+  await assertRejects(
+    () => parseRunReadMemberV1(captured({ messages: [assistant] }, "public")),
+    TypeError,
+  );
+});
+
+it("retains complete native provider buckets through canonical model input decoding", async () => {
   const providerOptions = {
     anthropic: { thinking: { type: "adaptive" }, output_config: { effort: "high" } },
     arbitrary: { nested: [null, true, 2, "text"], ["é".repeat(8192)]: "x".repeat(6 * 1024 * 1024) },
   };
-  const member = {
-    ...base,
-    event: {
-      ...base.event,
-      type: "com.veryfront.model-call.input.captured",
-      dataschema: "urn:veryfront:events:1:data:model-call.input.captured:diagnostic",
-      data: {
-        type: "com.veryfront.model-call.input.captured",
-        messages: [],
-        request: { providerOptions, parallelToolCalls: false },
-      },
-    },
-  };
+  const member = captured({ messages: [], request: { providerOptions, parallelToolCalls: false } });
   assertEquals<unknown>(await parseRunReadMemberV1(member), member);
   for (const bad of [null, [], 1, { ["é".repeat(8192) + "x"]: true }]) {
     await assertRejects(
       () =>
-        parseRunReadMemberV1({
-          ...member,
-          event: {
-            ...member.event,
-            data: { ...member.event.data, request: { providerOptions: { ignored: bad } } },
-          },
-        }),
+        parseRunReadMemberV1(
+          captured({ messages: [], request: { providerOptions: { ignored: bad } } }),
+        ),
       TypeError,
     );
   }
 });
 
 it("holds canonical provider options to the producer's bounds inside the member budget", async () => {
-  const base = requested({});
-  const memberWith = (providerOptions: unknown) => ({
-    ...base,
-    event: {
-      ...base.event,
-      type: "com.veryfront.model-call.input.captured",
-      dataschema: "urn:veryfront:events:1:data:model-call.input.captured:diagnostic",
-      data: {
-        type: "com.veryfront.model-call.input.captured",
-        messages: [],
-        request: { providerOptions },
-      },
-    },
-  });
+  const memberWith = (providerOptions: unknown) =>
+    captured({ messages: [], request: { providerOptions } });
   const nested = (depth: number) => {
     let value: Record<string, unknown> = {};
     for (let level = 0; level < depth; level++) value = { a: value };

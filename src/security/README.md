@@ -650,8 +650,19 @@ a worker inside its process. This setting leaves previews to the server.
 of a project and also defaults to empty. Neither setting affects the other.
 `<project id>:enforced` has the same effect on previews as on releases: what
 can't run in the process yet, such as snippets, is refused, and an edited page is
-tried again on the next visit. `check` and `trial` have no effect on
-previews yet, and the startup log says so. The startup log line "Project render
+tried again on the next visit. Under `check` and `trial` only a visited page is
+checked, once the preview has not been edited for 5 seconds
+(`rendering/preview-page-checks.ts`). The result belongs to that version of the
+branch's source, so a visit after an edit asks for another check. Under `trial` a page
+that failed in the worker, or whose worker a check refused to start, stays in
+the server for 10 minutes on that branch, also after edits. If the source changes
+while the worker renders, the result is thrown away and the server renders
+(`interrupted`, with the reason `source-changed`). Studio's embedded view is
+tried too; its log lines say `embedded`. For previews "Render trial" logs every
+render, not only the first of each page, and names the `preview` instead of a
+release. A page not tried because edits keep coming before its check is done has
+the reason `edited-before-check`. Pages answered from the page cache are not
+logged. The startup log line "Project render
 stage" shows where releases and previews render. A project is `separated` from
 the server only if both are `enforced`, its process can start and the server may
 not run project code itself (`serverRunsProjectCode`).
