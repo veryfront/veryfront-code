@@ -58,6 +58,7 @@ import {
 import {
   __setServerLoadForTests,
   __spareBuildForTests,
+  BuildTime,
   type GiveWay,
   runInSpareTime,
 } from "#veryfront/rendering/spare-build.ts";
@@ -127,6 +128,60 @@ describe("rendering/project-render-trial", () => {
     const { outcome, reason } = logged.at(-1)!;
     return { outcome, reason, again: startRenderTrial(PAGE) !== undefined };
   }
+
+  describe("times", () => {
+    const names = ["outcome", "renderMs", "buildMs"];
+    const lastTimes = () => names.map((name) => logged.at(-1)![name]);
+
+    it("logs how long the worker had the page, and its slowest build", async () => {
+      using time = new FakeTime();
+      recordReadyPages(RELEASE, [PAGE.path], new Map([[PAGE.path, 7_000]]));
+      recordReadyPages(RELEASE, [PAGE.path], new Map([[PAGE.path, 20]]));
+      const render = (outcome: () => unknown, begun = true) => (options: TrialRenderOptions) => {
+        const result = inWorker(() => {
+          time.tick(40);
+          options.onRender?.("end");
+          // Making the document is not the worker's time.
+          time.tick(500);
+          return outcome();
+        }, begun)(options);
+        options.onRender?.("start");
+        return result;
+      };
+      assert(await startRenderTrial(PAGE)!.run(render(() => "shown")));
+      assertEquals(lastTimes(), ["rendered", 40, 7_000]);
+
+      const late = startRenderTrial(PAGE)!;
+      await late.run(render(fail(new WorkerPoolLimitError("project_queue_full", "full")), false));
+      late.renderedHere();
+      assertEquals(lastTimes(), ["not-started", undefined, 7_000]);
+
+      const broken = startRenderTrial(PAGE)!;
+      await broken.run(render(fail(new ProjectRenderError({ name: "Error", message: "no" }))));
+      broken.renderedHere();
+      assertEquals(lastTimes(), ["failed", 40, 7_000]);
+    });
+
+    it("counts no time in which a build gives way", async () => {
+      using time = new FakeTime();
+      const wait = (ms: number) => () => {
+        time.tick(ms);
+        return Promise.resolve();
+      };
+      const build = new BuildTime();
+      const signal = new AbortController().signal;
+      for (let round = 0; round < 2; round++) {
+        await build.measure(wait(1_000), async (giveWay) => {
+          time.tick(30);
+          // Two files wait at the same time.
+          await Promise.all([giveWay!(signal), giveWay!(signal)]);
+          time.tick(12);
+        });
+      }
+      await build.measure(undefined, wait(5));
+      assertEquals(build.ms, 89);
+    });
+  });
 
   describe("of a preview", () => {
     beforeEach(() => setEnv(PREVIEW_RENDER_STAGES_ENV, "one:trial"));

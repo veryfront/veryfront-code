@@ -105,30 +105,63 @@ export type GiveWay = (signal: AbortSignal) => Promise<void>;
 /** Hears of each wait for visitors or for room, such as to stop a time limit. */
 export type WhileWaiting = <T>(wait: Promise<T>) => Promise<T>;
 
-/** Gives way to visitors and knows how much of its time that took. */
-class CourteousBuild {
-  readonly #startedAt = Date.now();
-  #gaveWayMs = 0;
+/** Adds up the time of waits. Those at the same time count once. */
+class WaitTime {
+  #endedMs = 0;
   #waiting = 0;
   #waitingSince = 0;
 
-  constructor(private readonly whileWaiting: WhileWaiting = (wait) => wait) {}
-
-  async giveWay(signal: AbortSignal): Promise<void> {
+  async during<T>(wait: () => Promise<T>): Promise<T> {
     if (this.#waiting++ === 0) this.#waitingSince = Date.now();
     try {
-      await this.whileWaiting(giveWayToVisitors(signal));
+      return await wait();
     } finally {
-      if (--this.#waiting === 0) this.#gaveWayMs += Date.now() - this.#waitingSince;
+      if (--this.#waiting === 0) this.#endedMs += Date.now() - this.#waitingSince;
     }
+  }
+
+  get ms(): number {
+    return this.#endedMs + (this.#waiting > 0 ? Date.now() - this.#waitingSince : 0);
+  }
+}
+
+/** Measures how long builds work, without the time in which they give way to visitors. */
+export class BuildTime {
+  #ms = 0;
+
+  async measure<T>(
+    giveWay: GiveWay | undefined,
+    build: (giveWay: GiveWay | undefined) => Promise<T>,
+  ): Promise<T> {
+    const startedAt = Date.now();
+    const waits = new WaitTime();
+    const result = await build(giveWay && ((signal) => waits.during(() => giveWay(signal))));
+    this.#ms += Math.max(0, Date.now() - startedAt - waits.ms);
+    return result;
+  }
+
+  /** In whole milliseconds. */
+  get ms(): number {
+    return Math.round(this.#ms);
+  }
+}
+
+/** Gives way to visitors and knows how much of its time that took. */
+class CourteousBuild {
+  readonly #startedAt = Date.now();
+  readonly #waits = new WaitTime();
+
+  constructor(private readonly whileWaiting: WhileWaiting = (wait) => wait) {}
+
+  giveWay(signal: AbortSignal): Promise<void> {
+    return this.#waits.during(() => this.whileWaiting(giveWayToVisitors(signal)));
   }
 
   /** Whether `error` is a time limit that the build reached mostly by giving way. */
   lostToVisitors(error: unknown): boolean {
     if (!(error instanceof TimeoutError || error instanceof ProjectBuildLimitError)) return false;
-    const now = Date.now();
-    const gaveWayMs = this.#gaveWayMs + (this.#waiting > 0 ? now - this.#waitingSince : 0);
-    return gaveWayMs > 0 && gaveWayMs * 2 >= now - this.#startedAt;
+    const gaveWayMs = this.#waits.ms;
+    return gaveWayMs > 0 && gaveWayMs * 2 >= Date.now() - this.#startedAt;
   }
 }
 

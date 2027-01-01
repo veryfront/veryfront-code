@@ -114,6 +114,8 @@ export interface IsolatedPageRenderInput {
   timeoutMs?: number;
   /** Set when the host may throw the result away and render the page itself. */
   provisional?: ProvisionalRender;
+  /** Hears when the page is handed to its worker, and when that answered or failed. */
+  onRender?: (phase: "start" | "end") => void;
 }
 
 export interface IsolatedPageRenderOutput {
@@ -517,7 +519,8 @@ export function renderPageInProjectWorker(
       stylesheets: PreparedRenderModule["stylesheets"];
     };
     try {
-      const output = await renderPage();
+      input.onRender?.("start");
+      const output = await renderPage().finally(() => input.onRender?.("end"));
       rendered = { ...output, stylesheets: prepared.stylesheets };
     } catch (error) {
       if (!(error instanceof ProjectRenderError) || errorPath === undefined) throw error;

@@ -93,6 +93,7 @@ import { HTMLGenerator } from "./orchestrator/html.ts";
 import { SSROrchestrator } from "./orchestrator/ssr-orchestrator.ts";
 import { RenderPipeline } from "./orchestrator/pipeline.ts";
 import {
+  buildTimes,
   type IsolatedPageCheckResult,
   logIsolatedRenderCheck,
   logIsolatedRenderCheckFailure,
@@ -853,6 +854,7 @@ export class Renderer {
         recordReadyPages(
           release,
           pages.filter(({ problems }) => problems?.length === 0).map(({ path }) => path),
+          buildTimes(pages),
         );
         logIsolatedRenderCheck(release, pages, ctx.projectDir);
         if (pages.some(({ problems }) => problems === null)) return "incomplete";
@@ -917,7 +919,7 @@ export class Renderer {
           // Without a result the file is no page on its own.
           const problems = pages.length === 0 ? undefined : pages[0]?.problems;
           if (problems === null) return false;
-          recordCheckedPreviewPage(release, path, problems?.length === 0);
+          recordCheckedPreviewPage(release, path, problems?.length === 0, buildTimes(pages));
           return true;
         },
         onEdited: () => recordEditedPreviewPage(release, path),

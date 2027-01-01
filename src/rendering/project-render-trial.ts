@@ -38,7 +38,7 @@ import { runWithoutRequestScopedFileCache } from "#veryfront/platform/request-co
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { LASTING_BUILD_MS } from "#veryfront/routing/api/module-loader/loader.ts";
-import { type GiveWay, startSpareBuild } from "./spare-build.ts";
+import { BuildTime, type GiveWay, startSpareBuild } from "./spare-build.ts";
 import { ProjectRenderError } from "./isolated-worker-render.ts";
 import { getProjectRenderStage } from "./project-render-stage.ts";
 import { isSSRControlOutcome } from "./ssr-outcome.ts";
@@ -103,6 +103,8 @@ interface ReleaseRecord {
   /** Files that were checked, or `undefined` for a release, which is checked as a whole. */
   checked: Set<string> | undefined;
   readonly pages: PageRecord;
+  /** How long the slowest build of each page took, in milliseconds. */
+  readonly buildMs: Map<string, number>;
   /** When a build of a page last began that no visitor waited for. */
   readonly builtAt: Map<string, number>;
   /** Pages whose last try had no build or no process, with the reason that was logged. */
@@ -179,6 +181,7 @@ function recordOf(release: TrialRelease): ReleaseRecord {
     ready: preview && new Set(),
     checked: preview && new Set(),
     pages,
+    buildMs: new Map(),
     builtAt: new Map(),
     unbuilt: new Map(),
   };
@@ -186,10 +189,20 @@ function recordOf(release: TrialRelease): ReleaseRecord {
   return record;
 }
 
+/** A build can take parts from an earlier one, so the slowest counts. */
+function recordBuildTimes({ buildMs }: ReleaseRecord, times: ReadonlyMap<string, number>): void {
+  for (const [path, ms] of times) buildMs.set(path, Math.max(ms, buildMs.get(path) ?? 0));
+}
+
 /** Record which pages of a release the check found ready. */
-export function recordReadyPages(release: TrialRelease, paths: Iterable<string>): void {
+export function recordReadyPages(
+  release: TrialRelease,
+  paths: Iterable<string>,
+  buildTimes: ReadonlyMap<string, number> = new Map(),
+): void {
   const record = recordOf(release);
   record.ready = new Set(paths);
+  recordBuildTimes(record, buildTimes);
   for (const [path, reason] of record.unbuilt) {
     if (reason === NOT_CHECKED) record.unbuilt.delete(path);
   }
@@ -200,8 +213,10 @@ export function recordCheckedPreviewPage(
   release: TrialRelease,
   path: string,
   isReady: boolean,
+  buildTimes: ReadonlyMap<string, number> = new Map(),
 ): void {
   const record = recordOf(release);
+  recordBuildTimes(record, buildTimes);
   record.checked?.add(path);
   if (isReady) record.ready = new Set(record.ready).add(path);
   record.pages.edited.delete(path);
@@ -278,6 +293,8 @@ export interface TrialRenderOptions {
   readonly provisional: ProvisionalRender;
   readonly timeoutMs: number;
   readonly abortSignal: AbortSignal;
+  /** Called when the page is handed to its worker, and when that answered or failed. */
+  readonly onRender?: (phase: "start" | "end") => void;
 }
 
 /** Start a try of a page, or `undefined` when this process renders it as before. */
@@ -312,6 +329,8 @@ class SourceChangedError extends Error {}
 export class RenderTrial {
   #failure: { outcome: TrialOutcome; reason: string } | undefined;
   #build: PageBuild | undefined;
+  /** How long the worker had the page, once its code ran. */
+  #renderMs: number | undefined;
 
   constructor(private readonly input: RenderTrialInput, private readonly record: ReleaseRecord) {}
 
@@ -343,6 +362,14 @@ export class RenderTrial {
     const provisional = new ProvisionalRender({ needsStartedWorker: true });
     const cancel = new AbortController();
     const signal = abortSignal ? AbortSignal.any([abortSignal, cancel.signal]) : cancel.signal;
+    const times: { start?: number; end?: number } = {};
+    const onRender = (phase: "start" | "end") => {
+      times[phase] = Date.now();
+    };
+    const stopClock = () => {
+      if (times.start === undefined || !provisional.begun) return;
+      this.#renderMs = Math.max(0, (times.end ?? Date.now()) - times.start);
+    };
     const discard = () => {
       provisional.discard();
       cancel.abort(new DOMException("The render was thrown away", "AbortError"));
@@ -351,12 +378,13 @@ export class RenderTrial {
       // The limit also holds when something below does not follow its own.
       const value = await withTimeoutThrow(
         awaitAbortable(
-          this.#ofCurrentSource(render({ provisional, timeoutMs, abortSignal: signal })),
+          this.#ofCurrentSource(render({ provisional, timeoutMs, abortSignal: signal, onRender })),
           abortSignal,
         ),
         timeoutMs,
         "Render in the project worker",
       );
+      stopClock();
       if (provisional.accept()) {
         const { path, preview } = this.input;
         const { rendered } = this.record.pages;
@@ -370,6 +398,7 @@ export class RenderTrial {
       }
       this.#classify(undefined, provisional);
     } catch (error) {
+      stopClock();
       // Nobody renders the page again for a visitor who has left.
       if (abortSignal?.aborted) {
         if (await this.#isCurrent() === true) provisional.accept();
@@ -447,7 +476,9 @@ export class RenderTrial {
     if (Date.now() - (builtAt.get(path) ?? -Infinity) < LASTING_BUILD_MS) return "built-lately";
     const started = startSpareBuild(async (giveWay) => {
       builtAt.set(path, Date.now());
-      await build(giveWay);
+      const time = new BuildTime();
+      await time.measure(giveWay, (wait = giveWay) => build(wait));
+      recordBuildTimes(this.record, new Map([[path, time.ms]]));
       unbuilt.delete(path);
     }, {
       skipped: (reason) => {
@@ -517,15 +548,16 @@ export class RenderTrial {
   }
 
   #log(outcome: TrialOutcome, reason?: string): void {
-    logOutcome(this.input, this.record, outcome, reason);
+    logOutcome(this.input, this.record, outcome, reason, this.#renderMs);
   }
 }
 
 function logOutcome(
-  { projectId, releaseId, preview, page, embedded }: RenderTrialInput,
-  { pages: { rendered }, ready }: ReleaseRecord,
+  { projectId, releaseId, preview, path, page, embedded }: RenderTrialInput,
+  { pages: { rendered }, ready, buildMs }: ReleaseRecord,
   outcome: TrialOutcome,
   reason?: string,
+  renderMs?: number,
 ): void {
   sink("Render trial", {
     projectId,
@@ -534,6 +566,8 @@ function logOutcome(
     ...(embedded ? { embedded } : {}),
     outcome,
     ...(reason ? { reason } : {}),
+    ...(renderMs === undefined ? {} : { renderMs }),
+    ...(buildMs.has(path) ? { buildMs: buildMs.get(path) } : {}),
     // How much the worker has really rendered. Only a release is checked as a whole.
     ...(outcome === "rendered"
       ? { pages: { rendered: rendered.size, ...(preview ? {} : { ready: ready?.size ?? 0 }) } }
