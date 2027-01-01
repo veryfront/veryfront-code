@@ -44,6 +44,7 @@ const CAPABILITY_GATED_SURFACES = [
   "request/runtime-capabilities.handler.ts",
   "request/snippet.handler.ts",
   "request/ssr/ssr.handler.ts",
+  "request/tool-test-operations.ts",
   "response/cors.ts",
 ].toSorted();
 

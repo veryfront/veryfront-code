@@ -6854,7 +6854,8 @@ export default tool({
       requiresKey = false,
       firstCall?: (signal: AbortSignal) => Promise<string>,
       runCreatedByUserId?: string,
-      evalTarget?: { kind: "tool" | "agent"; id: string },
+      evalTarget?: { kind: "tool" | "agent"; id: string; delegatedIntegrationTools?: string[] },
+      delegatedIntegrationTools?: string[],
     ) {
       const discovery = createEmptyDiscoveryResult();
       const calls: {
@@ -6870,6 +6871,7 @@ export default tool({
         "shout",
         tool({
           id: "shout",
+          delegatedIntegrationTools,
           ...(requiresKey
             ? { env: [{ name: "WEATHER_API_KEY", required: true, secret: true }] }
             : {}),
@@ -6976,6 +6978,38 @@ export default tool({
         assertStringIncludes(payload.error, "Eval target changed");
       });
     }
+
+    it("refuses integration operations without an isolated binding or signed creator before grading", async () => {
+      const read = ["github__list_issues"];
+      for (
+        const [admitted, declared, user] of [
+          [read, read, undefined],
+          [read, read, creator],
+          [undefined, read, creator],
+          [read, undefined, creator],
+          [read, ["github__create_issue"], creator],
+        ] as const
+      ) {
+        const { payload, calls, reports } = await runToolEval(
+          "shout",
+          false,
+          false,
+          false,
+          undefined,
+          user,
+          {
+            kind: "tool",
+            id: "shout",
+            delegatedIntegrationTools: admitted,
+          },
+          declared ? [...declared] : undefined,
+        );
+        assertEquals(calls, []);
+        assertEquals(reports, []);
+        assertEquals(payload.success, false);
+        assertStringIncludes(payload.error, user ? "integration" : "creator");
+      }
+    });
 
     it("matches the signed tool ID to a prefixed target", async () => {
       const { calls } = await runToolEval("tool:shout", false, false, false, undefined, creator, {
