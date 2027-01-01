@@ -63,8 +63,12 @@ class ResourceRegistry extends ScopedRegistryFacade<RegisteredResource> {
     return findMatch(resources, uri, (resource) => resource.pattern)?.resource;
   }
 
+  private matchPattern(uri: string, pattern: string): Record<string, string> | undefined {
+    return matchResourcePattern(uri, pattern);
+  }
+
   extractParams(uri: string, pattern: string): Record<string, string> {
-    return matchResourcePattern(uri, pattern) ?? {};
+    return this.matchPattern(uri, pattern) ?? {};
   }
 
   list(): string[] {
