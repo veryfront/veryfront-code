@@ -85,7 +85,7 @@ const PROJECT_CODE: Record<string, ProjectCodeCase> = {
     answerWithoutIsolation: REFUSED_DISCOVERY,
   },
   prompt: { project: "app-router", runs: "own process" },
-  resource: { project: "app-router", runs: "not loaded" },
+  resource: { project: "app-router", runs: "own process" },
   schedule: { project: "app-router", runs: "not loaded" },
   webhook: { project: "app-router", runs: "not loaded" },
   "api-route": {
