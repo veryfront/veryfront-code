@@ -17,7 +17,7 @@ const projectId = "project-1";
 
 describe("hosted API discovery during project steering", () => {
   for (const profileName of ["veryfront__get_tool_access_profile", "get_tool_access_profile"]) {
-    it(`starts one run-bound listing before steering finishes and resolves ${profileName} afterwards`, async () => {
+    it(`starts the listing and profile during steering and resolves ${profileName} once`, async () => {
       using _catalog = useServedCatalogForTests();
       const order: string[] = [];
       const context = createNodeVeryfrontCloudAgentServiceContext({
@@ -127,8 +127,8 @@ describe("hosted API discovery during project steering", () => {
       }
       assertEquals(order, [
         "list",
-        "steering finished",
         "veryfront__get_tool_access_profile",
+        "steering finished",
         ...(profileName === "get_tool_access_profile" ? [profileName] : []),
       ]);
     });
