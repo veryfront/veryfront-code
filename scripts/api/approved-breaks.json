@@ -1,5 +1,25 @@
 [
   {
+    "reason": "Use named lookup, enumeration and registration functions for every public registry",
+    "migration": "Replace toolRegistry, promptRegistry, resourceRegistry and skillRegistry imports with getX/getAllX/registerX from the same entry point. Use getAllAgents for an ID-keyed agent snapshot. Replace toolRegistry.get(id) with getTool(id), registry.getAll() with getAllX(), and registry.register(id, value) with registerX(id, value). Pass { get: getTool } to workflow executors.",
+    "breaks": [
+      "./prompt#promptRegistry export-removed",
+      "./resource#resourceRegistry export-removed",
+      "./skill#skillRegistry export-removed",
+      "./skill#skillRegistry no-longer-stable",
+      "./tool#toolRegistry export-removed",
+      "./tool#toolRegistry no-longer-stable"
+    ],
+    "digests": {
+      "./prompt#promptRegistry export-removed": "removed",
+      "./resource#resourceRegistry export-removed": "removed",
+      "./skill#skillRegistry export-removed": "removed",
+      "./tool#toolRegistry export-removed": "removed",
+      "./tool#toolRegistry no-longer-stable": "removed",
+      "./skill#skillRegistry no-longer-stable": "removed"
+    }
+  },
+  {
     "reason": "A schedule file can name the release environment with the optional runtimeTargetEnvironmentId field.",
     "migration": "No application change is required. Set runtimeTargetEnvironmentId to the project environment UUID to select its deployed release.",
     "compatible": true,
