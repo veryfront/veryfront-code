@@ -13,7 +13,7 @@ import { computeHashBytes } from "#veryfront/utils/hash-utils.ts";
 
 interface AssetResult {
   status: number;
-  bytes?: Uint8Array;
+  bytes?: Uint8Array<ArrayBuffer>;
   contentType?: string;
   public: boolean;
 }
