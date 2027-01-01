@@ -1,3 +1,9 @@
+import { RunResumeSessionManager } from "../runtime/resume-session.ts";
+import {
+  HOSTED_FORM_INPUT_POLL_TIMEOUT_MS,
+  HOSTED_FORM_INPUT_RUNNING_TIMEOUT_MS,
+  HOSTED_FORM_INPUT_TIMEOUT_MS,
+} from "./form-input-timeout.ts";
 import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
 import { readToolResultOwnDataProperty } from "#veryfront/tool/result.ts";
@@ -36,7 +42,6 @@ const stringSlice = String.prototype.slice;
 const TRUSTED_PLATFORM_POLICY_TOOL_RESULT_METADATA_KEY =
   "__veryfrontTrustedPlatformPolicyToolResultIds";
 
-const INPUT_REQUEST_TIMEOUT_MS = 5 * 60_000;
 const INPUT_REQUEST_POLL_INTERVAL_MS = 500;
 
 type PersistedFormInputToolPart = ChatUiMessagePart & {
@@ -251,7 +256,10 @@ async function executeDurableFormInputFlow(
     // satisfy the contract DSL's strict object shape (optional fields are
     // typed as required-key, undefined-or-T value).
     request: { ...input, metadata: undefined },
-    timeoutMs: INPUT_REQUEST_TIMEOUT_MS + 5_000,
+    sessionManager: new RunResumeSessionManager({
+      waitingTtlMs: HOSTED_FORM_INPUT_RUNNING_TIMEOUT_MS,
+    }),
+    timeoutMs: HOSTED_FORM_INPUT_POLL_TIMEOUT_MS,
     pollIntervalMs: INPUT_REQUEST_POLL_INTERVAL_MS,
     onRequest: async (pendingRequest) => {
       const created = await createInputRequest({
@@ -264,7 +272,7 @@ async function executeDurableFormInputFlow(
         canonicalRunId: context.canonicalRunId,
         toolCallId,
         form: pendingRequest.request,
-        expiresAt: new Date(Date.now() + INPUT_REQUEST_TIMEOUT_MS).toISOString(),
+        expiresAt: new Date(Date.now() + HOSTED_FORM_INPUT_TIMEOUT_MS).toISOString(),
       });
       if (send) {
         if (created.status !== "open") {

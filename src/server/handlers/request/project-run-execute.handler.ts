@@ -236,7 +236,6 @@ import {
 import { buildRuntimeEventRecordedEvent } from "#veryfront/agent/ag-ui/native-run-events.ts";
 import {
   type AgentRunEventSink,
-  type AgentRunRuntimeEventRecordedEvent,
   createTimedAgentRunEventSink,
 } from "#veryfront/runtime/model-call-context.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
@@ -279,6 +278,7 @@ import {
   executeEvalTaskRun,
   serializeEvalReportFile,
 } from "./project-run/eval-execution.ts";
+import { createKnowledgeProgressWriter } from "./project-run/knowledge-progress.ts";
 import {
   createKnowledgeEventLogger,
   KNOWLEDGE_LOG_TRUNCATED_MESSAGE,
@@ -290,7 +290,16 @@ import {
   readOwnRecordProperty,
 } from "./project-run/own-config.ts";
 import { getRuntimeApiToken } from "./project-run/run-credentials.ts";
-import { createRuntimeApiClient, type RuntimeApiClient } from "./project-run/runtime-api-client.ts";
+import { createRuntimeApiClient } from "./project-run/runtime-api-client.ts";
+import {
+  getStringArrayConfig,
+  knowledgeIngestFailureMessage,
+  parseCanonicalKnowledgeIndexInput,
+  readCanonicalKnowledgeSelection,
+  resolveKnowledgeOutputDestination,
+  resolveUploadIdsToPaths,
+  validateCanonicalKnowledgeChecksum,
+} from "./project-run/knowledge-inputs.ts";
 
 const cacheSpaces = claimCacheSpaces();
 
@@ -410,14 +419,11 @@ const UNPERSISTED_EVENT_WAIT_ERROR =
   "The workflow backend cannot persist event waits, so this run cannot be resumed";
 const WORKFLOW_PERSISTENCE_REQUIRED_ERROR =
   "Workflow paused but runtime workflow persistence is not configured";
-const KNOWLEDGE_PROGRESS_RUNTIME = "veryfront";
-const KNOWLEDGE_PROGRESS_EVENT_KIND = "knowledge_ingest_progress";
 const ReflectApply = Reflect.apply;
 const FunctionPrototypeHasInstance = Function.prototype[Symbol.hasInstance];
 const ArrayIsArray = Array.isArray;
 const NumberIsFinite = Number.isFinite;
 const NumberIsSafeInteger = Number.isSafeInteger;
-const MathTrunc = Math.trunc;
 const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ObjectHasOwn = Object.hasOwn;
 const ObjectFreeze = Object.freeze;
@@ -3653,223 +3659,15 @@ export async function uploadEvalReportToProjectFiles(
   return response.path ?? input.reportPath;
 }
 
-function getStringArrayConfig(
-  config: Record<string, unknown>,
-  keys: readonly string[],
-): string[] {
-  for (let keyIndex = 0; keyIndex < keys.length; keyIndex++) {
-    const key = keys[keyIndex];
-    if (key === undefined) continue;
-    const value = getOwnDataProperty(config, key);
-    if (ArrayIsArray(value)) {
-      const strings: string[] = [];
-      for (let valueIndex = 0; valueIndex < value.length; valueIndex++) {
-        const item = value[valueIndex];
-        if (typeof item === "string" && item.length > 0) strings[strings.length] = item;
-      }
-      return strings;
-    }
-  }
-
-  return [];
-}
-
-async function resolveUploadIdsToPaths(
-  client: RuntimeApiClient,
-  projectReference: string,
-  uploadIds: string[],
-): Promise<string[]> {
-  const paths: string[] = [];
-  for (const uploadId of uploadIds) {
-    const upload = await client.get<{ path?: string }>(
-      `/projects/${encodeURIComponent(projectReference)}/uploads/${encodeURIComponent(uploadId)}`,
-    );
-    if (!upload.path) {
-      throw RESOURCE_NOT_FOUND.create({ detail: `Upload not found: ${uploadId}` });
-    }
-    paths.push(upload.path);
-  }
-  return paths;
-}
-
-type KnowledgeRuntimeProgressValue = {
-  version: 1;
-  phase: string;
-  source_ordinal: number;
-  source_count: number;
-  source_type: string;
-  progress: {
-    unit: string;
-    current: number;
-    total?: number;
-  };
-};
-
-const KNOWLEDGE_RUNTIME_PROGRESS_PHASES = new Set([
-  "file_processing",
-  "parser_started_pre_call",
-  "pdf_page_completed",
-  "ppt_slide_completed",
-  "document_file_completed",
-  "file_completed",
-  "file_failed",
-]);
-const KNOWLEDGE_RUNTIME_PROGRESS_SOURCE_TYPES = new Set([
-  "pdf",
-  "pptx",
-  "docx",
-  "markdown",
-  "json",
-  "text",
-  "html",
-  "csv",
-  "unknown",
-]);
-const KNOWLEDGE_RUNTIME_PROGRESS_UNITS = new Set(["file", "page", "slide"]);
-const KNOWLEDGE_RUNTIME_PARSER_PROGRESS_PHASES = new Set([
-  "pdf_page_completed",
-  "ppt_slide_completed",
-  "document_file_completed",
-]);
-
-function readKnowledgeProgressString(
-  metadata: Record<string, unknown>,
-  key: string,
-  allowed: Set<string>,
-): string | undefined {
-  const value = getOwnDataProperty(metadata, key);
-  if (typeof value !== "string") return undefined;
-  return allowed.has(value) ? value : undefined;
-}
-
-function readKnowledgeProgressInteger(
-  metadata: Record<string, unknown>,
-  key: string,
-): number | undefined {
-  const value = getOwnDataProperty(metadata, key);
-  if (typeof value !== "number" || !NumberIsFinite(value) || MathTrunc(value) !== value) {
-    return undefined;
-  }
-  return value > 0 ? value : undefined;
-}
-
-function readKnowledgeRuntimeProgressValue(
-  metadata: Record<string, unknown> | undefined,
-): KnowledgeRuntimeProgressValue | undefined {
-  if (metadata === undefined) return undefined;
-  const phase = readKnowledgeProgressString(
-    metadata,
-    "phase",
-    KNOWLEDGE_RUNTIME_PROGRESS_PHASES,
-  );
-  const sourceOrdinal = readKnowledgeProgressInteger(metadata, "source_ordinal") ??
-    readKnowledgeProgressInteger(metadata, "progress_current");
-  const sourceCount = readKnowledgeProgressInteger(metadata, "source_count") ??
-    readKnowledgeProgressInteger(metadata, "progress_total");
-  const sourceType = readKnowledgeProgressString(
-    metadata,
-    "source_type",
-    KNOWLEDGE_RUNTIME_PROGRESS_SOURCE_TYPES,
-  ) ?? "unknown";
-  if (phase === undefined || sourceOrdinal === undefined || sourceCount === undefined) {
-    return undefined;
-  }
-
-  const progressUnit = readKnowledgeProgressString(
-    metadata,
-    "progress_unit",
-    KNOWLEDGE_RUNTIME_PROGRESS_UNITS,
-  ) ?? "file";
-  const progressCurrent = readKnowledgeProgressInteger(metadata, "progress_current") ??
-    sourceOrdinal;
-  const progressTotal = readKnowledgeProgressInteger(metadata, "progress_total");
-  return {
-    version: 1,
-    phase,
-    source_ordinal: sourceOrdinal,
-    source_count: sourceCount,
-    source_type: sourceType,
-    progress: {
-      unit: progressUnit,
-      current: progressCurrent,
-      ...(progressTotal === undefined ? {} : { total: progressTotal }),
-    },
-  };
-}
-
 export function createKnowledgeRuntimeProgressBridge(): KnowledgeRuntimeProgressBridge | undefined {
   const mandatory = getActiveRunEventSinks().mandatory;
   if (!mandatory) return undefined;
   // Progress is advisory: the host's advisory lane reports only failures that end
   // the run's writer authority. A sink without that lane keeps every failure fatal.
   const sink = projectRunAdvisoryEventSinks.get(mandatory) ?? mandatory;
-  const pending: Promise<void>[] = [];
-  const emittedParserProgress = new Set<string>();
-  let firstFailure: unknown;
-
-  const queue = (event: AgentRunRuntimeEventRecordedEvent) => {
-    if (firstFailure !== undefined) throw firstFailure;
-    try {
-      const result = sink(event);
-      if (result && typeof result === "object" && "then" in result) {
-        const pendingResult = Promise.resolve(result).then(() => undefined);
-        pendingResult.catch((error) => {
-          firstFailure ??= error;
-        });
-        pending.push(pendingResult);
-      }
-    } catch (error) {
-      firstFailure ??= error;
-      throw error;
-    }
-  };
-
-  return {
-    record: (_level, _message, metadata) => {
-      const value = readKnowledgeRuntimeProgressValue(metadata);
-      if (value === undefined) return;
-
-      if (KNOWLEDGE_RUNTIME_PARSER_PROGRESS_PHASES.has(value.phase)) {
-        const key = `${value.source_ordinal}:${value.phase}`;
-        const parserProgressSeen = emittedParserProgress.has(key);
-        const parserProgressComplete = value.progress.total !== undefined &&
-          value.progress.current >= value.progress.total;
-        if (parserProgressSeen && !parserProgressComplete) return;
-        emittedParserProgress.add(key);
-      }
-
-      queue({
-        type: "RUNTIME_EVENT_RECORDED",
-        runtime: KNOWLEDGE_PROGRESS_RUNTIME,
-        kind: KNOWLEDGE_PROGRESS_EVENT_KIND,
-        value,
-      });
-    },
-    async flush() {
-      await Promise.allSettled(pending);
-      if (firstFailure !== undefined) throw firstFailure;
-    },
-  };
+  return createKnowledgeProgressWriter(sink);
 }
 
-function resolveKnowledgeOutputDestination(
-  request: ProjectRunExecuteRequest,
-): { branchId: string } | undefined {
-  if (request.runtimeTargetKind === "preview_branch") {
-    if (!request.runtimeTargetBranchId) {
-      throw INVALID_ARGUMENT.create({
-        detail: "Knowledge ingest preview targets require runtimeTargetBranchId",
-      });
-    }
-    return { branchId: request.runtimeTargetBranchId };
-  }
-  if (request.runtimeTargetKind === undefined || request.runtimeTargetKind === "main_branch") {
-    return undefined;
-  }
-  throw INVALID_ARGUMENT.create({
-    detail: "Knowledge ingest requires an explicit writable main_branch or preview_branch target",
-  });
-}
 function resolveRuntimeOwnershipCanonicalBranchId(
   request: ProjectRunExecuteRequest,
 ): string | undefined | null {
@@ -3905,73 +3703,6 @@ function isRetryableProviderFailure(error: unknown): boolean {
     return false;
   }
   return false;
-}
-
-function knowledgeIngestFailureMessage(failedCount: number, ingestedCount: number): string | null {
-  if (failedCount > 0) {
-    return `${failedCount} knowledge source${failedCount === 1 ? "" : "s"} failed`;
-  }
-  if (ingestedCount === 0) return "No knowledge sources were ingested";
-  return null;
-}
-
-function validateCanonicalKnowledgeChecksum(
-  checksum: string | null,
-  selectedChecksum: unknown,
-  computedChecksum: string,
-): boolean {
-  const legacyChecksum = checksum === null &&
-    (selectedChecksum === null || selectedChecksum === undefined);
-  if (
-    !legacyChecksum &&
-    (selectedChecksum !== checksum || computedChecksum !== checksum)
-  ) {
-    throw new TaskError("File read does not match the admitted canonical version.");
-  }
-  return legacyChecksum;
-}
-
-function readCanonicalKnowledgeSelection(
-  selected: unknown,
-  fileId: string,
-  versionId: string,
-  path: string,
-) {
-  if (!isRecord(selected)) {
-    throw new TaskError("File read does not match the admitted canonical version.");
-  }
-  const content = getOwnDataProperty(selected, "content");
-  if (
-    getOwnDataProperty(selected, "id") !== fileId ||
-    getOwnDataProperty(selected, "version_id") !== versionId ||
-    getOwnDataProperty(selected, "path") !== path ||
-    typeof content !== "string"
-  ) {
-    throw new TaskError("File read does not match the admitted canonical version.");
-  }
-  const selectedChecksum = getOwnDataProperty(selected, "checksum");
-  return { content, selectedChecksum };
-}
-
-function parseCanonicalKnowledgeIndexInput(config: Record<string, unknown>) {
-  const path = getOwnDataProperty(config, "file_path");
-  const fileId = getOwnDataProperty(config, "file_id");
-  const versionId = getOwnDataProperty(config, "expected_version_id");
-  const checksum = getOwnDataProperty(config, "checksum");
-  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  if (
-    typeof path !== "string" || path.length === 0 ||
-    typeof fileId !== "string" || !uuid.test(fileId) ||
-    typeof versionId !== "string" || !uuid.test(versionId) ||
-    (checksum !== null &&
-      (typeof checksum !== "string" || !/^[0-9a-f]{64}$/i.test(checksum)))
-  ) {
-    throw INVALID_ARGUMENT.create({
-      detail:
-        "Existing canonical indexing requires file_path, file_id, expected_version_id, and SHA-256 checksum (or explicit null for a legacy version).",
-    });
-  }
-  return { path, fileId, versionId, checksum };
 }
 
 async function executeKnowledgeIngestRun(input: {

@@ -840,7 +840,8 @@ setting over depends on how it runs:
   agent when it uses tools from its project. The sub-agent takes it over only
   when it has no streaming masking setting of its own. An explicit
   `filterStreamedPII: false` or `security: false` keeps its own behavior, subject
-  to the exceptions below. Older framework versions
+  to the exceptions below. The project runtime reports the caller's effective
+  setting when the control plane supports inheritance. Older framework versions
   ignore the inherited setting, so set `filterStreamedPII: true` on those
   sub-agents to mask their stream and saved conversation. The caller logs a
   compatibility warning and masks the answer returned to it either way.
@@ -1242,6 +1243,12 @@ The runtime resolves the reference when it serves the agent's metadata
 | ------------- | ----------------------------------------- |
 | Label         | `mcp.title`, `description`, the prompt id |
 | Sent text     | `suggestion`                              |
+
+Studio saves the button name as the description and the request as both
+`suggestion` and `content`. For a saved Studio prompt with a null description,
+the factory uses `suggestion` as the name and static `content` as the message
+when the name produces the saved id. Otherwise it keeps the suggestion as
+the message and labels the button with the id.
 
 The runtime never renders the prompt's content for a starter, so a prompt
 needs a `suggestion` to show as one. The runtime leaves out a reference when no

@@ -122,11 +122,16 @@ include the `label`, and `report.md` lists failed checks. In JUnit reports, the
 explanation replaces the evidence JSON as the failure text. The evidence stays
 in `results.jsonl`.
 
-To export these explanations, set `includeMetricExplanations` and
-`includeMetricEvidence`. Explanations from `answer.exactMatch` and
-`answer.jsonMatch` also need `includeReferences`, because they can quote the
-reference. Judge and custom metric explanations need only
-`includeMetricExplanations`.
+A check that fails because its threshold negates it says what it found. For
+example, `metrics.answer.contains({ text: "TODO" }).gate({ max: 0 })` gives
+`Found "TODO" in the answer, but it must be absent.`
+
+To export explanations, set `includeMetricExplanations`. That is enough for
+judge and custom metric explanations, and for built-in explanations that quote
+nothing, such as `Score 1 is below the minimum of 2.` or
+`Metric evaluation failed: ...`. Built-in explanations that quote expected
+text, tool names, or source names also need `includeMetricEvidence`. Those from
+`answer.exactMatch` and `answer.jsonMatch` also need `includeReferences`.
 
 The new `label` on gate failures is optional, so application code needs no change.
 
