@@ -200,6 +200,8 @@ export interface ProxyContext {
    * that header stripped.
    */
   discloseSourceSnapshot?: boolean;
+  /** Response policy from current environment routing metadata. */
+  environmentProtected?: boolean;
   error?: {
     status: number;
     message: string;
@@ -226,6 +228,7 @@ type ResolvedProjectMetadata =
     signedInternalControlPlaneRequest?: boolean;
     /** A protected environment's gate verified the caller's principal. */
     passedAccessGate?: boolean;
+    environmentProtected?: boolean;
   }
   | {
     error: {
@@ -910,6 +913,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       environmentName: matchingEnv?.name,
       signedInternalControlPlaneRequest,
       passedAccessGate: matchingEnv.protected === true && !signedInternalControlPlaneRequest,
+      environmentProtected: matchingEnv.protected !== false,
     };
   }
 
@@ -1045,6 +1049,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           environmentName: routingEnv?.name,
           signedInternalControlPlaneRequest,
           passedAccessGate: accessEnv.protected === true && !signedInternalControlPlaneRequest,
+          environmentProtected: accessEnv.protected !== false,
         };
       },
     );
@@ -1119,6 +1124,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     }
     let signedInternalControlPlaneRequest = false;
     let passedPreviewAccessGate = false;
+    let environmentProtected: boolean | undefined;
 
     const verifySignedInternalControlPlaneBinding: VerifySignedInternalControlPlaneBinding = async (
       resolvedProjectSlug,
@@ -1467,6 +1473,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
         environmentId = resolved.environmentId;
         environmentName = resolved.environmentName;
         signedInternalControlPlaneRequest = resolved.signedInternalControlPlaneRequest ?? false;
+        environmentProtected = resolved.environmentProtected;
 
         logger?.info("Resolved custom domain to project", {
           domain: host,
@@ -1522,6 +1529,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
         environmentId = resolved.environmentId;
         environmentName = resolved.environmentName;
         signedInternalControlPlaneRequest = resolved.signedInternalControlPlaneRequest ?? false;
+        environmentProtected = resolved.environmentProtected;
 
         logger?.info("Resolved veryfront domain to project", {
           projectSlug,
@@ -1567,6 +1575,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
         environmentId = resolved.environmentId;
         environmentName = resolved.environmentName;
         signedInternalControlPlaneRequest = resolved.signedInternalControlPlaneRequest ?? false;
+        environmentProtected = resolved.environmentProtected;
         passedPreviewAccessGate = resolved.passedAccessGate === true;
 
         if (projectId) {
@@ -1747,6 +1756,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       parsedDomain,
       isLocalProject,
       ...(passedPreviewAccessGate && { discloseSourceSnapshot: true }),
+      ...(environmentProtected !== undefined && { environmentProtected }),
     };
   }
 

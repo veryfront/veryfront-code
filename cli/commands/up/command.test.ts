@@ -30,7 +30,11 @@ import type {
   DeployProjectRequest,
 } from "../../shared/deployment/deploy-project.ts";
 import type { LiveSourceResult } from "../../shared/deployment/result.ts";
-import { DEPLOYMENT_ERROR, PREVIEW_DEPLOYMENT_NOT_ALLOWED, VeryfrontError } from "veryfront/errors";
+import {
+  DEPLOYMENT_ERROR,
+  PREVIEW_DEPLOYMENT_NOT_ALLOWED,
+  VeryfrontError,
+} from "veryfront/internal/errors";
 
 function createArgs(flags: Record<string, unknown> = {}): ParsedArgs {
   return { _: ["up"], ...flags };

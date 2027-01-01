@@ -1,6 +1,6 @@
 import type { ApiClient } from "#cli/shared/config";
 import { cliLogger } from "#cli/utils";
-import { API_CLIENT_ERROR, RESOURCE_NOT_FOUND } from "veryfront/errors";
+import { API_CLIENT_ERROR, RESOURCE_NOT_FOUND } from "veryfront/internal/errors";
 import { sanitizeLogText } from "veryfront/internal/utils/logger";
 import { defineSchema } from "veryfront/schemas";
 import type { operations } from "../../../src/api/contract/api.generated.ts";

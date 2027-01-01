@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStrictEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { resolveAppComponentPath } from "./app-resolver.ts";
-import { isVeryfrontError, VeryfrontError } from "#veryfront/errors/index.ts";
+import { isVeryfrontError, VeryfrontError } from "#veryfront/errors/internal.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 

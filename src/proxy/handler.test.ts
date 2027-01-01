@@ -971,6 +971,9 @@ describe("Proxy Handler", () => {
         const third = await handler.processRequest(req());
 
         assertEquals(first.error, undefined);
+        assertEquals(first.environmentProtected, false);
+        assertEquals(second.environmentProtected, false);
+        assertEquals(third.environmentProtected, false);
         assertEquals(second.error, undefined);
         assertEquals(third.error, undefined);
         assertEquals(first.projectSlug, "my-project");
@@ -2759,6 +2762,7 @@ describe("Proxy Handler", () => {
         const ctx = await handler.processRequest(req);
 
         assertEquals(ctx.error, undefined);
+        assertEquals(ctx.environmentProtected, true);
         assertEquals(ctx.projectSlug, "protected-project");
         assertEquals(ctx.projectId, "proj-123");
         assertEquals(ctx.releaseId, "rel-123");
@@ -2950,6 +2954,7 @@ describe("Proxy Handler", () => {
         const ctx = await handler.processRequest(req);
 
         assertEquals(ctx.error, undefined);
+        assertEquals(ctx.environmentProtected, true);
         assertEquals(ctx.projectSlug, "protected-project");
         assertEquals(ctx.releaseId, "rel-123");
 
@@ -3277,6 +3282,7 @@ describe("Proxy Handler", () => {
         const ctx = await handler.processRequest(req);
 
         assertEquals(ctx.error, undefined);
+        assertEquals(ctx.environmentProtected, true);
         assertEquals(ctx.projectSlug, "protected-project");
         assertEquals(ctx.releaseId, "rel-123");
 
@@ -3680,6 +3686,7 @@ describe("Proxy Handler", () => {
         const ctx = await handler.processRequest(req);
 
         assertEquals(ctx.error, undefined);
+        assertEquals(ctx.environmentProtected, true);
         assertEquals(ctx.projectSlug, "protected-project");
         assertEquals(ctx.environmentId, "env-1");
         assertEquals(ctx.environmentName, "preview");

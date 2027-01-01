@@ -184,7 +184,7 @@ const GUARDED_SURFACES: Record<
   },
   "src/server/handlers/request/project-run-execute.handler.ts": {
     surface: "Project run execution capability",
-    guards: 3,
+    guards: 1,
   },
   "src/server/handlers/request/project-run/eval-execution.ts": {
     surface: "Eval discovery of a project run",
@@ -197,6 +197,10 @@ const GUARDED_SURFACES: Record<
   "src/server/handlers/request/project-run/project-process.ts": {
     surface: "Task and eval runs in a project worker",
     guards: 1,
+  },
+  "src/server/handlers/request/project-run/workflow-execution.ts": {
+    surface: "Workflow discovery of a project run",
+    guards: 2,
   },
   "src/server/handlers/request/account-agent-protocol.ts": {
     surface:

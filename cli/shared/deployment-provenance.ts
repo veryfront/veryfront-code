@@ -3,7 +3,7 @@ import { createFileSystem, getEnv } from "veryfront/internal/platform";
 import { runCommand } from "#cli/process-command";
 import { isNotFoundError, lstat, realPath } from "veryfront/fs";
 import { dirname, isAbsolute, join, relative } from "veryfront/internal/platform/path";
-import { DEPLOYMENT_ERROR, PUSH_BRANCH_MISMATCH } from "veryfront/errors";
+import { DEPLOYMENT_ERROR, PUSH_BRANCH_MISMATCH } from "veryfront/internal/errors";
 import type { ApiClient } from "./config.ts";
 
 const RECEIPT_VERSION = 2 as const;

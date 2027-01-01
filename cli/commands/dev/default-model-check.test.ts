@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { DEFAULT_MODEL_CREDENTIAL_MISMATCH, INVALID_ARGUMENT } from "veryfront/errors";
+import { DEFAULT_MODEL_CREDENTIAL_MISMATCH, INVALID_ARGUMENT } from "veryfront/internal/errors";
 import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { agent } from "#veryfront/agent/factory.ts";
 import {

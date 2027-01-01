@@ -1,4 +1,4 @@
-import { MDX_SOURCE_LIMIT } from "veryfront/errors";
+import { MDX_SOURCE_LIMIT } from "veryfront/internal/errors";
 import { compile } from "@mdx-js/mdx";
 import { Parser, type Program } from "acorn";
 import acornJsx from "acorn-jsx";

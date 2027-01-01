@@ -12,7 +12,7 @@ import {
   assertLinkedLoginAccepted,
   resolveLinkedProjectSlug,
 } from "#cli/shared/runtime-auth";
-import { INITIALIZATION_ERROR, isVeryfrontError } from "veryfront/errors";
+import { INITIALIZATION_ERROR, isVeryfrontError } from "veryfront/internal/errors";
 
 const logger = cliLogger.component("global");
 

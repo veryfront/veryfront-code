@@ -17,7 +17,7 @@ import {
   CONFIG_INVALID,
   INITIALIZATION_ERROR,
   INVALID_ARGUMENT,
-} from "veryfront/errors";
+} from "veryfront/internal/errors";
 import {
   assertSafeBlobId,
   type BlobRef,

@@ -44,6 +44,7 @@
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.KLARNA_API_HOST}}/ordermanagement/v1/orders/{orderId}",
@@ -164,6 +165,7 @@
       "name": "Get Capture",
       "description": "Get capture",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.KLARNA_API_HOST}}/ordermanagement/v1/orders/{orderId}/captures/{captureId}",

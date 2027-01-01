@@ -10,7 +10,7 @@ import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { join } from "veryfront/internal/platform/path";
-import { PROJECT_LINK_STALE, VeryfrontError } from "veryfront/errors";
+import { PROJECT_LINK_STALE, VeryfrontError } from "veryfront/internal/errors";
 import { COMMANDS } from "../../../../cli/help/command-definitions.ts";
 import { resetInteractiveMode, setNonInteractive } from "../../../../cli/shared/interactive.ts";
 import { readPushReceipt, writePushReceipt } from "../../../../cli/shared/deployment-provenance.ts";

@@ -7,7 +7,7 @@ import { createFileSystem } from "veryfront/internal/platform";
 import { cliLogger, logWarning } from "#cli/utils";
 import { isJsonMode } from "../shared/json-output.ts";
 import { isNotFoundError, lstat } from "veryfront/fs";
-import { sanitizeTerminalDiagnosticText } from "veryfront/errors";
+import { sanitizeTerminalDiagnosticText } from "veryfront/internal/errors";
 import { type GitIgnoreContext, loadGitIgnoreContext, trimTrailingSlashes } from "./git-ignore.ts";
 
 /** Default patterns always ignored */

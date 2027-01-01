@@ -1,5 +1,5 @@
 import { exactSourceUrl } from "#veryfront/modules/loader-shared/exact-source.ts";
-import { CLIENT_BOUNDARY_VIOLATION } from "#veryfront/errors/index.ts";
+import { CLIENT_BOUNDARY_VIOLATION } from "#veryfront/errors/internal.ts";
 import { isAbsolute, join, normalize, relative } from "#veryfront/compat/path/index.ts";
 import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { ClientModuleStrategy } from "./client-module-strategy.ts";

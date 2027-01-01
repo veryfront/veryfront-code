@@ -8,7 +8,7 @@ import {
   snapshotModelCallRequestProviderOptions,
 } from "#veryfront/runtime/model-call-context-request.ts";
 import { snapshotProviderJsonValue } from "#veryfront/provider/runtime-loader/json-snapshot.ts";
-import { DURABLE_RUN_EVENT_PERSISTENCE_FAILED, VeryfrontError } from "../../errors/index.ts";
+import { DURABLE_RUN_EVENT_PERSISTENCE_FAILED, VeryfrontError } from "../../errors/internal.ts";
 import { everyPrivateArray, somePrivateArray } from "#veryfront/security/private-array.ts";
 import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
 import {

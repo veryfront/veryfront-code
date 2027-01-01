@@ -154,6 +154,14 @@ const cases: Case[] = [
       note: "Ask about renewal",
     },
   ],
+  [
+    "search_sequences",
+    "POST",
+    "/api/v1/emailer_campaigns/search",
+    { q_name: "Sales & Marketing", page: 2, per_page: 10 },
+    [["q_name", "Sales & Marketing"], ["page", "2"], ["per_page", "10"]],
+    null,
+  ],
   ["list_users", "GET", "/api/v1/users/search", { per_page: 100 }, [["per_page", "100"]], null],
 ];
 
@@ -182,7 +190,7 @@ function execute(id: string, args: Record<string, unknown>) {
   });
 }
 
-describe("apollo contact, account, deal, task and user operations", () => {
+describe("apollo contact, account, deal, task, sequence and user operations", () => {
   for (const [id, method, path, args, query, body] of cases) {
     it(`executes ${id} with inputs ${Object.keys(args).join(", ")} using the provider request contract`, async () => {
       const tool = spec(id);
@@ -246,6 +254,20 @@ describe("apollo contact, account, deal, task and user operations", () => {
     );
   });
 
+  it("searches sequences read-only and retains their state and pagination in history", () => {
+    const tool = spec("search_sequences");
+    assertEquals(tool.kind, "read");
+    assertEquals(tool.requiresWrite, false);
+    const sequences = [{ id: ID, name: "Sales", active: true, archived: false }];
+    const pagination = { page: 2, per_page: 1, total_entries: 3, total_pages: 3 };
+    const summary = compactedResult("apollo__search_sequences", {
+      emailer_campaigns: sequences,
+      pagination,
+    });
+    assertEquals(summary.sequences, sequences);
+    assertEquals(summary.pagination, pagination);
+  });
+
   it("retains deal IDs, stages and pagination in a compacted list result", () => {
     const deals = [{
       id: ID,
@@ -259,38 +281,42 @@ describe("apollo contact, account, deal, task and user operations", () => {
       owner_id: "u1",
     }];
     const pagination = { page: 1, per_page: 25, total_entries: 1, total_pages: 1 };
-    const messages: ProviderModelMessage[] = [
-      { role: "user", content: "List deals" },
-      {
-        role: "assistant",
-        content: [{
-          type: "tool-call",
-          toolCallId: "deals",
-          toolName: "apollo__list_deals",
-          input: {},
-        }],
-      },
-      {
-        role: "tool",
-        content: [{
-          type: "tool-result",
-          toolCallId: "deals",
-          toolName: "apollo__list_deals",
-          output: {
-            type: "json",
-            value: { opportunities: deals, pagination, breadcrumbs: "x ".repeat(2000) },
-          },
-        }],
-      },
-      { role: "user", content: "Continue" },
-    ];
-    const masked = maskOldToolOutputs(messages)[2];
-    if (masked?.role !== "tool" || masked.content[0]?.output.type !== "text") {
-      throw new Error("Expected a compact historical tool result");
-    }
-    const summary = JSON.parse(masked.content[0].output.value);
+    const summary = compactedResult("apollo__list_deals", { opportunities: deals, pagination });
     assertEquals(summary.deals, deals);
     assertEquals(summary.pagination, pagination);
     assertEquals(summary.breadcrumbs, undefined);
   });
 });
+
+function compactedResult(toolName: string, result: Record<string, unknown>) {
+  const messages: ProviderModelMessage[] = [
+    { role: "user", content: toolName },
+    {
+      role: "assistant",
+      content: [{
+        type: "tool-call",
+        toolCallId: "call",
+        toolName,
+        input: {},
+      }],
+    },
+    {
+      role: "tool",
+      content: [{
+        type: "tool-result",
+        toolCallId: "call",
+        toolName,
+        output: {
+          type: "json",
+          value: { ...result, breadcrumbs: "x ".repeat(2000) },
+        },
+      }],
+    },
+    { role: "user", content: "Continue" },
+  ];
+  const masked = maskOldToolOutputs(messages)[2];
+  if (masked?.role !== "tool" || masked.content[0]?.output.type !== "text") {
+    throw new Error("Expected a compact historical tool result");
+  }
+  return JSON.parse(masked.content[0].output.value);
+}

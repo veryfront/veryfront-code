@@ -12,7 +12,7 @@ import {
   INVALID_ARGUMENT,
   RESOURCE_NOT_FOUND,
   SCHEDULE_CONFIG_INVALID,
-} from "#veryfront/errors/index.ts";
+} from "#veryfront/errors/internal.ts";
 import { getProjectSchema } from "#veryfront/platform/adapters/veryfront-api-client/schemas/index.ts";
 import type { ResolvedTriggerTarget } from "#veryfront/trigger/target.ts";
 import { isTriggerId } from "#veryfront/trigger/validation.ts";

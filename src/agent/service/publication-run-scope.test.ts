@@ -21,13 +21,16 @@ function ingress(options: {
   agentEntrypoint?: string;
   agentSource?: { type: string; releaseId?: string };
   binding?: Record<string, string>;
+  requestedByUserId?: string | null;
 } = {}): Ingress {
   return {
     executor: {
       run: {
         project: { projectId: "home-project" },
         agentId: "agent-1",
-        requestedByUserId: "user-1",
+        requestedByUserId: options.requestedByUserId === undefined
+          ? "user-1"
+          : options.requestedByUserId,
       },
       ...(options.sourceProjectId ? { sourceProject: { projectId: options.sourceProjectId } } : {}),
       ...(options.agentEntrypoint ? { agentEntrypoint: options.agentEntrypoint } : {}),
@@ -82,6 +85,23 @@ describe("agent/service/publication-run-scope", () => {
       requestedByUserId: "user-1",
     });
     assertEquals(Object.isFrozen(scope), true);
+  });
+
+  it("refuses a publication binding on a run without a requester", () => {
+    assertDenied(() =>
+      resolveManagedBrokerRunScope(ingress({ binding, requestedByUserId: null }), true)
+    );
+    assertDenied(() =>
+      resolveManagedBrokerRunScope(
+        ingress({
+          sourceProjectId: "source-project",
+          agentEntrypoint: "agents/support.ts",
+          binding,
+          requestedByUserId: null,
+        }),
+        true,
+      )
+    );
   });
 
   it("refuses a publication run when the deployment has not opted in", () => {

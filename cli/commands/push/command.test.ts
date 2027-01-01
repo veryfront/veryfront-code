@@ -13,7 +13,7 @@ import {
   assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
-import { formatCLIError, VeryfrontError } from "veryfront/errors";
+import { formatCLIError, VeryfrontError } from "veryfront/internal/errors";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";

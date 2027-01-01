@@ -45,6 +45,7 @@
       "name": "List Orders",
       "description": "List orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/orders",
@@ -85,6 +86,7 @@
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/orders/{orderId}",
@@ -103,6 +105,7 @@
       "name": "Update Order Status",
       "description": "Update order status",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/orders/{orderId}",
@@ -132,6 +135,7 @@
       "name": "List Products",
       "description": "List products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/products",
@@ -172,6 +176,7 @@
       "name": "Create Product",
       "description": "Create product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/products",
@@ -221,6 +226,7 @@
       "name": "Get Product",
       "description": "Get product",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/products/{productId}",
@@ -239,6 +245,7 @@
       "name": "Update Product",
       "description": "Update product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "PUT",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/products/{productId}",
@@ -291,6 +298,7 @@
       "name": "Get Sales Report",
       "description": "Get sales report",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/reports/sales",
@@ -318,6 +326,7 @@
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/customers",

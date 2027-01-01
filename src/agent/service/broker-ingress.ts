@@ -162,6 +162,8 @@ export interface BrokerRuntimeAgentIngressOptions<TAuthorization> {
   projectId: string;
   expectedRunId: string;
   expectedSurface: ControlPlaneSurface;
+  /** Enable requester-free invocations only for a broker with canonical admission. */
+  allowRequesterFreeRuns?: true;
   boundSource: HostedRuntimeSourceIdentity | undefined;
   /** Host registry lookup after signature and source-namespace verification; a fixed binding takes precedence. */
   resolveBoundSource?(input: {
@@ -283,6 +285,12 @@ export async function parseBrokerRuntimeAgentIngress<TAuthorization>(
     throw new BrokerIngressError(400, "BROKER_INGRESS_INVALID_BODY");
   }
   const invocation = invocationResult.data;
+  if (
+    invocation.run.requestedByUserId === null &&
+    (options.allowRequesterFreeRuns !== true || delegatedUserToken)
+  ) {
+    throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
+  }
   // These are operator-signed transport fields, not forwarded project properties.
   if (ownDescriptor(bodyValue as object, "managedRecoveryAdmission")?.value !== undefined) {
     // This broker does not implement durable native recovery ownership.

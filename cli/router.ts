@@ -10,7 +10,7 @@ import {
   readIntegrationThrowableContext,
 } from "veryfront/internal/integrations/diagnostics";
 
-import { cliErrorBoundary, type VeryfrontError } from "veryfront/errors";
+import { cliErrorBoundary, type VeryfrontError } from "veryfront/internal/errors";
 import { cliLogger, isVerbose, VERSION } from "#cli/utils";
 import {
   getStructuredCommandHelp,
@@ -395,7 +395,7 @@ export async function routeCommand(args: ParsedArgs): Promise<void> {
   }, {
     onError: async (error, vfError) => {
       if (!isJsonMode()) {
-        console.error((await import("veryfront/errors")).formatCLIError(vfError, {
+        console.error((await import("veryfront/internal/errors")).formatCLIError(vfError, {
           color: shouldUseColor(),
           verbose: isVerbose(),
         }));

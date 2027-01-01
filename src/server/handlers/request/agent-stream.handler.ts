@@ -1708,6 +1708,9 @@ function parseAgentStreamPayload(
   // A header credential takes the place of its body field, so every later
   // reader of `payload.credentials` sees the resolved value.
   const invocation = parseRuntimeAgentRunInvocationValue(rawPayload, ingressCredentials);
+  if (invocation.run.requestedByUserId === null) {
+    throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
+  }
   // The stream request carries the invocation fields, so it is read the same way.
   return parseInvocationOwnData(
     buildRuntimeAgentControlPlaneStreamRequestFromInvocation(invocation),
