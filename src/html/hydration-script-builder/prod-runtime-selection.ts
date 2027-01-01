@@ -19,6 +19,18 @@ export function hasImmutableReleaseHydrationRuntime(
   return releaseId !== undefined && releaseId.length > 0 && releaseId !== "standalone-dev";
 }
 
+/** List the paths of the browser runtimes that a release brings with it. */
+export async function* listReleaseRuntimes(
+  { fs, projectDir, buildOutDir }: ProdHydrationModuleSelectionOptions,
+): AsyncGenerator<string> {
+  const outDir = buildOutDir?.length ? buildOutDir : "dist";
+  const folder = join(resolve(projectDir, outDir), "_veryfront");
+  for await (const entry of fs.readDir(folder)) {
+    const path = `/_veryfront/${entry.name}`;
+    if (entry.isFile && isVersionedProdHydrationModulePath(path)) yield path;
+  }
+}
+
 /**
  * Select the hydration runtime owned by the rendered artifact set.
  *
@@ -39,17 +51,11 @@ export async function resolveProdHydrationModulePath(
     return getProdHydrationModulePath();
   }
 
-  const configuredOutDir = options.buildOutDir || "dist";
-  const runtimeDirectory = join(resolve(options.projectDir, configuredOutDir), "_veryfront");
   let selectedPath: string | null = null;
   let hasMultipleRuntimes = false;
 
   try {
-    for await (const entry of options.fs.readDir(runtimeDirectory)) {
-      if (!entry.isFile) continue;
-
-      const candidate = `/_veryfront/${entry.name}`;
-      if (!isVersionedProdHydrationModulePath(candidate)) continue;
+    for await (const candidate of listReleaseRuntimes(options)) {
       if (selectedPath !== null) {
         hasMultipleRuntimes = true;
         break;

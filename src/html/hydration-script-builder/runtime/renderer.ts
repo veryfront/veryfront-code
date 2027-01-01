@@ -256,8 +256,8 @@ export function createHydrationRenderer(deps: HydrationRendererDeps): HydrationR
 
     log("Hydration data:", data);
 
-    // Set studioEmbed flag for module loading (affects query params)
-    if (data.studioEmbed && window.__veryfrontSetStudioEmbed) {
+    // Studio's view loads freshly compiled modules, unless its document lists the release's.
+    if (data.studioEmbed && !data.releaseAssetModules && window.__veryfrontSetStudioEmbed) {
       window.__veryfrontSetStudioEmbed(true);
     }
     if (window.__veryfrontSetReleaseId) {

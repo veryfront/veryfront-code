@@ -34,7 +34,10 @@ import {
 import type { HTMLGenerationOptions } from "./types.ts";
 import { buildImportMap, buildRootAttributes, shouldDisableLayout } from "./utils.ts";
 import { appendDependencyPinningPathKey } from "#veryfront/transforms/import-rewriter/url-builder.ts";
-import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
+import {
+  forStudioEmbed,
+  getReleaseManifestForPage,
+} from "#veryfront/modules/server/project-browser-modules.ts";
 import { determineClientModuleStrategy } from "#veryfront/rendering/rsc/client-module-strategy.ts";
 
 function trimBoundarySlashes(value: string): string {
@@ -54,9 +57,8 @@ function pathToModuleUrl(
 ): string {
   if (!path) return "";
 
-  // Manifest hit → content-addressed asset URL (production only; never in
-  // studio-embed). Miss falls through to the existing URL (per-entry fallback).
-  if (manifest && !studioEmbed) {
+  // Manifest hit → content-addressed asset URL (production only). Miss falls through to the existing URL (per-entry fallback).
+  if (manifest) {
     const assetUrl = resolveManifestModuleUrl(manifest, path);
     if (assetUrl) return assetUrl;
   }
@@ -284,21 +286,20 @@ async function generateHTMLShellPartsImpl(
   const explicitReleaseManifest =
     (options as HTMLGenerationOptions & { releaseAssetManifest?: ReleaseAssetManifest | null })
       .releaseAssetManifest;
-  let releaseManifest: ReleaseAssetManifest | null = null;
-  if (!options.studioEmbed) {
-    releaseManifest = explicitReleaseManifest === undefined
-      ? await profilePhase(
-        "html.release_asset_manifest",
-        () =>
-          getReleaseManifestForPage(options.releaseId, {
-            adapter: options.adapter,
-            projectDir: options.projectDir,
-            projectId: options.projectId,
-            config: options.config,
-          }),
-      )
-      : explicitReleaseManifest;
-  }
+  let releaseManifest = explicitReleaseManifest;
+  if (releaseManifest === undefined) {
+    releaseManifest = await profilePhase(
+      "html.release_asset_manifest",
+      () =>
+        getReleaseManifestForPage(options.releaseId, {
+          adapter: options.adapter,
+          projectDir: options.projectDir,
+          projectId: options.projectId,
+          config: options.config,
+          studioEmbed: options.studioEmbed,
+        }),
+    );
+  } else if (options.studioEmbed) releaseManifest = forStudioEmbed(releaseManifest);
 
   const importMapPromise = buildImportMap({
     adapter: options.adapter,

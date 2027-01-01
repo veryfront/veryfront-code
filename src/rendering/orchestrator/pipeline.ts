@@ -151,7 +151,10 @@ import {
   withTimeoutThrow,
 } from "../utils/stream-utils.ts";
 import { extractCandidates, generateTailwindCSS } from "#veryfront/html/styles-builder/index.ts";
-import { buildReleaseAssetModules } from "#veryfront/release-assets/client-module-map.ts";
+import {
+  buildReleaseAssetModules,
+  isFileListPartial,
+} from "#veryfront/release-assets/client-module-map.ts";
 import {
   getCSSByHashAsync,
   regenerateCSSByHash,
@@ -2396,6 +2399,8 @@ export class RenderPipeline {
     });
 
     throwIfAborted(options?.abortSignal);
+    const pageFiles = [pagePath, appPath, errorPath, ...layouts.map(({ path }) => path)]
+      .filter((path) => path !== undefined);
     return {
       slug,
       pagePath,
@@ -2415,7 +2420,11 @@ export class RenderPipeline {
       isolatedClientPage: pageIslandPlan ? true : undefined,
       requiresFullDocumentNavigation,
       releaseId: options?.releaseId,
-      releaseAssetModules: buildReleaseAssetModules(options?.releaseAssetManifest),
+      releaseAssetModules: buildReleaseAssetModules(options?.releaseAssetManifest, { pageFiles }),
+      ...(options?.releaseAssetManifest?.links ? { listsOwnFiles: true } : {}),
+      ...(isFileListPartial(options?.releaseAssetManifest, pageFiles)
+        ? { hasPartialFileList: true }
+        : {}),
       headings,
       css,
       cssAction,

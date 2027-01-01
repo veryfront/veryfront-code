@@ -1,6 +1,7 @@
 import { MiddlewarePipeline } from "#veryfront/middleware/core/pipeline/index.ts";
 import { normalizeMiddlewareExport } from "#veryfront/middleware/module-export.ts";
 import type { MiddlewareHandler } from "#veryfront/middleware/core/types.ts";
+import { ROOT_MIDDLEWARE_FILES } from "#veryfront/middleware/root-files.ts";
 import { COMPILATION_ERROR } from "#veryfront/errors";
 import {
   isApiImportRejection,
@@ -139,8 +140,6 @@ async function mayHaveMiddleware(path: string, adapter: RuntimeAdapter): Promise
   }
 }
 
-const MIDDLEWARE_FILES = ["middleware.ts", "middleware.js", "middleware.mjs"];
-
 /**
  * The project's root middleware file, without reading it. A failed lookup
  * throws: a server that cannot tell must not answer as if there were none.
@@ -149,7 +148,7 @@ export async function findMiddlewareFile(
   projectDir: string,
   adapter: RuntimeAdapter,
 ): Promise<string | undefined> {
-  for (const middlewareFile of MIDDLEWARE_FILES) {
+  for (const middlewareFile of ROOT_MIDDLEWARE_FILES) {
     try {
       await adapter.fs.stat(join(projectDir, middlewareFile));
       return middlewareFile;
@@ -167,7 +166,7 @@ export async function loadMiddlewareFile(
 ): Promise<MiddlewareFunction[]> {
   const allowHostExecution = isExplicitHostProjectCodeExecutionAllowed(options);
 
-  for (const middlewareFile of MIDDLEWARE_FILES) {
+  for (const middlewareFile of ROOT_MIDDLEWARE_FILES) {
     const middlewarePath = join(projectDir, middlewareFile);
     // Shared runtimes may inspect project-scoped metadata to determine that no
     // middleware exists, but they must never read or evaluate a discovered

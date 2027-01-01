@@ -36,6 +36,8 @@ export interface ComponentLoader {
     studioEmbed?: boolean,
     moduleData?: PageDataPayload,
   ): string;
+  /** Whether the page's release lists a file by its hash. */
+  isListed(path: string, moduleData?: PageDataPayload): boolean;
   clearComponentCache(path?: string): void;
   setStudioEmbed(value: boolean): void;
   setReleaseId(value: string | null): void;
@@ -174,6 +176,10 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
     return null;
   }
 
+  function isListed(path: string, moduleData?: PageDataPayload): boolean {
+    return resolveReleaseAssetModuleUrl(normalizeReleaseAssetModulePath(path), moduleData) !== null;
+  }
+
   function pathToModuleUrl(
     path: string,
     embedInStudio?: boolean,
@@ -280,6 +286,7 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
 
   return {
     loadComponent,
+    isListed,
     pathToModuleUrl,
     clearComponentCache,
     setStudioEmbed,
