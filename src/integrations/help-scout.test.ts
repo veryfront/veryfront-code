@@ -117,7 +117,8 @@ describe("Help Scout Inbox API", () => {
       const destructive = ["create_reply", "create_conversation", "update_tags"].includes(id);
       const write = destructive || ["create_customer", "add_note"].includes(id) ||
         updates.some(([name]) => name === id);
-      assertEquals(tool.kind, destructive ? "destructive" : write ? "write" : "read", id);
+      const ordinaryKind = write ? "write" : "read";
+      assertEquals(tool.kind, destructive ? "destructive" : ordinaryKind, id);
       assertEquals(tool.requiresWrite, write, id);
       const definition = toolDefinition({ ...tool, id: tool.id! }, tool.endpoint!, []);
       assertEquals(definition.annotations?.readOnlyHint, !write, id);
