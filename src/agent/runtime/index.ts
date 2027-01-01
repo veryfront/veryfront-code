@@ -294,7 +294,6 @@ import {
 } from "./empty-response-recovery.ts";
 import {
   closeAgentConfigToolSelector,
-  getProviderReplayInvokeAgentToolCallsSchema,
   getRuntimeAllowedRemoteTools,
   getRuntimeForwardedIntegrationToolDefs,
   getRuntimeProviderReplayCheckpoints,
@@ -304,11 +303,17 @@ import {
   getRuntimeToolExposureCheckpointPersister,
   getRuntimeToolSchemaTarget,
   isRuntimeToolExposureCheckpointPersistenceRequired,
-  type ProviderReplayInvokeAgentToolCall,
   type ProviderReplayInvokeAgentToolName,
   resolveRuntimeToolLoading,
   type RuntimeToolFilterConfig,
 } from "./runtime-tool-config.ts";
+import {
+  collectGeneratedParallelInvokeAgentToolCalls,
+  collectStreamedParallelInvokeAgentToolCalls,
+  generatedSameTurnSkillDelegationOrder,
+  isToolVisibleForStep,
+  streamedSameTurnSkillDelegationOrder,
+} from "./parallel-delegation-calls.ts";
 
 const IntrinsicArrayFilter = Array.prototype.filter;
 const IntrinsicArraySome = Array.prototype.some;
@@ -486,11 +491,7 @@ import {
   telemetryErrorType,
 } from "#veryfront/observability/telemetry-error.ts";
 import { resolveTemperatureParameter } from "./model-capabilities.ts";
-import {
-  applySkillDelegationOverridesToToolInput,
-  isInvokeAgentToolName,
-  type SkillDelegationOverrides,
-} from "./skill-delegation-overrides.ts";
+import { applySkillDelegationOverridesToToolInput } from "./skill-delegation-overrides.ts";
 import {
   type AgentModelRuntimeResolver,
   createModelRuntimeResolverAbortGuard,
@@ -632,188 +633,6 @@ function buildGeneratedAssistantMessage(
     role: "assistant",
     parts,
   }, response.providerMetadata);
-}
-
-type ProviderReplayDelegationArgsContext = {
-  activeSkillDelegationOverrides: SkillDelegationOverrides | undefined;
-  toolsConfig: AgentConfig["tools"];
-  agentId: string;
-  hasToolReplacements: boolean;
-};
-
-function applyProviderReplayDelegationOverrides(
-  toolName: string,
-  args: Record<string, unknown>,
-  context: ProviderReplayDelegationArgsContext,
-): Record<string, unknown> {
-  if (!isInvokeAgentToolName(toolName)) return args;
-  return applySkillDelegationOverridesToToolInput(
-    toolName,
-    args,
-    context.hasToolReplacements ? undefined : context.activeSkillDelegationOverrides,
-    context.hasToolReplacements
-      ? undefined
-      : resolveConfiguredTool(context.toolsConfig, toolName, { agentId: context.agentId }) ??
-        undefined,
-  );
-}
-
-function collectGeneratedParallelInvokeAgentToolCalls(
-  toolCalls: RuntimeGenerateTextResult["toolCalls"],
-  toolResults: ReadonlyMap<string, RuntimeGenerateToolResult>,
-  allowedToolNames: ReadonlySet<ProviderReplayInvokeAgentToolName>,
-  plan: ToolExposurePlan,
-  delegationArgsContext: ProviderReplayDelegationArgsContext,
-): ProviderReplayInvokeAgentToolCall[] | undefined {
-  const calls: ProviderReplayInvokeAgentToolCall[] = [];
-  if (!toolCalls) return undefined;
-  for (let index = 0; index < toolCalls.length; index++) {
-    if (!ObjectHasOwn(toolCalls, index)) continue;
-    const toolCall = toolCalls[index];
-    if (
-      !toolCall ||
-      !IntrinsicReflectApply(IntrinsicSetHas, allowedToolNames, [
-        toolCall.toolName as ProviderReplayInvokeAgentToolName,
-      ]) ||
-      !isToolVisibleForStep(toolCall.toolName, plan) ||
-      (!delegationArgsContext.hasToolReplacements && toolResults.has(toolCall.toolCallId)) ||
-      !toolCall.input || typeof toolCall.input !== "object" || ArrayIsArray(toolCall.input)
-    ) {
-      continue;
-    }
-    const effectiveArgs = applyProviderReplayDelegationOverrides(
-      toolCall.toolName,
-      toolCall.input as Record<string, unknown>,
-      delegationArgsContext,
-    );
-    pushPrivateArray(calls, {
-      toolCallId: toolCall.toolCallId,
-      toolName: toolCall.toolName as ProviderReplayInvokeAgentToolName,
-      toolArgsJson: privateJsonStringify(effectiveArgs),
-    });
-  }
-  return calls.length >= 2 ? getProviderReplayInvokeAgentToolCallsSchema().parse(calls) : undefined;
-}
-
-function collectStreamedParallelInvokeAgentToolCalls(
-  toolCalls: readonly StreamingToolCall[],
-  toolResults: ReadonlyMap<string, StreamingToolResult>,
-  allowedToolNames: ReadonlySet<ProviderReplayInvokeAgentToolName>,
-  shouldContinue: boolean,
-  plan: ToolExposurePlan,
-  delegationArgsContext: ProviderReplayDelegationArgsContext,
-): ProviderReplayInvokeAgentToolCall[] | undefined {
-  if (!shouldContinue) return undefined;
-  const calls: ProviderReplayInvokeAgentToolCall[] = [];
-  for (let index = 0; index < toolCalls.length; index++) {
-    if (!ObjectHasOwn(toolCalls, index)) continue;
-    const toolCall = toolCalls[index];
-    if (
-      !toolCall || toolCall.inputAvailable !== true || toolCall.providerExecuted === true ||
-      !isToolVisibleForStep(toolCall.name, plan) ||
-      toolResults.has(toolCall.id) ||
-      !IntrinsicReflectApply(IntrinsicSetHas, allowedToolNames, [
-        toolCall.name as ProviderReplayInvokeAgentToolName,
-      ])
-    ) {
-      continue;
-    }
-    const materialized = materializeStreamedToolCall(toolCall);
-    if (materialized.kind !== "complete") continue;
-    const args = "args" in materialized.part ? materialized.part.args : {};
-    const effectiveArgs = applyProviderReplayDelegationOverrides(
-      toolCall.name,
-      args,
-      delegationArgsContext,
-    );
-    pushPrivateArray(calls, {
-      toolCallId: toolCall.id,
-      toolName: toolCall.name as ProviderReplayInvokeAgentToolName,
-      toolArgsJson: privateJsonStringify(effectiveArgs),
-    });
-  }
-  return calls.length >= 2 ? getProviderReplayInvokeAgentToolCallsSchema().parse(calls) : undefined;
-}
-
-type SameTurnSkillDelegationOrder = "prefix" | "interleaved" | undefined;
-
-function generatedSameTurnSkillDelegationOrder(
-  toolCalls: RuntimeGenerateTextResult["toolCalls"],
-  toolResults: ReadonlyMap<string, RuntimeGenerateToolResult>,
-  allowedToolNames: ReadonlySet<ProviderReplayInvokeAgentToolName>,
-): SameTurnSkillDelegationOrder {
-  let sawDelegation = false;
-  let sawSkillAfterDelegation = false;
-  let sawSkillBeforeDelegation = false;
-  let sawOtherToolBeforeDelegation = false;
-  for (let index = 0; index < (toolCalls?.length ?? 0); index++) {
-    if (!ObjectHasOwn(toolCalls!, index)) continue;
-    const toolCall = toolCalls![index]!;
-    if (toolResults.has(toolCall.toolCallId)) continue;
-    if (isLoadSkillToolName(toolCall.toolName)) {
-      if (sawDelegation) sawSkillAfterDelegation = true;
-      else sawSkillBeforeDelegation = true;
-      continue;
-    }
-    if (
-      IntrinsicReflectApply(IntrinsicSetHas, allowedToolNames, [
-        toolCall.toolName as ProviderReplayInvokeAgentToolName,
-      ])
-    ) {
-      if (sawSkillAfterDelegation) return "interleaved";
-      sawDelegation = true;
-    } else if (!sawDelegation) {
-      sawOtherToolBeforeDelegation = true;
-    }
-  }
-  if (!sawSkillBeforeDelegation || !sawDelegation) return undefined;
-  // A deferred boundary holds every forwarded tool end, so another tool that
-  // runs before the delegations (for example one that waits on the host)
-  // could never complete. Keep that turn on the sequential path.
-  return sawOtherToolBeforeDelegation ? "interleaved" : "prefix";
-}
-
-function streamedSameTurnSkillDelegationOrder(
-  toolCalls: readonly StreamingToolCall[],
-  toolResults: ReadonlyMap<string, StreamingToolResult>,
-  allowedToolNames: ReadonlySet<ProviderReplayInvokeAgentToolName>,
-): SameTurnSkillDelegationOrder {
-  let sawDelegation = false;
-  let sawSkillAfterDelegation = false;
-  let sawSkillBeforeDelegation = false;
-  let sawOtherToolBeforeDelegation = false;
-  for (let index = 0; index < toolCalls.length; index++) {
-    if (!ObjectHasOwn(toolCalls, index)) continue;
-    const toolCall = toolCalls[index]!;
-    if (toolCall.inputAvailable !== true) continue;
-    // Execution folds a streamed load_skill result in call order, so a completed
-    // skill call still orders its overrides relative to the delegations.
-    if (isLoadSkillToolName(toolCall.name)) {
-      if (sawDelegation) sawSkillAfterDelegation = true;
-      else sawSkillBeforeDelegation = true;
-      continue;
-    }
-    if (toolCall.providerExecuted === true || toolResults.has(toolCall.id)) continue;
-    if (
-      IntrinsicReflectApply(IntrinsicSetHas, allowedToolNames, [
-        toolCall.name as ProviderReplayInvokeAgentToolName,
-      ])
-    ) {
-      if (sawSkillAfterDelegation) return "interleaved";
-      sawDelegation = true;
-    } else if (!sawDelegation) {
-      sawOtherToolBeforeDelegation = true;
-    }
-  }
-  if (!sawSkillBeforeDelegation || !sawDelegation) return undefined;
-  // A deferred boundary holds every forwarded tool end, so another tool that
-  // runs before the delegations (for example one that waits on the host)
-  // could never complete. Keep that turn on the sequential path.
-  return sawOtherToolBeforeDelegation ? "interleaved" : "prefix";
-}
-
-function isToolVisibleForStep(toolName: string, plan: ToolExposurePlan): boolean {
-  return intrinsicArraySome(plan.visible, (tool) => tool.name === toolName);
 }
 
 function isFrameworkToolSearch(toolName: string, plan: ToolExposurePlan): boolean {
