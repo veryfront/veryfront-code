@@ -26,13 +26,21 @@ const checkpoint = {
 it("binds a deferred pause transport once to the detached execution lifetime", async () => {
   const execution = new AbortController();
   let requests = 0;
+  let probes = 0;
   const capability = createRunBoundAgentManualPause({
     apiUrl: "https://api.example.com",
     runId: "run_pause_test",
     token: "pause-test-token",
     signal: undefined,
-    fetch: (_url, init) => {
+    fetch: (url, init) => {
       assert(init && "signal" in init, "fetch must receive request options");
+      assertEquals((init && "signal" in init ? init.signal : undefined)?.aborted, false);
+      if (String(url).endsWith("?boundary=true")) {
+        probes++;
+        return Promise.resolve(
+          Response.json({ stop: false, checkpoint: null, pauseRequested: false }),
+        );
+      }
       requests++;
       assertEquals((init && "signal" in init ? init.signal : undefined)?.aborted, false);
       if (requests === 2) {
@@ -57,6 +65,7 @@ it("binds a deferred pause transport once to the detached execution lifetime", a
   assertEquals(isAgentManualPauseBoundary(error), false);
   assertEquals(hasHostedAgentPauseStopped(capability), false);
   assertEquals(requests, 2);
+  assertEquals(probes, 1);
 });
 
 describe("hosted agent pause capability", () => {
@@ -97,6 +106,11 @@ describe("hosted agent pause capability", () => {
       fetch: (url, init) => {
         assert(init && "method" in init, "fetch must receive request options");
         if (init?.method === "GET") {
+          if (String(url).endsWith("?boundary=true")) {
+            return Promise.resolve(
+              Response.json({ stop: false, checkpoint: null, pauseRequested: false }),
+            );
+          }
           assertEquals(String(url), "https://api.example.com/runs/run_pause_test/pause-checkpoint");
           return Promise.resolve(Response.json({ stop: false, checkpoint }));
         }
@@ -509,4 +523,142 @@ it("loads a checkpoint at its byte budget with response envelope overhead", asyn
   });
   const loaded = await authority.load() as typeof nearLimit;
   assertEquals(loaded.latestAssistantText.length, nearLimit.latestAssistantText.length);
+});
+
+it("sends the first boundary probe with the checkpoint load and answers from it", async () => {
+  const urls: string[] = [];
+  let releaseLoad: (() => void) | undefined;
+  const loadHeld = new Promise<void>((resolve) => releaseLoad = resolve);
+  const authority = createRunBoundAgentManualPause({
+    apiUrl: "https://api.example.com",
+    runId: "run_pause_test",
+    token: "pause-test-token",
+    signal: new AbortController().signal,
+    fetch: async (url) => {
+      urls.push(String(url));
+      if (String(url).endsWith("?boundary=true")) {
+        return Response.json({ stop: false, checkpoint: null, pauseRequested: false });
+      }
+      await loadHeld;
+      return Response.json({ stop: false, checkpoint: null });
+    },
+  });
+  const loading = authority.load();
+  await Promise.resolve();
+  assertEquals(urls, [
+    "https://api.example.com/runs/run_pause_test/pause-checkpoint",
+    "https://api.example.com/runs/run_pause_test/pause-checkpoint?boundary=true",
+  ]);
+  releaseLoad!();
+  assertEquals(await loading, null);
+  assertEquals(await authority.requested?.(), false);
+  assertEquals(await authority.requested?.(), false);
+  assertEquals(urls.length, 3);
+});
+
+it("asks again at the first boundary when the early probe got no usable reply", async () => {
+  const replies = [
+    new Response(null, { status: 503 }),
+    Response.json({
+      stop: false,
+      checkpoint: null,
+      pauseRequested: true,
+    }),
+  ];
+  let probes = 0;
+  const authority = createRunBoundAgentManualPause({
+    apiUrl: "https://api.example.com",
+    runId: "run_pause_test",
+    token: "pause-test-token",
+    signal: new AbortController().signal,
+    fetch: (url) => {
+      if (!String(url).endsWith("?boundary=true")) {
+        return Promise.resolve(Response.json({ stop: false, checkpoint: null }));
+      }
+      return Promise.resolve(replies[probes++]!);
+    },
+  });
+  assertEquals(await authority.load(), null);
+  assertEquals(await authority.requested?.(), true);
+  assertEquals(probes, 2);
+});
+
+function earlyProbeAuthority(input: {
+  signal: AbortSignal;
+  load: (attempt: number) => Response;
+  probe: (attempt: number) => Response;
+}) {
+  const counts = { loads: 0, probes: 0 };
+  const authority = createRunBoundAgentManualPause({
+    apiUrl: "https://api.example.com",
+    runId: "run_pause_test",
+    token: "pause-test-token",
+    signal: input.signal,
+    fetch: (url) =>
+      Promise.resolve(
+        String(url).endsWith("?boundary=true")
+          ? input.probe(++counts.probes)
+          : input.load(++counts.loads),
+      ),
+  });
+  return { authority, counts };
+}
+
+const noPause = () => Response.json({ stop: false, checkpoint: null, pauseRequested: false });
+const loaded = () => Response.json({ stop: false, checkpoint: null });
+
+it("honours a lifetime that ended between the load and the first boundary", async () => {
+  const lifetime = new AbortController();
+  const { authority, counts } = earlyProbeAuthority({
+    signal: lifetime.signal,
+    load: loaded,
+    probe: noPause,
+  });
+  assertEquals(await authority.load(), null);
+  lifetime.abort();
+  const error = await assertRejects(() => authority.requested!());
+  assertEquals(isAgentManualPauseBoundary(error), false);
+  assertEquals(counts.probes, 1);
+});
+
+it("asks again at the first boundary when the checkpoint load had to retry", async () => {
+  const { authority, counts } = earlyProbeAuthority({
+    signal: new AbortController().signal,
+    load: (attempt) => attempt === 1 ? new Response(null, { status: 503 }) : loaded(),
+    probe: (attempt) =>
+      attempt === 1
+        ? noPause()
+        : Response.json({ stop: false, checkpoint: null, pauseRequested: true }),
+  });
+  assertEquals(await authority.load(), null);
+  assertEquals(await authority.requested?.(), true);
+  assertEquals(counts, { loads: 2, probes: 2 });
+});
+
+it("asks again at the first boundary when the early answer is too old", async () => {
+  const { authority, counts } = earlyProbeAuthority({
+    signal: new AbortController().signal,
+    load: loaded,
+    probe: (attempt) =>
+      attempt === 1
+        ? noPause()
+        : Response.json({ stop: false, checkpoint: null, pauseRequested: true }),
+  });
+  assertEquals(await authority.load(), null);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assertEquals(await authority.requested?.(), true);
+  assertEquals(counts.probes, 2);
+});
+
+it("stops at the first boundary when the early probe reports a stop", async () => {
+  const { authority, counts } = earlyProbeAuthority({
+    signal: new AbortController().signal,
+    load: loaded,
+    probe: () => Response.json({ stop: true, checkpoint: null }),
+  });
+  assertEquals(await authority.load(), null);
+  const error = await assertRejects(() => authority.requested!());
+  assertEquals(isAgentManualPauseBoundary(error), true);
+  assertEquals(hasHostedAgentPauseStopped(authority), true);
+  assertEquals(counts.probes, 1);
 });

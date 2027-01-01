@@ -16,6 +16,7 @@ import {
   countReasonItems,
   formatReasonValue,
   listReasonNames,
+  mustBeAbsent,
   quoteReasonText,
 } from "./metric-reasons.ts";
 import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
@@ -165,6 +166,39 @@ export function describeFailedTools(failedTools: string[]): string {
   return `Expected no failed tool calls. Failed: ${listReasonNames(failedTools)}.`;
 }
 
+function describeExpectedInput(options: EvalToolCallMatchOptions): string {
+  const input = formatReasonValue(stableStringify(options.input) ?? "undefined");
+  return `${options.match === "exact" ? "exactly the input" : "input that includes"} ${input}`;
+}
+
+/** The reason a negated `calledTool` check gives when it found the call. */
+export function describeCalledToolFound(
+  name: string,
+  options: EvalToolCallMatchOptions,
+  calls: number,
+): string {
+  const tool = quoteReasonText(name);
+  return hasExpectedInput(options)
+    ? mustBeAbsent(`Found a call to tool ${tool} with ${describeExpectedInput(options)}`, 1)
+    : mustBeAbsent(`Found ${countReasonItems(calls, "call")} to tool ${tool}`, calls);
+}
+
+/** The reason a negated `notCalledTool` check gives when it found no call. */
+export function describeNotCalledToolFound(name: string): string {
+  return `Found no calls to tool ${quoteReasonText(name)}, but it must be called.`;
+}
+
+/** The reason a negated `toolCallCount` check gives when the count is in range. */
+export function describeToolCallCountFound(
+  name: string,
+  options: EvalToolCallCountOptions,
+  calls: number,
+): string {
+  return `Found ${countReasonItems(calls, "call")} to tool ${
+    quoteReasonText(name)
+  }, but there must not be ${describeExpectedCount(options)}.`;
+}
+
 function describeCalledToolMiss(
   name: string,
   options: EvalToolCallMatchOptions,
@@ -172,9 +206,7 @@ function describeCalledToolMiss(
 ): string {
   const expected = `Expected a call to tool ${quoteReasonText(name)}`;
   if (calls === 0) return `${expected}, but it was not called.`;
-  const input = formatReasonValue(stableStringify(options.input) ?? "undefined");
-  const match = options.match === "exact" ? "exactly the input" : "input that includes";
-  return `${expected} with ${match} ${input}, but ${
+  return `${expected} with ${describeExpectedInput(options)}, but ${
     calls === 1 ? "its only call did not match" : `none of its ${calls} calls matched`
   }.`;
 }

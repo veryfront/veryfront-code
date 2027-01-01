@@ -16,6 +16,7 @@ import type {
   EvalUsageSummary,
   LocalEvalReport,
 } from "./types.ts";
+import { copyReasonExport } from "./metric-reasons.ts";
 import { computeHash } from "#veryfront/utils";
 import { readOwnEvalEnvironmentContextText } from "./validation.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
@@ -224,7 +225,7 @@ function createResultFailure(
   record: EvalRecord,
   result: EvalMetricResult,
 ): EvalGateFailureSummary {
-  return {
+  return copyReasonExport(result, {
     recordId: record.id,
     exampleId: record.exampleId,
     repetition: record.repetition,
@@ -234,7 +235,7 @@ function createResultFailure(
     ...(result.label !== undefined ? { label: result.label } : {}),
     ...(result.explanation ? { explanation: result.explanation } : {}),
     ...(result.evidence ? { evidence: result.evidence } : {}),
-  };
+  });
 }
 
 function summarizeGateFailures(records: EvalRecord[]): EvalGateFailureSummary[] {

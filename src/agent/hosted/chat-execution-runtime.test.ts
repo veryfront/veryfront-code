@@ -1,3 +1,4 @@
+import { deleteEnv, getEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { knowledgeDocumentSourceId } from "#veryfront/chat/knowledge-source-document.ts";
 import { assertEquals, assertObjectMatch, assertRejects } from "#veryfront/testing/assert.ts";
@@ -915,6 +916,52 @@ describe("agent/hosted-chat-execution-runtime", () => {
       bootstrap.rootStreamWatchdog.dispose();
       await bootstrap.cleanup();
     });
+  }
+
+  for (const lifecycleMode of ["legacy", "shadow", "active"]) {
+    for (const toolName of ["form_input", "veryfront__form_input"]) {
+      it(`default watchdog allows a 30 minute ${toolName} wait (${lifecycleMode})`, async () => {
+        const previousMode = getEnv("VF_STREAM_LIFECYCLE_MODE");
+        setEnv("VF_STREAM_LIFECYCLE_MODE", lifecycleMode);
+        using time = new FakeTime();
+        const agent: HostedChatRuntimeAgent = {
+          stream: async () => createStreamResult({ finalStep: {}, captureOptions: () => {} }),
+        };
+        try {
+          const bootstrap = await createHostedChatExecutionRuntimeBootstrap({
+            agent,
+            cleanup: async () => {},
+            lifecycleAdapter: createLifecycleAdapter(),
+            durableRunEventMirror: createDurableRunMirror({ chunks: [], flushes: [] }),
+            finalMessages: [],
+            conversationId: "conversation-1",
+            abortSignal: new AbortController().signal,
+          });
+          try {
+            bootstrap.rootStreamWatchdog.observe({
+              type: "tool-input-available",
+              toolCallId: "form-1",
+              toolName,
+              input: {},
+            });
+            time.tick(30 * 60_000);
+            assertEquals(bootstrap.rootStreamWatchdog.signal.aborted, false);
+            time.tick(60_000);
+            assertEquals(bootstrap.rootStreamWatchdog.signal.aborted, true);
+            assertEquals(
+              bootstrap.rootStreamWatchdog.lastTimeoutState?.timeoutMs,
+              31 * 60_000,
+            );
+          } finally {
+            bootstrap.rootStreamWatchdog.dispose();
+            await bootstrap.cleanup();
+          }
+        } finally {
+          if (previousMode === undefined) deleteEnv("VF_STREAM_LIFECYCLE_MODE");
+          else setEnv("VF_STREAM_LIFECYCLE_MODE", previousMode);
+        }
+      });
+    }
   }
 
   it("default root stream watchdog exempts canonical delegated child tools", async () => {
