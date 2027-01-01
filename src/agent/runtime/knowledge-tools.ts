@@ -2,9 +2,9 @@ import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provena
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import {
   createSearchKnowledgeTool,
-  normalizedProjectKnowledgeScopeGrantsAnyPath,
-  normalizeProjectKnowledgeScopeSelector,
-} from "#veryfront/knowledge/index.ts";
+  normalizedKnowledgeScopeGrantsAnyPath,
+  normalizeKnowledgeScopeSelector,
+} from "#veryfront/knowledge/knowledge.ts";
 import { claimFrameworkKnowledgeMarker } from "#veryfront/knowledge/hosted-source-scope.ts";
 import type { AgentConfig } from "../types.ts";
 import type { RemoteToolSource, Tool } from "#veryfront/tool";
@@ -52,8 +52,8 @@ export function inheritAgentKnowledgeSource(
 /** Whether authored knowledge grants enable the framework retrieval capability. */
 export function isKnowledgeEnabled(selector: AgentConfig["knowledge"]): boolean {
   if (selector === undefined) return false;
-  return normalizedProjectKnowledgeScopeGrantsAnyPath(
-    normalizeProjectKnowledgeScopeSelector(selector),
+  return normalizedKnowledgeScopeGrantsAnyPath(
+    normalizeKnowledgeScopeSelector(selector),
   );
 }
 

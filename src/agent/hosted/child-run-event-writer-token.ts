@@ -40,7 +40,7 @@ import {
 import {
   type ConversationRunEventQueueController,
   type ConversationRunProjection,
-  type createConversationAgentRun,
+  type CreateConversationAgentRunInput,
   instrumentConversationRunFetch,
 } from "../conversation/durable.ts";
 import {
@@ -57,7 +57,7 @@ const CHILD_RUN_EVENT_WRITER_TOKEN_SETUP_ERROR =
 
 /** Private admission transport injected by the trusted hosted ingress. */
 type InheritedRunAdmitter = (toolCallId: string, prompt: string) => (
-  input: Omit<Parameters<typeof createConversationAgentRun>[0], "conversationId"> & {
+  input: Omit<CreateConversationAgentRunInput, "conversationId"> & {
     conversationId?: string;
     acceptedTaskInputReceipt?: HostedAcceptedTaskInputReceipt;
     projectChild?: ProjectChildSelection;

@@ -6,6 +6,50 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: `veryfront/knowledge` no longer repeats "Project" in its names
+
+Rename `projectKnowledge()` to `knowledge()`. It takes the same options and
+returns the same helper. Give the result another name, because a variable called
+`knowledge` would hide the function:
+
+```ts
+import { knowledge } from "veryfront/knowledge";
+
+const docs = knowledge();
+await docs.retrieve("SSO login failure");
+```
+
+Every type drops the same prefix: `ProjectKnowledge` is now `Knowledge`,
+`ProjectKnowledgeConfig` is `KnowledgeConfig`, and the `Lookup`, `Result`,
+`RetrieveOptions` and `ScopeSelector` types follow. The fields of a lookup, such
+as `page_info`, do not change, because they match the `search_knowledge` tool.
+
+These helpers, which the framework uses itself, are no longer exported:
+`OKF_SPEC_REVISION`, `OKF_SPEC_VERSION`, `HostKnowledgeSearch`,
+`enableHostKnowledgeSearch`, `findUnmatchedProjectKnowledgeScopeIncludes`,
+`formatKnowledgeContext`, `normalizeKnowledgeQuery`,
+`NormalizedProjectKnowledgeScopeSelector`,
+`normalizedProjectKnowledgeScopeGrantsAnyPath`,
+`normalizeProjectKnowledgeScopeSelector`,
+`projectKnowledgeScopeSelectorGrantsAnyPath`, `searchProjectKnowledge` and
+`searchRunProjectKnowledge`. Use `knowledge().lookup()` instead of
+`searchProjectKnowledge()`, and the `context` that `retrieve()` returns instead
+of `formatKnowledgeContext()`.
+
+### Breaking: `veryfront/sandbox` exports only the sandbox and its shell tools
+
+The names that start with `AgentServiceSandbox`, `createAgentServiceSandbox`,
+`HostedSandbox` and `createHostedSandbox` are gone. The two sets were the same
+code under two names, and only the framework's own agent service used them. Use
+`LazySandbox` for a sandbox that starts on first use, and
+`createSandboxShellTools()` for its tools. For the type of a `createBashTool`
+option, use `CreateSandboxBashTool`.
+
+`normalizeBashToolSet`, `renameSandboxFileTools`,
+`resolveDefaultSandboxRuntimeEndpoint` and
+`unwrapSandboxWorkingDirectoryCommand` are internal now and have no
+replacement.
+
 ### Fixed: MCP resources use their declared addresses
 
 MCP lists resources and resource templates at the `pattern` you declare in
@@ -22,6 +66,13 @@ when its id matches that text. Set `suggestionSource: "content"` to send
 non-empty static content instead. Unmarked prompts and published snapshots
 keep their starter messages. The button label comes from `mcp.title`,
 `description`, or the prompt id.
+
+### Breaking: Replace deprecated beta worker client methods
+
+If you use the beta worker client from `veryfront/agent/service`, replace
+`registerWorker` with `createWorker`, `heartbeatWorker` with `heartbeat`,
+`recordSession` with `updateRunSession` and `renewLease` with `renewRunLease`.
+The arguments and results are unchanged.
 
 ### Fixed: Pages can use packages that look up `import.meta.env`
 
@@ -55,6 +106,43 @@ That call now passes when "x" is absent. A check with no threshold behaves as
 before. If you gave one of these checks a threshold that its own verdict used
 to override, review it: a judge that returns `pass: false` with a score of 0.9
 now passes `.gate({ min: 0.8 })`.
+
+### Breaking: OAuth configuration names identify their provider
+
+Update imports from `veryfront/oauth` to use these names. The old names have
+no aliases. Service IDs, scopes, routes and token storage are unchanged.
+
+| Old name | New name |
+| --- | --- |
+| `calendarConfig` | `googleCalendarConfig` |
+| `driveConfig` | `googleDriveConfig` |
+| `sheetsConfig` | `googleSheetsConfig` |
+| `docsGoogleConfig` | `googleDocsConfig` |
+| `gmailConfig` | `googleGmailConfig` |
+| `outlookConfig` | `microsoftOutlookConfig` |
+| `teamsConfig` | `microsoftTeamsConfig` |
+| `oneDriveConfig` | `microsoftOneDriveConfig` |
+| `sharePointConfig` | `microsoftSharePointConfig` |
+| `jiraConfig` | `atlassianJiraConfig` |
+| `confluenceConfig` | `atlassianConfluenceConfig` |
+| `bitbucketConfig` | `atlassianBitbucketConfig` |
+
+`veryfront/index.client` remains available for browser and SSR consumers.
+
+Approved breaks:
+
+- `./oauth#bitbucketConfig export-removed`
+- `./oauth#calendarConfig export-removed`
+- `./oauth#confluenceConfig export-removed`
+- `./oauth#docsGoogleConfig export-removed`
+- `./oauth#driveConfig export-removed`
+- `./oauth#gmailConfig export-removed`
+- `./oauth#jiraConfig export-removed`
+- `./oauth#oneDriveConfig export-removed`
+- `./oauth#outlookConfig export-removed`
+- `./oauth#sharePointConfig export-removed`
+- `./oauth#sheetsConfig export-removed`
+- `./oauth#teamsConfig export-removed`
 
 ### Changed: Isolated tool tests and evals run without network access
 

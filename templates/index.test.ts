@@ -9,7 +9,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { fromFileUrl } from "#veryfront/compat/path";
-import { docsGoogleConfig, MemoryTokenStore, type OAuthTokens } from "veryfront/oauth";
+import { googleDocsConfig, MemoryTokenStore, type OAuthTokens } from "veryfront/oauth";
 
 import { applyBeforeStreamResult } from "#veryfront/agent/service/before-stream.ts";
 import { getTemplate, getTemplateConfig, templateConfigs } from "#veryfront/templates/index.ts";
@@ -780,7 +780,7 @@ describe("templates", () => {
     )?.[1];
     assertExists(scopeBlock);
     const scaffoldedScopes = [...scopeBlock.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
-    assertEquals(scaffoldedScopes, docsGoogleConfig.defaultScopes);
+    assertEquals(scaffoldedScopes, googleDocsConfig.defaultScopes);
 
     const baseFiles = await getIntegrationTemplate("_base");
     assertExists(baseFiles);
@@ -790,7 +790,7 @@ describe("templates", () => {
     assertExists(docsScopeRow);
     assertEquals(
       [...docsScopeRow.matchAll(/`([^`]+)`/g)].map((match) => match[1]),
-      docsGoogleConfig.defaultScopes.map((scope) => scope.slice(scope.lastIndexOf("/") + 1)),
+      googleDocsConfig.defaultScopes.map((scope) => scope.slice(scope.lastIndexOf("/") + 1)),
     );
   });
 
@@ -845,7 +845,7 @@ describe("templates", () => {
     );
 
     assertEquals(
-      gmailClient.includes("new OAuthService(gmailConfig, tokenStore)"),
+      gmailClient.includes("new OAuthService(googleGmailConfig, tokenStore)"),
       true,
       "Gmail must preserve the shared store's refresh lock and revisioned CAS methods",
     );

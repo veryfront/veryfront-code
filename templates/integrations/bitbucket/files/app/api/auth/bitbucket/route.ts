@@ -1,8 +1,8 @@
-import { bitbucketConfig, createOAuthInitHandler } from "veryfront/oauth";
+import { atlassianBitbucketConfig, createOAuthInitHandler } from "veryfront/oauth";
 import { tokenStore } from "../../../../lib/token-store.ts";
 import { requireUserIdFromRequest } from "../../../../lib/user-id.ts";
 
-export const GET = createOAuthInitHandler(bitbucketConfig, {
+export const GET = createOAuthInitHandler(atlassianBitbucketConfig, {
   tokenStore,
   getUserId: requireUserIdFromRequest,
 });

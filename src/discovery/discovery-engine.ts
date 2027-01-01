@@ -8,7 +8,7 @@ import { isNormalizedAgentEntrypointPath } from "./agent-entrypoint-path.ts";
 
 import { readAgentSelectorObservation } from "#veryfront/agent/factory.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
-import { type NormalizedProjectKnowledgeScopeSelector } from "#veryfront/knowledge/index.ts";
+import { type NormalizedKnowledgeScopeSelector } from "#veryfront/knowledge/knowledge.ts";
 import { detectPlatform } from "#veryfront/platform/core-platform.ts";
 import { agentLogger } from "#veryfront/utils";
 import { ensureError } from "#veryfront/errors";
@@ -50,7 +50,7 @@ type SelectorObservation = Readonly<{
   exportName: string;
   path: string;
   // null means no declared selector. Explicit false normalizes to deny all.
-  selector: NormalizedProjectKnowledgeScopeSelector | null;
+  selector: NormalizedKnowledgeScopeSelector | null;
 }>;
 
 const observations = new WeakMap<

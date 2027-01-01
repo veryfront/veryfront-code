@@ -8,14 +8,7 @@ status: stable
 ## Import
 
 ```ts
-import {
-  createAgentServiceSandboxClient,
-  createAgentServiceSandboxTools,
-  createHostedSandboxClient,
-  createHostedSandboxTools,
-  createSandboxShellTools,
-  normalizeBashToolSet,
-} from "veryfront/sandbox";
+import { createSandboxShellTools, LazySandbox, Sandbox } from "veryfront/sandbox";
 ```
 
 ## Examples
@@ -225,17 +218,9 @@ Streaming event emitted during command execution.
 
 ### Functions
 
-| Name                                   | Description                                          | Source                                                                                             |
-| -------------------------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `createAgentServiceSandboxClient`      | **Beta.** Create agent service sandbox client.       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
-| `createAgentServiceSandboxTools`       | **Beta.** Create agent service sandbox tools.        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
-| `createHostedSandboxClient`            | **Beta.** Create hosted sandbox client.              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
-| `createHostedSandboxTools`             | **Beta.** Create hosted sandbox tools.               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
-| `createSandboxShellTools`              | Create sandbox shell tools.                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
-| `normalizeBashToolSet`                 | **Beta.** Normalizes bash tool set.                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
-| `renameSandboxFileTools`               | **Beta.** Rename sandbox file tools.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
-| `resolveDefaultSandboxRuntimeEndpoint` | **Beta.** Resolves default sandbox runtime endpoint. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/lazy-sandbox.ts)        |
-| `unwrapSandboxWorkingDirectoryCommand` | **Beta.** Unwrap sandbox working directory command.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
+| Name                      | Description                 | Source                                                                                     |
+| ------------------------- | --------------------------- | ------------------------------------------------------------------------------------------ |
+| `createSandboxShellTools` | Create sandbox shell tools. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts) |
 
 ### Classes
 
@@ -246,45 +231,35 @@ Streaming event emitted during command execution.
 
 ### Types
 
-| Name                                         | Description                                                                                     | Source                                                                                                |
-| -------------------------------------------- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `AgentServiceSandboxBackgroundCommandClient` | **Beta.** Public API contract for agent service sandbox background command client.              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `AgentServiceSandboxClient`                  | **Beta.** Public API contract for agent service sandbox client.                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `AgentServiceSandboxClientOptions`           | **Beta.** Options accepted by agent service sandbox client.                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `AgentServiceSandboxToolsOptions`            | **Beta.** Options accepted by agent service sandbox tools.                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `AgentServiceSandboxToolsResult`             | **Beta.** Result returned from agent service sandbox tools.                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `BackgroundCommand`                          | An async background command running in a sandbox.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `BackgroundCommandHeartbeatStatus`           | Heartbeat health status for a background command.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `BackgroundCommandOutput`                    | A background command with its captured output.                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `BackgroundCommandStatus`                    | Status of an async background command.                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `BashToolSandboxLike`                        | Public API contract for sandbox shell client.                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/sandbox/shell-tools.ts) |
-| `CommandOptions`                             | Options for command execution: working directory, timeout, environment variables.               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `CommandResult`                              | Result of a command execution: stdout, stderr, and exit code.                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `CommandStreamEvent`                         | Streaming event emitted during command execution.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `CreateSandboxBashTool`                      | Public API contract for sandbox shell tools provider.                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/sandbox/shell-tools.ts) |
-| `HostedSandboxBackgroundCommandClient`       | **Beta.** Public API contract for hosted sandbox background command client.                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `HostedSandboxClient`                        | **Beta.** Public API contract for hosted sandbox client.                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `HostedSandboxClientOptions`                 | **Beta.** Options accepted by hosted sandbox client.                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `HostedSandboxToolsOptions`                  | **Beta.** Options accepted by hosted sandbox tools.                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `HostedSandboxToolsResult`                   | **Beta.** Result returned from hosted sandbox tools.                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `LazySandboxOptions`                         | Options accepted by lazy sandbox.                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/lazy-sandbox.ts)           |
-| `SandboxAccessScope`                         | Sandbox access, storage and lifetime policies.                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxAttachment`                          | Known sandbox connection details used to attach without a lookup round-trip.                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxCapabilities`                        | Sandbox creation options, limits and defaults. A project selector opts into caller eligibility. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxCapabilitiesOptions`                 | Options for discovering caller creation capabilities in a billing project.                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxClientOptions`                       |                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxDetails`                             | A sandbox summary returned by list.                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxEnvironment`                         | Snapshot of environment variable names with redacted values.                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxFileEntry`                           | Directory entry metadata, without file contents.                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxFileListOptions`                     | Directory listing options.                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxFileListResult`                      | One directory page. Follow pageInfo.next to request another page.                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxLifetimeInput`                       | Sandbox cleanup policy. Duration requires hours; other policies accept no duration.             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxLifetimeMode`                        |                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxListOptions`                         | Options for listing sandboxes.                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxListResult`                          | Paginated result of sandboxes.                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxOptions`                             | Options for creating a sandbox.                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxRuntimeCheck`                        | Runtime health or readiness result. A false check is a result, not a transport error.           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxShellToolDefinition`                 | Definition for sandbox shell tool.                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/sandbox/shell-tools.ts) |
-| `SandboxShellToolSet`                        | Public API contract for sandbox shell tool set.                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/sandbox/shell-tools.ts) |
-| `SandboxStatus`                              | Observed sandbox runtime state.                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
-| `SandboxWorkspaceStorage`                    |                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| Name                               | Description                                                                                     | Source                                                                                                |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `BackgroundCommand`                | An async background command running in a sandbox.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `BackgroundCommandHeartbeatStatus` | Heartbeat health status for a background command.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `BackgroundCommandOutput`          | A background command with its captured output.                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `BackgroundCommandStatus`          | Status of an async background command.                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `BashToolSandboxLike`              | Public API contract for sandbox shell client.                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/sandbox/shell-tools.ts) |
+| `CommandOptions`                   | Options for command execution: working directory, timeout, environment variables.               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `CommandResult`                    | Result of a command execution: stdout, stderr, and exit code.                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `CommandStreamEvent`               | Streaming event emitted during command execution.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `CreateSandboxBashTool`            | Public API contract for sandbox shell tools provider.                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/sandbox/shell-tools.ts) |
+| `LazySandboxOptions`               | Options accepted by lazy sandbox.                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/lazy-sandbox.ts)           |
+| `SandboxAccessScope`               | Sandbox access, storage and lifetime policies.                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxAttachment`                | Known sandbox connection details used to attach without a lookup round-trip.                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxCapabilities`              | Sandbox creation options, limits and defaults. A project selector opts into caller eligibility. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxCapabilitiesOptions`       | Options for discovering caller creation capabilities in a billing project.                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxClientOptions`             |                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxDetails`                   | A sandbox summary returned by list.                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxEnvironment`               | Snapshot of environment variable names with redacted values.                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxFileEntry`                 | Directory entry metadata, without file contents.                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxFileListOptions`           | Directory listing options.                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxFileListResult`            | One directory page. Follow pageInfo.next to request another page.                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxLifetimeInput`             | Sandbox cleanup policy. Duration requires hours; other policies accept no duration.             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxLifetimeMode`              |                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxListOptions`               | Options for listing sandboxes.                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxListResult`                | Paginated result of sandboxes.                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxOptions`                   | Options for creating a sandbox.                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxRuntimeCheck`              | Runtime health or readiness result. A false check is a result, not a transport error.           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxShellToolDefinition`       | Definition for sandbox shell tool.                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/sandbox/shell-tools.ts) |
+| `SandboxShellToolSet`              | Public API contract for sandbox shell tool set.                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/sandbox/shell-tools.ts) |
+| `SandboxStatus`                    | Observed sandbox runtime state.                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
+| `SandboxWorkspaceStorage`          |                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
