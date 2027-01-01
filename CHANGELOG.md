@@ -36,6 +36,75 @@ result types of the removed functions go with them. Projects that run on
 Veryfront Cloud can still import the earlier names, except the three from
 `veryfront/chat`.
 
+Affected exports
+
+- `./chat#HostedStreamPartForUiChunkMapping export-removed`
+- `./chat#HostedUiChunkMappingOptions export-removed`
+- `./chat#mapHostedStreamPartToChatUiChunks export-removed`
+- `./integrations#createIntegrationErrorContext export-removed`
+- `./integrations#EnvVarSchema export-removed`
+- `./integrations#getRemoteIntegrationToolDefinitions export-removed`
+- `./integrations#getRemoteIntegrationToolDiscovery export-removed`
+- `./integrations#IntegrationConfigSchema export-removed`
+- `./integrations#IntegrationEndpointHistoricalSummarySchema export-removed`
+- `./integrations#IntegrationNameSchema export-removed`
+- `./integrations#IntegrationPromptSchema export-removed`
+- `./integrations#IntegrationToolSchema export-removed`
+- `./integrations#isIntegrationErrorContext export-removed`
+- `./integrations#isRemoteIntegrationTool export-removed`
+- `./integrations#MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH export-removed`
+- `./integrations#OAuthConfigSchema export-removed`
+- `./integrations#OAuthFieldSchema export-removed`
+- `./integrations#parseIntegrationToolIdentity export-removed`
+- `./integrations#readIntegrationErrorContext export-removed`
+- `./integrations#readIntegrationThrowableContext export-removed`
+- `./integrations#RemoteIntegrationToolDiscoveryResult export-removed`
+- `./integrations#runRemoteIntegrationTool export-removed`
+- `./mcp#clearMCPRegistry export-removed`
+- `./mcp#formatSSEEvent export-removed`
+- `./mcp#formatSSEPrimingEvent export-removed`
+- `./mcp#formatSSERetry export-removed`
+- `./mcp#getMCPRegistry export-removed`
+- `./mcp#getMCPStats export-removed`
+- `./mcp#MCPStats export-removed`
+- `./mcp#SessionManager export-removed`
+- `./mcp#Task export-removed`
+- `./mcp#TaskStore export-removed`
+- `./mcp#ToolListEntry export-removed`
+- `./oauth#AuthorizationUrlOptionsSchema export-removed`
+- `./oauth#getAuthorizationUrlOptionsSchema export-removed`
+- `./oauth#getOAuthProviderConfigSchema export-removed`
+- `./oauth#getOAuthServiceConfigSchema export-removed`
+- `./oauth#getOAuthStateSchema export-removed`
+- `./oauth#getOAuthTokensSchema export-removed`
+- `./oauth#getTokenExchangeOptionsSchema export-removed`
+- `./oauth#getTokenExchangeResultSchema export-removed`
+- `./oauth#OAuthProviderConfigSchema export-removed`
+- `./oauth#OAuthServiceConfigSchema export-removed`
+- `./oauth#OAuthStateSchema export-removed`
+- `./oauth#OAuthTokensSchema export-removed`
+- `./oauth#TokenExchangeOptionsSchema export-removed`
+- `./oauth#TokenExchangeResultSchema export-removed`
+- `./schedule#discoverSchedules export-removed`
+- `./schedule#legacyScheduleTargetDiagnostic export-removed`
+- `./schedule#ScheduleDiscoveryOptions export-removed`
+- `./schedule#ScheduleDiscoveryResult export-removed`
+- `./task#discoverProjectTaskRuntime export-removed`
+- `./task#findProjectRuntimeTask export-removed`
+- `./task#formatProjectRuntimeDiscoveryErrors export-removed`
+- `./task#listProjectRuntimeTasks export-removed`
+- `./task#ProjectTaskRuntimeDiscovery export-removed`
+- `./task#ProjectTaskRuntimeOptions export-removed`
+- `./task#RunnableTask export-removed`
+- `./task#runTask export-removed`
+- `./task#RunTaskOptions export-removed`
+- `./task#TaskRunResult export-removed`
+- `./webhook#discoverWebhooks export-removed`
+- `./webhook#PreparedWebhookInvocation export-removed`
+- `./webhook#prepareWebhookInvocation export-removed`
+- `./webhook#WebhookDiscoveryOptions export-removed`
+- `./webhook#WebhookDiscoveryResult export-removed`
+
 ### Breaking: Security exports only promised APIs
 
 `veryfront/security` keeps its promised APIs and the documented
