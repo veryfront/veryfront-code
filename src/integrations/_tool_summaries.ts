@@ -3975,6 +3975,30 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [],
     "omitted": "content placeholders and provider-specific payload fields",
   },
+  "paypal__list_disputes": {
+    "collectionKeys": ["items"],
+    "collectionName": "disputes",
+    "itemFields": [
+      { "name": "dispute_id" },
+      { "name": "reason" },
+      { "name": "status" },
+      { "name": "dispute_state" },
+      { "name": "dispute_amount", "kind": "object" },
+      { "name": "create_time" },
+      { "name": "update_time" },
+    ],
+    "outputFields": [{ "name": "links", "kind": "object" }],
+    "omitted": "disputed transactions, messages and evidence",
+  },
+  "paypal__list_invoice_templates": {
+    "collectionKeys": ["templates"],
+    "collectionName": "templates",
+    "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "default_template" }, {
+      "name": "standard_template",
+    }],
+    "outputFields": [{ "name": "links", "kind": "object" }],
+    "omitted": "template details and settings",
+  },
   "paypal__list_invoices": {
     "collectionKeys": ["items", "invoices"],
     "collectionName": "invoices",
@@ -3982,12 +4006,81 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }],
     "omitted": "line items and amount breakdowns",
   },
+  "paypal__list_plans": {
+    "collectionKeys": ["plans"],
+    "collectionName": "plans",
+    "itemFields": [{ "name": "id" }, { "name": "product_id" }, { "name": "name" }, {
+      "name": "status",
+    }, { "name": "create_time" }],
+    "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }, {
+      "name": "links",
+      "kind": "object",
+    }],
+    "omitted": "billing cycles and payment preferences",
+  },
+  "paypal__list_products": {
+    "collectionKeys": ["products"],
+    "collectionName": "products",
+    "itemFields": [{ "name": "id" }, { "name": "name" }, {
+      "name": "description",
+      "maxLength": 200,
+    }, { "name": "create_time" }],
+    "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }, {
+      "name": "links",
+      "kind": "object",
+    }],
+    "omitted": "product links",
+  },
+  "paypal__list_subscription_transactions": {
+    "collectionKeys": ["transactions"],
+    "collectionName": "transactions",
+    "itemFields": [
+      { "name": "id" },
+      { "name": "status" },
+      {
+        "name": "gross_amount",
+        "kind": "object",
+        "path": ["amount_with_breakdown", "gross_amount"],
+      },
+      { "name": "fee_amount", "kind": "object", "path": ["amount_with_breakdown", "fee_amount"] },
+      { "name": "net_amount", "kind": "object", "path": ["amount_with_breakdown", "net_amount"] },
+      { "name": "time" },
+    ],
+    "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }],
+    "omitted": "payer name and email",
+  },
   "paypal__list_transactions": {
     "collectionKeys": ["transaction_details", "transactions"],
     "collectionName": "transactions",
     "itemFields": [{ "name": "transaction_info", "kind": "object" }],
     "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }, { "name": "page" }],
     "omitted": "payer, cart, and shipping detail blocks",
+  },
+  "paypal__list_webhook_event_types": {
+    "collectionKeys": ["event_types"],
+    "collectionName": "event types",
+    "itemFields": [{ "name": "name" }, { "name": "description", "maxLength": 200 }, {
+      "name": "status",
+    }],
+    "omitted": "resource versions",
+  },
+  "paypal__list_webhook_events": {
+    "collectionKeys": ["events"],
+    "collectionName": "events",
+    "itemFields": [{ "name": "id" }, { "name": "event_type" }, { "name": "summary" }, {
+      "name": "resource_type",
+    }, { "name": "create_time" }],
+    "outputFields": [{ "name": "count" }, { "name": "links", "kind": "object" }],
+    "omitted": "event resources",
+  },
+  "paypal__list_webhooks": {
+    "collectionKeys": ["webhooks"],
+    "collectionName": "webhooks",
+    "itemFields": [{ "name": "id" }, { "name": "url" }, {
+      "name": "event_types",
+      "kind": "named-array",
+    }],
+    "omitted": "links",
   },
   "perplexity__search_web": {
     "collectionKeys": ["results"],

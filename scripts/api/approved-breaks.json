@@ -788,6 +788,17 @@
     }
   },
   {
+    "reason": "PromptConfig adds the optional suggestionSource content selection while keeping unmarked prompts unchanged.",
+    "migration": "No application change is required. The optional marker selects non-empty static content for a starter.",
+    "compatible": true,
+    "breaks": [
+      "src/prompt/schemas/prompt.schema#getPromptConfigSchema changed"
+    ],
+    "digests": {
+      "src/prompt/schemas/prompt.schema#getPromptConfigSchema changed": "a5ed76e441d6"
+    }
+  },
+  {
     "reason": "The optional filesystem history method is now getDependencyMetadataHistory. APIRoute refers to the same adapter through the route context, so its declaration digest changes too.",
     "migration": "Rename readDependencyMetadataHistory to getDependencyMetadataHistory in custom filesystem adapters and calls. The arguments and result are unchanged. No route changes are required.",
     "breaks": [

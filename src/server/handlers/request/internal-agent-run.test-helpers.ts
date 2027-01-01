@@ -37,7 +37,7 @@ export function stubApplicationErrorReporter(): {
   return { captures, restore: () => setApplicationErrorReporter(undefined) };
 }
 
-type RecordedSpan = { attributes: Record<string, unknown> };
+type RecordedSpan = { name: string; attributes: Record<string, unknown>; status?: number };
 
 /**
  * A tracer that records attributes in memory. It needs no OpenTelemetry SDK, so the
@@ -45,8 +45,8 @@ type RecordedSpan = { attributes: Record<string, unknown> };
  */
 function createRecordingTracer(finished: RecordedSpan[]): Tracer {
   let nextSpanId = 0;
-  const startSpan = (_name: string, options?: { attributes?: Record<string, AttributeValue> }) => {
-    const recorded: RecordedSpan = { attributes: { ...options?.attributes } };
+  const startSpan = (name: string, options?: { attributes?: Record<string, AttributeValue> }) => {
+    const recorded: RecordedSpan = { name, attributes: { ...options?.attributes } };
     const spanId = (++nextSpanId).toString(16).padStart(16, "0");
     const span: Span = {
       setAttribute(key, value) {
@@ -57,7 +57,10 @@ function createRecordingTracer(finished: RecordedSpan[]): Tracer {
         Object.assign(recorded.attributes, attrs);
         return span;
       },
-      setStatus: () => span,
+      setStatus({ code }) {
+        recorded.status = code;
+        return span;
+      },
       recordException() {},
       addEvent: () => span,
       end() {
@@ -82,14 +85,14 @@ function createRecordingTracer(finished: RecordedSpan[]): Tracer {
  */
 export async function withRecordedActiveSpan<T>(
   fn: () => Promise<T>,
-): Promise<{ result: T; attributes: Record<string, unknown> }> {
+): Promise<{ result: T; attributes: Record<string, unknown>; spans: RecordedSpan[] }> {
   const finished: RecordedSpan[] = [];
   const tracer = createRecordingTracer(finished);
   setGlobalTracerProvider({ getTracer: () => tracer });
 
   try {
     const result = await withSpan("routing", () => fn());
-    return { result, attributes: { ...finished[0]?.attributes } };
+    return { result, attributes: { ...finished[0]?.attributes }, spans: finished };
   } finally {
     _resetShimForTests();
   }

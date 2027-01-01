@@ -39,6 +39,7 @@ import {
   createPrivateDeferred,
   resolvePrivatePromise,
 } from "#veryfront/security/private-promise.ts";
+import { getHostBootEnv } from "#veryfront/platform/compat/process/env.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { DnsPermissionError, resolveHostAddresses } from "#veryfront/platform/compat/dns.ts";
 import { getDenoRuntime, isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
@@ -588,6 +589,19 @@ export async function assertWorkerHostEgressAllowed(
   await resolveWorkerHostEgressAddresses(hostname, options);
 }
 
+// Kubernetes enforces the route restriction. Fail before dispatch when the
+// resolved address already tells us the request would time out.
+function assertPublicRouteAvailable(address: string): void {
+  if (
+    getHostBootEnv("VERYFRONT_PUBLIC_INTERNET_EGRESS") === "false" &&
+    !isInternalEgressIp(address)
+  ) {
+    throw new WorkerEgressBlockedError(
+      "Public internet access is disabled. Use the AI gateway for models. For tools, use a connection or a registered MCP server.",
+    );
+  }
+}
+
 async function resolveWorkerHostEgressAddresses(
   hostname: string,
   options: WorkerEgressGuardOptions,
@@ -606,7 +620,10 @@ async function resolveWorkerHostEgressAddresses(
       `Worker network egress blocked for internal host: ${hostname}`,
     );
   }
-  if (isIpLiteral(host)) return [host];
+  if (isIpLiteral(host)) {
+    assertPublicRouteAvailable(host);
+    return [host];
+  }
 
   const resolveHost = options.resolveHost ?? defaultResolveHost;
   let addresses: string[];
@@ -651,6 +668,7 @@ async function resolveWorkerHostEgressAddresses(
         `Worker network egress blocked for host: ${hostname}`,
       );
     }
+    assertPublicRouteAvailable(normalizedAddress);
     if (!normalizedAddresses.includes(normalizedAddress)) {
       normalizedAddresses.push(normalizedAddress);
     }

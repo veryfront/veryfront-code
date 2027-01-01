@@ -2,6 +2,7 @@ import {
   PROJECT_TOOL_APPROVAL_DECISION,
   PROJECT_TOOL_APPROVAL_REQUEST,
 } from "./project-tool-approval.ts";
+import { PROJECT_TOOL_CONSOLE } from "./executor-tool-console.ts";
 import { drainExecutorMetrics } from "#veryfront/metrics/executor-sink.ts";
 import {
   PROJECT_PERSON_ACTION_DECLARATIONS,
@@ -118,6 +119,7 @@ export function createExecutorRuntimeInstallation(options: InstallationOptions) 
     [executorSourcePolicyOperation, "unary"] as const,
     ...(options.mode === "project-tools"
       ? [
+        [PROJECT_TOOL_CONSOLE, "unary"] as const,
         [PROJECT_TOOL_APPROVAL_DECISION, "unary"] as const,
         [PROJECT_TOOL_APPROVAL_REQUEST, "unary"] as const,
         [PROJECT_PERSON_ACTION_REQUEST, "unary"] as const,
