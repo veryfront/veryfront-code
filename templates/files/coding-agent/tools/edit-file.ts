@@ -1,10 +1,14 @@
-import { tool } from "veryfront/tool";
+import { role, tool } from "veryfront/tool";
 import { defineSchema } from "veryfront/schemas";
 import { notFoundMessage, projectFiles } from "../lib/project-files.ts";
 
 export default tool({
   id: "edit-file",
   description: "Edit a file by replacing a specific string with new content",
+  approval: {
+    approvers: [role("owner"), role("admin")],
+    summary: "Edit {path}",
+  },
   inputSchema: defineSchema((v) => v.object({
     path: v.string().describe("File path relative to the project root"),
     search: v.string().describe("Exact string to find in the file"),

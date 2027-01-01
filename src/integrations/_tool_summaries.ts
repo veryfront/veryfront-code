@@ -1599,6 +1599,39 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "nextPageToken" }, { "name": "resultSizeEstimate" }],
     "omitted": "large email bodies and provider-specific payload fields",
   },
+  "gong__list_aggregate_activity": {
+    "collectionKeys": ["usersAggregateActivityStats"],
+    "collectionName": "usersAggregateActivityStats",
+    "itemFields": [{ "name": "userId" }, {
+      "name": "userAggregateActivityStats",
+      "kind": "object",
+    }],
+    "outputFields": [{ "name": "records", "kind": "object" }],
+    "omitted": "email addresses and reporting window",
+  },
+  "gong__list_answered_scorecards": {
+    "collectionKeys": ["answeredScorecards"],
+    "collectionName": "answeredScorecards",
+    "itemFields": [
+      { "name": "answeredScorecardId" },
+      { "name": "scorecardId" },
+      { "name": "scorecardName" },
+      { "name": "callId" },
+      { "name": "reviewedUserId" },
+      { "name": "reviewMethod" },
+      { "name": "reviewTime" },
+    ],
+    "outputFields": [{ "name": "records", "kind": "object" }],
+    "omitted": "answers and reviewer details",
+  },
+  "gong__list_brief_types": {
+    "collectionKeys": ["briefs"],
+    "collectionName": "briefs",
+    "itemFields": [{ "name": "briefId" }, { "name": "briefName" }, { "name": "workspaceId" }, {
+      "name": "status",
+    }],
+    "omitted": "descriptions and creator details",
+  },
   "gong__list_calls": {
     "collectionKeys": ["calls"],
     "collectionName": "calls",
@@ -1613,6 +1646,20 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     ],
     "outputFields": [{ "name": "records", "kind": "object" }],
     "omitted": "media URLs, parties, and call system metadata",
+  },
+  "gong__list_daily_activity": {
+    "collectionKeys": ["usersDetailedActivities"],
+    "collectionName": "usersDetailedActivities",
+    "itemFields": [{ "name": "userId" }],
+    "outputFields": [{ "name": "records", "kind": "object" }],
+    "omitted": "email addresses and daily call ID lists",
+  },
+  "gong__list_interaction_stats": {
+    "collectionKeys": ["peopleInteractionStats"],
+    "collectionName": "peopleInteractionStats",
+    "itemFields": [{ "name": "userId" }],
+    "outputFields": [{ "name": "records", "kind": "object" }],
+    "omitted": "email addresses and individual metrics",
   },
   "google-analytics__list_account_summaries": {
     "collectionKeys": ["accountSummaries"],
@@ -4104,6 +4151,15 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "page", "kind": "object" }],
     "omitted": "spending restrictions, fulfillment details, and card program metadata",
   },
+  "ramp__list_physical_cards": {
+    "collectionKeys": ["data"],
+    "collectionName": "physical cards",
+    "itemFields": [{ "name": "id" }, { "name": "display_name" }, { "name": "cardholder_name" }, {
+      "name": "state",
+    }, { "name": "is_suspended" }],
+    "outputFields": [{ "name": "page", "kind": "object" }],
+    "omitted": "fulfillment, expiration, and spending limits",
+  },
   "ramp__list_reimbursements": {
     "collectionKeys": ["data"],
     "collectionName": "reimbursements",
@@ -4118,6 +4174,12 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     ],
     "outputFields": [{ "name": "page", "kind": "object" }],
     "omitted": "accounting field selections, receipts, and line item breakdowns",
+  },
+  "ramp__list_roles": {
+    "collectionKeys": ["data"],
+    "collectionName": "custom roles",
+    "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "base_role" }],
+    "omitted": "role descriptions and product capabilities",
   },
   "ramp__list_transactions": {
     "collectionKeys": ["data"],
@@ -4147,6 +4209,15 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     ],
     "outputFields": [{ "name": "page", "kind": "object" }],
     "omitted": "custom fields, manager assignments, and scheduled deactivation details",
+  },
+  "ramp__list_virtual_cards": {
+    "collectionKeys": ["data"],
+    "collectionName": "virtual cards",
+    "itemFields": [{ "name": "id" }, { "name": "user_id" }, { "name": "fund_id" }, {
+      "name": "is_card_suspended",
+    }],
+    "outputFields": [{ "name": "page", "kind": "object" }],
+    "omitted": "creation timestamps",
   },
   "razorpay__list_payments": {
     "collectionKeys": ["items", "payments"],

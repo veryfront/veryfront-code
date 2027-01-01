@@ -87,6 +87,8 @@ type ProjectTransformWaiterQueue = {
   head?: ProjectTransformWaiter;
   tail?: ProjectTransformWaiter;
   size: number;
+  /** Last time a waiter of this project was granted a slot. */
+  grantedAt?: number;
 };
 
 // Bound pending work per tenant so transform contention cannot consume
@@ -190,6 +192,7 @@ function wakeNextProjectTransformWaiter(projectId: string): void {
 
   const waiter = queue.head;
   projectTransformCounts.set(projectId, current + 1);
+  queue.grantedAt = Date.now();
   settleProjectTransformWaiter(projectId, waiter, true);
 }
 
@@ -213,7 +216,9 @@ function rejectAllProjectTransformWaiters(): void {
 
 /**
  * Try to acquire a project-level transform slot with retries.
- * Waits up to timeoutMs for a slot to become available.
+ * Waits up to timeoutMs for a slot to become available. The wait restarts
+ * whenever the project's queue grants a slot, so a render with many files
+ * keeps its place while it makes progress and a stalled project still gives up.
  * Returns true if acquired, false if timed out, and rejects with the abort
  * reason when the caller's signal aborts while queued.
  */
@@ -240,9 +245,15 @@ export async function tryAcquireTransformSlot(
       signal,
     };
     if (Number.isFinite(timeoutMs)) {
-      waiter.timeoutId = setTimeout(() => {
-        settleProjectTransformWaiter(projectId, waiter, false);
-      }, timeoutMs);
+      const arm = (delayMs: number) => {
+        waiter.timeoutId = setTimeout(() => {
+          const grantedAt = projectTransformWaiters.get(projectId)?.grantedAt;
+          const remainingMs = grantedAt === undefined ? 0 : grantedAt + timeoutMs - Date.now();
+          if (remainingMs > 0) arm(remainingMs);
+          else settleProjectTransformWaiter(projectId, waiter, false);
+        }, delayMs);
+      };
+      arm(timeoutMs);
     }
 
     if (!queue) {

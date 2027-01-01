@@ -2362,6 +2362,7 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
 
       const error = await rejection;
       assert(error instanceof Error, `expected a rejection, got ${String(error)}`);
+      assertEquals(error.message.includes(projectId), false);
       assert(
         (error as Error).message.includes("at transform capacity"),
         `unexpected rejection: ${(error as Error).message}`,

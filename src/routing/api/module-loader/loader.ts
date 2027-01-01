@@ -1987,6 +1987,17 @@ function createInertComponentImportsPlugin(): Plugin {
 const DATA_FUNCTION_EXPORTS = ["getServerData", "getStaticData"] as const;
 
 /**
+ * A named hook, including an alias, must spell its export name in the entry.
+ * Keep the full build for escapes, star exports, comments after the export
+ * keyword and CommonJS assignments, where the names can be indirect.
+ */
+function mayExportDataFunction(source: string): boolean {
+  return !source.includes("export") ||
+    DATA_FUNCTION_EXPORTS.some((name) => source.includes(name)) ||
+    /\\|export\s*[*/=]|\bexports\b|\bmodule\b/.test(source);
+}
+
+/**
  * The entry of a data module: the module's data functions and nothing else,
  * so its components, and what only they import, are not part of the bundle.
  * A data function the module does not export is undefined.
@@ -2756,6 +2767,13 @@ function buildTranspiledModuleSourceUncached(options: {
           renderLayoutPaths.map((layoutPath) => relativeImportSpecifier(resolvedPath, layoutPath)),
         );
       } else if (moduleSource && inertComponentImports) {
+        // Tree shaking happens after the bundler follows relative UI imports.
+        // An empty data entry lets the worker report no hook without that walk.
+        if (!mayExportDataFunction(moduleSource)) {
+          const entry = await analyze(moduleSource, { commonJS: false });
+          // Leave malformed or inconclusive entries to the normal diagnostics.
+          if (entry && !entry.tooComplex) return "export {};";
+        }
         source = createDataModuleEntrySource(relativeImportSpecifier(resolvedPath, resolvedPath));
       }
 

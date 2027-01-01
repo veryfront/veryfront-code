@@ -1,7 +1,7 @@
 /**
  * AgentPicker — Popover + Command combobox for switching the active agent.
  * Forked dependency-light 1:1 from Veryfront Studio's `AgentPicker`: a Pill (or
- * input-style) trigger opens a searchable list of agent rows (Avatar + name),
+ * input-style) trigger opens a searchable list of agent rows (agent mark + name),
  * a Check marks the selection, and optional "Create Agent" / "Manage Agents"
  * affordances sit at the bottom. Studio's mobile `Drawer`/`ResponsiveSwitch`
  * branch is dropped (Studio-only deps) — the overlay always portals via our
@@ -23,7 +23,7 @@ import {
 } from "../ui/command.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
 import { Pill } from "../ui/pill.tsx";
-import { Avatar } from "../ui/avatar.tsx";
+import { AgentAvatar } from "./chat/composition/agent-avatar.tsx";
 import { CheckIcon, ChevronDownIcon } from "../ui/icons/index.ts";
 import {
   AgentPickerContext,
@@ -130,12 +130,10 @@ function AgentPickerTrigger(
   const content = children ?? (
     <>
       {selected && (
-        <Avatar
+        <AgentAvatar
           name={selected.name}
-          avatarSrc={selected.avatarUrl ?? undefined}
-          tone="muted"
-          aria-hidden="true"
-          className="size-5! bg-[var(--background)]"
+          avatarUrl={selected.avatarUrl ?? undefined}
+          className="size-5"
         />
       )}
       <span className="min-w-0 truncate">{triggerLabel}</span>
@@ -216,7 +214,7 @@ function AgentPickerList(
 }
 AgentPickerList.displayName = "AgentPicker.List";
 
-/** A single agent row (Avatar + name + selection check). */
+/** A single agent row (agent mark + name + selection check). */
 function AgentPickerItem(
   { agent, selected, icon, className, ref }: AgentPickerItemProps,
 ): React.ReactElement {
@@ -230,13 +228,7 @@ function AgentPickerItem(
       className={className}
       ref={ref}
     >
-      <Avatar
-        name={agent.name}
-        avatarSrc={agent.avatarUrl ?? undefined}
-        tone="muted"
-        aria-hidden="true"
-        className="size-5! bg-[var(--background)]"
-      />
+      <AgentAvatar name={agent.name} avatarUrl={agent.avatarUrl ?? undefined} className="size-5" />
       <span className="min-w-0 flex-1 truncate">{agent.name}</span>
       {isSelected &&
         (icon ?? <CheckIcon className="ml-auto opacity-70" />)}
