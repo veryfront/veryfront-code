@@ -3807,6 +3807,10 @@ describe("browser modules", () => {
         `export const tag = "<script type=module src = " + "_vf_modules/ui/a.js" + "></script>";`,
       ],
       ["ui/a(1).ts", `export const list = "b," + "_vf_modules/ui/a(1).js";`],
+      ["ui/a.ts", `export const list = "b-" + "_vf_modules/ui/a.js";`],
+      ["ui/a.ts", `export const list = "b." + "_vf_modules/" + "-c";`, "/@"],
+      ["ui/a.ts", `export const list = "b\\0" + "_vf_modules/ui/a.js" + "-c";`],
+      ["ui/a.ts", `export const list = "_vf_modules/ui/a.js" + "," + "_vf_modules/ui/b.js";`],
       ["ui/café.ts", script('"_vf_modules/ui/café.js"')],
       ["ui/a.ts", `export const list = "b," + "_vf_modules/ui/a.js";`],
       ["ui/a.ts", `export const list = "b\\n" + "_vf_modules/ui/a.js";`],
@@ -3840,7 +3844,13 @@ describe("browser modules", () => {
 
   it("reads a long text with many addresses in one pass", async () => {
     for (
-      const repeated of ["=_vf_modules/", "=/_vf_modules/", "(../_vf_modules/", "&_vf_modules/"]
+      const repeated of [
+        "=_vf_modules/",
+        "=/_vf_modules/",
+        "(../_vf_modules/",
+        "&_vf_modules/",
+        "-_vf_modules/",
+      ]
     ) {
       const files = {
         "pages/index.tsx":

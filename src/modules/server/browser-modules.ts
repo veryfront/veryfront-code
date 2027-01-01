@@ -390,7 +390,7 @@ async function compileForBrowser(
   source: string,
   path: string,
   keepNames = true,
-  output: { charset?: "utf8"; legalComments?: "none" } = {},
+  legalComments?: "none",
 ): Promise<string> {
   // The same options as the browser pipeline: they decide which unused imports remain.
   const result = await getEsbuild().transform(source, {
@@ -403,22 +403,27 @@ async function compileForBrowser(
     minify: true,
     treeShaking: true,
     keepNames,
-    ...output,
+    legalComments,
     logLevel: "silent",
   });
   return result.code;
 }
 
-/** Find such addresses in a file. Compiled code has no comments. */
+/** Stands for any file, when code completes an address in a way that is not read. */
+const isAnyFile = (pattern: string) => pattern === MODULE_ROOT + COMPUTED_PART;
+
+/**
+ * Find such addresses in a file. A comment that only names the folder opens nothing, so
+ * that is read from compiled code, which has no comments but can join an address with other text.
+ */
 async function readOtherAddresses(source: string, path: string): Promise<Addresses> {
   const found = findOtherAddresses(source);
-  const isNamed = found.addresses.length > 0 || found.addressPatterns.length > 0;
-  if (!isNamed || /\.(?:mdx?|json)$/.test(path)) return found;
+  if (!found.addressPatterns.some(isAnyFile) || /\.(?:mdx?|json)$/.test(path)) return found;
   try {
-    return findOtherAddresses(
-      await compileForBrowser(source, path, true, { charset: "utf8", legalComments: "none" }),
-      COMPILED_ADDRESS_START,
-    );
+    const code = await compileForBrowser(source, path, true, "none");
+    const { addressPatterns } = findOtherAddresses(code, COMPILED_ADDRESS_START);
+    if (addressPatterns.some(isAnyFile)) return found;
+    return { ...found, addressPatterns: found.addressPatterns.filter((next) => !isAnyFile(next)) };
   } catch {
     return found;
   }
@@ -438,8 +443,9 @@ function decodeMdxImport(specifier: string): string {
 const MODULE_ROOT = "/_vf_modules/";
 /** What stands before a module address, with any folders that lead to it. */
 const ADDRESS_START = /(["'`=(])((?:\.{0,2}\/)*)(?=_vf_modules\/)/g;
-/** The same in compiled code, where joined texts can put any character before an address. */
-const COMPILED_ADDRESS_START = /(\\[nrtvfb]|[^\w$./@\\-])((?:\.{0,2}\/)*)(?=_vf_modules\/)/g;
+/** The same in compiled code, where joined texts can put anything before an address. */
+const COMPILED_ADDRESS_START =
+  /(["'`]|(?<![/"'`])(?=_vf_modules\/))((?:\.{0,2}\/)*)(?=_vf_modules\/)/g;
 const ADDRESS_TEXT: Record<string, RegExp> = {
   '"': /[^\s"$\\<>?#]*/y,
   "'": /[^\s'$\\<>?#]*/y,
@@ -447,7 +453,7 @@ const ADDRESS_TEXT: Record<string, RegExp> = {
 };
 const TEXT_UP_TO_ANY_QUOTE = /[^\s"'`$\\<>?#]*/y;
 /** Ends where another address starts, so that a text with many of them is read once. */
-const UNQUOTED_ADDRESS_TEXT = /(?:(?![^\w$./@\\-][./]*_vf_modules\/)[^\s"'`$\\<>?#)])*/y;
+const UNQUOTED_ADDRESS_TEXT = /_vf_modules\/(?:(?!_vf_modules\/)[^\s"'`$\\<>?#)])*/y;
 /** The same up to any quote, for a name with such a character in it. Long texts stay cheap. */
 const MAX_UNQUOTED_LENGTH = 300;
 const SHORT_TEXT_UP_TO_ANY_QUOTE = new RegExp(
