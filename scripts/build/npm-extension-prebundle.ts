@@ -120,6 +120,34 @@ export async function prebundleExtensionPackage(input: {
   }
 }
 
+function compareText(left: string, right: string): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+async function readBundledManifest(
+  packageDir: string,
+): Promise<{ name: string; version: string } | undefined> {
+  try {
+    return JSON.parse(await Deno.readTextFile(join(packageDir, "package.json")));
+  } catch (error) {
+    // Source maps published by a dependency can name files it does not ship.
+    if (error instanceof Deno.errors.NotFound) return undefined;
+    throw error;
+  }
+}
+
+async function readLicenseText(packageDir: string, identity: string): Promise<string> {
+  const names: string[] = [];
+  for await (const entry of Deno.readDir(packageDir)) {
+    if (entry.isFile && /^licen[cs]e(?:[.-]|$)/i.test(entry.name)) names.push(entry.name);
+  }
+  if (names.length === 0) throw new Error(`Bundled package ${identity} has no license file`);
+  names.sort(compareText);
+  const texts = await Promise.all(names.map((name) => Deno.readTextFile(join(packageDir, name))));
+  return texts.map((text) => text.trim()).join("\n\n");
+}
+
 /**
  * Join the license text of every bundled package. Fails when one has none, or
  * when a bundled dependency is not the version the extension manifest pins.
@@ -131,26 +159,12 @@ export async function collectBundledLicenses(
   const names = new Set<string>();
   const sections = new Map<string, string>();
   for (const packageDir of packageDirs) {
-    let manifest: { name: string; version: string };
-    try {
-      manifest = JSON.parse(await Deno.readTextFile(join(packageDir, "package.json")));
-    } catch (error) {
-      // Source maps published by a dependency can name files it does not ship.
-      if (error instanceof Deno.errors.NotFound) continue;
-      throw error;
-    }
+    const manifest = await readBundledManifest(packageDir);
+    if (!manifest) continue;
     const identity = `${manifest.name}@${manifest.version}`;
     names.add(manifest.name);
     if (sections.has(identity)) continue;
-    const licenses: string[] = [];
-    for await (const entry of Deno.readDir(packageDir)) {
-      if (entry.isFile && /^licen[cs]e(?:[.-]|$)/i.test(entry.name)) licenses.push(entry.name);
-    }
-    if (licenses.length === 0) throw new Error(`Bundled package ${identity} has no license file`);
-    const texts = await Promise.all(
-      licenses.sort().map((name) => Deno.readTextFile(join(packageDir, name))),
-    );
-    sections.set(identity, `${identity}\n\n${texts.map((text) => text.trim()).join("\n\n")}\n`);
+    sections.set(identity, `${identity}\n\n${await readLicenseText(packageDir, identity)}\n`);
   }
   if (sections.size === 0) throw new Error("No bundled npm package was found");
   for (const [name, version] of Object.entries(dependencies)) {
@@ -158,6 +172,6 @@ export async function collectBundledLicenses(
       throw new Error(`The bundle does not contain the pinned ${name}@${version}`);
     }
   }
-  return [...sections].sort(([left], [right]) => left < right ? -1 : 1)
+  return [...sections].sort(([left], [right]) => compareText(left, right))
     .map(([, section]) => section).join(`\n${"-".repeat(72)}\n\n`);
 }
