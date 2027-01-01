@@ -4,12 +4,10 @@
 
 import type { Resource } from "#veryfront/resource";
 import { declaredResourcePattern } from "#veryfront/resource/factory.ts";
-import { resourcePaths } from "#veryfront/resource/registry.ts";
+import { registeredResourcePattern, resourcePaths } from "#veryfront/resource/registry.ts";
 import { registerResource } from "#veryfront/mcp";
 import type { DiscoveryHandler } from "../types.ts";
 import { filenameToId, filePathToPattern, resourceFilePath } from "../discovery-utils.ts";
-
-type DiscoveredResource = Resource & { [resourcePaths]?: { declared: string | undefined } };
 
 export const resourceHandler: DiscoveryHandler<Resource> = {
   typeName: "resource",
@@ -42,7 +40,7 @@ export const resourceHandler: DiscoveryHandler<Resource> = {
       if (id !== name && id !== filenameToId(name)) continue;
       if (
         resource.description === item.description && resource.title === item.title &&
-        (resource as DiscoveredResource)[resourcePaths]?.declared === declared
+        registeredResourcePattern(resource) === declared
       ) return true;
     }
     return false;

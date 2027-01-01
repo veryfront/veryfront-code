@@ -42,16 +42,19 @@ function findMatch(
   return undefined;
 }
 
+/** Explicit registrations use their pattern directly, without discovery metadata. */
+export function registeredResourcePattern(resource: DiscoveredResource): string | undefined {
+  const paths = resource[resourcePaths];
+  return paths ? paths.declared : resource.pattern;
+}
+
 /** File addresses are read aliases and must never shadow a declared template. */
 export function resolveMCPResource(uri: string) {
   const resources = Array.from(resourceRegistry.getAll().values()).filter(
     (resource) => resource.mcp?.enabled !== false,
   );
-  return findMatch(
-    resources,
-    uri,
-    (resource) => resource[resourcePaths] ? resource[resourcePaths].declared : resource.pattern,
-  ) ?? findMatch(resources, uri, (resource) => resource[resourcePaths]?.file);
+  return findMatch(resources, uri, registeredResourcePattern) ??
+    findMatch(resources, uri, (resource) => resource[resourcePaths]?.file);
 }
 
 class ResourceRegistry extends ScopedRegistryFacade<RegisteredResource> {
