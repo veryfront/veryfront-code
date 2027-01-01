@@ -48352,7 +48352,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Lexware Office",
     "icon": "lexoffice.svg",
     "description":
-      "Manage invoices, vouchers, contacts, and receipt uploads in Lexware Office (formerly lexoffice) bookkeeping",
+      "Manage contacts, articles, sales documents, vouchers and receipts in Lexware Office (formerly lexoffice)",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -48377,6 +48377,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Vouchers",
       "description": "List vouchers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.lexware.io/v1/voucherlist",
@@ -48442,6 +48443,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Invoice",
       "description": "Get invoice",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.lexware.io/v1/invoices/{invoiceId}",
@@ -48459,6 +48461,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Invoice",
       "description": "Create invoice",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.lexware.io/v1/invoices",
@@ -48521,6 +48524,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Contacts",
       "description": "List contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.lexware.io/v1/contacts",
@@ -48572,6 +48576,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Contact",
       "description": "Create contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.lexware.io/v1/contacts",
@@ -48619,6 +48624,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Upload Voucher File",
       "description": "Upload voucher file",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.lexware.io/v1/files",
@@ -48652,6 +48658,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Download File",
       "description": "Download file",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.lexware.io/v1/files/{fileId}",
@@ -48670,6 +48677,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Invoice Document",
       "description": "Render non-draft invoice PDF",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.lexware.io/v1/invoices/{id}/document",
@@ -48688,6 +48696,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Payments",
       "description": "Get payments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.lexware.io/v1/payments/{voucherId}",
@@ -48699,6 +48708,542 @@ export const connectors: IntegrationConfig[] = [
               "Id (UUID) of the invoice, credit note, or voucher to read payment information for",
             "required": true,
           },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_contact",
+      "name": "Get Contact",
+      "description": "Get contact details and version",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Contact UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_article",
+      "name": "Get Article",
+      "description": "Get article price and version",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/articles/{articleId}",
+        "params": {
+          "articleId": {
+            "type": "string",
+            "in": "path",
+            "description": "Article UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_quotation",
+      "name": "Get Quotation",
+      "description": "Get quotation with line items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/quotations/{quotationId}",
+        "params": {
+          "quotationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Quotation UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_voucher",
+      "name": "Get Voucher",
+      "description": "Get bookkeeping voucher with file IDs",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/vouchers/{voucherId}",
+        "params": {
+          "voucherId": {
+            "type": "string",
+            "in": "path",
+            "description": "Bookkeeping voucher UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_delivery_note",
+      "name": "Get Delivery Note",
+      "description": "Get delivery note",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/delivery-notes/{deliveryNoteId}",
+        "params": {
+          "deliveryNoteId": {
+            "type": "string",
+            "in": "path",
+            "description": "Delivery note UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_order_confirmation",
+      "name": "Get Order Confirmation",
+      "description": "Get order confirmation",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/order-confirmations/{orderConfirmationId}",
+        "params": {
+          "orderConfirmationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Order confirmation UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_credit_note",
+      "name": "Get Credit Note",
+      "description": "Get credit note",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/credit-notes/{creditNoteId}",
+        "params": {
+          "creditNoteId": {
+            "type": "string",
+            "in": "path",
+            "description": "Credit note UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_down_payment_invoice",
+      "name": "Get Down Payment Invoice",
+      "description": "Get down payment invoice",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/down-payment-invoices/{downPaymentInvoiceId}",
+        "params": {
+          "downPaymentInvoiceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Down payment invoice UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_dunning",
+      "name": "Get Dunning",
+      "description": "Get payment reminder",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/dunnings/{dunningId}",
+        "params": {
+          "dunningId": {
+            "type": "string",
+            "in": "path",
+            "description": "Dunning UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__get_recurring_template",
+      "name": "Get Recurring Template",
+      "description": "Get recurring invoice template",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/recurring-templates/{recurringTemplateId}",
+        "params": {
+          "recurringTemplateId": {
+            "type": "string",
+            "in": "path",
+            "description": "Recurring template UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__list_countries",
+      "name": "List Countries",
+      "description": "List countries and tax classifications",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.lexware.io/v1/countries" },
+    }, {
+      "id": "lexoffice__list_payment_conditions",
+      "name": "List Payment Conditions",
+      "description": "List payment terms and discount conditions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.lexware.io/v1/payment-conditions" },
+    }, {
+      "id": "lexoffice__list_posting_categories",
+      "name": "List Posting Categories",
+      "description": "List bookkeeping categories for voucher items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.lexware.io/v1/posting-categories" },
+    }, {
+      "id": "lexoffice__list_print_layouts",
+      "name": "List Print Layouts",
+      "description": "List document print layouts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.lexware.io/v1/print-layouts" },
+    }, {
+      "id": "lexoffice__get_profile",
+      "name": "Get Profile",
+      "description": "Get the connected organization profile",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.lexware.io/v1/profile" },
+    }, {
+      "id": "lexoffice__list_articles",
+      "name": "List Articles",
+      "description": "Find products and services",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/articles",
+        "params": {
+          "articleNumber": {
+            "type": "string",
+            "in": "query",
+            "description": "Exact article number",
+          },
+          "gtin": {
+            "type": "string",
+            "in": "query",
+            "description": "Global Trade Item Number, including any leading zeros",
+          },
+          "type": {
+            "type": "string",
+            "in": "query",
+            "description": "Article type, PRODUCT or SERVICE",
+          },
+          "page": { "type": "number", "in": "query", "description": "Zero-based page index" },
+          "size": { "type": "number", "in": "query", "description": "Page size from 1 to 250" },
+        },
+      },
+    }, {
+      "id": "lexoffice__list_recurring_templates",
+      "name": "List Recurring Templates",
+      "description": "List recurring invoice templates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.lexware.io/v1/recurring-templates",
+        "params": {
+          "page": { "type": "number", "in": "query", "description": "Zero-based page index" },
+          "size": { "type": "number", "in": "query", "description": "Page size from 1 to 250" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sort by createdDate, updatedDate, lastExecutionDate or nextExecutionDate with an optional direction, for example nextExecutionDate,ASC",
+          },
+        },
+      },
+    }, {
+      "id": "lexoffice__update_contact",
+      "name": "Update Contact",
+      "description": "Replace contact using current version",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.lexware.io/v1/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Contact UUID",
+            "required": true,
+          },
+        },
+        "body": {
+          "version": {
+            "type": "number",
+            "description":
+              "Current version from the latest lookup. Supply all fields to keep and fetch again after a conflict.",
+            "required": true,
+          },
+          "roles": {
+            "type": "object",
+            "description": 'Customer or vendor roles, for example { "customer": {} }',
+            "required": true,
+          },
+          "company": {
+            "type": "object",
+            "description":
+              "Company details with name and optional taxNumber, vatRegistrationId, contactPersons. Provide exactly one of company or person.",
+          },
+          "person": {
+            "type": "object",
+            "description":
+              "Person details with firstName and lastName. Provide exactly one of company or person.",
+          },
+          "addresses": {
+            "type": "object",
+            "description": "Billing and shipping address lists with at most one entry each",
+          },
+          "xRechnung": {
+            "type": "object",
+            "description":
+              "Include vendorNumberAtCustomer when you set buyerReference for electronic invoices",
+          },
+          "emailAddresses": {
+            "type": "object",
+            "description": "Email addresses grouped by type with at most one entry per type",
+          },
+          "phoneNumbers": {
+            "type": "object",
+            "description": "Phone numbers grouped by type with at most one entry per type",
+          },
+          "note": { "type": "string", "description": "Optional free-text note" },
+        },
+      },
+    }, {
+      "id": "lexoffice__create_article",
+      "name": "Create Article",
+      "description": "Create article with price",
+      "requiresWrite": true,
+      "kind": "payment_adjacent",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.lexware.io/v1/articles",
+        "body": {
+          "title": { "type": "string", "description": "Article title", "required": true },
+          "type": {
+            "type": "string",
+            "description": "Article type, PRODUCT or SERVICE",
+            "required": true,
+          },
+          "unitName": {
+            "type": "string",
+            "description": "Unit of measure, for example hour or piece",
+            "required": true,
+          },
+          "price": {
+            "type": "object",
+            "description":
+              "Price with taxRate and leadingPrice. Supply netPrice for NET or grossPrice for GROSS.",
+            "required": true,
+          },
+          "articleNumber": { "type": "string", "description": "Article number" },
+          "gtin": { "type": "string", "description": "Global Trade Item Number" },
+          "description": { "type": "string", "description": "Product or service description" },
+          "note": { "type": "string", "description": "Internal note" },
+        },
+      },
+    }, {
+      "id": "lexoffice__update_article",
+      "name": "Update Article",
+      "description": "Replace article and its price",
+      "requiresWrite": true,
+      "kind": "payment_adjacent",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.lexware.io/v1/articles/{articleId}",
+        "params": {
+          "articleId": {
+            "type": "string",
+            "in": "path",
+            "description": "Article UUID",
+            "required": true,
+          },
+        },
+        "body": {
+          "version": {
+            "type": "number",
+            "description":
+              "Current version from the latest lookup. Supply all fields to keep and fetch again after a conflict.",
+            "required": true,
+          },
+          "title": { "type": "string", "description": "Article title", "required": true },
+          "type": {
+            "type": "string",
+            "description": "Article type, PRODUCT or SERVICE",
+            "required": true,
+          },
+          "unitName": {
+            "type": "string",
+            "description": "Unit of measure, for example hour or piece",
+            "required": true,
+          },
+          "price": {
+            "type": "object",
+            "description":
+              "Price with taxRate and leadingPrice. Supply netPrice for NET or grossPrice for GROSS.",
+            "required": true,
+          },
+          "articleNumber": { "type": "string", "description": "Article number" },
+          "gtin": { "type": "string", "description": "Global Trade Item Number" },
+          "description": { "type": "string", "description": "Product or service description" },
+          "note": { "type": "string", "description": "Internal note" },
+        },
+      },
+    }, {
+      "id": "lexoffice__create_quotation",
+      "name": "Create Quotation",
+      "description": "Create a draft quotation",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.lexware.io/v1/quotations",
+        "body": {
+          "voucherDate": {
+            "type": "string",
+            "description": "Document date and time in RFC 3339 format",
+            "required": true,
+          },
+          "expirationDate": {
+            "type": "string",
+            "description": "Quotation expiry in RFC 3339 format",
+            "required": true,
+          },
+          "address": {
+            "type": "object",
+            "description": "Recipient with contactId or a manual address with name and countryCode",
+            "required": true,
+          },
+          "lineItems": {
+            "type": "array",
+            "description":
+              "Items with type and name. Include quantity and unitName for non-text items, id for material or service, and unitPrice with currency, netAmount or grossAmount, and taxRatePercentage for priced items.",
+            "required": true,
+          },
+          "totalPrice": {
+            "type": "object",
+            "description": 'Document currency, for example { "currency": "EUR" }',
+            "required": true,
+          },
+          "taxConditions": {
+            "type": "object",
+            "description": "Tax settings with taxType, for example net or gross",
+            "required": true,
+          },
+          "title": { "type": "string", "description": "Document title" },
+          "introduction": { "type": "string", "description": "Text above the items" },
+          "remark": { "type": "string", "description": "Closing text" },
+        },
+      },
+    }, {
+      "id": "lexoffice__create_order_confirmation",
+      "name": "Create Order Confirmation",
+      "description": "Create a draft order confirmation",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.lexware.io/v1/order-confirmations",
+        "body": {
+          "voucherDate": {
+            "type": "string",
+            "description": "Document date and time in RFC 3339 format",
+            "required": true,
+          },
+          "address": {
+            "type": "object",
+            "description": "Recipient with contactId or a manual address with name and countryCode",
+            "required": true,
+          },
+          "lineItems": {
+            "type": "array",
+            "description":
+              "Items with type and name. Include quantity and unitName for non-text items, id for material or service, and unitPrice with currency, netAmount or grossAmount, and taxRatePercentage for priced items.",
+            "required": true,
+          },
+          "totalPrice": {
+            "type": "object",
+            "description": 'Document currency, for example { "currency": "EUR" }',
+            "required": true,
+          },
+          "taxConditions": {
+            "type": "object",
+            "description": "Tax settings with taxType, for example net or gross",
+            "required": true,
+          },
+          "shippingConditions": {
+            "type": "object",
+            "description": "Shipping details with shippingType and any applicable dates",
+            "required": true,
+          },
+          "title": { "type": "string", "description": "Document title" },
+          "introduction": { "type": "string", "description": "Text above the items" },
+          "remark": { "type": "string", "description": "Closing text" },
+        },
+      },
+    }, {
+      "id": "lexoffice__create_delivery_note",
+      "name": "Create Delivery Note",
+      "description": "Create a draft delivery note",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.lexware.io/v1/delivery-notes",
+        "body": {
+          "voucherDate": {
+            "type": "string",
+            "description": "Document date and time in RFC 3339 format",
+            "required": true,
+          },
+          "address": {
+            "type": "object",
+            "description": "Recipient with contactId or a manual address with name and countryCode",
+            "required": true,
+          },
+          "lineItems": {
+            "type": "array",
+            "description":
+              "Items with type and name. Include quantity and unitName for non-text items, id for material or service, and unitPrice with currency, netAmount or grossAmount, and taxRatePercentage for priced items.",
+            "required": true,
+          },
+          "taxConditions": {
+            "type": "object",
+            "description": "Tax settings with taxType, for example net or gross",
+            "required": true,
+          },
+          "shippingConditions": {
+            "type": "object",
+            "description": "Shipping details with shippingType and any applicable dates",
+            "required": true,
+          },
+          "title": { "type": "string", "description": "Document title" },
+          "introduction": { "type": "string", "description": "Text above the items" },
+          "remark": { "type": "string", "description": "Closing text" },
         },
       },
     }],
@@ -48749,6 +49294,8 @@ export const connectors: IntegrationConfig[] = [
         "POST /v1/files is a multipart/form-data upload: the binary file goes in the 'file' part and the upload type ('voucher') in the 'type' part.",
         "Invoices created via the API are drafts by default; pass finalize=true to create them with status open. Finalized invoices can no longer be edited freely.",
         "voucherType and voucherStatus are mandatory on the voucherlist endpoint; use 'any' to avoid filtering.",
+        "Use List Vouchers with voucherType set to quotation to find quotation IDs. New quotations, order confirmations and delivery notes are drafts.",
+        "Before replacing a contact or article, fetch its latest version and include all fields you want to keep. Article creation and updates set prices.",
       ],
       "documentation": "https://developers.lexware.io/docs/",
     },
