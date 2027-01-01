@@ -1,5 +1,12 @@
 import { logger } from "#veryfront/utils";
 
+const apply = Reflect.apply;
+const stringIncludes = String.prototype.includes;
+
+function includes(value: string, search: string): boolean {
+  return apply(stringIncludes, value, [search]);
+}
+
 /** Maximum decoded provider SSE data retained or parsed in one pass. */
 export const MAX_PROVIDER_SSE_BUFFER_CODE_UNITS = 8 * 1024 * 1024;
 
@@ -106,13 +113,13 @@ function restoreMemberNames(root: unknown, names: Map<string, string>): unknown 
 // reversible spelling without JSON escapes. Equal names keep the same spelling
 // so JSON.parse still applies its normal last-value rule for duplicates.
 function parseEventJson(payload: string): unknown {
-  if (!payload.includes("\\")) return JSON.parse(payload);
+  if (!includes(payload, "\\")) return JSON.parse(payload);
   const names = new Map<string, string>();
   const parts: string[] = [];
   let from = 0;
   for (const { start, end } of memberNames(payload)) {
     const raw = payload.slice(start, end);
-    if (!raw.includes("\\") && !raw.includes("~")) continue;
+    if (!includes(raw, "\\") && !includes(raw, "~")) continue;
     const key: string = JSON.parse(raw);
     const token = JSON.stringify(key).slice(1, -1)
       .replaceAll("~", "~~").replaceAll("\\", "~b").replaceAll('"', "~q");
