@@ -3,7 +3,7 @@ import { FakeTime } from "#std/testing/time";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
-import { validateHTTPImports } from "./http-validator.ts";
+import { type SourceCheckReuse, validateHTTPImports } from "./http-validator.ts";
 import {
   __resetMemoryLimitWarningForTests,
   type AnalysisWorker,
@@ -339,6 +339,69 @@ describe("ProjectBuildLimiter", () => {
       limiter.close();
       performance.now = originalNow;
     }
+  });
+
+  /** Has a result for everything, and lists what it was asked. */
+  function knowsAll() {
+    const asked: string[] = [];
+    const reuse: SourceCheckReuse = (_task, source) => {
+      asked.push(source);
+      return Promise.resolve(EMPTY_ANALYSIS);
+    };
+    return { asked, reuse };
+  }
+
+  it("gives a build past its limit no earlier result", async () => {
+    const limiter = new ProjectBuildLimiter({ buildBudgetMs: 20 }, null);
+    const { asked, reuse } = knowsAll();
+    const { promise: late, resolve } = Promise.withResolvers<unknown[]>();
+    await assertRejects(
+      () =>
+        limiter.run("project:a", async ({ analyze, signal }) => {
+          assertEquals(await analyze("1", {}, reuse), EMPTY_ANALYSIS);
+          await new Promise<void>((stop) => {
+            signal.addEventListener("abort", () => {
+              const refused = analyze("2", {}, reuse).catch((error: unknown) => error);
+              resolve(Promise.all([refused, analyze.analyzePatterns("2", {}, reuse)]));
+              stop();
+            }, { once: true });
+          });
+        }),
+      ProjectBuildLimitError,
+    );
+    const [refused, patterns] = await late;
+    assert(refused instanceof ProjectBuildLimitError);
+    assertEquals(patterns, null);
+    assertEquals(asked, ["1"]);
+  });
+
+  it("takes no earlier result once the time for second checks is used up", async () => {
+    const { factory } = patternWorkers(() => new Promise(() => {}));
+    const limiter = new ProjectBuildLimiter({ patternChecksPerBuildMs: 20 }, factory);
+    const { asked, reuse } = knowsAll();
+    try {
+      await limiter.run("project:a", async ({ analyze }) => {
+        assertEquals(await analyze.analyzePatterns("1", {}, reuse), EMPTY_ANALYSIS);
+        assertEquals(await analyze.analyzePatterns("hangs", {}), null);
+        assertEquals(await analyze.analyzePatterns("2", {}, reuse), null);
+      });
+      assertEquals(asked, ["1"]);
+    } finally {
+      limiter.close();
+    }
+  });
+
+  it("keeps the first answer when the time for second checks ends during a lookup", async () => {
+    const limiter = new ProjectBuildLimiter({ patternChecksPerBuildMs: 20 }, null);
+    const reuse: SourceCheckReuse = (_task, _source, _options, signal) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("out of time")), { once: true });
+      });
+    const patterns = await limiter.run(
+      "project:a",
+      ({ analyze }) => analyze.analyzePatterns("1", {}, reuse),
+    );
+    assertEquals(patterns, null);
   });
 
   it("ends a build on time after a second check that was quicker than allowed", async () => {

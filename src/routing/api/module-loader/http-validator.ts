@@ -195,12 +195,26 @@ export interface LocalWorkerSpecifier {
   readonly resolutionBase: "module" | "route";
 }
 
+/**
+ * Answers a check from an earlier one of the same text, or runs `check`. Asked only where the
+ * check itself would start, so a build waits, stops and runs out of time as it does without it.
+ * Once `signal` is aborted, it rejects with the signal's reason instead of an earlier result.
+ */
+export type SourceCheckReuse = (
+  task: "analyze" | "patterns",
+  source: string,
+  options: SourceParseOptions,
+  signal: AbortSignal,
+  check: () => Promise<SourceCapabilityAnalysis | null>,
+) => Promise<SourceCapabilityAnalysis | null>;
+
 /** Options for {@linkcode validateHTTPImports}. */
 /** Runs the capability analysis, possibly off the calling thread. */
 export type SourceAnalyzer =
   & ((
     source: string,
     options: SourceParseOptions,
+    reuse?: SourceCheckReuse,
   ) => Promise<SourceCapabilityAnalysis | null>)
   & {
     /**
@@ -220,6 +234,7 @@ export type SourceAnalyzer =
 export type PatternAnalyzer = (
   source: string,
   options: SourceParseOptions,
+  reuse?: SourceCheckReuse,
 ) => Promise<SourceCapabilityAnalysis | null>;
 
 export interface HTTPImportValidationOptions extends SourceParseOptions {
