@@ -45,6 +45,7 @@
       "name": "List Subscriptions",
       "description": "List subscriptions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/subscriptions",
@@ -104,6 +105,7 @@
       "name": "Get Subscription",
       "description": "Get subscription",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/subscriptions/{subscriptionId}",
@@ -128,6 +130,7 @@
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/customers",
@@ -182,6 +185,7 @@
       "name": "List Invoices",
       "description": "List invoices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/invoices",
@@ -246,6 +250,7 @@
       "name": "List Item Prices",
       "description": "List item prices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/item_prices",
@@ -315,6 +320,7 @@
       "name": "Get Invoice",
       "description": "Get invoice",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/invoices/{invoiceId}",
@@ -339,6 +345,7 @@
       "name": "List Transactions",
       "description": "List transactions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/transactions",
@@ -408,6 +415,7 @@
       "name": "Create Customer",
       "description": "Create customer",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://{site}.chargebee.com/api/v2/customers",

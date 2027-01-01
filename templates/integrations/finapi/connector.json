@@ -39,6 +39,7 @@
       "name": "Search Banks",
       "description": "Search banks",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://live.finapi.io/api/v2/banks",
@@ -110,6 +111,7 @@
       "name": "Get Bank",
       "description": "Get bank",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://live.finapi.io/api/v2/banks/{bankId}",
@@ -128,6 +130,7 @@
       "name": "Get Client Configuration",
       "description": "Get client configuration",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://live.finapi.io/api/v2/clientConfiguration"
@@ -138,6 +141,7 @@
       "name": "Create User",
       "description": "Create user",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://live.finapi.io/api/v2/users",

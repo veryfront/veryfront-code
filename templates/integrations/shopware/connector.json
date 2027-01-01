@@ -46,6 +46,7 @@
       "name": "Search Products",
       "description": "Search products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/product",
@@ -85,6 +86,7 @@
       "name": "Search Orders",
       "description": "Search orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/order",
@@ -124,6 +126,7 @@
       "name": "Search Customers",
       "description": "Search customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/customer",
@@ -163,6 +166,7 @@
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/order/{orderId}",
@@ -184,6 +188,7 @@
       "name": "Get Product",
       "description": "Get product",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/product/{productId}",
@@ -570,6 +575,7 @@
       "name": "Create Product",
       "description": "Create product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/product",
@@ -599,6 +605,7 @@
       "name": "Update Product",
       "description": "Update product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "PATCH",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/product/{productId}",
@@ -634,6 +641,7 @@
       "name": "Transition Order State",
       "description": "Transition order state",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/_action/order/{orderId}/state/{transition}",

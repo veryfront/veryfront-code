@@ -46,6 +46,7 @@
       "name": "List Clients",
       "description": "List clients",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://accounting-documents.api.datev.de/platform/v2/clients"
@@ -56,6 +57,7 @@
       "name": "List Document Types",
       "description": "List document types",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://accounting-documents.api.datev.de/platform/v2/clients/{clientId}/document-types",
@@ -74,6 +76,7 @@
       "name": "Upload Document",
       "description": "Upload document",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://accounting-documents.api.datev.de/platform/v2/clients/{clientId}/documents",
