@@ -786,5 +786,17 @@
     "digests": {
       "./eval#EvalGateFailureSummary changed": "e122f8355902"
     }
+  },
+  {
+    "reason": "The optional filesystem history method is now getDependencyMetadataHistory. APIRoute refers to the same adapter through the route context, so its declaration digest changes too.",
+    "migration": "Rename readDependencyMetadataHistory to getDependencyMetadataHistory in custom filesystem adapters and calls. The arguments and result are unchanged. No route changes are required.",
+    "breaks": [
+      ".#APIRoute changed",
+      "src/platform/adapters/base#FileSystemAdapter changed"
+    ],
+    "digests": {
+      ".#APIRoute changed": "5f7ae8c4e1ed",
+      "src/platform/adapters/base#FileSystemAdapter changed": "b775170292fa"
+    }
   }
 ]
