@@ -32,6 +32,21 @@ describe("worker-script bootstrap source", () => {
     );
   });
 
+  it("loads its modules once their failure reaches the host, and before any request", async () => {
+    const source = await readTextFile(
+      fromFileUrl(new URL("./worker-script.ts", import.meta.url)),
+    );
+    const bootstrap = source.slice(source.indexOf("async function startFromBootstrap"));
+    const steps = [
+      "installWorkerExitNotifier();",
+      'await import("#veryfront/server/project-env/storage.ts")',
+      'await import("./worker-agent-support.ts")',
+      "apply(messagePortStart, port, []);",
+    ].map((step) => bootstrap.indexOf(step));
+    assertEquals(steps.includes(-1), false);
+    assertEquals(steps, steps.toSorted((left, right) => left - right));
+  });
+
   it("refuses agent code before anything that it imports runs", async () => {
     for (
       const path of [
