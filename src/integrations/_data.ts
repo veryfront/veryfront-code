@@ -62640,7 +62640,10 @@ export const connectors: IntegrationConfig[] = [
             "itemFields": [{ "name": "id" }, { "name": "product_id" }, { "name": "name" }, {
               "name": "status",
             }, { "name": "create_time" }],
-            "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }],
+            "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }, {
+              "name": "links",
+              "kind": "object-array",
+            }],
             "omitted": "billing cycles and payment preferences",
           },
         },
@@ -62767,8 +62770,11 @@ export const connectors: IntegrationConfig[] = [
               "name": "description",
               "maxLength": 200,
             }, { "name": "create_time" }],
-            "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }],
-            "omitted": "links",
+            "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }, {
+              "name": "links",
+              "kind": "object-array",
+            }],
+            "omitted": "product links",
           },
         },
       },
@@ -62954,6 +62960,7 @@ export const connectors: IntegrationConfig[] = [
             "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "default_template" }, {
               "name": "standard_template",
             }],
+            "outputFields": [{ "name": "links", "kind": "object-array" }],
             "omitted": "template details and settings",
           },
         },

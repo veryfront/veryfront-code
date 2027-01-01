@@ -313,5 +313,17 @@ describe("PayPal reads", () => {
     assertEquals(events.events, [{ id: "WH-1", event_type: "PAYMENT.CAPTURE.COMPLETED" }]);
     assertEquals(events.count, 1);
     assertEquals(events.links[0].rel, "next");
+
+    for (
+      const [toolName, key] of [
+        ["paypal__list_plans", "plans"],
+        ["paypal__list_products", "products"],
+        ["paypal__list_invoice_templates", "templates"],
+      ] as const
+    ) {
+      const page = compacted(toolName, { [key]: [{ id: "ID1", name: "One" }], links: [next] });
+      assertEquals(page[key][0].id, "ID1", toolName);
+      assertEquals(page.links, [next], toolName);
+    }
   });
 });

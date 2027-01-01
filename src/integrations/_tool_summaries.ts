@@ -3996,6 +3996,7 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "default_template" }, {
       "name": "standard_template",
     }],
+    "outputFields": [{ "name": "links", "kind": "object-array" }],
     "omitted": "template details and settings",
   },
   "paypal__list_invoices": {
@@ -4011,7 +4012,10 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "itemFields": [{ "name": "id" }, { "name": "product_id" }, { "name": "name" }, {
       "name": "status",
     }, { "name": "create_time" }],
-    "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }],
+    "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }, {
+      "name": "links",
+      "kind": "object-array",
+    }],
     "omitted": "billing cycles and payment preferences",
   },
   "paypal__list_products": {
@@ -4021,8 +4025,11 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
       "name": "description",
       "maxLength": 200,
     }, { "name": "create_time" }],
-    "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }],
-    "omitted": "links",
+    "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }, {
+      "name": "links",
+      "kind": "object-array",
+    }],
+    "omitted": "product links",
   },
   "paypal__list_subscription_transactions": {
     "collectionKeys": ["transactions"],

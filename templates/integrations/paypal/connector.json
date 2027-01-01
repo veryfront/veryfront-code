@@ -365,6 +365,10 @@
               },
               {
                 "name": "total_pages"
+              },
+              {
+                "name": "links",
+                "kind": "object-array"
               }
             ]
           }
@@ -544,13 +548,17 @@
                 "name": "create_time"
               }
             ],
-            "omitted": "links",
+            "omitted": "product links",
             "outputFields": [
               {
                 "name": "total_items"
               },
               {
                 "name": "total_pages"
+              },
+              {
+                "name": "links",
+                "kind": "object-array"
               }
             ]
           }
@@ -805,7 +813,13 @@
                 "name": "standard_template"
               }
             ],
-            "omitted": "template details and settings"
+            "omitted": "template details and settings",
+            "outputFields": [
+              {
+                "name": "links",
+                "kind": "object-array"
+              }
+            ]
           }
         }
       }
