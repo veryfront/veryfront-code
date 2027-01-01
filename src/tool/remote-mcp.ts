@@ -2064,7 +2064,7 @@ export function createPlatformRemoteMCPToolSource(
  *
  * @example
  * ```ts
- * import { claimPlatformRemoteMCPToolSourceFactory } from "veryfront/tool";
+ * import { claimPlatformRemoteMCPToolSourceFactory } from "veryfront/internal/agent";
  *
  * const createPlatformSource = claimPlatformRemoteMCPToolSourceFactory();
  * ```
