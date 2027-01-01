@@ -28,12 +28,7 @@
       "status": "beta"
     },
     "./chat": {
-      "status": "stable",
-      "unstableExports": [
-        "HostedStreamPartForUiChunkMapping",
-        "HostedUiChunkMappingOptions",
-        "mapHostedStreamPartToChatUiChunks"
-      ]
+      "status": "stable"
     },
     "./chat/ag-ui": {
       "status": "beta"
@@ -457,57 +452,19 @@
       "status": "beta"
     },
     "./task": {
-      "status": "stable",
-      "unstableExports": [
-        "discoverProjectTaskRuntime",
-        "findProjectRuntimeTask",
-        "formatProjectRuntimeDiscoveryErrors",
-        "listProjectRuntimeTasks",
-        "ProjectTaskRuntimeDiscovery",
-        "ProjectTaskRuntimeOptions",
-        "RunnableTask",
-        "runTask",
-        "RunTaskOptions",
-        "TaskRunResult"
-      ]
+      "status": "stable"
     },
     "./schedule": {
-      "status": "stable",
-      "unstableExports": [
-        "discoverSchedules",
-        "legacyScheduleTargetDiagnostic",
-        "ScheduleDiscoveryOptions",
-        "ScheduleDiscoveryResult"
-      ]
+      "status": "stable"
     },
     "./webhook": {
-      "status": "stable",
-      "unstableExports": [
-        "discoverWebhooks",
-        "PreparedWebhookInvocation",
-        "prepareWebhookInvocation",
-        "WebhookDiscoveryOptions",
-        "WebhookDiscoveryResult"
-      ]
+      "status": "stable"
     },
     "./llm": {
       "status": "stable"
     },
     "./mcp": {
-      "status": "stable",
-      "unstableExports": [
-        "clearMCPRegistry",
-        "formatSSEEvent",
-        "formatSSEPrimingEvent",
-        "formatSSERetry",
-        "getMCPRegistry",
-        "getMCPStats",
-        "MCPStats",
-        "SessionManager",
-        "Task",
-        "TaskStore",
-        "ToolListEntry"
-      ]
+      "status": "stable"
     },
     "./middleware": {
       "status": "stable"
@@ -557,23 +514,7 @@
       "status": "beta"
     },
     "./oauth": {
-      "status": "stable",
-      "unstableExports": [
-        "AuthorizationUrlOptionsSchema",
-        "getAuthorizationUrlOptionsSchema",
-        "getOAuthProviderConfigSchema",
-        "getOAuthServiceConfigSchema",
-        "getOAuthStateSchema",
-        "getOAuthTokensSchema",
-        "getTokenExchangeOptionsSchema",
-        "getTokenExchangeResultSchema",
-        "OAuthProviderConfigSchema",
-        "OAuthServiceConfigSchema",
-        "OAuthStateSchema",
-        "OAuthTokensSchema",
-        "TokenExchangeOptionsSchema",
-        "TokenExchangeResultSchema"
-      ]
+      "status": "stable"
     },
     "./provider": {
       "status": "stable",
@@ -592,28 +533,7 @@
       "status": "stable"
     },
     "./integrations": {
-      "status": "stable",
-      "unstableExports": [
-        "createIntegrationErrorContext",
-        "EnvVarSchema",
-        "getRemoteIntegrationToolDefinitions",
-        "getRemoteIntegrationToolDiscovery",
-        "IntegrationConfigSchema",
-        "IntegrationEndpointHistoricalSummarySchema",
-        "IntegrationNameSchema",
-        "IntegrationPromptSchema",
-        "IntegrationToolSchema",
-        "isIntegrationErrorContext",
-        "isRemoteIntegrationTool",
-        "MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH",
-        "OAuthConfigSchema",
-        "OAuthFieldSchema",
-        "parseIntegrationToolIdentity",
-        "readIntegrationErrorContext",
-        "readIntegrationThrowableContext",
-        "RemoteIntegrationToolDiscoveryResult",
-        "runRemoteIntegrationTool"
-      ]
+      "status": "stable"
     },
     "./sandbox": {
       "status": "stable"

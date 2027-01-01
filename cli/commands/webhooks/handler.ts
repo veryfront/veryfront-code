@@ -1,6 +1,7 @@
 import { withProjectSourceContext } from "#cli/shared/project-source-context";
 import type { ParsedArgs } from "#cli/shared/types";
-import { discoverWebhooks, type WebhookDefinition } from "veryfront/webhook";
+import type { WebhookDefinition } from "veryfront/webhook";
+import { discoverWebhooks } from "../../../src/webhook/discovery.ts";
 import { outputTriggerList } from "../trigger-utils.ts";
 
 function formatWebhook(webhook: WebhookDefinition): string {

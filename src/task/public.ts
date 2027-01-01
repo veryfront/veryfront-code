@@ -15,22 +15,5 @@
  * };
  * ```
  */
-export {
-  discoverProjectTaskRuntime,
-  findProjectRuntimeTask,
-  formatProjectRuntimeDiscoveryErrors,
-  isTaskDefinition,
-  listProjectRuntimeTasks,
-  RetryableError,
-  runTask,
-} from "./index.ts";
-export type {
-  ProjectTaskRuntimeDiscovery,
-  ProjectTaskRuntimeOptions,
-  RunnableTask,
-  RunTaskOptions,
-  TaskChildRequest,
-  TaskContext,
-  TaskDefinition,
-  TaskRunResult,
-} from "./index.ts";
+export { isTaskDefinition, RetryableError } from "./index.ts";
+export type { TaskChildRequest, TaskContext, TaskDefinition } from "./index.ts";

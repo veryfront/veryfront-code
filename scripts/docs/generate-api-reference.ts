@@ -624,12 +624,8 @@ const DESCRIPTIONS: Record<string, Record<string, string>> = {
     registerTool: "Register tool with MCP",
     registerPrompt: "Register prompt with MCP",
     registerResource: "Register resource with MCP",
-    getMCPRegistry: "Get tool/prompt/resource registry",
-    getMCPStats: "Get registered capability stats",
-    clearMCPRegistry: "Clear all registries",
     MCPServer: "MCP server instance",
     MCPServerConfig: "`createMCPServer()` config",
-    MCPStats: "Registry statistics",
     MCPTool: "MCP-exposed tool",
   },
 
@@ -744,17 +740,6 @@ const DESCRIPTIONS: Record<string, Record<string, string>> = {
   },
 
   "veryfront/integrations": {
-    EnvVarSchema: "Validates environment variable configuration metadata",
-    IntegrationConfigSchema:
-      "Validates complete integration connector configuration spec",
-    IntegrationNameSchema:
-      "Validates integration name against allowed enum values",
-    IntegrationPromptSchema:
-      "Validates predefined prompt configuration for integrations",
-    IntegrationToolSchema:
-      "Validates tool definition from connector specification",
-    OAuthConfigSchema: "Validates OAuth/API key authentication configuration",
-    OAuthFieldSchema: "Validates OAuth form field configuration and mapping",
     clearConnectorCache: "Clear the connector cache (for testing)",
     createIntegrationTools:
       "Generate Tool instances from connector specifications",
@@ -763,11 +748,6 @@ const DESCRIPTIONS: Record<string, Record<string, string>> = {
     getConnector: "Look up connector config by name from registry",
     getConnectorNames: "Return readonly array of all connector names",
     getIcon: "Return SVG icon string for integration by name",
-    getRemoteIntegrationToolDiscovery:
-      "List integration tools with a typed available or unavailable status",
-    getRemoteIntegrationToolDefinitions:
-      "List integration tool definitions, returning an empty list when discovery is unavailable",
-    runRemoteIntegrationTool: "Run a remote integration tool through the API",
     listConnectors: "Return readonly array of all connectors",
     registerIntegrationMCP:
       "Register integration tools into the MCP tool registry",
@@ -778,8 +758,6 @@ const DESCRIPTIONS: Record<string, Record<string, string>> = {
     IntegrationMCPConfig: "Configuration for registering integrations into MCP",
     IntegrationName: "Union type of valid integration name literals",
     IntegrationPrompt: "Predefined prompt template for integration use",
-    RemoteIntegrationToolDiscoveryResult:
-      "Typed integration tool catalog status for the current run",
     IntegrationTool: "Integration tool with endpoint execution spec",
     IntegrationToolMeta: "Tool metadata: name, description, write requirements",
     OAuthConfig: "OAuth/API key authentication type and parameters",
