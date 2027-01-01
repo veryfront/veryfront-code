@@ -220,11 +220,8 @@ describe("Klaviyo analytics", () => {
     ];
     for (const tool of connector.tools) {
       const id = tool.id!.replace("klaviyo__", "");
-      const kind = id === "remove_profiles_from_list"
-        ? "destructive"
-        : writes.includes(id)
-        ? "write"
-        : "read";
+      const ordinary = writes.includes(id) ? "write" : "read";
+      const kind = id === "remove_profiles_from_list" ? "destructive" : ordinary;
       assertEquals(tool.kind, kind, id);
       assertEquals(tool.requiresWrite, kind !== "read", id);
     }

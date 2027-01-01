@@ -47810,7 +47810,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "klaviyo__add_profiles_to_list",
       "name": "Add Profiles To List",
-      "description": "Add profiles to a list without changing consent",
+      "description": "Add profiles to a list",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
@@ -47833,9 +47833,10 @@ export const connectors: IntegrationConfig[] = [
         "body": {
           "data": {
             "type": "array",
-            "description": "One to 1,000 profile identifiers",
+            "description": "One to 1,000 profile identifiers. Membership changes preserve consent.",
             "inputSchema": {
-              "description": "One to 1,000 profile identifiers",
+              "description":
+                "One to 1,000 profile identifiers. Membership changes preserve consent.",
               "type": "array",
               "items": {
                 "type": "object",
@@ -47857,7 +47858,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "klaviyo__remove_profiles_from_list",
       "name": "Remove Profiles From List",
-      "description": "Remove profiles from a list without changing consent",
+      "description": "Remove profiles from a list",
       "requiresWrite": true,
       "kind": "destructive",
       "endpoint": {
@@ -47880,9 +47881,10 @@ export const connectors: IntegrationConfig[] = [
         "body": {
           "data": {
             "type": "array",
-            "description": "One to 1,000 profile identifiers",
+            "description": "One to 1,000 profile identifiers. Membership changes preserve consent.",
             "inputSchema": {
-              "description": "One to 1,000 profile identifiers",
+              "description":
+                "One to 1,000 profile identifiers. Membership changes preserve consent.",
               "type": "array",
               "items": {
                 "type": "object",
@@ -47954,7 +47956,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "klaviyo__get_event",
       "name": "Get Event",
-      "description": "Get a event",
+      "description": "Get an event",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
