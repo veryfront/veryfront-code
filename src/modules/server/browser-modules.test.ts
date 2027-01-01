@@ -3802,6 +3802,14 @@ describe("browser modules", () => {
       ],
       ["ui/a.ts", 'export const tag = (n) => `<script src="_vf_modules/ui/${n}.js"></script>`;'],
       ["ui/a.ts", `export const tag = '<script src="_vf_modules/ui/a.js"></script>';`],
+      [
+        "ui/a.ts",
+        `export const tag = "<script type=module src = " + "_vf_modules/ui/a.js" + "></script>";`,
+      ],
+      ["ui/café.ts", script('"_vf_modules/ui/café.js"')],
+      ["ui/a.ts", `export const list = "b," + "_vf_modules/ui/a.js";`],
+      ["ui/a.ts", `export const list = "b\\n" + "_vf_modules/ui/a.js";`],
+      ["ui/a.ts", "export const tag = '<script src=_vf_modules/ui/a.js></script>';"],
       ["ui/it's.ts", script('"/_vf_modules/ui/it\'s.js"')],
       ["ui/it's.ts", script("{`/_vf_modules/ui/it's${n}.js`}")],
       ["ui/a.ts", `const a = 1; // "_vf_modules/"\n${script('"/_vf_modules/ui/a.js"')}`],
@@ -3826,6 +3834,23 @@ describe("browser modules", () => {
       );
       const plain = await collect(files, undefined, false, undefined, false);
       assertEquals([plain.addressed.size, plain.paths], [0, paths], source);
+    }
+  });
+
+  it("reads a long text with many addresses in one pass", async () => {
+    for (
+      const repeated of ["=_vf_modules/", "=/_vf_modules/", "(../_vf_modules/", "&_vf_modules/"]
+    ) {
+      const files = {
+        "pages/index.tsx":
+          `import data from "../lib/data.json"; import "../lib/text.ts"; export default () => data;`,
+        "lib/data.json": JSON.stringify(repeated.repeat(100_000)),
+        "lib/text.ts": `export const text = "${repeated.repeat(100_000)}";`,
+      };
+      const startedAt = performance.now();
+      await collect(files);
+      // Reading the rest of the text again for each address takes minutes, or all memory.
+      assert(performance.now() - startedAt < 20_000);
     }
   });
 

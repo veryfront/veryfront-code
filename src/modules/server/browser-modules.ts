@@ -390,7 +390,7 @@ async function compileForBrowser(
   source: string,
   path: string,
   keepNames = true,
-  legalComments?: "none",
+  output: { charset?: "utf8"; legalComments?: "none" } = {},
 ): Promise<string> {
   // The same options as the browser pipeline: they decide which unused imports remain.
   const result = await getEsbuild().transform(source, {
@@ -403,7 +403,7 @@ async function compileForBrowser(
     minify: true,
     treeShaking: true,
     keepNames,
-    legalComments,
+    ...output,
     logLevel: "silent",
   });
   return result.code;
@@ -415,7 +415,10 @@ async function readOtherAddresses(source: string, path: string): Promise<Address
   const isNamed = found.addresses.length > 0 || found.addressPatterns.length > 0;
   if (!isNamed || /\.(?:mdx?|json)$/.test(path)) return found;
   try {
-    return findOtherAddresses(await compileForBrowser(source, path, true, "none"));
+    return findOtherAddresses(
+      await compileForBrowser(source, path, true, { charset: "utf8", legalComments: "none" }),
+      COMPILED_ADDRESS_START,
+    );
   } catch {
     return found;
   }
@@ -435,22 +438,25 @@ function decodeMdxImport(specifier: string): string {
 const MODULE_ROOT = "/_vf_modules/";
 /** What stands before a module address, with any folders that lead to it. */
 const ADDRESS_START = /(["'`=(])((?:\.{0,2}\/)*)(?=_vf_modules\/)/g;
+/** The same in compiled code, where joined texts can put any character before an address. */
+const COMPILED_ADDRESS_START = /(\\[nrtvfb]|[^\w$./@\\-])((?:\.{0,2}\/)*)(?=_vf_modules\/)/g;
 const ADDRESS_TEXT: Record<string, RegExp> = {
   '"': /[^\s"$\\<>?#]*/y,
   "'": /[^\s'$\\<>?#]*/y,
   "`": /[^\s`$\\<>?#]*/y,
 };
 const TEXT_UP_TO_ANY_QUOTE = /[^\s"'`$\\<>?#]*/y;
-const UNQUOTED_ADDRESS_TEXT = /[^\s"'`$\\<>?#)]*/y;
+/** Ends where another address starts, so that a text with many of them is read once. */
+const UNQUOTED_ADDRESS_TEXT = /(?:(?![^\w$./@\\-][./]*_vf_modules\/)[^\s"'`$\\<>?#)])*/y;
 
 /**
  * Find the addresses that `findModuleAddresses` does not read whole: those without a leading
  * slash, as in `<script src="_vf_modules/a.js">`, and those with a quote in a file name.
  */
-function findOtherAddresses(text: string): Addresses {
+function findOtherAddresses(text: string, addressStart = ADDRESS_START): Addresses {
   if (!text.includes("_vf_modules/")) return NO_ADDRESSES;
   const found: [address: string, end: number][] = [];
-  for (const { 0: start, 1: quote, 2: folders, index } of text.matchAll(ADDRESS_START)) {
+  for (const { 0: start, 1: quote, 2: folders, index } of text.matchAll(addressStart)) {
     const from = index + start.length;
     const read = (pattern: RegExp) => {
       pattern.lastIndex = from;
