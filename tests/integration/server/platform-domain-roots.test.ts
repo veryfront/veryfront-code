@@ -52,6 +52,21 @@ describe("domain-parser operator configuration", () => {
       assertEquals(configured.isVeryfrontDomain(`app.preview.${root}`), true);
     });
 
+    it("reads an environment address under an operator root", async () => {
+      const configured = await parserWithRoots(root);
+      const parsed = configured.parseProjectDomain(
+        `vfe---0y3mdbdz8bvsyssyv792px9mp-0y3mdbdz8bvsyssyv792px9mq.Production.${root}`,
+      );
+      assertEquals(parsed.slug, null);
+      assertEquals(parsed.environmentAddress, {
+        projectId: "10000000-1000-4000-8000-100000000001",
+        environmentId: "10000000-1000-4000-8000-100000000002",
+      });
+      for (const host of [`vfe---app.${root}`, `vfe---app.development.${root}`]) {
+        assertEquals(configured.parseProjectDomain(host).environmentAddress, null, host);
+      }
+    });
+
     it("does not claim unconfigured public wildcard DNS or adjacent labels", async () => {
       const unconfigured = await parserWithRoots(undefined);
       for (

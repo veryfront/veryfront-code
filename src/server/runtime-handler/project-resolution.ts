@@ -170,6 +170,8 @@ interface ProjectResolutionResult {
   proxyEnv: ProxyEnvironment | undefined;
   /** Parsed domain information */
   parsedDomain: ParsedDomain;
+  /** The host names an environment by ID, but no trusted proxy has checked the IDs and access. */
+  isUnknownEnvironmentAddress?: boolean;
 }
 
 interface ProjectResolutionOptions {
@@ -218,6 +220,10 @@ export async function resolveProject(
     parsedDomain.slug = opts.reqCtx.slug ?? null;
     parsedDomain.branch = opts.reqCtx.branch ?? null;
   }
+  // The proxy guard has matched both IDs in the address to the trusted identity.
+  if (opts.proxyTrusted && parsedDomain.environmentAddress) {
+    parsedDomain.slug = opts.reqCtx.slug ?? null;
+  }
   const configuredSlug = opts.config?.fs?.veryfront?.projectSlug;
   const resolvedSlugBeforeDefault = opts.reqCtx.slug || opts.wsSlugOverride || configuredSlug;
 
@@ -235,11 +241,13 @@ export async function resolveProject(
   let environmentName: string | undefined = headers.environmentName;
   let proxyEnv = parseProxyEnvironment(headers.environment ?? null);
 
+  const isEnvironmentAddress = parsedDomain.environmentAddress !== undefined;
   const shouldSkipDomainLookup = isInternalHost(host);
 
   // Custom domain lookup
   if (
     !projectSlug &&
+    !isEnvironmentAddress &&
     !parsedDomain.isVeryfrontDomain &&
     opts.config?.fs?.veryfront &&
     !shouldSkipDomainLookup
@@ -290,6 +298,7 @@ export async function resolveProject(
     parsedDomain.isVeryfrontDomain &&
     parsedDomain.isDraft === false &&
     projectSlug &&
+    !isEnvironmentAddress &&
     !releaseId &&
     !proxyAlreadyResolvedRelease &&
     opts.config?.fs?.veryfront &&
@@ -331,6 +340,7 @@ export async function resolveProject(
     environmentName,
     proxyEnv,
     parsedDomain,
+    isUnknownEnvironmentAddress: isEnvironmentAddress && !opts.proxyTrusted,
   });
 }
 
