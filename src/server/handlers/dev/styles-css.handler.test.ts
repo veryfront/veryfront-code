@@ -688,26 +688,35 @@ describe("server/handlers/dev/styles-css.handler", () => {
       null,
       client,
     );
-    const ctx = makeCtx(adapter, {
-      parsedDomain: { branch: "main" } as HandlerContext["parsedDomain"],
-    });
+    const contexts = [
+      makeCtx(adapter, {
+        parsedDomain: { branch: "main" } as HandlerContext["parsedDomain"],
+        releaseId: "rel-should-not-be-used",
+      }),
+      makeCtx(adapter, {
+        requestContext: { branch: "feature", mode: "preview", slug: PROJECT_SLUG, token: "" },
+        releaseId: "rel-should-not-be-used",
+      }),
+    ];
     const req = new Request("http://localhost/_vf_styles/styles.css");
 
     try {
-      clearCSSCache();
-      invalidateCompiler();
-      invalidateProjectStyleCaches();
-      invalidateProjectCandidateManifests();
-      invalidateProjectCandidateScans();
-      invalidateProjectCssImportScans();
+      for (const ctx of contexts) {
+        clearCSSCache();
+        invalidateCompiler();
+        invalidateProjectStyleCaches();
+        invalidateProjectCandidateManifests();
+        invalidateProjectCandidateScans();
+        invalidateProjectCssImportScans();
 
-      const result = await handler.handle(req, ctx);
-      const body = await result.response!.text();
+        const result = await handler.handle(req, ctx);
+        const body = await result.response!.text();
 
-      assertEquals(result.response!.status, 200);
-      assertEquals(body.length > 0, true);
-      assertEquals(resolveCalls, 0);
-      assertEquals(upsertCalls, 0);
+        assertEquals(result.response!.status, 200);
+        assertEquals(body.length > 0, true);
+        assertEquals(resolveCalls, 0);
+        assertEquals(upsertCalls, 0);
+      }
     } finally {
       fetchMock.restore();
       clearCSSCache();

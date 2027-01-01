@@ -3,7 +3,8 @@
  *
  * `WORKER_ISOLATION_SSR` asks for project page modules to be rendered only in
  * the project's worker, and `WORKER_ISOLATION_SSR_PROJECTS` asks for it for
- * the releases of single projects (`<project id>:enforced`). With either one, no
+ * the releases of single projects (`<project id>:enforced`), as does
+ * `WORKER_ISOLATION_SSR_PREVIEW_PROJECTS` for their previews. With any of them, no
  * host path may render (and so evaluate) such a page: pages render in the project worker
  * (`orchestrator/isolated-page-render.ts`), as do custom 404 and error pages
  * (`isolated-component-render.ts`) and the render page data takes its styles
@@ -23,6 +24,7 @@ import { rendererLogger } from "#veryfront/utils";
 import {
   getProjectRenderStage,
   parseProjectRenderStages,
+  PREVIEW_RENDER_STAGES_ENV,
   PROJECT_RENDER_STAGES_ENV,
   type ProjectRenderStage,
 } from "./project-render-stage.ts";
@@ -53,18 +55,21 @@ export function pageRenderTargetOf(ctx: {
   };
 }
 
-/** Whether the page is one of an `enforced` project. A page that may be a preview or not counts as released. */
+/**
+ * Whether the page belongs to releases or previews whose stage is `enforced`.
+ * When it may be either, one of them is enough.
+ */
 function isEnforced(target: PageRenderTarget | undefined): boolean {
-  return target?.environment !== "preview" &&
-    getProjectRenderStage(target?.projectId) === "enforced";
+  const { projectId, environment } = target ?? {};
+  return environment !== "preview" && getProjectRenderStage(projectId) === "enforced" ||
+    environment !== "production" && getProjectRenderStage(projectId, "preview") === "enforced";
 }
 
 /**
  * Whether the page renders only in the project's worker: every page with
- * `WORKER_ISOLATION_SSR`, or those of a project whose stage is `enforced`. That
- * stage leaves out previews, which no trial covers. It holds whatever the other
- * settings are, so a page that has no process to render in is refused
- * ({@link assertOwnProcess}).
+ * `WORKER_ISOLATION_SSR`, or those of releases or previews whose stage is
+ * `enforced`. That holds whatever the other settings are, so a page that has no
+ * process to render in is refused ({@link assertOwnProcess}).
  */
 export function rendersOnlyInWorker(target: PageRenderTarget | undefined): boolean {
   return isSSRIsolationEnabled() || isEnforced(target);
@@ -84,49 +89,85 @@ export function assertOwnProcess(target: PageRenderTarget | undefined): void {
 }
 
 /**
- * The environment of a request that names none. An enforced project's page then
- * counts as released, unless the server has `resolved` it as a preview.
+ * The environment of a request that names none. The page of a project with
+ * enforced releases or previews keeps what the server has `resolved`. Without
+ * that it counts as released if releases are enforced, and else as a preview.
  */
 export function unnamedEnvironment(
   projectId: string | undefined,
   resolved?: "preview" | "production",
 ): "preview" | "production" {
-  return isEnforced({ projectId }) ? resolved ?? "production" : "preview";
+  if (!isEnforced({ projectId })) return "preview";
+  return resolved ??
+    (isEnforced({ projectId, environment: "production" }) ? "production" : "preview");
+}
+
+interface ListedStages {
+  /** Of the releases. */
+  stage?: ProjectRenderStage;
+  previewStage?: ProjectRenderStage;
 }
 
 /** Where the pages of a listed project render, for the log. */
-function describeStage(stage: ProjectRenderStage) {
+function describeStages({ stage, previewStage }: ListedStages, serverRunsProjectCode: boolean) {
   const others = isSSRIsolationEnabled() ? "worker" : "server";
-  const missing = stage === "check" ? undefined : findProjectProcessGap();
+  const needsProcess = stage === "trial" || stage === "enforced" || previewStage === "enforced";
+  const missing = needsProcess ? findProjectProcessGap() : undefined;
   const enforced = missing === undefined ? "process" : "refused";
+  const releases = stage === "enforced" ? enforced : others;
+  const previews = previewStage === "enforced" ? enforced : others;
   return {
-    releases: stage === "enforced" ? enforced : others,
-    previews: others,
-    separated: false,
+    releases,
+    previews,
+    separated: releases === "process" && previews === "process" && !serverRunsProjectCode,
+    serverRunsProjectCode,
     ...(missing === undefined ? {} : { missing }),
   };
 }
 
-/**
- * Say at startup where the pages of each listed project render. No stage covers
- * previews, so none of these projects is separated from the server. A wrong
- * setting is reported here and affects only the listed projects.
- */
-export function logProjectRenderStages(): void {
-  const value = getHostEnv(PROJECT_RENDER_STAGES_ENV);
-  if (!value?.trim()) return;
+/** The projects a setting lists. Reports those it lists wrongly. */
+function readListedStages(setting: string): ReadonlyMap<string, ProjectRenderStage> {
   const ignored: string[] = [];
-  for (const [projectId, stage] of parseProjectRenderStages(value, ignored)) {
-    const described = describeStage(stage);
-    // Without its process a trial renders nothing there. An enforced project has no pages at all.
-    const withoutProcess = stage === "enforced" ? "error" : "warn";
-    const level = "missing" in described ? withoutProcess : "info";
-    rendererLogger[level]("Project render stage", { projectId, stage, ...described });
-  }
+  const stages = parseProjectRenderStages(getHostEnv(setting), ignored);
   if (ignored.length > 0) {
     rendererLogger.warn(
-      `${PROJECT_RENDER_STAGES_ENV} lists projects twice or without a known stage; their pages render as if they were not listed`,
+      `${setting} lists projects twice or without a known stage; their pages render as if they were not listed`,
       { projectIds: ignored },
+    );
+  }
+  return stages;
+}
+
+/**
+ * Say at startup where the pages of each listed project render. A project is
+ * separated from the server only when both its releases and its previews render
+ * in a process and the server may not run any project code itself, such as API
+ * routes, agents or middleware. A wrong setting is reported here and affects only the listed
+ * projects.
+ */
+export function logProjectRenderStages(serverRunsProjectCode: boolean): void {
+  const releases = readListedStages(PROJECT_RENDER_STAGES_ENV);
+  const previews = readListedStages(PREVIEW_RENDER_STAGES_ENV);
+  for (const projectId of new Set([...releases.keys(), ...previews.keys()])) {
+    const stage = releases.get(projectId);
+    const previewStage = previews.get(projectId);
+    const described = describeStages({ stage, previewStage }, serverRunsProjectCode);
+    const refused = described.releases === "refused" || described.previews === "refused";
+    // Without its process a trial renders nothing there. An enforced project has no pages at all.
+    const withoutProcess = refused ? "error" : "warn";
+    const level = "missing" in described ? withoutProcess : "info";
+    rendererLogger[level]("Project render stage", {
+      projectId,
+      stage,
+      previewStage,
+      ...described,
+    });
+  }
+  const withoutEffect = [...previews].filter(([, stage]) => stage !== "enforced");
+  if (withoutEffect.length > 0) {
+    rendererLogger.warn(
+      `${PREVIEW_RENDER_STAGES_ENV} lists projects with a stage that has no effect on previews yet`,
+      { projectIds: withoutEffect.map(([projectId]) => projectId) },
     );
   }
 }

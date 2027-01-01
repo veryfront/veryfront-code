@@ -861,6 +861,7 @@
   "tests/integration/semantic-unit-boundary/server/handlers/request/project-run-runtime-ownership-okf-inspector.test.ts": 0.02,
   "tests/integration/semantic-unit-boundary/server/handlers/request/project-run-runtime-ownership-probe.test.ts": 0.24,
   "tests/integration/semantic-unit-boundary/server/handlers/request/project-run/observation-request-intrinsics.test.ts": 0.01,
+  "tests/integration/semantic-unit-boundary/server/handlers/request/project-run/runtime-api-client.test.ts": 0.01,
   "tests/integration/semantic-unit-boundary/server/handlers/request/response-cleanup-intrinsics.test.ts": 0.01,
   "tests/integration/semantic-unit-boundary/src/agent/ag-ui/connected-local-runtime-security.test.ts": 0.76,
   "tests/integration/semantic-unit-boundary/src/agent/ag-ui/encoder-intrinsics.test.ts": 0.01,

@@ -1,5 +1,16 @@
 [
   {
+    "reason": "A schedule file can name the release environment with the optional runtimeTargetEnvironmentId field.",
+    "migration": "No application change is required. Set runtimeTargetEnvironmentId to the project environment UUID to select its deployed release.",
+    "compatible": true,
+    "breaks": [
+      "./schedule#ScheduleDefinition changed"
+    ],
+    "digests": {
+      "./schedule#ScheduleDefinition changed": "cd6836f1ca6b"
+    }
+  },
+  {
     "reason": "Environment responses expose the required serving deployment, hostname and domain metadata returned by the API. The shared type graph also changes the hashes of declarations already approved on main.",
     "migration": "Include active_deployment, hostname and domain_metadata when constructing typed Environment response fixtures. For no serving deployment, hostname or domains, use null, null and [] respectively.",
     "breaks": [
@@ -763,6 +774,17 @@
     ],
     "digests": {
       "./knowledge#OkfDocumentInspection changed": "7ba00f9f07df"
+    }
+  },
+  {
+    "reason": "Gate failures carry the label of the failed check, so a report names it in plain words.",
+    "migration": "None. The new label property is optional.",
+    "compatible": true,
+    "breaks": [
+      "./eval#EvalGateFailureSummary changed"
+    ],
+    "digests": {
+      "./eval#EvalGateFailureSummary changed": "e122f8355902"
     }
   }
 ]

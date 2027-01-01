@@ -15,7 +15,10 @@ import { mkdir, writeTextFile } from "#veryfront/compat/fs.ts";
 import { dirname, join } from "#veryfront/compat/path";
 import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
-import { PROJECT_RENDER_STAGES_ENV } from "#veryfront/rendering/project-render-stage.ts";
+import {
+  PREVIEW_RENDER_STAGES_ENV,
+  PROJECT_RENDER_STAGES_ENV,
+} from "#veryfront/rendering/project-render-stage.ts";
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import { MarkdownPreviewHandler } from "#veryfront/server/handlers/preview/markdown-preview.handler.ts";
 import { RSCHandler } from "#veryfront/server/handlers/request/rsc/index.ts";
@@ -217,20 +220,27 @@ describe(
           ["slug", { projectId: undefined, projectSlug: "isolated-server-surfaces" }],
         ] as const
       ) {
-        it(`refuses a release of an enforced project known by its ${named}`, async () => {
-          Deno.env.set(PROJECT_RENDER_STAGES_ENV, "isolated-server-surfaces:enforced");
-          const visit = (resolvedEnvironment: "preview" | "production") =>
-            answer(new RSCHandler(), "/_veryfront/rsc/render", {
-              isolated: false,
-              context: { ...context, resolvedEnvironment },
-            });
-          try {
-            assertRefused(await visit("production"));
-            assertEquals((await visit("preview")).status, 200);
-          } finally {
-            Deno.env.delete(PROJECT_RENDER_STAGES_ENV);
-          }
-        });
+        for (
+          const [setting, enforced, other] of [
+            [PROJECT_RENDER_STAGES_ENV, "production", "preview"],
+            [PREVIEW_RENDER_STAGES_ENV, "preview", "production"],
+          ] as const
+        ) {
+          it(`refuses an enforced ${enforced} of a project known by its ${named}`, async () => {
+            Deno.env.set(setting, "isolated-server-surfaces:enforced");
+            const visit = (resolvedEnvironment: "preview" | "production") =>
+              answer(new RSCHandler(), "/_veryfront/rsc/render", {
+                isolated: false,
+                context: { ...context, resolvedEnvironment },
+              });
+            try {
+              assertRefused(await visit(enforced));
+              assertEquals((await visit(other)).status, 200);
+            } finally {
+              Deno.env.delete(setting);
+            }
+          });
+        }
       }
 
       it("keeps endpoints that run no project code", async () => {

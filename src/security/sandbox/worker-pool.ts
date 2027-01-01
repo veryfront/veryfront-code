@@ -3866,7 +3866,10 @@ function resolveFlags(): void {
   // switch is a gate, not a surface: on its own it isolates nothing, and a
   // surface flag without it is inert in the other direction.
   // Projects listed on their own have a startup log line each (`logProjectRenderStages`).
-  const listsProjects = Boolean(getHostEnv("WORKER_ISOLATION_SSR_PROJECTS")?.trim());
+  const listsProjects = [
+    "WORKER_ISOLATION_SSR_PROJECTS",
+    "WORKER_ISOLATION_SSR_PREVIEW_PROJECTS",
+  ].some((name) => getHostEnv(name)?.trim());
   if (master && effectiveSurfaces === 0 && !listsProjects) {
     logger.warn(
       "WORKER_ISOLATION_ENABLED is set but no isolation surface is in force; the master switch enables nothing on its own",

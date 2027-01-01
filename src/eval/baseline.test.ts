@@ -37,6 +37,34 @@ function createReport(overrides: Partial<EvalReport> = {}): EvalReport {
 }
 
 describe("eval/baseline", () => {
+  it("matches a metric by name when its label wording changed since the baseline", () => {
+    const withLabel = (label: string, passed: number) => {
+      const report = createReport();
+      const metrics = report.summary.metrics.map((metric) => ({
+        ...metric,
+        label,
+        passed,
+        failed: 2 - passed,
+        passRate: passed / 2,
+      }));
+      return createReport({ summary: { ...report.summary, metrics } });
+    };
+
+    const comparison = compareEvalReports(
+      withLabel('Answer contains "15.21"', 1),
+      withLabel('Answer contained "15.21"', 2),
+    );
+
+    assertEquals(
+      comparison.metricDeltas.map(({ name, baselinePassRate, currentPassRate }) => ({
+        name,
+        baselinePassRate,
+        currentPassRate,
+      })),
+      [{ name: "answer.contains", baselinePassRate: 1, currentPassRate: 0.5 }],
+    );
+  });
+
   it("compares a current report to a saved baseline", () => {
     const baseline = createReport({
       runId: "evalrun_baseline",

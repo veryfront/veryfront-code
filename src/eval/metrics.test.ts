@@ -34,7 +34,7 @@ describe("eval/metrics", () => {
       severity: "gate",
       score: 1,
       pass: true,
-      label: "Answer matched the reference exactly",
+      label: "Answer matches the reference exactly",
     });
     assertEquals((await contains.evaluate(createRecord())).pass, true);
     assertEquals(
@@ -194,7 +194,7 @@ describe("eval/metrics", () => {
   it("fails operational budgets when measurements exceed the configured limits", async () => {
     const slow = await metrics.ops.latency({ maxMs: 10 }).budget().evaluate(createRecord());
     assertEquals(slow.pass, false, "a 42ms run must fail a maxMs of 10");
-    assertEquals(slow.explanation, undefined, "an over-budget failure is measured, not missing");
+    assertEquals(slow.explanation, "Took 42ms, over the limit of 10ms.");
     assertEquals(
       slow.evidence,
       { durationMs: 42, maxMs: 10 },
@@ -213,11 +213,7 @@ describe("eval/metrics", () => {
 
     const overTotal = await metrics.ops.tokens({ maxTotal: 10 }).budget().evaluate(createRecord());
     assertEquals(overTotal.pass, false, "16 total tokens must fail a maxTotal of 10");
-    assertEquals(
-      overTotal.explanation,
-      undefined,
-      "an over-limit failure is measured, not missing",
-    );
+    assertEquals(overTotal.explanation, "Used 16 total tokens (limit 10).");
     assertEquals(
       overTotal.evidence?.limits,
       { maxTotal: 10 },
@@ -228,6 +224,10 @@ describe("eval/metrics", () => {
       createRecord(),
     );
     assertEquals(overSplit.pass, false, "12 input and 4 output tokens must fail limits of 1");
+    assertEquals(
+      overSplit.explanation,
+      "Used 12 input tokens (limit 1) and 4 output tokens (limit 1).",
+    );
   });
 
   it("fails operational budgets closed when required measurements are missing", async () => {
@@ -300,7 +300,8 @@ describe("eval/metrics", () => {
         severity: "budget",
         score: 0,
         pass: false,
-        label: "Cost stayed under 0.5 credits",
+        label: "Cost within 0.5 credits",
+        explanation: "Used 1 credits, over the limit of 0.5.",
         evidence: {
           costCredits: 1,
           maxCredits: 0.5,
@@ -367,7 +368,7 @@ describe("eval/metrics", () => {
         severity: "gate",
         score: 1,
         pass: true,
-        label: 'Agent called tool "orders_lookup"',
+        label: 'Agent calls tool "orders_lookup"',
         evidence: {
           tool: "orders_lookup",
           calls: 1,
@@ -384,7 +385,7 @@ describe("eval/metrics", () => {
         severity: "gate",
         score: 1,
         pass: true,
-        label: 'Agent did not call tool "refunds_issue"',
+        label: 'Agent does not call tool "refunds_issue"',
         evidence: { tool: "refunds_issue", calls: 0 },
       },
     );
@@ -396,7 +397,7 @@ describe("eval/metrics", () => {
         severity: "gate",
         score: 1,
         pass: true,
-        label: 'Agent call count for tool "orders_lookup" was in range',
+        label: 'Agent call count for tool "orders_lookup" within range',
         evidence: { tool: "orders_lookup", calls: 1, expected: { exact: 1 } },
       },
     );
@@ -411,7 +412,9 @@ describe("eval/metrics", () => {
         severity: "gate",
         score: 0,
         pass: false,
-        label: 'Agent called tool "orders_lookup"',
+        label: 'Agent calls tool "orders_lookup"',
+        explanation:
+          'Expected a call to tool "orders_lookup" with input that includes {"orderId":"A1050"}, but its only call did not match.',
         evidence: {
           tool: "orders_lookup",
           calls: 1,
@@ -768,7 +771,7 @@ describe("eval/metrics", () => {
         severity: "soft",
         score: 0.5,
         pass: true,
-        label: "Knowledge citations were precise",
+        label: "Knowledge citation precision",
         evidence: {
           tool: "search_knowledge",
           citations: [
@@ -796,7 +799,7 @@ describe("eval/metrics", () => {
         severity: "gate",
         score: 0.5,
         pass: true,
-        label: "Knowledge citations were complete",
+        label: "Knowledge citation recall",
         evidence: {
           tool: "search_knowledge",
           citations: [
@@ -851,7 +854,7 @@ describe("eval/metrics", () => {
         severity: "gate",
         score: 0.5,
         pass: true,
-        label: "Knowledge citations were precise",
+        label: "Knowledge citation precision",
         evidence: {
           tool: "veryfront__search_knowledge",
           citations: [
@@ -911,7 +914,7 @@ describe("eval/metrics", () => {
         score: 0.9,
         pass: true,
         explanation: "Answer is supported by the retrieved SSO runbook.",
-        label: "Answer was grounded in its sources",
+        label: "Answer is grounded in its sources",
         evidence: {
           tool: "veryfront__search_knowledge",
           evidenceCount: 1,
@@ -973,7 +976,7 @@ describe("eval/metrics", () => {
         score: 0.95,
         pass: true,
         explanation: "Compact knowledge result contains enough support for the answer.",
-        label: "Answer was grounded in its sources",
+        label: "Answer is grounded in its sources",
         evidence: {
           tool: "search_knowledge",
           evidenceCount: 2,

@@ -36,6 +36,22 @@ describe("style artifact inputs", () => {
     });
   });
 
+  it("prefers the request branch over the domain when no selector is configured", () => {
+    const requestContext = { branch: "feature" };
+    for (const parsedDomain of [undefined, { branch: "main" }]) {
+      const ctx = context({}, { requestContext, parsedDomain });
+      assertEquals(resolveStyleArtifactBuildSelector({}, ctx), {
+        branch: "feature",
+        environmentName: undefined,
+        releaseId: undefined,
+      });
+      assertEquals(
+        resolveStyleArtifactBuildSelector({ branch: "explicit" }, ctx).branch,
+        "explicit",
+      );
+    }
+  });
+
   it("rejects missing and ambiguous selectors", () => {
     for (const config of [{}, { branch: "main", releaseId: "r1" }]) {
       assertThrows(

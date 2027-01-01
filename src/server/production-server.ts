@@ -468,7 +468,7 @@ export function startProductionServerWithDependencies(
           serverRunsProjectCode,
           isolationInForce: getIsolationPosture().inForce,
         });
-        logProjectRenderStages();
+        logProjectRenderStages(serverRunsProjectCode);
         // Config and extensions are loaded, so only release modules remain.
         await installModuleLoadGuard(serverRunsProjectCode);
         if (!isolatedRuntimeGrant) cacheSpaces.requireProject();
