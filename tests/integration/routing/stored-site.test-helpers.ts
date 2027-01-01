@@ -214,10 +214,13 @@ async function serveStoredSite(
       },
       handlers,
       async (path, content) => {
-        const version = adapter.getSourceSnapshotVersion();
         files[path] = content;
-        getAdapterTestTransport(adapter).poke({ branchName: branch, changedPaths: [path] });
-        await waitFor(() => Promise.resolve(adapter.getSourceSnapshotVersion() !== version));
+        const transport = getAdapterTestTransport(adapter);
+        const messages = transport.sockets.at(-1)!.sentMessages;
+        const answered = messages.length;
+        transport.poke({ branchName: branch, changedPaths: [path] });
+        // Sent when the server is done with the edit. Before that the source changes twice.
+        await waitFor(() => Promise.resolve(messages.length > answered));
       },
     );
   } finally {
