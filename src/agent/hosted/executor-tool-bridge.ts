@@ -5,6 +5,7 @@ import { markProjectPersonActionRequest } from "./project-person-action.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { copyPrivateSet, createPrivateSet } from "#veryfront/security/private-set.ts";
 import { copyPrivateMap, createPrivateMap } from "#veryfront/security/private-map.ts";
+import { WORKER_CONSOLE_LIMIT } from "#veryfront/security/sandbox/worker-console.ts";
 import { pushPrivateArray } from "#veryfront/security/private-array.ts";
 import {
   chainPrivatePromise,
@@ -89,12 +90,15 @@ export function createExecutorToolBroker(options: {
   maxCalls: number;
   maxConcurrent: number;
   limits?: Partial<ExecutorToolLimits>;
+  /** Project tool streams can carry console lines separately from progress. */
+  runWithConsole?: <T>(fn: () => T, send: (frame: JsonValue) => void) => T;
   /** Trusted private writer hook; absent preserves the released tool path. */
   admitToolCall?: AdmitExecutorToolCall;
   /** Host-owned record of skill bodies the brokered model requests delivered. */
   skillObservation?: ExecutorSkillObservation;
 }): ReadonlyMap<string, ExecutorOperation> {
   const limits = executorToolLimits(options.limits);
+  const runWithConsole = hasOwn(options, "runWithConsole") ? options.runWithConsole : undefined;
   const skillObservation = options.skillObservation;
   const admitToolCall = options.admitToolCall;
   if (admitToolCall !== undefined && typeof admitToolCall !== "function") {
@@ -278,7 +282,7 @@ export function createExecutorToolBroker(options: {
       };
       assertAllowedCall();
       const result = yield* callWithProgress({
-        async invoke(context) {
+        async invoke(context, send) {
           remoteRetirement = capability.retired;
           try {
             if (call?.toolApproval === 1 && capability.toolApproval) {
@@ -310,10 +314,12 @@ export function createExecutorToolBroker(options: {
               call
                 ? apply(capability.execute, capability.source, [call.toolName, call.args, context])
                 : apply(capability.list, capability.source, [context]);
-            const execute = () =>
+            const executeTool = () =>
               call?.registeredToolCall
                 ? withRegisteredToolCall(call.toolName, call.registeredToolCall, dispatch)
                 : dispatch();
+            const execute = () =>
+              call && runWithConsole ? runWithConsole(executeTool, send) : executeTool();
             const result = await observePrivatePromise(
               receipt
                 ? runWithToolCallAdmissionReceipt(receipt, assertCall, execute, admitToolCall)
@@ -420,7 +426,7 @@ export function createExecutorToolBroker(options: {
 
 /** Keep original execution and publisher promises inside the channel handler lifetime. */
 async function* callWithProgress(options: {
-  invoke(context: ToolExecutionContext): Promise<unknown>;
+  invoke(context: ToolExecutionContext, send: (frame: JsonValue) => void): Promise<unknown>;
   context: ToolExecutionContext;
   observedSkillBodies: readonly ProviderObservedSkillBody[];
   publisher: ToolExecutionContext["publishDataEvent"];
@@ -547,9 +553,15 @@ async function* callWithProgress(options: {
   });
   // Only host-verified observations count; executor-side state never crosses the channel.
   setProviderObservedSkillBodies(context, options.observedSkillBodies);
+  const lines: JsonValue[] = [];
+  const send = (frame: JsonValue) => {
+    if (!accepting || lines.length >= WORKER_CONSOLE_LIMIT + 1) return;
+    pushPrivateArray(lines, frame);
+    wake?.();
+  };
   const started = chainPrivatePromise(resolvePrivatePromise(), () => {
     check();
-    return options.invoke(context);
+    return options.invoke(context, send);
   });
   const completed = chainPrivatePromise(started, (value) => {
     result = value;
@@ -565,6 +577,13 @@ async function* callWithProgress(options: {
   });
   try {
     while (true) {
+      // Deliver even the last line of a throwing tool before its failure frame.
+      for (let index = 0; index < lines.length; index++) {
+        options.assertActive();
+        options.signal.throwIfAborted();
+        yield lines[index]!;
+      }
+      lines.length = 0;
       assertPublicationHealthy();
       check();
       const next = hasOwn(queue, queueHead) ? queue[queueHead] : undefined;

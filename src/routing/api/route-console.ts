@@ -13,7 +13,7 @@
  * @module routing/api/route-console
  */
 
-import { AsyncLocalStorage } from "node:async_hooks";
+import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import type { Logger } from "#veryfront/utils/logger/logger.ts";
 import {
   isFrameworkConsoleWrite,
@@ -66,7 +66,13 @@ interface RouteConsoleScope extends ConsoleCaptureOptions {
   readonly logger: Logger;
 }
 
-const routeConsoleScope = new AsyncLocalStorage<RouteConsoleScope>();
+type ConsoleTransport = (level: LoggerMethod, format: () => string) => void;
+const routeConsoleScope = createPrivateAsyncLocalStorage<RouteConsoleScope | ConsoleTransport>();
+
+/** A separate process has no request logger. Never fall back to printing its raw arguments. */
+export function runWithConsoleTransport<T>(fn: () => T, send: ConsoleTransport): T {
+  return routeConsoleScope.run(send, fn);
+}
 
 // Intrinsics captured before project code runs, so formatting never calls a
 // method project code replaced: values are only read through descriptors,
@@ -301,9 +307,18 @@ function captureWrapper(method: CapturedMethod, original: ConsoleFunction): Cons
   const wrapper = function routeConsoleCapture(this: unknown, ...args: unknown[]): void {
     const scope = routeConsoleScope.getStore();
     const loggerMethod = LOGGER_METHOD[method];
+    if (!scope || isFrameworkConsoleWrite()) return apply(original, this ?? console, args);
+    if (typeof scope === "function") {
+      try {
+        scope(loggerMethod, () => formatRouteConsoleMessage(args));
+      } catch {
+        // Logging is best effort. A failed transport drops only this line.
+      }
+      return;
+    }
     // A level the logger would drop goes to the console as before, so a
     // route's `console.debug` or `console.log` is never silently lost.
-    if (scope && !isFrameworkConsoleWrite() && isLogLevelEnabled(LOGGER_LEVEL[loggerMethod])) {
+    if (isLogLevelEnabled(LOGGER_LEVEL[loggerMethod])) {
       try {
         if (!scope.accepts || scope.accepts(scope.logger)) {
           scope.logger[loggerMethod](formatRouteConsoleMessage(args));
@@ -378,7 +393,8 @@ function openScope(options: ConsoleCaptureOptions): RouteConsoleScope | undefine
 
 /** The fields of the capture that is active now. */
 export function getConsoleCaptureFields(): ConsoleCaptureFields | undefined {
-  return routeConsoleScope.getStore()?.fields;
+  const scope = routeConsoleScope.getStore();
+  return typeof scope === "function" ? undefined : scope?.fields;
 }
 
 /** Runs framework code that captured code calls, with its console output left uncaptured. */
