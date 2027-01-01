@@ -598,7 +598,7 @@ describe(
       }
     });
 
-    it("rejects project modules that claim the reserved namespace through registerShared", async () => {
+    it("rejects project modules that claim the reserved namespace through registerTool", async () => {
       const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-reserved-shared-tool-id-" });
 
       try {

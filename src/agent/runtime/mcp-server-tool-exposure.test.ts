@@ -6,8 +6,7 @@ import type { AgentConfig } from "#veryfront/agent";
 import { agentRegistry } from "../composition/index.ts";
 import { scriptedModel } from "./model-runtime.test-helpers.ts";
 import { tool } from "#veryfront/tool";
-import { toolRegistry } from "#veryfront/tool/registry.ts";
-import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
+import { toolRegistry, toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { WIKI_MCP_TOOLS, withMockMcpServer } from "./mcp-server.test-helpers.ts";
 

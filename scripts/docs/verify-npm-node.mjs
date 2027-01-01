@@ -114,7 +114,10 @@ try {
   assertType(toolMod.dynamicTool, "function", "dynamicTool is function");
   assertType(toolMod.executeTool, "function", "executeTool is function");
   assertType(toolMod.createRemoteMCPToolSource, "function", "createRemoteMCPToolSource is function");
-  assert(toolMod.toolRegistry !== undefined, "toolRegistry exists");
+  assertType(toolMod.getTool, "function", "getTool is function");
+  assertType(toolMod.getAllTools, "function", "getAllTools is function");
+  assertType(toolMod.registerTool, "function", "registerTool is function");
+  assert(!("toolRegistry" in toolMod), "toolRegistry is not public");
 
   // Sanity: create a tool and verify it has the right shape
   const { z } = await import(resolve(NPM, "node_modules/zod/index.cjs"));
@@ -292,7 +295,10 @@ console.log("veryfront/prompt:");
 try {
   const promptMod = await imp("./prompt");
   assertType(promptMod.prompt, "function", "prompt is function");
-  assert(promptMod.promptRegistry !== undefined, "promptRegistry exists");
+  assertType(promptMod.getPrompt, "function", "getPrompt is function");
+  assertType(promptMod.getAllPrompts, "function", "getAllPrompts is function");
+  assertType(promptMod.registerPrompt, "function", "registerPrompt is function");
+  assert(!("promptRegistry" in promptMod), "promptRegistry is not public");
   console.log("  OK    prompt — 2 checks");
 } catch (err) {
   failed++;
@@ -305,7 +311,10 @@ console.log("veryfront/resource:");
 try {
   const resMod = await imp("./resource");
   assertType(resMod.resource, "function", "resource is function");
-  assert(resMod.resourceRegistry !== undefined, "resourceRegistry exists");
+  assertType(resMod.getResource, "function", "getResource is function");
+  assertType(resMod.getAllResources, "function", "getAllResources is function");
+  assertType(resMod.registerResource, "function", "registerResource is function");
+  assert(!("resourceRegistry" in resMod), "resourceRegistry is not public");
   console.log("  OK    resource — 2 checks");
 } catch (err) {
   failed++;

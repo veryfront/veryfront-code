@@ -1,9 +1,8 @@
-import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
+import { toolRegistry, toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import { skillRegistryInternal } from "#veryfront/skill/registry.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { clearRegistryScope } from "#veryfront/registry/project-scoped-registry-manager.ts";
 import { getAgent } from "#veryfront/agent";
-import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import {
   assert,
