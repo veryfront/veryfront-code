@@ -4,23 +4,6 @@ import { type ApiArgs, type ApiConfig, type ApiResult, callOperation } from "./c
 /** Typed REST operations in the agents domain. */
 export function createAgentsApi(config: ApiConfig) {
   return {
-    createAccountAgentChatAttachment: (
-      ...args: ApiArgs<"createAccountAgentChatAttachment">
-    ): Promise<ApiResult<"createAccountAgentChatAttachment", false>> =>
-      callOperation<"createAccountAgentChatAttachment", false>(
-        config,
-        {
-          "route": "/accounts/{account_id}/agent-chats/attachments",
-          "method": "POST",
-          "parameters": [{ "name": "account_id", "in": "path", "required": true }],
-          "bodyRequired": true,
-          "media": ["application/json"],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     createAgent: (...args: ApiArgs<"createAgent">): Promise<ApiResult<"createAgent", false>> =>
       callOperation<"createAgent", false>(
         config,
@@ -62,21 +45,18 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    createAgentLabel: (
-      ...args: ApiArgs<"createAgentLabel">
-    ): Promise<ApiResult<"createAgentLabel", false>> =>
-      callOperation<"createAgentLabel", false>(
+    createEval: (...args: ApiArgs<"createEval">): Promise<ApiResult<"createEval", false>> =>
+      callOperation<"createEval", false>(
         config,
         {
-          "route": "/projects/{project_reference}/agents/{agent_id}/labels",
+          "route": "/projects/{project_reference}/evals",
           "method": "POST",
-          "parameters": [
-            { "name": "project_reference", "in": "path", "required": true },
-            { "name": "agent_id", "in": "path", "required": true },
-            { "name": "source_target_kind", "in": "query", "required": false },
-            { "name": "target_branch_id", "in": "query", "required": false },
-          ],
-          "bodyRequired": false,
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "source_target_kind",
+            "in": "query",
+            "required": false,
+          }, { "name": "target_branch_id", "in": "query", "required": false }],
+          "bodyRequired": true,
           "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],
@@ -117,6 +97,27 @@ export function createAgentsApi(config: ApiConfig) {
             "required": false,
           }, { "name": "target_branch_id", "in": "query", "required": false }],
           "bodyRequired": true,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    createRetrievalDocument: (
+      ...args: ApiArgs<"createRetrievalDocument">
+    ): Promise<ApiResult<"createRetrievalDocument", false>> =>
+      callOperation<"createRetrievalDocument", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/knowledge/retrieval-documents",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "branch",
+            "in": "query",
+            "required": false,
+          }],
+          "bodyRequired": false,
           "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],
@@ -181,48 +182,6 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    createWorkflow: (
-      ...args: ApiArgs<"createWorkflow">
-    ): Promise<ApiResult<"createWorkflow", false>> =>
-      callOperation<"createWorkflow", false>(
-        config,
-        {
-          "route": "/projects/{project_reference}/workflows",
-          "method": "POST",
-          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
-            "name": "source_target_kind",
-            "in": "query",
-            "required": false,
-          }, { "name": "target_branch_id", "in": "query", "required": false }],
-          "bodyRequired": true,
-          "media": ["application/json"],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    deleteAccountAgentChat: (
-      ...args: ApiArgs<"deleteAccountAgentChat">
-    ): Promise<ApiResult<"deleteAccountAgentChat", false>> =>
-      callOperation<"deleteAccountAgentChat", false>(
-        config,
-        {
-          "route": "/accounts/{account_id}/agent-chats/{conversation_id}",
-          "method": "DELETE",
-          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
-            "name": "conversation_id",
-            "in": "path",
-            "required": true,
-          }],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     deleteAccountAgentDelegationAllowance: (
       ...args: ApiArgs<"deleteAccountAgentDelegationAllowance">
     ): Promise<ApiResult<"deleteAccountAgentDelegationAllowance", false>> =>
@@ -265,18 +224,15 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    deleteAgentLabel: (
-      ...args: ApiArgs<"deleteAgentLabel">
-    ): Promise<ApiResult<"deleteAgentLabel", false>> =>
-      callOperation<"deleteAgentLabel", false>(
+    deleteEval: (...args: ApiArgs<"deleteEval">): Promise<ApiResult<"deleteEval", false>> =>
+      callOperation<"deleteEval", false>(
         config,
         {
-          "route": "/projects/{project_reference}/agents/{agent_id}/labels/{label_id}",
+          "route": "/projects/{project_reference}/evals/{eval_id}",
           "method": "DELETE",
           "parameters": [
             { "name": "project_reference", "in": "path", "required": true },
-            { "name": "agent_id", "in": "path", "required": true },
-            { "name": "label_id", "in": "path", "required": true },
+            { "name": "eval_id", "in": "path", "required": true },
             { "name": "source_target_kind", "in": "query", "required": false },
             { "name": "target_branch_id", "in": "query", "required": false },
           ],
@@ -347,6 +303,29 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    deleteRetrievalDocument: (
+      ...args: ApiArgs<"deleteRetrievalDocument">
+    ): Promise<ApiResult<"deleteRetrievalDocument", false>> =>
+      callOperation<"deleteRetrievalDocument", false>(
+        config,
+        {
+          "route":
+            "/projects/{project_reference}/knowledge/retrieval-documents/{retrieval_document_id}",
+          "method": "DELETE",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "retrieval_document_id", "in": "path", "required": true },
+            { "name": "expected_revision", "in": "query", "required": false },
+            { "name": "branch", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     deleteSkill: (...args: ApiArgs<"deleteSkill">): Promise<ApiResult<"deleteSkill", false>> =>
       callOperation<"deleteSkill", false>(
         config,
@@ -407,22 +386,44 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    deleteWorkflow: (
-      ...args: ApiArgs<"deleteWorkflow">
-    ): Promise<ApiResult<"deleteWorkflow", false>> =>
-      callOperation<"deleteWorkflow", false>(
+    exportKnowledgeBundle: (
+      ...args: ApiArgs<"exportKnowledgeBundle">
+    ): Promise<ApiResult<"exportKnowledgeBundle", false>> =>
+      callOperation<"exportKnowledgeBundle", false>(
         config,
         {
-          "route": "/projects/{project_reference}/workflows/{workflow_id}",
-          "method": "DELETE",
+          "route": "/projects/{project_reference}/knowledge/bundles/export",
+          "method": "GET",
           "parameters": [
             { "name": "project_reference", "in": "path", "required": true },
-            { "name": "workflow_id", "in": "path", "required": true },
-            { "name": "source_target_kind", "in": "query", "required": false },
-            { "name": "target_branch_id", "in": "query", "required": false },
+            { "name": "branch_id", "in": "query", "required": false },
+            { "name": "release_id", "in": "query", "required": false },
+            { "name": "root_path", "in": "query", "required": true },
           ],
           "bodyRequired": false,
           "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    findKnowledgeIngestSource: (
+      ...args: ApiArgs<"findKnowledgeIngestSource">
+    ): Promise<ApiResult<"findKnowledgeIngestSource", false>> =>
+      callOperation<"findKnowledgeIngestSource", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/knowledge/ingest-source",
+          "method": "POST",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "ref", "in": "query", "required": false },
+            { "name": "branch", "in": "query", "required": false },
+            { "name": "branch_id", "in": "query", "required": false },
+          ],
+          "bodyRequired": true,
+          "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],
         },
@@ -442,50 +443,6 @@ export function createAgentsApi(config: ApiConfig) {
             "in": "path",
             "required": true,
           }],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    getAccountAgentChat: (
-      ...args: ApiArgs<"getAccountAgentChat">
-    ): Promise<ApiResult<"getAccountAgentChat", false>> =>
-      callOperation<"getAccountAgentChat", false>(
-        config,
-        {
-          "route": "/accounts/{account_id}/agent-chats/{conversation_id}",
-          "method": "GET",
-          "parameters": [
-            { "name": "account_id", "in": "path", "required": true },
-            { "name": "conversation_id", "in": "path", "required": true },
-            { "name": "limit", "in": "query", "required": false },
-            { "name": "cursor", "in": "query", "required": false },
-          ],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    getAccountAgentChatAttachmentUrl: (
-      ...args: ApiArgs<"getAccountAgentChatAttachmentUrl">
-    ): Promise<ApiResult<"getAccountAgentChatAttachmentUrl", false>> =>
-      callOperation<"getAccountAgentChatAttachmentUrl", false>(
-        config,
-        {
-          "route":
-            "/accounts/{account_id}/agent-chats/{conversation_id}/attachments/{upload_id}/url",
-          "method": "GET",
-          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
-            "name": "conversation_id",
-            "in": "path",
-            "required": true,
-          }, { "name": "upload_id", "in": "path", "required": true }],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -627,6 +584,45 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    getEval: (...args: ApiArgs<"getEval">): Promise<ApiResult<"getEval", false>> =>
+      callOperation<"getEval", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/evals/{eval_id}",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "eval_id", "in": "path", "required": true },
+            { "name": "source_target_kind", "in": "query", "required": false },
+            { "name": "runtime_target_kind", "in": "query", "required": false },
+            { "name": "target_environment_id", "in": "query", "required": false },
+            { "name": "target_branch_id", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getKnowledgeGraph: (
+      ...args: ApiArgs<"getKnowledgeGraph">
+    ): Promise<ApiResult<"getKnowledgeGraph", false>> =>
+      callOperation<"getKnowledgeGraph", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/knowledge/graph",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     getProjectCapabilities: (
       ...args: ApiArgs<"getProjectCapabilities">
     ): Promise<ApiResult<"getProjectCapabilities", false>> =>
@@ -644,6 +640,23 @@ export function createAgentsApi(config: ApiConfig) {
           ],
           "bodyRequired": false,
           "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getProjectKnowledgeIndexStatus: (
+      ...args: ApiArgs<"getProjectKnowledgeIndexStatus">
+    ): Promise<ApiResult<"getProjectKnowledgeIndexStatus", false>> =>
+      callOperation<"getProjectKnowledgeIndexStatus", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/knowledge/index-status",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],
         },
@@ -686,6 +699,28 @@ export function createAgentsApi(config: ApiConfig) {
             { "name": "target_environment_id", "in": "query", "required": false },
             { "name": "target_branch_id", "in": "query", "required": false },
           ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getRetrievalDocument: (
+      ...args: ApiArgs<"getRetrievalDocument">
+    ): Promise<ApiResult<"getRetrievalDocument", false>> =>
+      callOperation<"getRetrievalDocument", false>(
+        config,
+        {
+          "route":
+            "/projects/{project_reference}/knowledge/retrieval-documents/{retrieval_document_id}",
+          "method": "GET",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "retrieval_document_id",
+            "in": "path",
+            "required": true,
+          }, { "name": "branch", "in": "query", "required": false }],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -810,28 +845,6 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    getWorkflow: (...args: ApiArgs<"getWorkflow">): Promise<ApiResult<"getWorkflow", false>> =>
-      callOperation<"getWorkflow", false>(
-        config,
-        {
-          "route": "/projects/{project_reference}/workflows/{workflow_id}",
-          "method": "GET",
-          "parameters": [
-            { "name": "project_reference", "in": "path", "required": true },
-            { "name": "workflow_id", "in": "path", "required": true },
-            { "name": "runtime_target_kind", "in": "query", "required": false },
-            { "name": "target_environment_id", "in": "query", "required": false },
-            { "name": "target_branch_id", "in": "query", "required": false },
-            { "name": "source_target_kind", "in": "query", "required": false },
-          ],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     grantAccountAgentDelegationConsent: (
       ...args: ApiArgs<"grantAccountAgentDelegationConsent">
     ): Promise<ApiResult<"grantAccountAgentDelegationConsent", false>> =>
@@ -846,6 +859,27 @@ export function createAgentsApi(config: ApiConfig) {
             "required": true,
           }],
           "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    ingestKnowledge: (
+      ...args: ApiArgs<"ingestKnowledge">
+    ): Promise<ApiResult<"ingestKnowledge", false>> =>
+      callOperation<"ingestKnowledge", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/knowledge/ingest",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+          }],
+          "bodyRequired": true,
           "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],
@@ -967,27 +1001,6 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    listAccountAgentChats: (
-      ...args: ApiArgs<"listAccountAgentChats">
-    ): Promise<ApiResult<"listAccountAgentChats", false>> =>
-      callOperation<"listAccountAgentChats", false>(
-        config,
-        {
-          "route": "/accounts/{account_id}/agent-chats",
-          "method": "GET",
-          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-          }, { "name": "cursor", "in": "query", "required": false }],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     listAccountAgentDelegationAllowances: (
       ...args: ApiArgs<"listAccountAgentDelegationAllowances">
     ): Promise<ApiResult<"listAccountAgentDelegationAllowances", false>> =>
@@ -1069,28 +1082,6 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    listAgentLabels: (
-      ...args: ApiArgs<"listAgentLabels">
-    ): Promise<ApiResult<"listAgentLabels", false>> =>
-      callOperation<"listAgentLabels", false>(
-        config,
-        {
-          "route": "/projects/{project_reference}/agents/{agent_id}/labels",
-          "method": "GET",
-          "parameters": [
-            { "name": "project_reference", "in": "path", "required": true },
-            { "name": "agent_id", "in": "path", "required": true },
-            { "name": "source_target_kind", "in": "query", "required": false },
-            { "name": "target_branch_id", "in": "query", "required": false },
-          ],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     listAgents: (...args: ApiArgs<"listAgents">): Promise<ApiResult<"listAgents", false>> =>
       callOperation<"listAgents", false>(
         config,
@@ -1103,32 +1094,6 @@ export function createAgentsApi(config: ApiConfig) {
             { "name": "target_environment_id", "in": "query", "required": false },
             { "name": "target_branch_id", "in": "query", "required": false },
             { "name": "source_target_kind", "in": "query", "required": false },
-          ],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    listAgentTemplates: (
-      ...args: ApiArgs<"listAgentTemplates">
-    ): Promise<ApiResult<"listAgentTemplates", false>> =>
-      callOperation<"listAgentTemplates", false>(
-        config,
-        {
-          "route": "/agent-templates",
-          "method": "GET",
-          "parameters": [
-            { "name": "cursor", "in": "query", "required": false },
-            { "name": "limit", "in": "query", "required": false },
-            { "name": "search", "in": "query", "required": false },
-            { "name": "category", "in": "query", "required": false },
-            { "name": "kind", "in": "query", "required": false },
-            { "name": "origin", "in": "query", "required": false },
-            { "name": "sort_by", "in": "query", "required": false },
-            { "name": "sort_order", "in": "query", "required": false },
           ],
           "bodyRequired": false,
           "media": [],
@@ -1157,6 +1122,83 @@ export function createAgentsApi(config: ApiConfig) {
           ],
           "bodyRequired": false,
           "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listEvalRuns: (...args: ApiArgs<"listEvalRuns">): Promise<ApiResult<"listEvalRuns", false>> =>
+      callOperation<"listEvalRuns", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/evals/{eval_id}/runs",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "eval_id", "in": "path", "required": true },
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "cursor", "in": "query", "required": false },
+            { "name": "sort_by", "in": "query", "required": false },
+            { "name": "sort_order", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listEvals: (...args: ApiArgs<"listEvals">): Promise<ApiResult<"listEvals", false>> =>
+      callOperation<"listEvals", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/evals",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "source_target_kind", "in": "query", "required": false },
+            { "name": "runtime_target_kind", "in": "query", "required": false },
+            { "name": "target_environment_id", "in": "query", "required": false },
+            { "name": "target_branch_id", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listKnowledgeCatalog: (
+      ...args: ApiArgs<"listKnowledgeCatalog">
+    ): Promise<ApiResult<"listKnowledgeCatalog", false>> =>
+      callOperation<"listKnowledgeCatalog", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/knowledge/catalog",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listKnowledgeFacets: (
+      ...args: ApiArgs<"listKnowledgeFacets">
+    ): Promise<ApiResult<"listKnowledgeFacets", false>> =>
+      callOperation<"listKnowledgeFacets", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/knowledge/facets",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
+          "bodyRequired": true,
+          "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],
         },
@@ -1273,6 +1315,28 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    listRetrievalDocuments: (
+      ...args: ApiArgs<"listRetrievalDocuments">
+    ): Promise<ApiResult<"listRetrievalDocuments", false>> =>
+      callOperation<"listRetrievalDocuments", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/knowledge/retrieval-documents",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "cursor", "in": "query", "required": false },
+            { "name": "branch", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     listSharedAccountAgents: (
       ...args: ApiArgs<"listSharedAccountAgents">
     ): Promise<ApiResult<"listSharedAccountAgents", false>> =>
@@ -1360,29 +1424,6 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    listWorkflows: (
-      ...args: ApiArgs<"listWorkflows">
-    ): Promise<ApiResult<"listWorkflows", false>> =>
-      callOperation<"listWorkflows", false>(
-        config,
-        {
-          "route": "/projects/{project_reference}/workflows",
-          "method": "GET",
-          "parameters": [
-            { "name": "project_reference", "in": "path", "required": true },
-            { "name": "runtime_target_kind", "in": "query", "required": false },
-            { "name": "target_environment_id", "in": "query", "required": false },
-            { "name": "target_branch_id", "in": "query", "required": false },
-            { "name": "source_target_kind", "in": "query", "required": false },
-          ],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     publishAccountAgent: (
       ...args: ApiArgs<"publishAccountAgent">
     ): Promise<ApiResult<"publishAccountAgent", false>> =>
@@ -1414,6 +1455,96 @@ export function createAgentsApi(config: ApiConfig) {
             "required": true,
           }],
           "bodyRequired": true,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    publishKnowledgeBinaryCompanion: (
+      ...args: ApiArgs<"publishKnowledgeBinaryCompanion">
+    ): Promise<ApiResult<"publishKnowledgeBinaryCompanion", false>> =>
+      callOperation<"publishKnowledgeBinaryCompanion", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/knowledge/assets/{asset_path}",
+          "method": "PUT",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "asset_path", "in": "path", "required": true },
+            { "name": "branch_id", "in": "query", "required": true },
+            { "name": "x-vf-content-sha256", "in": "header", "required": true },
+            { "name": "x-vf-content-type", "in": "header", "required": false },
+            { "name": "x-vf-expected-version-id", "in": "header", "required": false },
+            { "name": "x-vf-expected-absent", "in": "header", "required": false },
+          ],
+          "bodyRequired": true,
+          "media": ["application/octet-stream"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    readEvalSource: (
+      ...args: ApiArgs<"readEvalSource">
+    ): Promise<ApiResult<"readEvalSource", false>> =>
+      callOperation<"readEvalSource", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/evals/{eval_id}/source",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "eval_id", "in": "path", "required": true },
+            { "name": "source_target_kind", "in": "query", "required": false },
+            { "name": "target_branch_id", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    readKnowledgeBinaryCompanion: (
+      ...args: ApiArgs<"readKnowledgeBinaryCompanion">
+    ): Promise<ApiResult<"readKnowledgeBinaryCompanion", true>> =>
+      callOperation<"readKnowledgeBinaryCompanion", true>(
+        config,
+        {
+          "route": "/projects/{project_reference}/knowledge/assets/{asset_path}",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "asset_path", "in": "path", "required": true },
+            { "name": "branch_id", "in": "query", "required": false },
+            { "name": "release_id", "in": "query", "required": false },
+            { "name": "file_version_id", "in": "query", "required": true },
+            { "name": "historical", "in": "query", "required": false },
+            { "name": "content_hash", "in": "query", "required": true },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": true,
+          "emptyStatuses": [],
+          "responseMedia": ["application/octet-stream"],
+        },
+        args[0],
+        args[1],
+      ),
+    readKnowledgeDocument: (
+      ...args: ApiArgs<"readKnowledgeDocument">
+    ): Promise<ApiResult<"readKnowledgeDocument", false>> =>
+      callOperation<"readKnowledgeDocument", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/knowledge/document",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
+          "bodyRequired": false,
           "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],
@@ -1461,6 +1592,27 @@ export function createAgentsApi(config: ApiConfig) {
           ],
           "bodyRequired": false,
           "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    readSharedSourceKnowledgeDocument: (
+      ...args: ApiArgs<"readSharedSourceKnowledgeDocument">
+    ): Promise<ApiResult<"readSharedSourceKnowledgeDocument", false>> =>
+      callOperation<"readSharedSourceKnowledgeDocument", false>(
+        config,
+        {
+          "route": "/runs/{canonical_run_id}/knowledge/document",
+          "method": "POST",
+          "parameters": [{ "name": "canonical_run_id", "in": "path", "required": true }, {
+            "name": "x-veryfront-source-authorization",
+            "in": "header",
+            "required": false,
+          }],
+          "bodyRequired": true,
+          "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],
         },
@@ -1537,43 +1689,15 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    readWorkflowSource: (
-      ...args: ApiArgs<"readWorkflowSource">
-    ): Promise<ApiResult<"readWorkflowSource", false>> =>
-      callOperation<"readWorkflowSource", false>(
+    retryKnowledgeIndex: (
+      ...args: ApiArgs<"retryKnowledgeIndex">
+    ): Promise<ApiResult<"retryKnowledgeIndex", false>> =>
+      callOperation<"retryKnowledgeIndex", false>(
         config,
         {
-          "route": "/projects/{project_reference}/workflows/{workflow_id}/source",
-          "method": "GET",
-          "parameters": [
-            { "name": "project_reference", "in": "path", "required": true },
-            { "name": "workflow_id", "in": "path", "required": true },
-            { "name": "source_target_kind", "in": "query", "required": false },
-            { "name": "target_branch_id", "in": "query", "required": false },
-            { "name": "runtime_target_kind", "in": "query", "required": false },
-            { "name": "target_environment_id", "in": "query", "required": false },
-          ],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    replyToAccountAgentChat: (
-      ...args: ApiArgs<"replyToAccountAgentChat">
-    ): Promise<ApiResult<"replyToAccountAgentChat", false>> =>
-      callOperation<"replyToAccountAgentChat", false>(
-        config,
-        {
-          "route": "/accounts/{account_id}/agent-chats/{conversation_id}/messages",
+          "route": "/projects/{project_reference}/knowledge/index-retry",
           "method": "POST",
-          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
-            "name": "conversation_id",
-            "in": "path",
-            "required": true,
-          }],
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
           "bodyRequired": true,
           "media": ["application/json"],
           "raw": false,
@@ -1582,20 +1706,36 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    retryAccountAgentChatTurn: (
-      ...args: ApiArgs<"retryAccountAgentChatTurn">
-    ): Promise<ApiResult<"retryAccountAgentChatTurn", false>> =>
-      callOperation<"retryAccountAgentChatTurn", false>(
+    searchKnowledge: (
+      ...args: ApiArgs<"searchKnowledge">
+    ): Promise<ApiResult<"searchKnowledge", false>> =>
+      callOperation<"searchKnowledge", false>(
         config,
         {
-          "route":
-            "/accounts/{account_id}/agent-chats/{conversation_id}/messages/{message_id}/retry",
+          "route": "/projects/{project_reference}/knowledge/search",
           "method": "POST",
-          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
-            "name": "conversation_id",
-            "in": "path",
-            "required": true,
-          }, { "name": "message_id", "in": "path", "required": true }],
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    searchSharedSourceKnowledge: (
+      ...args: ApiArgs<"searchSharedSourceKnowledge">
+    ): Promise<ApiResult<"searchSharedSourceKnowledge", false>> =>
+      callOperation<"searchSharedSourceKnowledge", false>(
+        config,
+        {
+          "route": "/runs/{canonical_run_id}/knowledge/search",
+          "method": "POST",
+          "parameters": [{ "name": "canonical_run_id", "in": "path", "required": true }, {
+            "name": "x-veryfront-source-authorization",
+            "in": "header",
+            "required": false,
+          }],
           "bodyRequired": true,
           "media": ["application/json"],
           "raw": false,
@@ -1622,66 +1762,6 @@ export function createAgentsApi(config: ApiConfig) {
           "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    startAccountAgentChat: (
-      ...args: ApiArgs<"startAccountAgentChat">
-    ): Promise<ApiResult<"startAccountAgentChat", false>> =>
-      callOperation<"startAccountAgentChat", false>(
-        config,
-        {
-          "route": "/accounts/{account_id}/agent-chats",
-          "method": "POST",
-          "parameters": [{ "name": "account_id", "in": "path", "required": true }],
-          "bodyRequired": true,
-          "media": ["application/json"],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    stopAccountAgentChat: (
-      ...args: ApiArgs<"stopAccountAgentChat">
-    ): Promise<ApiResult<"stopAccountAgentChat", false>> =>
-      callOperation<"stopAccountAgentChat", false>(
-        config,
-        {
-          "route": "/accounts/{account_id}/agent-chats/{conversation_id}/stop",
-          "method": "POST",
-          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
-            "name": "conversation_id",
-            "in": "path",
-            "required": true,
-          }],
-          "bodyRequired": false,
-          "media": ["application/json"],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    streamAccountAgentChat: (
-      ...args: ApiArgs<"streamAccountAgentChat">
-    ): Promise<ApiResult<"streamAccountAgentChat", true>> =>
-      callOperation<"streamAccountAgentChat", true>(
-        config,
-        {
-          "route": "/accounts/{account_id}/agent-chats/{conversation_id}/stream",
-          "method": "GET",
-          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
-            "name": "conversation_id",
-            "in": "path",
-            "required": true,
-          }, { "name": "last-event-id", "in": "header", "required": false }],
-          "bodyRequired": false,
-          "media": [],
-          "raw": true,
-          "emptyStatuses": [],
-          "responseMedia": ["text/event-stream"],
         },
         args[0],
         args[1],
@@ -1728,27 +1808,6 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    updateAccountAgentChat: (
-      ...args: ApiArgs<"updateAccountAgentChat">
-    ): Promise<ApiResult<"updateAccountAgentChat", false>> =>
-      callOperation<"updateAccountAgentChat", false>(
-        config,
-        {
-          "route": "/accounts/{account_id}/agent-chats/{conversation_id}",
-          "method": "PATCH",
-          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
-            "name": "conversation_id",
-            "in": "path",
-            "required": true,
-          }],
-          "bodyRequired": true,
-          "media": ["application/json"],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     updateAgent: (...args: ApiArgs<"updateAgent">): Promise<ApiResult<"updateAgent", false>> =>
       callOperation<"updateAgent", false>(
         config,
@@ -1769,22 +1828,19 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    updateAgentLabel: (
-      ...args: ApiArgs<"updateAgentLabel">
-    ): Promise<ApiResult<"updateAgentLabel", false>> =>
-      callOperation<"updateAgentLabel", false>(
+    updateEval: (...args: ApiArgs<"updateEval">): Promise<ApiResult<"updateEval", false>> =>
+      callOperation<"updateEval", false>(
         config,
         {
-          "route": "/projects/{project_reference}/agents/{agent_id}/labels/{label_id}",
-          "method": "PUT",
+          "route": "/projects/{project_reference}/evals/{eval_id}",
+          "method": "PATCH",
           "parameters": [
             { "name": "project_reference", "in": "path", "required": true },
-            { "name": "agent_id", "in": "path", "required": true },
-            { "name": "label_id", "in": "path", "required": true },
+            { "name": "eval_id", "in": "path", "required": true },
             { "name": "source_target_kind", "in": "query", "required": false },
             { "name": "target_branch_id", "in": "query", "required": false },
           ],
-          "bodyRequired": false,
+          "bodyRequired": true,
           "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],
@@ -1827,6 +1883,28 @@ export function createAgentsApi(config: ApiConfig) {
             { "name": "target_branch_id", "in": "query", "required": false },
           ],
           "bodyRequired": true,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    updateRetrievalDocument: (
+      ...args: ApiArgs<"updateRetrievalDocument">
+    ): Promise<ApiResult<"updateRetrievalDocument", false>> =>
+      callOperation<"updateRetrievalDocument", false>(
+        config,
+        {
+          "route":
+            "/projects/{project_reference}/knowledge/retrieval-documents/{retrieval_document_id}",
+          "method": "PUT",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "retrieval_document_id",
+            "in": "path",
+            "required": true,
+          }, { "name": "branch", "in": "query", "required": false }],
+          "bodyRequired": false,
           "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],
@@ -1883,28 +1961,6 @@ export function createAgentsApi(config: ApiConfig) {
           "parameters": [
             { "name": "project_reference", "in": "path", "required": true },
             { "name": "tool_id", "in": "path", "required": true },
-            { "name": "source_target_kind", "in": "query", "required": false },
-            { "name": "target_branch_id", "in": "query", "required": false },
-          ],
-          "bodyRequired": true,
-          "media": ["application/json"],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    updateWorkflow: (
-      ...args: ApiArgs<"updateWorkflow">
-    ): Promise<ApiResult<"updateWorkflow", false>> =>
-      callOperation<"updateWorkflow", false>(
-        config,
-        {
-          "route": "/projects/{project_reference}/workflows/{workflow_id}",
-          "method": "PATCH",
-          "parameters": [
-            { "name": "project_reference", "in": "path", "required": true },
-            { "name": "workflow_id", "in": "path", "required": true },
             { "name": "source_target_kind", "in": "query", "required": false },
             { "name": "target_branch_id", "in": "query", "required": false },
           ],

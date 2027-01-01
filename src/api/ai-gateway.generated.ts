@@ -93,40 +93,6 @@ export function createAiGatewayApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    getAccountModelUsage: (
-      ...args: ApiArgs<"getAccountModelUsage">
-    ): Promise<ApiResult<"getAccountModelUsage", false>> =>
-      callOperation<"getAccountModelUsage", false>(
-        config,
-        {
-          "route": "/accounts/{account_id}/usage/models",
-          "method": "GET",
-          "parameters": [
-            { "name": "account_id", "in": "path", "required": true },
-            { "name": "preset", "in": "query", "required": false },
-            { "name": "from", "in": "query", "required": false },
-            { "name": "to", "in": "query", "required": false },
-            { "name": "timezone", "in": "query", "required": false },
-            { "name": "granularity", "in": "query", "required": false },
-            {
-              "name": "group_by",
-              "in": "query",
-              "required": false,
-              "style": "form",
-              "explode": true,
-            },
-            { "name": "compare", "in": "query", "required": false },
-            { "name": "member_id", "in": "query", "required": false },
-            { "name": "project_reference", "in": "query", "required": false },
-          ],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     getInferencePolicy: (
       ...args: ApiArgs<"getInferencePolicy">
     ): Promise<ApiResult<"getInferencePolicy", false>> =>
@@ -158,39 +124,6 @@ export function createAiGatewayApi(config: ApiConfig) {
           "raw": true,
           "emptyStatuses": [],
           "responseMedia": ["image/svg+xml"],
-        },
-        args[0],
-        args[1],
-      ),
-    getProjectModelUsage: (
-      ...args: ApiArgs<"getProjectModelUsage">
-    ): Promise<ApiResult<"getProjectModelUsage", false>> =>
-      callOperation<"getProjectModelUsage", false>(
-        config,
-        {
-          "route": "/projects/{project_reference}/usage/models",
-          "method": "GET",
-          "parameters": [
-            { "name": "project_reference", "in": "path", "required": true },
-            { "name": "preset", "in": "query", "required": false },
-            { "name": "from", "in": "query", "required": false },
-            { "name": "to", "in": "query", "required": false },
-            { "name": "timezone", "in": "query", "required": false },
-            { "name": "granularity", "in": "query", "required": false },
-            {
-              "name": "group_by",
-              "in": "query",
-              "required": false,
-              "style": "form",
-              "explode": true,
-            },
-            { "name": "compare", "in": "query", "required": false },
-            { "name": "member_id", "in": "query", "required": false },
-          ],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
         },
         args[0],
         args[1],

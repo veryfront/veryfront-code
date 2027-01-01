@@ -1,6 +1,11 @@
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { generate, type KitDocument } from "../../../scripts/generate-api-sdk.ts";
+import {
+  collectOperations,
+  generate,
+  type KitDocument,
+} from "../../../scripts/generate-api-sdk.ts";
+import type { ApiConfig } from "../../../src/api/client.ts";
 
 function kit(): KitDocument {
   return {
@@ -13,6 +18,7 @@ function kit(): KitDocument {
         get: {
           operationId: "getWidget",
           "x-veryfront-operation": { domain: "projects", audience: "public" },
+          "x-canonical-documentation": { domain: "projects" },
         },
       },
     },
@@ -20,6 +26,51 @@ function kit(): KitDocument {
 }
 
 describe("SDK reference", () => {
+  it("exports every pinned public method from its reference area, or records an exclusion", async () => {
+    const root = new URL("../../../", import.meta.url);
+    const document: KitDocument = JSON.parse(
+      await Deno.readTextFile(new URL("src/api/contract/openapi.sdk.json", root)),
+    );
+    const config = JSON.parse(await Deno.readTextFile(new URL("deno.json", root)));
+    const publicOperations = collectOperations(document).filter((op) => !op.internal);
+    assertEquals(publicOperations.length, 668);
+    const areas = [...new Set(publicOperations.map((op) => op.domain))].sort();
+    assertEquals(areas, [
+      "accounts-access",
+      "agents",
+      "ai-gateway",
+      "billing-usage",
+      "chat",
+      "deploy",
+      "integrations",
+      "observability",
+      "projects",
+      "runs-automation",
+    ]);
+    const transport: ApiConfig = { transport: { request: () => Promise.resolve({}) } };
+    for (const area of areas) {
+      const path = config.exports[`./api/${area}`];
+      assert(path, `Missing public API area: ${area}`);
+      const module = await import(new URL(path, root).href);
+      const name = area.split("-").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(
+        "",
+      );
+      const factory = module[`create${name}Api`] as (config: ApiConfig) => Record<string, unknown>;
+      const methods = factory(transport);
+      for (const operation of publicOperations.filter((op) => op.domain === area)) {
+        if (operation.excluded) {
+          assert(operation.excluded.trim().length > 0);
+        } else {
+          assertEquals(typeof methods[operation.id], "function", `${area}.${operation.id}`);
+        }
+      }
+    }
+    assertEquals(
+      Object.keys(config.exports).filter((path) => path.startsWith("./api/")).sort(),
+      [...areas.map((area) => `./api/${area}`), "./api/client"].sort(),
+    );
+  });
+
   it("lists every public API module and its client entry points", async () => {
     const root = new URL("../../../", import.meta.url);
     const config = JSON.parse(await Deno.readTextFile(new URL("deno.json", root)));

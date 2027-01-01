@@ -21,6 +21,7 @@ function kit(): KitDocument {
         get: {
           operationId: "getWidget",
           "x-veryfront-operation": { domain: "projects", audience: "public" },
+          "x-canonical-documentation": { domain: "projects" },
         },
       },
     },
@@ -28,6 +29,58 @@ function kit(): KitDocument {
 }
 
 describe("API SDK generation", () => {
+  it("groups public methods by the reference area instead of the legacy SDK module", () => {
+    const input = kit();
+    input.paths["/widgets/{id}"].get!["x-veryfront-operation"]!.domain =
+      "runtime";
+    input.paths["/widgets/{id}"].get!["x-canonical-documentation"]!.domain =
+      "runs-automation";
+    const operations = collectOperations(input);
+    assertEquals(operations[0].domain, "runs-automation");
+    assertStringIncludes(
+      renderDomain("runs-automation", operations),
+      "createRunsAutomationApi",
+    );
+    assertStringIncludes(
+      renderDomain("runs-automation", operations),
+      "getWidget:",
+    );
+    assertEquals(
+      renderDomain("runtime", operations).includes("getWidget:"),
+      false,
+    );
+  });
+
+  it("rejects a public operation without a valid reference area", () => {
+    for (const domain of [undefined, "", "Runs and automation"]) {
+      const input = kit();
+      input.paths["/widgets/{id}"].get!["x-canonical-documentation"] = {
+        domain,
+      };
+      assertThrows(() => collectOperations(input), Error, "reference area");
+    }
+  });
+
+  it("keeps internal operations separate without requiring public reference metadata", () => {
+    const input = kit();
+    input["x-veryfront-internal"] = {
+      paths: {
+        "/internal": {
+          post: {
+            operationId: "createInternalWidget",
+            "x-veryfront-operation": {
+              domain: "runtime",
+              audience: "internal",
+            },
+          },
+        },
+      },
+    };
+    const operation = collectOperations(input).find((op) => op.internal)!;
+    assertEquals(operation.domain, "runtime");
+    assertEquals(operation.id, "createInternalWidget");
+  });
+
   it("generates a method for a newly contracted operation and inherits path parameters", () => {
     const operations = collectOperations(kit());
     assertEquals(operations.length, 1);
