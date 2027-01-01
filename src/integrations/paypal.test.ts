@@ -14,6 +14,7 @@ const pages = { page: 2, page_size: 20, total_required: true };
 const cases: {
   name: string;
   label?: string;
+  headers?: Record<string, string>;
   path: string;
   id?: string;
   query?: Record<string, unknown>;
@@ -51,6 +52,7 @@ const cases: {
     name: "list_plans",
     path: "v1/billing/plans",
     query: { ...pages, product_id: "PROD-1" },
+    headers: { prefer: "return=representation" },
     result: { plans: [item], total_items: 1, total_pages: 1 },
   },
   { name: "get_plan", path: "v1/billing/plans", id: "planId", result: item },
@@ -164,7 +166,7 @@ describe("PayPal reads", () => {
     );
   });
 
-  for (const { name, label, path, id, query, result } of cases) {
+  for (const { name, label, path, id, query, headers, result } of cases) {
     it(`executes ${name}${label ? ` ${label}` : ""} with PayPal's path and filters`, async () => {
       const toolId = `paypal__${name}`;
       const tool = paypal?.tools.find((candidate) => candidate.id === toolId);
@@ -188,6 +190,9 @@ describe("PayPal reads", () => {
             assertEquals(init.method, "GET");
             assertEquals(init.body, undefined);
             assertEquals(url.pathname, `/${path}${id ? "/record" : ""}`);
+            for (const [header, value] of Object.entries(headers ?? {})) {
+              assertEquals(new Headers(init.headers).get(header), value);
+            }
             assertEquals(
               [...url.searchParams].sort(),
               Object.entries(query ?? {}).map(([key, value]) => [key, String(value)]).sort(),

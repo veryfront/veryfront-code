@@ -62624,6 +62624,14 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Include total_items and total_pages in the response",
           },
+          "prefer": {
+            "type": "string",
+            "in": "header",
+            "description": "Ask PayPal for full plan details",
+            "default": "return=representation",
+            "fixed": true,
+            "headerName": "Prefer",
+          },
         },
         "response": {
           "historicalSummary": {
