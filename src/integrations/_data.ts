@@ -93452,6 +93452,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Records",
       "description": "List records",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "{{oauth.raw.api_domain}}/crm/v8/{module}",
@@ -93499,6 +93500,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Record",
       "description": "Get record",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "{{oauth.raw.api_domain}}/crm/v8/{module}/{recordId}",
@@ -93528,6 +93530,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Records",
       "description": "Search records",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "{{oauth.raw.api_domain}}/crm/v8/{module}/search",
@@ -93584,6 +93587,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Fields Metadata",
       "description": "Get fields metadata",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "{{oauth.raw.api_domain}}/crm/v8/settings/fields",
@@ -93603,6 +93607,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Run COQL Query",
       "description": "Run COQL query",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "{{oauth.raw.api_domain}}/crm/v8/coql",
@@ -93621,6 +93626,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Records",
       "description": "Create up to 100 CRM records",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "{{oauth.raw.api_domain}}/crm/v8/{module}",
@@ -93647,6 +93653,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Record",
       "description": "Update record",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "{{oauth.raw.api_domain}}/crm/v8/{module}/{recordId}",
@@ -93669,6 +93676,149 @@ export const connectors: IntegrationConfig[] = [
             "type": "array",
             "description":
               'Array with one record object of field API names to update, e.g. [{"Lead_Status":"Contacted"}]. Requires the ZohoCRM.modules.UPDATE OAuth scope.',
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "zoho-crm__list_related_records",
+      "name": "List Related Records",
+      "description": "List related records",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "{{oauth.raw.api_domain}}/crm/v8/{module}/{recordId}/{relatedList}",
+        "params": {
+          "module": {
+            "type": "string",
+            "in": "path",
+            "description": "Module API name, such as Leads, Contacts, Deals, or Accounts",
+            "required": true,
+          },
+          "recordId": {
+            "type": "string",
+            "in": "path",
+            "description": "Zoho CRM record ID",
+            "required": true,
+          },
+          "relatedList": {
+            "type": "string",
+            "in": "path",
+            "description": "Related list API name, such as Contacts, Deals, Notes, or Attachments",
+            "required": true,
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated field API names of the related module to return (required), e.g. Last_Name,Email",
+            "required": true,
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number to fetch",
+            "default": 1,
+          },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Records per page (max 200)",
+            "default": 50,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "zoho-crm__list_record_notes",
+      "name": "List Record Notes",
+      "description": "List notes on a record",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "{{oauth.raw.api_domain}}/crm/v8/{module}/{recordId}/Notes",
+        "params": {
+          "module": {
+            "type": "string",
+            "in": "path",
+            "description": "Module API name, such as Leads, Contacts, Deals, or Accounts",
+            "required": true,
+          },
+          "recordId": {
+            "type": "string",
+            "in": "path",
+            "description": "Zoho CRM record ID",
+            "required": true,
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated note field API names to return (required)",
+            "required": true,
+            "default": "Note_Title,Note_Content,Created_Time,Owner",
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number to fetch",
+            "default": 1,
+          },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Records per page (max 200)",
+            "default": 50,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "zoho-crm__create_notes",
+      "name": "Create Notes",
+      "description": "Add notes to records",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "{{oauth.raw.api_domain}}/crm/v8/Notes",
+        "body": {
+          "data": {
+            "type": "array",
+            "description":
+              'Notes to add, e.g. [{"Parent_Id":{"module":{"api_name":"Leads"},"id":"<record ID>"},"Note_Title":"Call","Note_Content":"Follow up next week"}]. At most 100 notes per request. Requires the ZohoCRM.modules.CREATE OAuth scope.',
+            "inputSchema": {
+              "type": "array",
+              "description":
+                'Notes to add, e.g. [{"Parent_Id":{"module":{"api_name":"Leads"},"id":"<record ID>"},"Note_Title":"Call","Note_Content":"Follow up next week"}]. At most 100 notes per request. Requires the ZohoCRM.modules.CREATE OAuth scope.',
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "Parent_Id": {
+                    "type": "object",
+                    "properties": {
+                      "module": {
+                        "type": "object",
+                        "properties": { "api_name": { "type": "string", "minLength": 1 } },
+                        "required": ["api_name"],
+                        "additionalProperties": false,
+                      },
+                      "id": { "type": "string", "minLength": 1 },
+                    },
+                    "required": ["module", "id"],
+                    "additionalProperties": false,
+                  },
+                  "Note_Title": { "type": "string" },
+                  "Note_Content": { "type": "string", "minLength": 1 },
+                },
+                "required": ["Parent_Id", "Note_Content"],
+                "additionalProperties": false,
+              },
+            },
             "required": true,
           },
         },
