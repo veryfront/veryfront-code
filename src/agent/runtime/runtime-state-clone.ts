@@ -68,7 +68,7 @@ type RuntimeStateCloneFallback =
   | "provider-metadata"
   | "opaque";
 
-function isArrayWithoutThrowing(value: object): boolean {
+function isArrayWithoutThrowing(value: unknown): boolean {
   try {
     return ArrayIsArray(value);
   } catch {
@@ -77,7 +77,7 @@ function isArrayWithoutThrowing(value: object): boolean {
 }
 
 function shouldRecoverOpaqueProxyContainer(
-  value: object,
+  value: unknown,
   fallback: RuntimeStateCloneFallback,
 ): boolean {
   return fallback === "root"
