@@ -86,8 +86,10 @@ project or exact-document target. Use the public lookup helper below for exact d
 reads.
 
 In AG-UI chat, the model receives the search results. The client receives
-tool progress and a result with the number of hits in `count`. Search arguments,
-raw hits and error details stay on the server. When the answer quotes a passage,
+tool progress and the number of matches on the current page in `count`.
+In `browse` mode, `count` is zero even when the page lists files.
+Search arguments, raw hits and error details stay on the server.
+When the answer quotes a passage,
 the `DocumentCited` event carries the document title, passage and available page
 number so the reader can check it without opening a project file.
 

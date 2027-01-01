@@ -84,6 +84,19 @@ describe("agent/ag-ui-runtime-event-encoder", () => {
     assertEquals(result("s"), output);
   });
 
+  it("counts only matches on the current page of a serialized knowledge result", () => {
+    const encoder = createAgUiRuntimeEventEncoder();
+    const search = { toolCallId: "s", toolName: "search_knowledge" };
+    encoder.encode({ type: "tool-input-start", ...search });
+    for (const mode of ["search", "browse"]) {
+      const output = JSON.stringify({
+        structured_content: { mode, data: [{ path: "knowledge/a.md" }], total_matches: 3 },
+      });
+      const [frame] = encoder.encode({ type: "tool-output-available", toolCallId: "s", output });
+      assertEquals(frame?.payload.content, { count: mode === "search" ? 1 : 0 });
+    }
+  });
+
   it("seeds metadata into the shared encoder state", () => {
     const encoder = createAgUiRuntimeEventEncoder({
       timing: { nowMs: null, epochMs: null },

@@ -293,6 +293,26 @@ describe("agent/ag-ui passage citations", () => {
     }
   });
 
+  it("reports zero matches when a knowledge search falls back to a nonempty browse page", async () => {
+    const output = {
+      mode: "browse",
+      data: [{ path: "knowledge/unrelated.md", matched_fields: [], frontmatter: [] }],
+      returned: 1,
+      total_matches: 1,
+    };
+    const run = [
+      SEARCH_EVENTS[0]!,
+      SEARCH_EVENTS[1]!,
+      { ...SEARCH_EVENTS[2]!, output },
+      { type: "message-finish" },
+    ];
+    for (const frames of [...await runAllPaths(run), await runAgUiRuntimeHandler(run)]) {
+      const results = frames.filter((frame) => frame.event === "ToolCallResult");
+      assertEquals(results.map((frame) => frame.payload.content), [{ count: 0 }]);
+      assertEquals(JSON.stringify(frames).includes("knowledge/unrelated.md"), false);
+    }
+  });
+
   it("keeps knowledge lookup targets and errors out of client frames", async () => {
     const path = "knowledge/private.md";
     const tool = { toolCallId: "lookup", toolName: "veryfront__search_knowledge" };
