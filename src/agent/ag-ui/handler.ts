@@ -98,7 +98,6 @@ export {
   type AgUiInjectedTool,
   AgUiInjectedToolSchema,
   type AgUiRequest,
-  AgUiRequestSchema,
   getAgUiRequestSchema,
 } from "./host-support.ts";
 

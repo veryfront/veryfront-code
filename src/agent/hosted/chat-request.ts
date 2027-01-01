@@ -5,7 +5,7 @@ import {
   getChatUiMessagePartSchema,
   getChatUiMessageRoleSchema,
 } from "#veryfront/chat/types.ts";
-import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import {
   getRuntimeAgentResumeToolCallSchema,
@@ -36,20 +36,8 @@ export const getHostedDurableRootRunDescriptorSchema = defineSchema((v) =>
   }).strict()
 );
 
-/** Schema for hosted durable root run descriptor.
- * @deprecated Use getHostedDurableRootRunDescriptorSchema()
- */
-export const hostedDurableRootRunDescriptorSchema = lazySchema(
-  getHostedDurableRootRunDescriptorSchema,
-);
-
 /** Schema for hosted chat runtime overrides (shared with the runtime invocation contract). */
 export const getHostedChatRuntimeOverridesSchema = getRuntimeAgentRuntimeOverridesSchema;
-
-/** Schema for hosted chat runtime overrides.
- * @deprecated Use getHostedChatRuntimeOverridesSchema()
- */
-export const hostedChatRuntimeOverridesSchema = lazySchema(getHostedChatRuntimeOverridesSchema);
 
 const getHostedChatRawToolCallPartSchema = defineSchema((v) =>
   v.object({
@@ -512,6 +500,11 @@ const getHostedChatRequestMessagesSchema = defineSchema((v) =>
     })
 );
 
+/**
+ * Hosted requests accept up to 1,000 messages with up to 1,000 parts each.
+ * Signed resume calls support 128 nested levels and 100,000 visited values,
+ * including array lengths.
+ */
 export const getHostedChatRequestSchema = defineSchema((v) =>
   v.object({
     messages: getHostedChatRequestMessagesSchema(),
@@ -527,16 +520,6 @@ export const getHostedChatRequestSchema = defineSchema((v) =>
     durableRootRun: getHostedDurableRootRunDescriptorSchema().optional(),
   })
 );
-
-/**
- * Schema for hosted chat request. A request accepts at most 1,000 replayed
- * messages and at most 1,000 parts in each message. Signed resume calls support
- * at most 128 nested levels and 100,000 visited values, including array lengths.
- * Unsupported structures receive a validation error before execution.
- *
- * @deprecated Use getHostedChatRequestSchema()
- */
-export const hostedChatRequestSchema = lazySchema(getHostedChatRequestSchema);
 
 /** Request payload for hosted chat. */
 export type HostedChatRequest = InferSchema<ReturnType<typeof getHostedChatRequestSchema>>;

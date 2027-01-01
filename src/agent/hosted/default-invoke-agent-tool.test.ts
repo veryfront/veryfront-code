@@ -41,7 +41,6 @@ import {
   createDefaultHostedInvokeAgentTool,
   type DefaultHostedInvokeAgentConfig,
   type DefaultHostedInvokeAgentContext,
-  defaultHostedInvokeAgentInputSchema,
   defaultHostedInvokeAgentToolInternals,
   type DefaultHostedInvokeAgentToolOptions,
   type DefaultHostedInvokeAgentTraceAttributes,
@@ -104,9 +103,9 @@ function createTestOptions(input?: {
   };
 }
 
-it("defaultHostedInvokeAgentInputSchema accepts child-agent selection", () => {
+it("getDefaultHostedInvokeAgentInputSchema() accepts child-agent selection", () => {
   assertEquals(
-    defaultHostedInvokeAgentInputSchema.parse({
+    getDefaultHostedInvokeAgentInputSchema().parse({
       description: "inspect auth",
       prompt: "Inspect auth flow.",
       context: {},
@@ -123,7 +122,7 @@ it("defaultHostedInvokeAgentInputSchema accepts child-agent selection", () => {
   );
 });
 
-it("defaultHostedInvokeAgentInputSchema accepts a model call that omits description", () => {
+it("getDefaultHostedInvokeAgentInputSchema() accepts a model call that omits description", () => {
   // Shape of a real model call, which must reach the child run.
   const modelCall = {
     prompt: "Synthesize the child findings in the root voice.",
@@ -195,10 +194,10 @@ it("invoke_agent exposes provider-compatible selection bounds and preserves runt
   }
 });
 
-it("defaultHostedInvokeAgentInputSchema requires explicit child-agent selection", async () => {
+it("getDefaultHostedInvokeAgentInputSchema() requires explicit child-agent selection", async () => {
   await assertRejects(
     async () =>
-      defaultHostedInvokeAgentInputSchema.parse({
+      getDefaultHostedInvokeAgentInputSchema().parse({
         description: "inspect auth",
         prompt: "Inspect auth flow.",
         context: {},
@@ -235,10 +234,10 @@ it("invoke_agent rejects blank selection before resolving a child agent", async 
   assertEquals(childResolutions, 0);
 });
 
-it("defaultHostedInvokeAgentInputSchema rejects invalid result mode", async () => {
+it("getDefaultHostedInvokeAgentInputSchema() rejects invalid result mode", async () => {
   await assertRejects(
     async () =>
-      defaultHostedInvokeAgentInputSchema.parse({
+      getDefaultHostedInvokeAgentInputSchema().parse({
         description: "inspect auth",
         prompt: "Inspect auth flow.",
         context: {},

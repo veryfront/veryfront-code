@@ -58,11 +58,6 @@ import {
 } from "./durable-append-errors.ts";
 
 export {
-  AppendConversationRunEventsResponseSchema,
-  CompleteConversationRunResponseSchema,
-  ConversationRunProjectionSchema,
-  ConversationRunStatusSchema,
-  ConversationRunTargetsSchema,
   CreateConversationRunAcceptedSchema,
   getAppendConversationRunEventsResponseSchema,
   getCompleteConversationRunResponseSchema,

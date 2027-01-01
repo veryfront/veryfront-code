@@ -3,9 +3,9 @@ import { AG_UI_MAX_REQUEST_BODY_BYTES } from "./request-shared.ts";
 import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
-  AgUiResumeSignalSchema,
   createAgUiCancelHandler,
   createAgUiResumeHandler,
+  getAgUiResumeSignalSchema,
 } from "./run-control.ts";
 import { RunCancelledError, RunResumeSessionManager } from "../runtime/index.ts";
 
@@ -17,7 +17,7 @@ const allowRunControl = () => true;
 describe("agent/ag-ui-run-control", () => {
   it("exports the canonical public resume signal schema", () => {
     assertEquals(
-      AgUiResumeSignalSchema.parse({
+      getAgUiResumeSignalSchema().parse({
         type: "tool_result",
         toolCallId: "tool_1",
         result: { ok: true },
@@ -34,7 +34,7 @@ describe("agent/ag-ui-run-control", () => {
   it("accepts a derived resume tool call id above the public 128-character bound", () => {
     const toolCallId = `${"a".repeat(128)}:resume-1`;
     assertEquals(
-      AgUiResumeSignalSchema.parse({ type: "tool_result", toolCallId, result: { ok: true } })
+      getAgUiResumeSignalSchema().parse({ type: "tool_result", toolCallId, result: { ok: true } })
         .toolCallId,
       toolCallId,
     );

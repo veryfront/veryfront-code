@@ -15,9 +15,9 @@ import {
 } from "../../chat/message-prep.ts";
 import type { ChatUiMessage } from "../../chat/types.ts";
 import {
-  AgUiDetachedStartAcceptedSchema,
   buildDetachedAgUiStartRequest,
   executeAgUiDetachedStart,
+  getAgUiDetachedStartAcceptedSchema,
 } from "../ag-ui/detached-start.ts";
 import type { AgUiResumeValue } from "../ag-ui/tool-shared.ts";
 import type { DetachedRunTracker } from "../service/detached-run-tracker.ts";
@@ -182,7 +182,7 @@ async function parseAcceptedDetachedStartResponse(
     });
   }
 
-  const parsed = AgUiDetachedStartAcceptedSchema.safeParse(payload);
+  const parsed = getAgUiDetachedStartAcceptedSchema().safeParse(payload);
   if (!parsed.success) {
     throw INPUT_VALIDATION_FAILED.create({
       detail: "Invalid detached start accepted response: invalid payload",

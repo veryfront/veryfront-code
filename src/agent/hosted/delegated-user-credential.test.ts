@@ -5,7 +5,7 @@ import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { sealIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
 import { installCredentialProbes } from "#veryfront/security/http/credential-probes.test-helpers.ts";
 import { convertUiMessagesToProviderModelMessages } from "../../chat/provider-message-conversion.ts";
-import { RuntimeAgentRunInvocationSchema } from "../runtime/agent-invocation-contract.ts";
+import { getRuntimeAgentRunInvocationSchema } from "../runtime/agent-invocation-contract.ts";
 import {
   type ParsedHostedChatRequest,
   parseHostedChatRequestFromRequest,
@@ -202,7 +202,7 @@ describe("agent/hosted/delegated-user-credential ingress", () => {
   });
 
   it("binds the header on the runtime invocation route", async () => {
-    const invocation = RuntimeAgentRunInvocationSchema.parse({
+    const invocation = getRuntimeAgentRunInvocationSchema().parse({
       run: {
         agentServiceId: "runtime-provider",
         agentId: "veryfront",

@@ -3,7 +3,7 @@ import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   buildHostedChatRequestInputFromRuntimeAgentInvocation,
-  RuntimeAgentRunInvocationSchema,
+  getRuntimeAgentRunInvocationSchema,
 } from "#veryfront/agent";
 import { createLiveEvalCaseSupport, type LiveEvalCase } from "./runner.ts";
 import { isEvalRecord } from "../../validation.ts";
@@ -77,7 +77,7 @@ function readCanonicalRequestMessageId(body: unknown): string {
 }
 
 function createRuntimeInvocationFromCanonicalInput(input: Record<string, unknown>) {
-  return RuntimeAgentRunInvocationSchema.parse({
+  return getRuntimeAgentRunInvocationSchema().parse({
     run: {
       agentServiceId: "veryfront",
       agentId: "veryfront",
