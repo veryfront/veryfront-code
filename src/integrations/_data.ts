@@ -5458,7 +5458,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Apollo.io",
     "icon": "apollo.svg",
     "description":
-      "Search and enrich people and companies, and manage contacts, accounts, deals and tasks in Apollo.io",
+      "Find sequences, search and enrich people and companies, and manage contacts, accounts, deals and tasks in Apollo.io",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -6153,6 +6153,36 @@ export const connectors: IntegrationConfig[] = [
           "note": { "type": "string", "description": "Task description for the owner" },
         },
         "response": { "transform": "task" },
+      },
+    }, {
+      "id": "apollo__search_sequences",
+      "name": "Search Sequences",
+      "description": "Find outreach sequences by name",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/emailer_campaigns/search",
+        "params": {
+          "q_name": {
+            "type": "string",
+            "in": "query",
+            "description": "Part or all of the sequence name",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "per_page": { "type": "number", "in": "query", "description": "Results per page" },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["emailer_campaigns"],
+            "collectionName": "sequences",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "active" }, {
+              "name": "archived",
+            }],
+            "outputFields": [{ "name": "pagination", "kind": "object" }],
+            "omitted": "sequence steps, sharing settings and provider-specific payload fields",
+          },
+        },
       },
     }, {
       "id": "apollo__list_users",

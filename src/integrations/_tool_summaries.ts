@@ -117,6 +117,15 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "pagination", "kind": "object" }],
     "omitted": "employment history and provider-specific payload fields",
   },
+  "apollo__search_sequences": {
+    "collectionKeys": ["emailer_campaigns"],
+    "collectionName": "sequences",
+    "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "active" }, {
+      "name": "archived",
+    }],
+    "outputFields": [{ "name": "pagination", "kind": "object" }],
+    "omitted": "sequence steps, sharing settings and provider-specific payload fields",
+  },
   "apollo__search_tasks": {
     "collectionKeys": ["tasks"],
     "collectionName": "tasks",
