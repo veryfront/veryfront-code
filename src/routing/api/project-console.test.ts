@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createInMemoryHostRuntime } from "#veryfront/platform/compat/process.ts";
@@ -50,14 +51,16 @@ const tick = () => Promise.resolve();
 function printingTool(id: string): Tool {
   return {
     id,
+    type: "function",
     description: "Fixture",
+    inputSchema: defineSchema((v) => v.object({}))(),
     execute: async () => {
       console.error(`before ${id}`);
       await tick();
       console.error(`after ${id}`);
       return id;
     },
-  } as Tool;
+  };
 }
 
 describe("project execution console", () => {
