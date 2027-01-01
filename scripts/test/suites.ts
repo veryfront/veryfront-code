@@ -11,6 +11,9 @@ export const DENO_TEST_ENV: Readonly<Record<string, string>> = Object.freeze({
   LOG_FORMAT: "text",
 });
 
+/** Bound the number of parallel unit files sharing a Deno process, including coverage. */
+export const UNIT_FILES_PER_PROCESS = 100;
+
 /** Unit-only environment enabling the first-party offline React transport. */
 export const UNIT_DENO_TEST_ENV: Readonly<Record<string, string>> = Object
   .freeze({

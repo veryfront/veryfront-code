@@ -329,12 +329,13 @@ describe("coverage shard stall diagnostics", () => {
     });
   }
 
-  it("names a stuck file after partial results while excluding files that finished", async () => {
+  it("distinguishes a stuck worker from queued files and excludes finished files", async () => {
     await withTempDir(async (fixture) => {
       const passed = join(fixture, "a-passed.test.ts");
       const empty = join(fixture, "b-empty.test.ts");
       const stalled = join(fixture, "z-stalled.test.ts");
       const ready = join(fixture, "stalled.ready");
+      const queued = join(fixture, "queued.test.ts");
       await Deno.writeTextFile(passed, 'Deno.test("passes", () => {});');
       await Deno.writeTextFile(empty, "export {};");
       await Deno.writeTextFile(
@@ -357,7 +358,7 @@ describe("coverage shard stall diagnostics", () => {
         () =>
           runShardBatches(
             join(fixture, "coverage"),
-            [[passed, empty, stalled]],
+            [[passed, empty, stalled, queued]],
             async (args, env) => {
               runs++;
               progressDir = env?.VERYFRONT_COVERAGE_PROGRESS_DIR;
@@ -426,9 +427,11 @@ describe("coverage shard stall diagnostics", () => {
       );
       assert(
         diagnostic,
-        `Expected just the stalled file before child exit. Last diagnostic: ${lastDiagnostic}; stderr: ${childStderr}`,
+        `Expected the stalled worker before child exit. Last diagnostic: ${lastDiagnostic}; stderr: ${childStderr}`,
       );
       assertEquals(runs, 1);
+      assertStringIncludes(diagnostic, `Started but not unloaded (1):\n  ${stalled}`);
+      assertStringIncludes(diagnostic, `No start marker (1):\n  ${queued}`);
       assert(progressDir);
       await assertRejects(() => Deno.stat(progressDir!), Deno.errors.NotFound);
     });
