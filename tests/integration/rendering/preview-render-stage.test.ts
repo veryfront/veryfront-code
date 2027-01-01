@@ -1,10 +1,15 @@
 /**
  * Previews of a chosen project that render only in its process.
  */
-import "../../_helpers/context.ts";
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
-import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { withTestContext } from "../../_helpers/context.ts";
+import { writeTextFile } from "#veryfront/compat/fs.ts";
+import { join } from "#veryfront/compat/path";
+import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
+import { prepareComponentModule } from "#veryfront/routing/api/module-loader/loader.ts";
+import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { afterEach, beforeAll, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
+import { cacheRunnerFramework } from "#veryfront/security/sandbox/project-runner-process.ts";
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import { PREVIEW_RENDER_STAGES_ENV } from "#veryfront/rendering/project-render-stage.ts";
 import {
@@ -26,7 +31,7 @@ const page = (text: string) =>
 type Visit = (address: string, cookie?: string) => Promise<{ status: number; html: string }>;
 
 function serve(
-  site: Pick<StoredSite, "environment" | "files" | "source">,
+  site: Pick<StoredSite, "environment" | "files" | "source" | "hostExecution">,
   test: (visit: Visit, edit: SiteEdit) => Promise<void>,
 ): Promise<void> {
   return withStoredSite({
@@ -52,6 +57,10 @@ function serve(
 }
 
 describe("previews of a project with a render stage", () => {
+  // Installing framework dependencies is fixture setup. The first request
+  // still starts a cold process within the normal render deadline.
+  beforeAll(cacheRunnerFramework);
+
   beforeEach(async () => {
     Reflect.set(globalThis, IN_SERVER, true);
     for (const name of SETTINGS) Deno.env.set(name, "1");
@@ -101,8 +110,75 @@ describe("previews of a project with a render stage", () => {
     );
   });
 
+  it("renders both snippet addresses in the process without a host grant and tracks edits", async () => {
+    const path = "components/button.snippet.mdx";
+    const snippet = (label: string) =>
+      `import Button from "./Button.tsx"\n\n<Button label="${label}" />\n`;
+    const files = {
+      [path]: snippet("first"),
+      "components/Button.tsx":
+        `export default ({ label }) => <button>{label} in {globalThis.${IN_SERVER} ? "server" : "process"}</button>;`,
+    };
+    await serve({ environment: "preview", files, hostExecution: false }, async (visit, edit) => {
+      const first = await visit("/@components/button");
+      assertEquals(first.status, 200, first.html);
+      assertStringIncludes(first.html, "first in process");
+      assertStringIncludes(first.html, "_snippets/");
+      const hash = /_snippets\/([a-f0-9]{16})/.exec(first.html)?.[1];
+      assertEquals(typeof hash, "string");
+      const browser = await visit(`/_vf_modules/_snippets/${hash}.js`);
+      assertEquals(browser.status, 200, browser.html);
+      assertStringIncludes(browser.html, "first");
+      await edit(path, snippet("second"));
+      const second = await visit(`/@/${path}`);
+      assertEquals(second.status, 200, second.html);
+      assertStringIncludes(second.html, "second in process");
+    });
+  });
+
+  it("rejects a changed entry even after building the same path", async () => {
+    await withTestContext("snippet-entry", async ({ projectDir }) => {
+      const modulePath = join(projectDir, "button.snippet.mdx");
+      await writeTextFile(modulePath, "# Button");
+      const options = { projectDir, modulePath, adapter: denoAdapter, config: undefined };
+      await prepareComponentModule(options);
+      await assertRejects(
+        () => prepareComponentModule({ ...options, expectedSource: "# Edited" }),
+        Error,
+        "The snippet changed during rendering",
+      );
+    });
+  });
+
+  it("does not fall back to the host when a snippet fails in the process", async () => {
+    const files = {
+      "components/button.snippet.mdx":
+        `export const probe = globalThis.${IN_SERVER} ? "server" : (() => { throw new Error("broken"); })();\n\n{probe}`,
+    };
+    await serve({ environment: "preview", files }, async (visit) => {
+      const result = await visit("/@components/button");
+      assertEquals(result.status, 503, result.html);
+      assertStringIncludes(result.html, "project-execution-unavailable");
+    });
+  });
+
+  it("refuses a snippet without its process even with a host grant", async () => {
+    Deno.env.delete("WORKER_ISOLATION_PROCESS");
+    await __resetPoolForTests();
+    const files = { "components/button.snippet.mdx": "# Button" };
+    await serve({ environment: "preview", files }, async (visit) => {
+      assertEquals((await visit("/@components/button")).status, 503);
+    });
+  });
+
   for (
     const [kind, address, path, source] of [
+      [
+        "snippet",
+        "/@components/button",
+        "components/button.snippet.mdx",
+        (visit: string) => `export const seen = (() => { ${visit} return names; })();\n\n{seen}\n`,
+      ],
       [
         "page",
         "/",
