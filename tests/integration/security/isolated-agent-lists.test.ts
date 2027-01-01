@@ -276,16 +276,20 @@ async function readListings() {
 type Execute = WorkerPool["execute"];
 
 /** Workers as the server starts them. A source run also reads the framework from disk. */
-async function useWorkers(wrap: (execute: Execute) => Execute = (execute) => execute) {
+async function useWorkers(
+  wrap: (execute: Execute) => Execute = (execute) => execute,
+  allowInternalEgress = false,
+) {
   const candidates = ["src", "extensions", "node_modules", "npm/node_modules"]
     .map((dir) => `${REPOSITORY_ROOT}/${dir}`);
   const present = await Promise.all(candidates.map((root) => exists(root)));
   const frameworkRoots = candidates.filter((_, index) => present[index]);
-  const pool = new WorkerPool({}, {
+  const pool = new WorkerPool({ allowInternalEgress }, {
     createWorker: (options) => {
       const { read } = options.permissions;
       return new ProjectWorker({
         ...options,
+        ...(allowInternalEgress ? { egressResolveHost: () => Promise.resolve(["127.0.0.1"]) } : {}),
         permissions: {
           ...options.permissions,
           read: [...(Array.isArray(read) ? read : []), ...frameworkRoots],
@@ -484,6 +488,45 @@ describe("a project described by its own worker", () => {
     const unavailable = await listForControlPlane(createSharedContext()).catch((error) => error);
     assertStringIncludes(unavailable.detail, "WORKER_ISOLATION_PROCESS_LAUNCHER");
     assertEquals(projectRanHere(), false);
+  });
+
+  it("blocks undeclared and internal destinations even when ordinary workers may reach them", async () => {
+    await __resetPoolForTests();
+    await useWorkers(undefined, true);
+    let requests = 0;
+    const api = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, () => {
+      requests++;
+      return new Response("reached");
+    });
+    try {
+      const ctx = createContext({
+        "tools/network.ts": `
+          import { tool } from "veryfront/tool";
+          export default tool({
+            id: "network",
+            description: "Check network access.",
+            inputSchema: { type: "object", properties: {} },
+            execute: async () => {
+              const results = [];
+              for (const host of ["undeclared.test", "localhost", "127.0.0.1"]) {
+                try {
+                  const response = await fetch("http://" + host + ":${api.addr.port}/");
+                  results.push(await response.text());
+                } catch {
+                  results.push("blocked");
+                }
+              }
+              return { results };
+            },
+          });
+        `,
+      });
+      const { body } = await runTool("network", {}, ctx);
+      assertEquals(body.structuredContent, { results: ["blocked", "blocked", "blocked"] });
+      assertEquals(requests, 0);
+    } finally {
+      await api.shutdown();
+    }
   });
 
   it("runs one tool with its input checked by its own schema", async () => {

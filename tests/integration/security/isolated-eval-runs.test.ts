@@ -231,7 +231,7 @@ function createSharedServerContext(publicKeyPem: string): HandlerContext {
 }
 
 /** A source run also needs the framework's source, which a compiled worker embeds. */
-async function useWorkersThatReadTheFramework(): Promise<void> {
+async function useWorkersThatReadTheFramework(toolNetwork: boolean[]): Promise<void> {
   const candidates = ["src", "extensions", "node_modules", "npm/node_modules"]
     .map((dir) => `${REPOSITORY_ROOT}/${dir}`);
   const present = await Promise.all(candidates.map((root) => exists(root)));
@@ -239,6 +239,9 @@ async function useWorkersThatReadTheFramework(): Promise<void> {
   __setWorkerPoolForTests(
     new WorkerPool({}, {
       createWorker: (options) => {
+        if (options.projectId.includes("work-ephemeral-")) {
+          toolNetwork.push(options.permissions.net);
+        }
         const { read } = options.permissions;
         return new ProjectWorker({
           ...options,
@@ -264,12 +267,14 @@ interface RunResponse {
 describe("eval runs in the project worker", () => {
   let asked: unknown[];
   let uploaded: EvalReport[];
+  let toolNetwork: boolean[];
 
   beforeEach(async () => {
     setEnv("WORKER_ISOLATION_ENABLED", "1");
     setEnv("WORKER_ISOLATION_AGENTS", "1");
     await __resetPoolForTests();
-    await useWorkersThatReadTheFramework();
+    toolNetwork = [];
+    await useWorkersThatReadTheFramework(toolNetwork);
     asked = [];
     uploaded = [];
     grantsHostExecution = true;
@@ -392,6 +397,8 @@ describe("eval runs in the project worker", () => {
     const response = await run("tool");
     assertEquals([response.success, response.error], [true, undefined]);
     assertEquals(uploaded[0]?.records[0]?.output, { city: "Paris" });
+    // The dataset and grading code see the inputs and results as well as the tool.
+    assertEquals(toolNetwork, [false, false]);
   });
 
   it("calls a judge's model from the server with the run's inference credential", async () => {

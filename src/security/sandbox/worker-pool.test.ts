@@ -2233,6 +2233,29 @@ testSuite("WorkerPool - disposable calls", () => {
     assertEquals(pool.getStats().poolSize, 0);
   });
 
+  it("keeps the pool queue deadline for a private eval with a long run deadline", async () => {
+    using time = new FakeTime();
+    const controlled = createControlledPool({
+      maxWorkerThreadsPerProject: 1,
+      maxQueuedRequestsPerProject: 1,
+      queueTimeoutMs: 500,
+    });
+    pool = controlled.pool;
+    const active = pool.executeDisposable("project", ["/tmp"], {
+      ...makeWorkRequest("active"),
+      kind: "eval",
+    }, { offline: true });
+    const expired = limitRejection(pool.executeDisposable("project", ["/tmp"], {
+      ...makeWorkRequest("eval"),
+      kind: "eval",
+    }, { offline: true }));
+    await time.tickAsync(500);
+    assertEquals(pool.getMetrics().queuedRequests, 0);
+    latestWorker(controlled.workers, item([...controlled.workers.keys()], 0)).complete("active");
+    await active;
+    assertEquals((await expired).reason, "queue_timeout");
+  });
+
   it("removes expired and cancelled disposable calls before they can start", async () => {
     using time = new FakeTime();
     const controlled = createControlledPool({
