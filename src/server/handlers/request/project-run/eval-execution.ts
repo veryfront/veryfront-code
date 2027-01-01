@@ -11,6 +11,7 @@ import {
 import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { resolveConversationRunTargets } from "#veryfront/agent/conversation/durable-contracts.ts";
 import { getHostedChatRuntimeOverridesSchema } from "#veryfront/agent/hosted/chat-request.ts";
+import { toolTestContext } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
 import { getAgUiRuntimeContextItemSchema } from "#veryfront/agent/runtime/ag-ui-contract.ts";
 import { runWithEvalEnvironmentContext } from "#veryfront/agent/runtime/eval-environment-context-scope.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
@@ -1001,6 +1002,7 @@ function createEvalRunAdapters(
   const missing = missingToolEnvironmentVariable(tool, ctx.environmentName);
   if (missing) return { response: failedEvalResponse(run, missing) };
   const execute = createToolAdapter(tool, {
+    ...toolTestContext,
     projectId: request.projectId,
     userId: request.runCreatedByUserId,
     projectSlug: ctx.projectSlug,

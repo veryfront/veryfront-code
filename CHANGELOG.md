@@ -6,6 +6,18 @@ versions are listed at
 
 ## Unreleased
 
+### Fixed: Pages can use packages that look up `import.meta.env`
+
+Pages and API routes that run in a project worker failed to build when a
+package read `import.meta.env`, as `jotai` and `zustand/middleware` do. They
+now build. `import.meta.env` is `undefined` there, as it is in the browser, so
+it never holds server variables. `typeof import.meta` and a test for
+`import.meta` work too. This also applies to your own modules in those builds.
+Use `getEnv()` to read a server variable.
+
+A package that uses `import.meta` in a way that cannot be bundled still fails
+to build. The error now names the package and what it does.
+
 ### Fixed: Show what an agent's tools print in project logs
 
 What your tools print with `console` during an agent run now appears in the
@@ -25,6 +37,14 @@ That call now passes when "x" is absent. A check with no threshold behaves as
 before. If you gave one of these checks a threshold that its own verdict used
 to override, review it: a judge that returns `pass: false` with a score of 0.9
 now passes `.gate({ min: 0.8 })`.
+
+### Changed: Isolated tool tests and evals run without network access
+
+If your server isolates agents and tools in project workers, use local fixtures
+for direct tool tests and tool evals. Move remote test data into an inline
+dataset or a project file. The test workers cannot contact external services
+or use the project sandbox or knowledge APIs. Ordinary agent calls keep their
+existing network settings.
 
 ### Breaking: Inspect OKF 0.3 diagnostics
 

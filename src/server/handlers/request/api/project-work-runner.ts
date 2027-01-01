@@ -64,6 +64,8 @@ export interface ProjectWorkOptions
   describes?: boolean;
   /** Stop this invocation's private worker before returning, including after cancellation. */
   disposable?: boolean;
+  /** Always use a private worker without a general network broker. */
+  offline?: boolean;
 }
 
 const reportedErrors = new WeakSet<Error>();
@@ -115,7 +117,9 @@ export async function prepareProjectWork(
     if (!identity) throw UNKNOWN_ERROR.create({ detail: "The project worker has no identity" });
     const { workerId } = await resolveWorkerGeneration("work", identity);
     const pool = getWorkerPool();
-    const execute = disposable ? pool.executeDisposable.bind(pool) : pool.execute.bind(pool);
+    const execute = disposable || options.offline
+      ? pool.executeDisposable.bind(pool)
+      : pool.execute.bind(pool);
     const response = await execute(workerId, [projectDir], {
       type: "run-work",
       id: crypto.randomUUID(),

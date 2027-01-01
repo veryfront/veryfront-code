@@ -47,7 +47,7 @@ import {
 /** Runs one request against the project module that discovery is loading. */
 export type RunWorkerAgentWork = (
   work: WorkerAgentWorkInput,
-  options?: { signal?: AbortSignal; hostServices?: WorkerHostServices },
+  options?: { signal?: AbortSignal; hostServices?: WorkerHostServices; offline?: boolean },
 ) => Promise<unknown>;
 
 type ModuleItem = WorkerAgentModuleDescription["items"][number];
@@ -59,6 +59,10 @@ const UNSUPPORTED = Symbol("veryfront.project-worker.unsupported");
 
 /** Checks the input of a tool in the project's process. Copies of the tool keep it. */
 const CHECK_INPUT = Symbol("veryfront.project-worker.check-input");
+
+/** Only the host marks direct tests and eval examples. The marker stays out of worker JSON. */
+const TOOL_TEST = Symbol("veryfront.project-worker.tool-test");
+export const toolTestContext = Object.freeze({ [TOOL_TEST]: true });
 
 /** Agent settings that act the same when the server applies them for the project. */
 const SUPPORTED_AGENT_SETTINGS: ReadonlySet<string> = new Set(
@@ -149,12 +153,15 @@ function isProjectToolEvent(event: unknown): event is ToolExecutionDataEvent {
     ("name" in event ? isProjectEventName(event.name) : !("model" in event));
 }
 
-function createToolHostServices(context: ToolExecutionContext | undefined): WorkerHostServices {
+function createToolHostServices(
+  context: ToolExecutionContext | undefined,
+  offline: boolean,
+): WorkerHostServices {
   // The runtime grants this function to one call of one tool. It checks the
   // tool's declaration, the run's grant and the approval rules on every use.
-  const executePlatformTool = context?.executePlatformTool;
+  const executePlatformTool = offline ? undefined : context?.executePlatformTool;
   return {
-    ...createProjectApiServices(context),
+    ...(offline ? {} : createProjectApiServices(context)),
     [AGENT_TOOL_PLATFORM_CALL_SERVICE]: createAgentHostService(async (input) => {
       const call = getWorkerPlatformCallSchema().safeParse(input);
       if (!call.success) throw INVALID_ARGUMENT.create({ detail: "Invalid platform call" });
@@ -205,13 +212,18 @@ function createToolStandIn(
         // `dynamicTool` asked for the approval before it called this function.
         const approved = description.approval !== undefined;
         await confirmToolStart(description.id ?? source.exportName, approved, context);
+        const offline = context !== undefined && Object.hasOwn(context, TOOL_TEST);
         const output = await run({
           op: "call-tool",
           ...source,
           input: input as never,
           approved,
           context: toToolContext(context),
-        }, { signal: readSignal(context), hostServices: createToolHostServices(context) });
+        }, {
+          signal: readSignal(context),
+          offline,
+          hostServices: createToolHostServices(context, offline),
+        });
         return (output as { result?: unknown }).result;
       },
     } as DynamicToolConfig),
@@ -223,7 +235,7 @@ function createToolStandIn(
         if (description.parsesInput) return true;
         const output = await run(
           { op: "check-tool-input", ...source, input: input as never },
-          { signal },
+          { signal, offline: true },
         );
         return (output as { valid?: unknown }).valid === true;
       },

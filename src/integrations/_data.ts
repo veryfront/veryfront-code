@@ -26735,6 +26735,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Transcripts",
       "description": "List transcripts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "type": "graphql",
         "method": "POST",
@@ -26803,6 +26804,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Transcript",
       "description": "Get transcript",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "type": "graphql",
         "method": "POST",
@@ -26824,6 +26826,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Transcripts",
       "description": "Search transcripts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "type": "graphql",
         "method": "POST",
@@ -26851,6 +26854,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Users",
       "description": "List users",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "type": "graphql",
         "method": "POST",
@@ -26863,6 +26867,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get User",
       "description": "Get user",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "type": "graphql",
         "method": "POST",
@@ -26878,6 +26883,90 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "response": { "transform": "user" },
+      },
+    }, {
+      "id": "fireflies__list_askfred_threads",
+      "name": "List AskFred Threads",
+      "description": "List existing AskFred threads",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.fireflies.ai/graphql",
+        "query":
+          "query($transcriptId: String) { askfred_threads(transcript_id: $transcriptId) { id title transcript_id user_id created_at } }",
+        "params": {
+          "transcriptId": {
+            "type": "string",
+            "in": "body",
+            "description": "Optional transcript ID to filter existing AskFred threads",
+          },
+        },
+        "response": { "transform": "askfred_threads" },
+      },
+    }, {
+      "id": "fireflies__get_askfred_thread",
+      "name": "Get AskFred Thread",
+      "description": "Read existing AskFred conversation",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.fireflies.ai/graphql",
+        "query":
+          "query($threadId: String!) { askfred_thread(id: $threadId) { id title transcript_id user_id created_at messages { id thread_id query answer suggested_queries status created_at updated_at } } }",
+        "params": {
+          "threadId": {
+            "type": "string",
+            "in": "body",
+            "description": "Thread ID from List AskFred Threads",
+            "required": true,
+          },
+        },
+        "response": { "transform": "askfred_thread" },
+      },
+    }, {
+      "id": "fireflies__list_contacts",
+      "name": "List Contacts",
+      "description": "List contacts from past meetings",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.fireflies.ai/graphql",
+        "query": "query { contacts { email name picture last_meeting_date } }",
+        "response": { "transform": "contacts" },
+      },
+    }, {
+      "id": "fireflies__list_channels",
+      "name": "List Channels",
+      "description": "List accessible meeting channels",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.fireflies.ai/graphql",
+        "query":
+          "query { channels { id title is_private created_by created_at updated_at members { user_id email name } } }",
+        "response": { "transform": "channels" },
+      },
+    }, {
+      "id": "fireflies__list_active_meetings",
+      "name": "List Active Meetings",
+      "description": "List your active and paused meetings",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.fireflies.ai/graphql",
+        "query":
+          "query { active_meetings { id title organizer_email meeting_link start_time end_time privacy state } }",
+        "response": { "transform": "active_meetings" },
       },
     }],
     "prompts": [{

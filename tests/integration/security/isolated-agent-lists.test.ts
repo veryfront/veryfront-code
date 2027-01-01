@@ -6,6 +6,7 @@
  * the same as when it loads the project itself, or it refuses and says why.
  */
 import "#veryfront/schemas/_test-setup.ts";
+import { withEnv } from "#veryfront/testing";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterAll, afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
@@ -47,6 +48,7 @@ import { PublicAgentMetadataHandler } from "#veryfront/server/handlers/request/p
 import { PublicAgentsListHandler } from "#veryfront/server/handlers/request/public-agents-list.handler.ts";
 import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import type { HandlerContext } from "#veryfront/types";
+import { observeWorkerAccess, type WorkerAccess } from "./tool-test-access.fixture.ts";
 
 function it(name: string, fn: () => Promise<void>): void {
   // Project workers are Deno Workers.
@@ -276,21 +278,29 @@ async function readListings() {
 type Execute = WorkerPool["execute"];
 
 /** Workers as the server starts them. A source run also reads the framework from disk. */
-async function useWorkers(wrap: (execute: Execute) => Execute = (execute) => execute) {
+async function useWorkers(
+  wrap: (execute: Execute) => Execute = (execute) => execute,
+  access?: WorkerAccess[],
+) {
   const candidates = ["src", "extensions", "node_modules", "npm/node_modules"]
     .map((dir) => `${REPOSITORY_ROOT}/${dir}`);
   const present = await Promise.all(candidates.map((root) => exists(root)));
   const frameworkRoots = candidates.filter((_, index) => present[index]);
-  const pool = new WorkerPool({}, {
+  const pool = new WorkerPool({ allowInternalEgress: !!access }, {
     createWorker: (options) => {
       const { read } = options.permissions;
-      return new ProjectWorker({
+      const worker = new ProjectWorker({
         ...options,
+        ...(access ? { egressResolveHost: () => Promise.resolve(["127.0.0.1"]) } : {}),
         permissions: {
           ...options.permissions,
           read: [...(Array.isArray(read) ? read : []), ...frameworkRoots],
         },
       });
+      if (access) {
+        observeWorkerAccess(worker, options, access);
+      }
+      return worker;
     },
   });
   pool.execute = wrap(pool.execute.bind(pool) as Execute);
@@ -484,6 +494,53 @@ describe("a project described by its own worker", () => {
     const unavailable = await listForControlPlane(createSharedContext()).catch((error) => error);
     assertStringIncludes(unavailable.detail, "WORKER_ISOLATION_PROCESS_LAUNCHER");
     assertEquals(projectRanHere(), false);
+  });
+
+  it("blocks undeclared and internal destinations even when ordinary workers may reach them", async () => {
+    await __resetPoolForTests();
+    const access: WorkerAccess[] = [];
+    await useWorkers(undefined, access);
+    let requests = 0;
+    const api = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, () => {
+      requests++;
+      return new Response("reached");
+    });
+    try {
+      const ctx = createContext({
+        "tools/network.ts": `
+          import { tool } from "veryfront/tool";
+          export default tool({
+            id: "network",
+            description: "Check network access.",
+            inputSchema: { type: "object", properties: {} },
+            execute: async () => {
+              const results = [];
+              for (const host of ["undeclared.test", "localhost", "127.0.0.1"]) {
+                try {
+                  const response = await fetch("http://" + host + ":${api.addr.port}/");
+                  results.push(await response.text());
+                } catch {
+                  results.push("blocked");
+                }
+              }
+              return { results };
+            },
+          });
+        `,
+      });
+      const { body } = await withEnv(
+        { WORKER_ISOLATION_PROCESS: "1", WORKER_ISOLATION_PROCESS_LAUNCHER: "/usr/bin/env" },
+        () => runTool("network", {}, ctx),
+      );
+      assertEquals(body.structuredContent, { results: ["blocked", "blocked", "blocked"] });
+      assertEquals(requests, 0);
+      assertEquals(access, [
+        { op: "check-tool-input", network: false, internal: false, projectServices: [] },
+        { op: "call-tool", network: false, internal: false, projectServices: [] },
+      ]);
+    } finally {
+      await api.shutdown();
+    }
   });
 
   it("runs one tool with its input checked by its own schema", async () => {

@@ -31,6 +31,7 @@ import {
 import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
 import {
   type ImportMetaLocator,
+  type ImportMetaSites,
   rewriteImportMetaLocations,
 } from "#veryfront/routing/api/module-loader/source-capability-analyzer.ts";
 import { getProjectBuildLimiter } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
@@ -56,7 +57,7 @@ const FETCH_RETRY_DELAY_MS = 100;
  * bundled into one. Bump it with any change to them, so servers running the
  * old and the new rules during a rolling deploy never share a module.
  */
-export const ESM_SH_BUILDER_VERSION = "esm-sh.2";
+export const ESM_SH_BUILDER_VERSION = "esm-sh.3";
 
 /** A string as source text that is also inert inside markup or a line-based reader. */
 function sourceStringLiteral(value: string): string {
@@ -85,22 +86,60 @@ function bundledImportMetaResolveCall(specifier: string, moduleUrl: string): str
 }
 
 /**
+ * What a module does with `import.meta` that bundling cannot keep, or null.
+ *
  * A resolve call without exactly one argument is located as one with a missing
- * argument. Rewriting it would drop the arguments it does have, so a module
- * with one is refused.
+ * argument. Rewriting it would drop the arguments it does have, so it is one.
  */
-function refusingOtherResolveArities(locate: ImportMetaLocator): ImportMetaLocator {
-  return async (source) => {
-    const located = await locate(source);
-    if (located === null || located.unsupported) return located;
-    for (const site of located.sites) {
-      if (site.kind === "resolve-call" && site.argument.kind === "missing") {
-        return { sites: located.sites, unsupported: true };
-      }
-    }
-    return located;
-  };
+function refusedImportMetaUse(located: ImportMetaSites | null): string | null {
+  if (located === null) return "its source cannot be parsed";
+  for (const site of located.sites) {
+    if (site.kind === "object") return "it uses the import.meta object itself";
+    if (site.kind === "resolve-reference") return "it uses import.meta.resolve without calling it";
+    if (site.kind !== "resolve-call" || site.argument.kind === "static") continue;
+    return site.argument.kind === "missing"
+      ? "it calls import.meta.resolve without exactly one argument"
+      : "it calls import.meta.resolve with an argument that is not a fixed string";
+  }
+  return located.unsupported ? UNLOCATED_IMPORT_META_USE : null;
 }
+
+const UNLOCATED_IMPORT_META_USE = "it uses a form of import.meta that is not supported";
+
+/**
+ * Write a registry module's `import.meta` uses out for bundling, which erases
+ * the module's own URL. Rejects, naming the use, when one cannot be kept.
+ */
+async function bindImportMeta(
+  text: string,
+  moduleUrl: string,
+  request: DependencyRequest,
+  locateImportMeta: ImportMetaLocator,
+): Promise<string> {
+  let refused: string | null = null;
+  const rewritten = await rewriteImportMetaLocations(
+    text,
+    moduleUrl,
+    undefined,
+    bundledImportMetaResolveCall,
+    undefined,
+    undefined,
+    async (source) => {
+      const located = await locateImportMeta(source);
+      refused = refusedImportMetaUse(located);
+      return refused === null ? located : null;
+    },
+  );
+  if (rewritten !== null) return rewritten;
+  throw dependencyUnavailableError(
+    `Dependency ${
+      describeDependency(request)
+    } uses import.meta in a way that cannot be kept when it is bundled: ${
+      refused ?? UNLOCATED_IMPORT_META_USE
+    }. Use another version of ${request.name}, or another package.`,
+  );
+}
+
 const BUILTIN_MODULES: ReadonlySet<string> = new Set(NODE_BUILTINS);
 /** The `node:` name of a built-in module, with or without the prefix, or null. */
 function builtinModuleOf(specifier: string): string | null {
@@ -316,25 +355,8 @@ export function createEsmShDependencySource(
                 } is over the ${limit}-byte limit for the modules of one dependency`,
               );
             }
-            // Bundling erases each module's own URL, so its `import.meta`
-            // locations are written out before that happens.
-            const located = await rewriteImportMetaLocations(
-              text,
-              args.path,
-              undefined,
-              bundledImportMetaResolveCall,
-              undefined,
-              undefined,
-              refusingOtherResolveArities(locateImportMeta),
-            );
-            if (located === null) {
-              throw dependencyUnavailableError(
-                `Dependency ${
-                  describeDependency(request)
-                } uses import.meta in a way that cannot be kept when it is bundled`,
-              );
-            }
-            return { contents: located, loader: "js" };
+            const contents = await bindImportMeta(text, args.path, request, locateImportMeta);
+            return { contents, loader: "js" };
           } catch (error) {
             const text = error instanceof Error ? error.message : String(error);
             return { errors: [{ text, detail: remoteFetchMessage(error) ? error : undefined }] };

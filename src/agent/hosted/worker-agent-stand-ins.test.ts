@@ -9,12 +9,19 @@ import { runWorkerAgentWork } from "./worker-agent-work.ts";
 import {
   assertWorkerAgentSupported,
   describeWorkerToolRefusal,
+  getWorkerToolInputCheck,
   loadWorkerAgentModule,
+  toolTestContext,
 } from "./worker-agent-stand-ins.ts";
 import { tool } from "#veryfront/tool";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { Tool, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
-import { AGENT_TOOL_DATA_EVENT_SERVICE } from "./worker-agent-work-protocol.ts";
+import {
+  AGENT_KNOWLEDGE_SEARCH_SERVICE,
+  AGENT_SANDBOX_REQUEST_SERVICE,
+  AGENT_TOOL_DATA_EVENT_SERVICE,
+  AGENT_TOOL_PLATFORM_CALL_SERVICE,
+} from "./worker-agent-work-protocol.ts";
 
 async function publishFromWorker(
   event: ToolExecutionDataEvent,
@@ -114,6 +121,49 @@ describe("project worker agent answers", () => {
 });
 
 describe("project worker delegated declarations", () => {
+  it("keeps test input checks and calls offline without restricting the next agent call", async () => {
+    const loaded = await loadWorkerAgentModule(async (work, options) => {
+      if (work.op === "describe-module") {
+        return {
+          items: [{
+            kind: "tool",
+            exportNames: ["lookup"],
+            tool: { description: "Lookup", parameters: {}, parsesInput: false, unsupported: [] },
+          }],
+        };
+      }
+      if (work.op === "check-tool-input") return { valid: options?.offline === true };
+      const services = options!.hostServices!;
+      const invoke = services[AGENT_TOOL_PLATFORM_CALL_SERVICE]!;
+      const reply = await invoke(JSON.stringify({ name: "lookup", input: {} }), {
+        signal: new AbortController().signal,
+      });
+      return {
+        result: {
+          offline: options?.offline,
+          knowledge: AGENT_KNOWLEDGE_SEARCH_SERVICE in services,
+          sandbox: AGENT_SANDBOX_REQUEST_SERVICE in services,
+          admitted: JSON.parse(String(reply)).result === "ok",
+        },
+      };
+    });
+    const lookup = loaded.lookup as Tool;
+    const context = { executePlatformTool: () => Promise.resolve("ok") };
+    assertEquals(await getWorkerToolInputCheck(lookup)!({}), true);
+    assertEquals(await lookup.execute({}, { ...context, ...toolTestContext }), {
+      offline: true,
+      knowledge: false,
+      sandbox: false,
+      admitted: false,
+    });
+    assertEquals(await lookup.execute({}, context), {
+      offline: false,
+      knowledge: true,
+      sandbox: true,
+      admitted: true,
+    });
+  });
+
   it("isolates invalid integration declarations from other tools in the module", async () => {
     const makeTool = (id: string, delegatedIntegrationTools?: string[]) =>
       tool({

@@ -1,3 +1,8 @@
+import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
+import {
+  type HostedModelCatalogWaitBudget,
+  remainingHostedModelCatalogWaitMs,
+} from "./cloud-chat-execution-preparation.ts";
 import {
   getHostedToolApprovalRunId,
   hasHostedToolRunAuthorization,
@@ -741,13 +746,11 @@ function runWithDefaultHostedRequestContext<TResult>(
   );
 }
 
-/** Longest a run waits for the served catalog before resolving a short model alias. */
-const CATALOG_ALIAS_MAX_WAIT_MS = 3_000;
-
 /** Create default hosted chat runtime. */
 export async function createDefaultHostedChatRuntime(
   input: CreateDefaultHostedChatRuntimeOptions,
   runtimeOptions: AgentRuntimeInternalOptions = {},
+  catalogWait?: HostedModelCatalogWaitBudget,
 ): Promise<HostedChatRuntimeCreationResult> {
   const taskInput = resolveHostedTaskInput(input.options.taskInput, input.options);
   const runWithPlatformDependencies = captureHostedPlatformDependencyExecution();
@@ -764,7 +767,11 @@ export async function createDefaultHostedChatRuntime(
       // the run's later model reads use.
       const catalogLoaded = await runWithVeryfrontCloudContextAsync(
         cloudContext,
-        () => loadVeryfrontCloudModelCatalog({ maxWaitMs: CATALOG_ALIAS_MAX_WAIT_MS }),
+        () =>
+          withSpan("chat.loadRuntimeModelCatalog", () =>
+            loadVeryfrontCloudModelCatalog({
+              maxWaitMs: remainingHostedModelCatalogWaitMs(catalogWait, input.options.model),
+            })),
       );
       const modelId = runWithVeryfrontCloudContext(
         cloudContext,

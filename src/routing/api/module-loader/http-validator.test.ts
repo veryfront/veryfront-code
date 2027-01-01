@@ -1,5 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { dirname, fromFileUrl } from "#veryfront/compat/path";
 import { urlParserForm, validateHTTPImports } from "./http-validator.ts";
@@ -395,6 +400,83 @@ describe("rewriteImportMetaLocations", () => {
         'filename: "/project/lib/helper.ts", resolve: resolveLater }); ' +
         "const { url, resolve } = meta;",
     );
+  });
+
+  it("gives import.meta.env no value, as the module has when it is not bundled", async () => {
+    const moduleUrl = "file:///project/lib/helper.ts";
+    for (
+      const [source, expected] of [
+        [
+          `const mode = import.meta.env ? import.meta.env.MODE : void 0;`,
+          `const mode = "".env ? "".env.MODE : void 0;`,
+        ],
+        [`const mode = import.meta.env?.MODE;`, `const mode = "".env?.MODE;`],
+        [`const mode = import.meta?.env?.["MODE"];`, `const mode = "".env?.["MODE"];`],
+        [`const env = import.meta["env"];`, `const env = "".env;`],
+        [`const env = (import.meta as any).env;`, `const env = "".env;`],
+        [`const kind = typeof import.meta.env;`, `const kind = typeof "".env;`],
+        [`const { MODE } = import.meta.env ?? {};`, `const { MODE } = "".env ?? {};`],
+        [
+          `const has = typeof import.meta !== "undefined" && import.meta.env;`,
+          `const has = "object" !== "undefined" && "".env;`,
+        ],
+        [
+          `const has = import.meta && import.meta.env && import.meta.env.DEV;`,
+          `const has = true && "".env && "".env.DEV;`,
+        ],
+        [
+          `const read = (undefined) => import.meta.env;`,
+          `const read = (undefined) => "".env;`,
+        ],
+        [`first()\nimport.meta.env`, `first()\n"".env`],
+        [`const has = import.meta ? 1 : 2;`, `const has = true ? 1 : 2;`],
+        [`if (!import.meta) throw 1;`, `if (!true) throw 1;`],
+        [
+          `const text = "import.meta.env"; // import.meta.env`,
+          `const text = "import.meta.env"; // import.meta.env`,
+        ],
+      ] as const
+    ) {
+      assertEquals(await rewriteImportMetaLocations(source, moduleUrl), expected, source);
+    }
+  });
+
+  it("refuses writes to import.meta.env and uses of the whole import.meta object", async () => {
+    for (
+      const source of [
+        `import.meta.env = {};`,
+        `import.meta.env ??= {};`,
+        `import.meta.env++;`,
+        `delete import.meta.env;`,
+        `(import.meta.env) = {};`,
+        `[import.meta.env] = [1];`,
+        `({ env: import.meta.env = 1 } = {});`,
+        `for (import.meta.env of []);`,
+        `const { env } = import.meta;`,
+        `const meta = import.meta || {};`,
+        `const value = (name) => import.meta[name];`,
+        `read(import.meta);`,
+      ]
+    ) {
+      assertEquals(
+        await rewriteImportMetaLocations(source, "file:///project/lib/helper.ts"),
+        null,
+        source,
+      );
+    }
+  });
+
+  it("keeps writes to import.meta.env where the whole object can be bound", async () => {
+    const rewritten = await rewriteImportMetaLocations(
+      `import.meta.env = {}; const mode = import.meta.env?.MODE;`,
+      "file:///project/lib/helper.ts",
+      undefined,
+      undefined,
+      undefined,
+      () => "resolveLater",
+    );
+    assertStringIncludes(rewritten ?? "", "resolve: resolveLater }).env = {};");
+    assertStringIncludes(rewritten ?? "", 'const mode = "".env?.MODE;');
   });
 
   it("rebinds nested import.meta locations in computed resolve arguments", async () => {

@@ -18,6 +18,7 @@ import {
 import {
   describeWorkerToolRefusal,
   getWorkerToolInputCheck,
+  toolTestContext,
 } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
 import {
   assertModulesDescribed,
@@ -161,6 +162,7 @@ export class ProjectToolRunHandler extends BaseHandler {
           if (stopped()) return failed();
           // No approval channel is granted to a one-shot call. The tool's own gate refuses it.
           const output = await selected.execute(payload.arguments, {
+            ...toolTestContext,
             projectId: ctx.projectId,
             projectSlug: ctx.projectSlug,
             userId: payload.userId,

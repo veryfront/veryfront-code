@@ -4,9 +4,11 @@ import {
   runWithVeryfrontCloudContextAsync,
 } from "#veryfront/provider/veryfront-cloud/context.ts";
 import { loadVeryfrontCloudModelCatalog } from "#veryfront/provider/veryfront-cloud/shared.ts";
-
-/** Longest preparation waits for the served catalog before resolving the model. */
-const CATALOG_MAX_WAIT_MS = 3_000;
+import {
+  currentVeryfrontCloudCatalogScopeKey,
+  normalizeVeryfrontCloudModelId,
+} from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
+import type { VeryfrontCloudCatalogScopeKey } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import { resolveRuntimeModel } from "../runtime/model-resolution.ts";
 import type { HostedChatRuntimeCreationResult } from "./chat-runtime-contract.ts";
 import {
@@ -16,6 +18,27 @@ import {
   prepareHostedChatExecution,
 } from "./chat-preparation.ts";
 import type { RuntimeAgentThinkingConfig } from "../runtime/agent-definition.ts";
+
+/** Longest preparation waits for the served catalog before resolving the model. */
+const CATALOG_MAX_WAIT_MS = 3_000;
+
+/** @internal The callback catalog wait already started during cloud preparation. */
+export type HostedModelCatalogWaitBudget = {
+  scopeKey: VeryfrontCloudCatalogScopeKey;
+  deadlineMs: number;
+};
+
+/** @internal Preserve a single wait budget for a resolved model in the same scope. */
+export function remainingHostedModelCatalogWaitMs(
+  budget: HostedModelCatalogWaitBudget | undefined,
+  model: string | undefined,
+): number {
+  if (
+    !budget || !model || !normalizeVeryfrontCloudModelId(model).includes("/") ||
+    budget.scopeKey !== currentVeryfrontCloudCatalogScopeKey()
+  ) return CATALOG_MAX_WAIT_MS;
+  return Math.max(0, Math.min(CATALOG_MAX_WAIT_MS, budget.deadlineMs - Date.now()));
+}
 
 const DEFAULT_PERSIST_LATEST_USER_MESSAGE_OPERATION = "Persist durable root user message";
 const DEFAULT_MISSING_USER_MESSAGE_ERROR_MESSAGE = "DURABLE_CHAT_ROOT_REQUIRES_USER_MESSAGE";
@@ -39,11 +62,20 @@ export type PrepareVeryfrontCloudHostedChatExecutionInput<
 > =
   & Omit<
     HostedChatExecutionPreparationInput<TRuntimeAgentDefinition, TRuntimeResult>,
-    "resolveModelId" | "resolveModelThinking" | "rootRun"
+    "resolveModelId" | "resolveModelThinking" | "rootRun" | "createRuntime"
   >
   & {
     rootRun?: Partial<HostedChatExecutionPreparationRootRunOptions>;
     logger?: VeryfrontCloudHostedChatExecutionPreparationLogger;
+    createRuntime: (
+      options: Parameters<
+        HostedChatExecutionPreparationInput<
+          TRuntimeAgentDefinition,
+          TRuntimeResult
+        >["createRuntime"]
+      >[0],
+      catalogWait?: HostedModelCatalogWaitBudget,
+    ) => Promise<TRuntimeResult>;
   };
 
 /** Options accepted by create Veryfront Cloud hosted chat execution root run. */
@@ -109,15 +141,21 @@ export async function prepareVeryfrontCloudHostedChatExecution<
   const resolveModelThinking: typeof resolveVeryfrontCloudModelThinking = (modelId) =>
     runWithVeryfrontCloudContext(cloudContext, () => resolveVeryfrontCloudModelThinking(modelId));
 
+  let catalogWait: HostedModelCatalogWaitBudget | undefined;
   return await prepareHostedChatExecution({
     ...preparationInput,
+    createRuntime: (options) => preparationInput.createRuntime(options, catalogWait),
     fetchSteering: async (steeringInput) => {
       // Neither read depends on the other. Resolve model facts only after both
       // settle, using the same credentials and project for the load and reads.
       const loadCatalog = () =>
         runWithVeryfrontCloudContextAsync(
           cloudContext,
-          () => loadVeryfrontCloudModelCatalog({ maxWaitMs: CATALOG_MAX_WAIT_MS }),
+          () => {
+            const scopeKey = currentVeryfrontCloudCatalogScopeKey();
+            if (scopeKey) catalogWait = { scopeKey, deadlineMs: Date.now() + CATALOG_MAX_WAIT_MS };
+            return loadVeryfrontCloudModelCatalog({ maxWaitMs: CATALOG_MAX_WAIT_MS });
+          },
         );
       const [, steering] = await Promise.all([
         rootRun?.instrumentation?.trace
