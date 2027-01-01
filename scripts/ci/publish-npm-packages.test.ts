@@ -518,7 +518,7 @@ describe("npm package publishing", () => {
     });
   }
 
-  it("holds the publisher lock until this run's version and rc tag are visible", async () => {
+  it("confirms only after this run's version and rc tag are visible", async () => {
     const { output, reads } = await runRcTagSettle([
       // npm acknowledged the publish, but nothing is visible yet
       { rc: "0.1.1289-rc.26374", versions: ["0.1.1289-rc.26374"] },
@@ -720,6 +720,39 @@ describe("npm package publishing", () => {
       decoder.decode(output.stderr),
       "Run 400 may still land 0.1.1289-rc.26376 on npm. Refusing to publish 0.1.1289-rc.26377",
     );
+  });
+
+  it("blocks on a late write even when another intent settles, then recovers without a receipt", async () => {
+    const first = "0.1.1289-rc.26375";
+    const second = "0.1.1289-rc.26376";
+    const intents = [
+      { id: 7, run: "400", version: first },
+      { id: 8, run: "401", version: second },
+    ];
+    const env = {
+      SETTLE_COMMAND: "run_rc_unsettled_check",
+      VERSION: "0.1.1289-rc.26377",
+      NPM_RC_TAG_SETTLE_ROUNDS: "3",
+    };
+    const visible = { rc: second, versions: [first, second] };
+    const late = { ...visible, rc: first };
+    const blocked = await runRcTagSettle(
+      [visible, visible, visible, late, visible],
+      env,
+      intents,
+    );
+    assertEquals(blocked.output.code, 75);
+    assertEquals(blocked.deferred, "8\n");
+    const recovered = await runRcTagSettle([visible], {
+      ...env,
+      DEFERRED_ID: "8",
+    }, intents);
+    assertEquals(
+      recovered.output.code,
+      0,
+      decoder.decode(recovered.output.stderr),
+    );
+    assertEquals(recovered.reads, 4);
   });
 
   it("checks a deferred intent once and still requires two clean rounds when it lands", async () => {
@@ -1382,7 +1415,7 @@ describe("npm package publishing", () => {
     );
   });
 
-  it("waits for the RC tag write before releasing the publisher lock", async () => {
+  it("waits for the RC tag write when checking gitHead", async () => {
     await withTempDir(async (stateDir) => {
       const count = `${stateDir}/reads`;
       await Deno.writeTextFile(count, "0");
@@ -4188,10 +4221,7 @@ describe("RC publication deadline", () => {
         const output = await runBash(
           [
             "set -euo pipefail",
-            "deno() { :; }",
-            // only the publish itself fails; the rc settle wait succeeds
-            'timeout() { case "$*" in *" rc-publish") return "$PUBLISH_STATUS" ;; *) return 0 ;; esac; }',
-            'mkdir -p "$RC_PUBLICATION_MARKER"; echo @veryfront/ext-yaml > "$RC_PUBLICATION_MARKER/packages"',
+            'timeout() { [[ "$*" == *" rc-publish" ]] || return 92; return "$PUBLISH_STATUS"; }',
             publish.run!,
           ].join("\n"),
           {
@@ -4216,8 +4246,59 @@ describe("RC publication deadline", () => {
     });
   }
 
+  async function confirmationScript() {
+    const workflow = parse(
+      await Deno.readTextFile(
+        new URL("../../.github/workflows/cicd.yml", import.meta.url),
+      ),
+    ) as {
+      jobs: {
+        "npm-registry-validation-rc": {
+          steps: { name?: string; run?: string }[];
+        };
+      };
+    };
+    return workflow.jobs["npm-registry-validation-rc"].steps.find((step) =>
+      step.name === "Confirm RC publication"
+    )!.run!;
+  }
+
+  it("rejects incomplete or mismatched intents and validates maintenance without an intent", async () => {
+    const confirm = await confirmationScript();
+    const version = "0.1.0-rc.1";
+    for (
+      const [intent, packages, maintenance, code] of [
+        [version, "", false, 1],
+        ["0.1.0-rc.2", "veryfront", false, 1],
+        ["", "", true, 0],
+      ] as const
+    ) {
+      await withTempDir(async (stateDir) => {
+        if (!maintenance) {
+          await Deno.writeTextFile(`${stateDir}/version`, intent);
+          await Deno.writeTextFile(`${stateDir}/packages`, packages);
+        }
+        const output = await runBash("timeout() { return 92; }\n" + confirm, {
+          VERSION: version,
+          NPM_MAINTENANCE_RELEASE: String(maintenance),
+          GITHUB_OUTPUT: `${stateDir}/output`,
+          RC_PUBLICATION_MARKER: stateDir,
+        });
+        assertEquals(output.code, code, decoder.decode(output.stderr));
+        const outputs = await Deno.readTextFile(`${stateDir}/output`).catch(
+          () => "",
+        );
+        assertEquals(outputs.includes("settled=true"), maintenance);
+      });
+    }
+  });
+
   for (
-    const [settle, code, settled] of [[0, 0, true], [75, 0, false], [124, 0, false], [
+    const [settle, code, settled] of [[0, 0, true], [75, 0, false], [
+      124,
+      0,
+      false,
+    ], [
       9,
       9,
       false,
@@ -4227,25 +4308,23 @@ describe("RC publication deadline", () => {
     if (code) outcome = "a failure";
     else if (settled) outcome = "settled";
     it(`treats settle status ${settle} after an acknowledged publish as ${outcome}`, async () => {
-      const workflow = parse(
-        await Deno.readTextFile(
-          new URL("../../.github/workflows/cicd.yml", import.meta.url),
-        ),
-      ) as {
-        jobs: { "npm-rc-publication": { steps: { name?: string; run?: string }[] } };
-      };
-      const publish = workflow.jobs["npm-rc-publication"].steps.find((step) =>
-        step.name === "Publish tested RC npm artifact"
-      )!;
+      const confirm = await confirmationScript();
       await withTempDir(async (stateDir) => {
         const output = await runBash(
           [
             "set -euo pipefail",
-            'timeout() { case "$*" in *" rc-tag-settle own") return "$SETTLE_STATUS" ;; *) return 0 ;; esac; }',
-            'mkdir -p "$RC_PUBLICATION_MARKER"; echo @veryfront/ext-yaml > "$RC_PUBLICATION_MARKER/packages"',
-            publish.run!,
+            "timeout() {",
+            '  [[ "$*" == *" rc-tag-settle own" ]] || return 92',
+            '  [[ "$RC_SETTLE_PACKAGES" == "$EXPECTED" ]] || return 91',
+            '  return "$SETTLE_STATUS"',
+            "}",
+            'mkdir -p "$RC_PUBLICATION_MARKER"',
+            'echo "$VERSION" > "$RC_PUBLICATION_MARKER/version"',
+            'echo "$EXPECTED" > "$RC_PUBLICATION_MARKER/packages"',
+            confirm,
           ].join("\n"),
           {
+            EXPECTED: "@veryfront/ext-yaml\nveryfront",
             SETTLE_STATUS: String(settle),
             VERSION: "0.1.0-rc.1",
             GITHUB_OUTPUT: `${stateDir}/output`,
@@ -4253,7 +4332,9 @@ describe("RC publication deadline", () => {
           },
         );
         assertEquals(output.code, code, decoder.decode(output.stderr));
-        const outputs = await Deno.readTextFile(`${stateDir}/output`).catch(() => "");
+        const outputs = await Deno.readTextFile(`${stateDir}/output`).catch(
+          () => "",
+        );
         assertEquals(outputs.includes("settled=true"), settled);
         if (settle === 75 || settle === 124) {
           assertStringIncludes(

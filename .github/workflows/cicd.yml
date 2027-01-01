@@ -1897,10 +1897,9 @@ jobs:
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     environment: production
     outputs:
-      # published: npm shows this RC and its rc tags; pending: npm acknowledged
-      # it but does not show it yet; deferred: an earlier RC npm has not shown
-      # kept this one off npm; superseded: a newer waiting RC publishes instead.
-      npm_state: ${{ steps.superseded.outputs.by != '' && 'superseded' || steps.rc-check.outputs.deferred == 'true' && 'deferred' || (steps.publish.outputs.settled == 'true' && 'published' || 'pending') }}
+      # Acknowledgement starts read-only confirmation. Only the validator
+      # can report that the versions and tags are visible.
+      npm_state: ${{ steps.superseded.outputs.by != '' && 'superseded' || steps.rc-check.outputs.deferred == 'true' && 'deferred' || steps.publish.outcome == 'success' && 'acknowledged' || 'unpublished' }}
     permissions:
       actions: read
       contents: read
@@ -1990,9 +1989,10 @@ jobs:
             echo "::warning::$1 npm does not get ${VERSION}; its GitHub release and framework pins go ahead from the release assets. The npm hold watch alerts a person once npm has not shown an acknowledged version for two hours."
             echo "deferred=true" >> "$GITHUB_OUTPUT"
           }
-          # A publisher whose own settle wait timed out has released the lock.
+          # Allow one transient read and two clean rounds under the lock.
+          # Longer holds defer to the watchdog while confirmation continues.
           prior_status=0
-          NPM_RC_TAG_SETTLE_ROUNDS=30 timeout --signal=TERM --kill-after=10s 6m \
+          NPM_RC_TAG_SETTLE_ROUNDS=3 timeout --signal=TERM --kill-after=10s 6m \
             scripts/ci/publish-npm-packages.sh rc-tag-settle prior || prior_status=$?
           case "$prior_status" in
             0) ;;
@@ -2008,7 +2008,7 @@ jobs:
           # A run that recorded an intent and never confirmed its version may
           # still land it, even if it was cancelled or its runner was lost.
           unsettled_status=0
-          NPM_RC_TAG_SETTLE_ROUNDS=30 timeout --signal=TERM --kill-after=10s 8m \
+          NPM_RC_TAG_SETTLE_ROUNDS=3 timeout --signal=TERM --kill-after=10s 8m \
             scripts/ci/publish-npm-packages.sh rc-unsettled-check || unsettled_status=$?
           case "$unsettled_status" in
             0) ;;
@@ -2051,8 +2051,7 @@ jobs:
       - name: Publish tested RC npm artifact
         id: publish
         if: ${{ steps.superseded.outputs.by == '' && steps.rc-check.outputs.deferred != 'true' }}
-        # publish 8m + own 62m
-        timeout-minutes: 72
+        timeout-minutes: 10
         env:
           VERSION: ${{ needs.prerelease.outputs.version }}
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
@@ -2061,7 +2060,6 @@ jobs:
           # While npm refuses the core package, publish extensions only and
           # ship the core as release assets.
           NPM_CORE_PUBLISH_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended }}
-          RC_PUBLICATION_MARKER: ${{ runner.temp }}/rc-publication
         run: |
           # "Check earlier RC publications" materialized the tarballs into npm/.
           publish_status=0
@@ -2072,35 +2070,6 @@ jobs:
           if [[ "$publish_status" != 0 ]]; then
             exit "$publish_status"
           fi
-          # Keep the publisher lock until npm shows this run's versions and rc
-          # tags, so the next run never reads a stale rc (issue-inbox#4564).
-          # npm has landed publishes close to an hour after acknowledging them.
-          settle_status=0
-          # Settle every package the intent names, including an earlier
-          # attempt's, so the settled marker covers the whole intent.
-          RC_SETTLE_PACKAGES="$(cat "$RC_PUBLICATION_MARKER/packages")" \
-            NPM_RC_TAG_SETTLE_ROUNDS=360 timeout --signal=TERM --kill-after=10s 62m \
-            scripts/ci/publish-npm-packages.sh rc-tag-settle own || settle_status=$?
-          case "$settle_status" in
-            0) echo "settled=true" >> "$GITHUB_OUTPUT" ;;
-            75 | 124 | 137)
-              # npm acknowledged the publish and may still land it: the intent
-              # stays unsettled, so later RCs keep off npm until it does.
-              echo "::warning::npm acknowledged ${VERSION} but did not show every package and rc tag within an hour. Its GitHub release and framework pins go ahead from the release assets. The npm hold watch alerts a person if npm still does not show it two hours after the publish."
-              ;;
-            *) exit "$settle_status" ;;
-          esac
-
-      # Clears this run's intent for later publishers.
-      - name: Record settled RC publication
-        if: ${{ success() && steps.publish.outputs.settled == 'true' && (github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '') }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rc-publication-settled
-          path: ${{ runner.temp }}/rc-publication
-          if-no-files-found: error
-          retention-days: 7
-          overwrite: true
 
   github-prerelease:
     name: GitHub prerelease
@@ -3141,7 +3110,8 @@ jobs:
       # actions: read downloads the tested npm artifact while the core is suspended.
       actions: read
       contents: read
-    timeout-minutes: 65
+    # Confirmation has its own 65 minutes before the registry smoke budget.
+    timeout-minutes: 130
     steps:
       - name: Report npm publication state
         env:
@@ -3152,8 +3122,8 @@ jobs:
             echo "::warning::npm RC publication finished with $NPM_RESULT; npm registry validation is skipped. The release and its pins use the release assets." >&2
           elif [ "$NPM_STATE" = "superseded" ]; then
             echo "::notice::A newer RC publishes to npm instead of this one; npm registry validation is skipped."
-          elif [ "$NPM_STATE" != "published" ]; then
-            echo "::warning::npm does not show this RC yet ($NPM_STATE); npm registry validation is skipped. The release and its pins use the release assets." >&2
+          elif [ "$NPM_STATE" != "acknowledged" ]; then
+            echo "::warning::npm did not receive this RC ($NPM_STATE); npm registry validation is skipped. The release and its pins use the release assets." >&2
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -3207,8 +3177,67 @@ jobs:
             process.exit(1);
           }
           '
+      # The original intent can include more packages than a retry published.
+      # Read from this run even when the tested tarballs came from a merge group.
+      - name: Download RC publication intent
+        if: ${{ needs.npm-rc-publication.result == 'success' && needs.npm-rc-publication.outputs.npm_state == 'acknowledged' && (github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '') }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rc-publication-intent
+          path: ${{ runner.temp }}/rc-publication
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Confirm RC publication
+        id: confirm
+        if: ${{ needs.npm-rc-publication.result == 'success' && needs.npm-rc-publication.outputs.npm_state == 'acknowledged' }}
+        timeout-minutes: 65
+        env:
+          VERSION: ${{ needs.prerelease.outputs.version }}
+          NPM_MAINTENANCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' }}
+          NPM_CORE_PUBLISH_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended }}
+          RC_PUBLICATION_MARKER: ${{ runner.temp }}/rc-publication
+        run: |
+          set -euo pipefail
+          # Maintenance releases write only rc-history and have no rc intent.
+          if [[ "${NPM_MAINTENANCE_RELEASE:-false}" == true ]]; then
+            echo "settled=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          packages="$(cat "$RC_PUBLICATION_MARKER/packages")"
+          if [[ "$(cat "$RC_PUBLICATION_MARKER/version")" != "$VERSION" || -z "${packages//[[:space:]]/}" ]]; then
+            echo "::error::Missing packages or mismatched RC publication intent for ${VERSION}." >&2
+            exit 1
+          fi
+          settle_status=0
+          # Settle every package the intent names, including an earlier
+          # attempt's, so the settled marker covers the whole intent.
+          RC_SETTLE_PACKAGES="$packages" \
+            NPM_RC_TAG_SETTLE_ROUNDS=360 timeout --signal=TERM --kill-after=10s 62m \
+            scripts/ci/publish-npm-packages.sh rc-tag-settle own || settle_status=$?
+          case "$settle_status" in
+            0) echo "settled=true" >> "$GITHUB_OUTPUT" ;;
+            75 | 124 | 137)
+              # npm acknowledged the publish and may still land it: the intent
+              # stays unsettled, so later RCs keep off npm until it does.
+              echo "::warning::npm acknowledged ${VERSION} but did not show every package and rc tag within an hour. Its GitHub release and framework pins go ahead from the release assets. The npm hold watch alerts a person if npm still does not show it two hours after the publish."
+              ;;
+            *) exit "$settle_status" ;;
+          esac
+
+      # Clears this run's intent for later publishers.
+      - name: Record settled RC publication
+        if: ${{ success() && steps.confirm.outputs.settled == 'true' && (github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rc-publication-settled
+          path: ${{ runner.temp }}/rc-publication
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
       - name: Download tested npm compatibility artifact for the suspended core
-        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' && needs.prerelease.outputs.npm_core_suspended == 'true' }}
+        if: ${{ steps.confirm.outputs.settled == 'true' && needs.prerelease.outputs.npm_core_suspended == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm-compatibility-${{ github.sha }}
@@ -3216,14 +3245,14 @@ jobs:
           run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
+        if: ${{ steps.confirm.outputs.settled == 'true' }}
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
       - name: Build registry validation image
-        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
+        if: ${{ steps.confirm.outputs.settled == 'true' }}
         timeout-minutes: 5
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
@@ -3260,13 +3289,13 @@ jobs:
         # fetches fresh. Both RC validators share the key; the first to
         # save wins. An exact key, so each deno.lock starts from one run.
         id: registry-npm-cache
-        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
+        if: ${{ steps.confirm.outputs.settled == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/registry-npm-cache
           key: registry-npm-v1-${{ runner.os }}-${{ hashFiles('deno.lock') }}
       - name: Validate exact registry release
-        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
+        if: ${{ steps.confirm.outputs.settled == 'true' }}
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
           REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
@@ -3322,7 +3351,7 @@ jobs:
           cd /registry/workspace
           bash scripts/ci/registry-release-smoke.sh'
       - name: Prune npm cache to third-party tarballs
-        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
+        if: ${{ steps.confirm.outputs.settled == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
           REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
@@ -3343,7 +3372,7 @@ jobs:
             deno run --no-config --no-lock --allow-read=/npm-cache --allow-write=/npm-cache \
             /source/scripts/ci/prune-npm-cache.ts /npm-cache
       - name: Save third-party npm cache
-        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
+        if: ${{ steps.confirm.outputs.settled == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/registry-npm-cache

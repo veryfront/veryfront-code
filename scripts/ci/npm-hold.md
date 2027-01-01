@@ -8,10 +8,18 @@ packages from these assets, so neither the release nor its pins wait for npm.
 
 npm stays the public channel:
 
-- `npm RC publication` publishes each RC with `--tag rc`. It refuses to publish while
-  an earlier RC that npm acknowledged is not visible yet, so the `rc` tag never moves
-  backwards. That refusal, and an RC npm acknowledged but does not show within an
-  hour, end the job with a warning instead of a failure.
+- `npm RC publication` records a durable intent before writing to npm and releases
+  the writer lock when npm acknowledges the batch. Before writing, each publisher
+  checks the visible tags and unresolved intents. Each check allows three rounds
+  per batch. If two consecutive rounds do not confirm settlement, the publisher
+  defers the RC with a warning.
+- `registry validation (npm RC)` reads the original intent, including any packages
+  from an earlier attempt, outside the writer lock. It records settlement and
+  proceeds to registry validation only after two clean rounds show every version
+  and an `rc` tag at or above the highest applicable prerelease. A timeout leaves
+  the intent open with a warning. A later publisher can independently confirm
+  the same conditions if the validator stops. Maintenance releases write only
+  `rc-history` and go directly to registry validation.
 - Publications run one at a time. A run that gets its turn while a newer RC on `main`
   that contains it has passed its checks and waits gives way: it records `superseded by
   <sha>` in its summary and finishes without writing to npm, so only the newest waiting
