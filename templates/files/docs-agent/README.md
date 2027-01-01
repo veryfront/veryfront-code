@@ -37,6 +37,25 @@ CSRF cookie and matching header returns 403 in development and after deployment.
 
 If you are using a self-hosted Veryfront API, also set `VERYFRONT_API_URL`.
 
+## Document management access
+
+The shared `authorize` function in `lib/authorize.ts` allows document uploads,
+listing, deletion, and bundled ingestion only while `veryfront dev` runs locally.
+It reads the runtime mode, not request headers. These routes return 403 with
+`veryfront start` and after deployment.
+
+This detects the running command, not the caller's location. Restrict access to
+your dev server separately, including when you expose it through a tunnel.
+
+Before enabling document management in a deployed project, replace `authorize`
+with your application's access policy. Both `/api/uploads` and `/api/ingest`
+use it. CSRF validation still applies to requests that change documents.
+
+The chat route at `/api/ag-ui` has a separate policy and does not use this
+function. Add an `authorize` callback to `createAgUiHandler` in
+`app/api/ag-ui/route.ts` before deploying a chatbot whose answers need restricted
+access.
+
 ## Cloud mode
 
 With `VERYFRONT_API_KEY` and `VERYFRONT_PROJECT_SLUG` set, the template uses
@@ -107,6 +126,7 @@ flowchart LR
 
 ```
 store.ts                        RAG store config
+lib/authorize.ts                Shared document access policy
 agents/rag.ts                   Q&A agent with citation instructions
 content/
   getting-started.md            Sample document
@@ -135,7 +155,8 @@ app/
 
 ## Adding documents
 
-- Drop files into `content/`, then run `curl -X POST http://localhost:3000/api/ingest`
+- Drop files into `content/`, then call `/api/ingest` with `csrfMutationHeaders`
+  from your app, as described in Getting started
 - Or use the upload panel in the UI for PDF, DOCX, XLSX, PPTX, CSV, HTML, RTF, EPUB, TXT, and MD files
 
 ## Production notes

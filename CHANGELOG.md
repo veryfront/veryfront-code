@@ -6,6 +6,24 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Inspect OKF 0.3 diagnostics
+
+Knowledge inspection now includes OKF 0.3 lifecycle warnings and log-heading
+errors. Handle unknown diagnostic codes in exhaustive switches, and use
+`severity === "error"` or `envelopeConforms` to decide whether to reject a
+document. Warnings alone do not reject imports with `--okf-bundle`.
+
+When constructing typed diagnostic fixtures, include `severity` and `rule`.
+When constructing inspection fixtures, include `companionPaths` (use `[]` for
+documents without local assets). Existing calls to `inspectOkfDocument` remain
+valid; bundle version, available paths and the comparison time are optional.
+
+Affected exports
+
+- `./knowledge#inspectOkfDocument changed`
+- `./knowledge#OkfDocumentDiagnostic changed`
+- `./knowledge#OkfDocumentInspection changed`
+
 ### Added: Select a release environment in a schedule file
 
 Set `runtimeTargetEnvironmentId` to a project environment UUID to select the

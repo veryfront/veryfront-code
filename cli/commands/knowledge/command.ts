@@ -6,14 +6,7 @@ type SafeParseResult<T> = { success: true; data: T } | {
   error: Error & { issues: unknown[] };
 };
 import { createFileSystem, getEnv } from "veryfront/internal/platform";
-import {
-  basename,
-  dirname,
-  extname,
-  join,
-  normalize,
-  resolve,
-} from "veryfront/internal/platform/path";
+import { basename, dirname, extname, join, resolve } from "veryfront/internal/platform/path";
 import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { getErrorMessage } from "veryfront/errors";
 import { exitProcessAfterOutput } from "#cli/utils";
@@ -75,6 +68,7 @@ import {
   isOkfTextCompanion,
   KnowledgeAllocationSession,
   type KnowledgeParserResult,
+  OkfImportError,
   runKnowledgeParser,
   validateOkfTextCompanionBytes,
   writeExactKnowledgeOutput,
@@ -290,6 +284,8 @@ Usage:
 
 Subcommands:
   ingest   Orchestrate upload resolution, parsing, and knowledge file writes
+
+  --okf-bundle rejects OKF and Veryfront errors. Warnings allow import.
 `);
 }
 
@@ -414,14 +410,6 @@ function classifyListedUploadsForKnowledge(uploads: UploadItem[], okfBundle = fa
   return { skipped, uploadTargets };
 }
 
-const OKF_COMPANION_REFERENCE_KEYS = new Set([
-  "attester",
-  "computation",
-  "executor",
-  "resource",
-  "sources",
-]);
-const OKF_COMPANION_PATH_KEYS = new Set(["path", "resource"]);
 function okfBundleSkipMessage(): string {
   return "OKF bundle mode preserves Markdown documents and referenced text and binary companions; unreferenced generated artifacts are skipped.";
 }
@@ -430,119 +418,42 @@ function isMarkdownPath(path: string): boolean {
   return extname(path).toLowerCase() === ".md";
 }
 
-function looksLikeExternalReference(value: string): boolean {
-  return /^[a-z][a-z0-9+.-]*:/i.test(value) || value.startsWith("#");
-}
-
-function resolveOkfCompanionReferenceCandidates(documentPath: string, reference: string): string[] {
-  const trimmed = reference.trim();
-  if (!trimmed || looksLikeExternalReference(trimmed)) return [];
-
-  const [withoutHash] = trimmed.split("#", 1);
-  const [withoutQuery] = (withoutHash ?? "").split("?", 1);
-  const path = withoutQuery?.trim();
-  if (!path) return [];
-
-  const documentDir = dirname(documentPath).replaceAll("\\", "/");
-  // Prefer OKF document-relative references, then fall back to bundle-root paths
-  // for legacy fixtures that used root paths without a leading slash.
-  const rawPaths = path.startsWith("/")
-    ? [path.replace(/^\/+/, "")]
-    : documentDir === "."
-    ? [path]
-    : [join(documentDir, path), path];
-  const candidates: string[] = [];
-  for (const rawPath of rawPaths) {
-    const normalized = normalize(rawPath).replaceAll("\\", "/").replace(/^\/+/, "");
-    if (
-      !normalized || normalized === "." || normalized === ".." || normalized.startsWith("../") ||
-      normalized.split("/").includes("..")
-    ) {
-      continue;
-    }
-    const candidate = commandHelpers.normalizeKnowledgeRelativePath(
-      normalized,
-      "OKF companion relative path",
-    );
-    if (!candidates.includes(candidate)) candidates.push(candidate);
-  }
-  return candidates;
-}
-
-function collectCompanionReferencesFromValue(input: {
-  documentPath: string;
-  value: unknown;
-  key?: string;
-  insideCompanionField: boolean;
-  referencedPaths: Set<string>;
-  availablePaths: Set<string>;
-}): void {
-  const insideCompanionField = input.insideCompanionField ||
-    (input.key !== undefined && OKF_COMPANION_REFERENCE_KEYS.has(input.key));
-  if (typeof input.value === "string") {
-    if (insideCompanionField) {
-      const candidates = resolveOkfCompanionReferenceCandidates(input.documentPath, input.value);
-      const existingCandidate = candidates.find((candidate) => input.availablePaths.has(candidate));
-      const referencedPath = existingCandidate ?? candidates[0];
-      if (referencedPath !== undefined) input.referencedPaths.add(referencedPath);
-    }
-    return;
-  }
-  if (Array.isArray(input.value)) {
-    for (const item of input.value) {
-      collectCompanionReferencesFromValue({
-        documentPath: input.documentPath,
-        value: item,
-        insideCompanionField,
-        referencedPaths: input.referencedPaths,
-        availablePaths: input.availablePaths,
-      });
-    }
-    return;
-  }
-  if (input.value == null || typeof input.value !== "object") return;
-  for (const [key, value] of Object.entries(input.value)) {
-    collectCompanionReferencesFromValue({
-      documentPath: input.documentPath,
-      value,
-      key,
-      insideCompanionField: insideCompanionField && OKF_COMPANION_PATH_KEYS.has(key),
-      referencedPaths: input.referencedPaths,
-      availablePaths: input.availablePaths,
-    });
-  }
-}
-
-async function collectReferencedOkfCompanionPaths(
+async function inspectBundleSources(
   sources: KnowledgeSource[],
   bundleRoot: string,
   availableRelativePaths?: Iterable<string>,
-): Promise<Set<string>> {
+) {
   const referencedPaths = new Set<string>();
   const availablePaths = new Set(availableRelativePaths ?? []);
+  const markdown = new Map<string, string>();
   for (const source of sources) {
-    availablePaths.add(commandHelpers.deriveOkfBundleRelativePath(source, bundleRoot));
+    const path = commandHelpers.deriveOkfBundleRelativePath(source, bundleRoot);
+    availablePaths.add(path);
+    if (isMarkdownPath(path)) markdown.set(path, source.localPath);
   }
-  for (const source of sources) {
-    const relativePath = commandHelpers.deriveOkfBundleRelativePath(source, bundleRoot);
-    if (!isMarkdownPath(relativePath)) continue;
-    let markdown: string;
+  // Inspect the root first even when a remote listing places it last.
+  let bundleVersion: string | number | undefined;
+  const index = markdown.get("index.md");
+  async function inspect(path: string, localPath: string) {
+    let source: string;
     try {
-      markdown = await Deno.readTextFile(source.localPath);
+      source = await Deno.readTextFile(localPath);
     } catch (error) {
-      if (error instanceof Deno.errors.NotFound) continue;
+      if (error instanceof Deno.errors.NotFound) return;
       throw error;
     }
-    const inspected = inspectOkfDocument(relativePath, markdown.replace(/^\uFEFF/, ""));
-    collectCompanionReferencesFromValue({
-      documentPath: relativePath,
-      value: inspected.metadata,
-      insideCompanionField: false,
-      referencedPaths,
-      availablePaths,
-    });
+    const inspected = inspectOkfDocument(path, source, { bundleVersion, availablePaths });
+    if (path === "index.md") {
+      const version = inspected.metadata.okf_version;
+      if (typeof version === "string" || typeof version === "number") bundleVersion = version;
+    }
+    for (const companion of inspected.companionPaths) referencedPaths.add(companion);
   }
-  return referencedPaths;
+  if (index) await inspect("index.md", index);
+  for (const [path, localPath] of markdown) {
+    if (path !== "index.md") await inspect(path, localPath);
+  }
+  return { referencedPaths, bundleVersion, availablePaths };
 }
 
 async function downloadOkfBundleUploads(input: {
@@ -570,7 +481,7 @@ async function downloadOkfBundleUploads(input: {
     uploadPath: download.uploadPath,
     localPath: download.localPath,
   }));
-  const referencedPaths = await collectReferencedOkfCompanionPaths(
+  const { referencedPaths } = await inspectBundleSources(
     markdownSources,
     input.bundleRoot,
     input.uploadTargets.map((uploadPath) =>
@@ -632,7 +543,7 @@ async function filterOkfBundleCollection(
   if (!bundleRoot) {
     throw new Error("OKF bundle mode requires an explicit bundle root.");
   }
-  const referencedPaths = await collectReferencedOkfCompanionPaths(collection.sources, bundleRoot);
+  const { referencedPaths } = await inspectBundleSources(collection.sources, bundleRoot);
   const filtered: KnowledgeSourceCollection = { sources: [], skipped: [...collection.skipped] };
   for (const source of collection.sources) {
     const relativePath = commandHelpers.deriveOkfBundleRelativePath(source, bundleRoot);
@@ -1112,9 +1023,19 @@ export async function ingestResolvedSources(
   const rootPath = normalizeKnowledgeInputPath(options.knowledgePath).replace(/\/+$/, "");
   const canonicalRoot = rootPath === "knowledge" || rootPath.startsWith("knowledge/");
   const okfRelativePaths = buildOkfBundleRelativePaths(sources, options);
-  const okfCompanionPaths = options.okfBundle && options.path
-    ? await collectReferencedOkfCompanionPaths(sources, options.path)
-    : new Set<string>();
+  const bundle = options.okfBundle && options.path
+    ? await inspectBundleSources(sources, options.path)
+    : undefined;
+  const okfCompanionPaths = bundle?.referencedPaths ?? new Set<string>();
+  const okfContext = bundle
+    ? {
+      bundleRoot: rootPath,
+      bundleVersion: bundle.bundleVersion,
+      availablePaths: new Set(
+        [...bundle.availablePaths].map((path) => rootPath ? rootPath + "/" + path : path),
+      ),
+    }
+    : undefined;
   let hasBinaryCompanion = false;
   for (const source of sources) {
     const relativePath = okfRelativePaths.get(source);
@@ -1154,6 +1075,7 @@ export async function ingestResolvedSources(
           description: options.description,
           ...parserSourceFields(source),
           okfRelativePath: okfRelativePaths.get(source),
+          ...(okfContext && { okfContext }),
           ...(okfCompanionPaths.has(okfRelativePaths.get(source) ?? "")
             ? { okfRole: "companion" as const }
             : {}),
@@ -1170,6 +1092,7 @@ export async function ingestResolvedSources(
     message: string,
     reason: KnowledgeIngestFailureReason,
     published?: PublishedFileReceipt,
+    failure?: OkfImportError,
   ) => {
     deps.eventLogger?.error("Knowledge source failed", {
       phase: "file_failed",
@@ -1190,6 +1113,7 @@ export async function ingestResolvedSources(
         reason,
       }),
       ...(published ? { published } : {}),
+      ...(failure && { diagnostics: failure.diagnostics }),
     });
   };
 
@@ -1390,6 +1314,7 @@ export async function ingestResolvedSources(
           description: options.description,
           ...parserFields,
           okfRelativePath: okfRelativePaths.get(source),
+          ...(okfContext && { okfContext }),
           ...(okfCompanionPaths.has(okfRelativePaths.get(source) ?? "")
             ? { okfRole: "companion" as const }
             : {}),
@@ -1398,7 +1323,15 @@ export async function ingestResolvedSources(
       } catch (error) {
         deps.signal?.throwIfAborted();
         const message = getErrorMessage(error);
-        recordSourceFailure(source, sourceReference, index, message, "parser_error");
+        recordSourceFailure(
+          source,
+          sourceReference,
+          index,
+          message,
+          "parser_error",
+          undefined,
+          error instanceof OkfImportError ? error : undefined,
+        );
         continue;
       }
       // The chunk cap applies to the canonical Markdown this run indexes. An OKF

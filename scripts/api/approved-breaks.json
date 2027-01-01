@@ -1,5 +1,16 @@
 [
   {
+    "reason": "A schedule file can name the release environment with the optional runtimeTargetEnvironmentId field.",
+    "migration": "No application change is required. Set runtimeTargetEnvironmentId to the project environment UUID to select its deployed release.",
+    "compatible": true,
+    "breaks": [
+      "./schedule#ScheduleDefinition changed"
+    ],
+    "digests": {
+      "./schedule#ScheduleDefinition changed": "cd6836f1ca6b"
+    }
+  },
+  {
     "reason": "Environment responses expose the required serving deployment, hostname and domain metadata returned by the API. The shared type graph also changes the hashes of declarations already approved on main.",
     "migration": "Include active_deployment, hostname and domain_metadata when constructing typed Environment response fixtures. For no serving deployment, hostname or domains, use null, null and [] respectively.",
     "breaks": [
@@ -736,14 +747,33 @@
     }
   },
   {
-    "reason": "A schedule file can name the release environment with the optional runtimeTargetEnvironmentId field.",
-    "migration": "No application change is required. Set runtimeTargetEnvironmentId to the project environment UUID to select its deployed release.",
-    "compatible": true,
+    "reason": "OKF 0.3 inspection adds optional context and returns lifecycle diagnostics with an expanded code union.",
+    "migration": "Existing calls remain valid. Handle new diagnostic codes in exhaustive consumers and use severity or envelopeConforms to reject errors.",
     "breaks": [
-      "./schedule#ScheduleDefinition changed"
+      "./knowledge#inspectOkfDocument changed"
     ],
     "digests": {
-      "./schedule#ScheduleDefinition changed": "cd6836f1ca6b"
+      "./knowledge#inspectOkfDocument changed": "e9c2773cce14"
+    }
+  },
+  {
+    "reason": "OKF 0.3 requires additional diagnostic codes and explicit severity and rule fields.",
+    "migration": "Handle new codes in exhaustive switches. Include severity and rule in typed fixtures; reject only severity error.",
+    "breaks": [
+      "./knowledge#OkfDocumentDiagnostic changed"
+    ],
+    "digests": {
+      "./knowledge#OkfDocumentDiagnostic changed": "e0f18a069846"
+    }
+  },
+  {
+    "reason": "OKF 0.3 inspection exposes companion paths and optional trust, lifecycle and sources, and carries the expanded diagnostic union.",
+    "migration": "Include companionPaths in typed fixtures, using [] without assets. Handle new diagnostic codes and distinguish warnings from errors.",
+    "breaks": [
+      "./knowledge#OkfDocumentInspection changed"
+    ],
+    "digests": {
+      "./knowledge#OkfDocumentInspection changed": "7ba00f9f07df"
     }
   }
 ]

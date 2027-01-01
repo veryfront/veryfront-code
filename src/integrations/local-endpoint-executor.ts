@@ -971,6 +971,17 @@ class ResponseOmitted {
   constructor(readonly reason: OmittedResponse) {}
 }
 
+// Gong returns int64 IDs on answered scorecards, including nested question IDs.
+function reviveGongId(key: string, value: unknown, context?: { source?: string }) {
+  if (typeof value !== "number" || numberIsSafeInteger(value) || !apply(regexpTest, /Id$/, [key])) {
+    return value;
+  }
+  if (!context?.source || !apply(regexpTest, /^\d+$/, [context.source])) {
+    throw new TypeError("Invalid Gong identifier");
+  }
+  return context.source;
+}
+
 /**
  * Reads a bounded JSON body. A body that is over the limits, unreadable, or not
  * JSON fails the call, except after a write, where it is dropped and returned
@@ -1040,7 +1051,10 @@ async function readResponseJson(
   }
   let parsed: unknown;
   try {
-    parsed = jsonParse(text);
+    parsed =
+      identity.connectorName === "gong" && identity.toolId === "gong__list_answered_scorecards"
+        ? jsonParse(text, reviveGongId)
+        : jsonParse(text);
   } catch {
     return unusable("unreadable");
   }

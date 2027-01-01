@@ -108,6 +108,7 @@ import {
   runOutsideRequests,
 } from "#veryfront/utils/logger/request-context.ts";
 import { getHeapStats } from "#veryfront/utils/memory/index.ts";
+import { runWithoutRequestScopedFileCache } from "#veryfront/platform/request-context-access.ts";
 import { getHostEnv, memoryUsage, unrefTimer } from "#veryfront/platform/compat/process.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/fs.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -405,6 +406,16 @@ function limitErrorDefinition(outcome: WorkerPoolBudgetOutcome | undefined) {
   return PROJECT_WORKER_RESTARTED;
 }
 
+/** There is no started worker for a provisional render yet. One is on its way. */
+export class WorkerStartingError extends Error {
+  override name = "WorkerStartingError";
+
+  /** `started` tells whether the worker could start. */
+  constructor(readonly started: Promise<boolean>) {
+    super("The worker for the provisional render is still starting");
+  }
+}
+
 /**
  * A request refused or stopped by the pool's per-project limits.
  *
@@ -457,6 +468,14 @@ const nativeRealPathSync = typeof Deno !== "undefined" &&
     typeof Deno.realPathSync === "function"
   ? Deno.realPathSync.bind(Deno)
   : undefined;
+
+/** Why a worker that starts ends by itself. Everything else ends it for others. */
+const START_FAILURES: ReadonlySet<string | undefined> = new Set([
+  "terminal",
+  "not_ready",
+  "memory_budget",
+  "cpu_budget",
+]);
 
 /** Separates a worker key from the number of the worker that succeeds it. */
 const SUCCESSOR_KEY_SEPARATOR = "#successor=";
@@ -569,6 +588,8 @@ interface PoolEntry {
   retirementRequested: boolean;
   retirementReason?: string;
   releaseIdleListener: () => void;
+  /** While it starts for later provisional renders: whether it did. */
+  starting: Promise<boolean> | undefined;
   /** The shorter idle time the latest request asked for, if any. */
   idleTimeoutMs: number | undefined;
   /** Runs while the worker is idle and has such an idle time. */
@@ -1419,6 +1440,7 @@ export class WorkerPool {
       idleTimer: undefined,
       shutdown: null,
       healthCheckInFlight: false,
+      starting: undefined,
       preparedModuleCapacityReached: false,
       retired,
       resolveRetired,
@@ -1505,6 +1527,9 @@ export class WorkerPool {
         const kind = workKindOf(request);
         const canRetryCapacity = hasPreparedModule(request);
         let capacityRolloverConsumed = false;
+        if (provisional?.options.needsStartedWorker) {
+          this.requireStartedWorker(projectId, admittedReadPaths, renderer, projectKey, kind);
+        }
 
         const isWork = request.type === "run-work";
         while (true) {
@@ -1598,6 +1623,68 @@ export class WorkerPool {
       },
       { "workerPool.requestType": request.type },
     );
+  }
+
+  /**
+   * The host can render the page of a provisional render while its worker
+   * starts. Throws while there is no started one, and starts one for later.
+   */
+  private requireStartedWorker(
+    callerKey: string,
+    readPaths: string[],
+    renderer: IsolatedSsrRendererAdmission | undefined,
+    projectKey: string,
+    kind: WorkerWorkKind,
+  ): void {
+    const workerKey = this.requestWorkerKey(callerKey, kind);
+    let entry = this.pool.get(workerKey);
+    if (!entry || !this.canReuseFor(entry, readPaths, renderer)) {
+      const threadLimit = this.config.maxWorkerThreadsPerProject;
+      if (this.countProjectBusyThreads(projectKey, kind) >= threadLimit) {
+        throw new WorkerPoolLimitError(
+          "project_thread_limit",
+          `Project busy worker thread limit reached (${threadLimit})`,
+        );
+      }
+      // The visitor who came first may be gone before it answers.
+      entry = runWithoutRequestScopedFileCache(() => {
+        this.getOrCreateWorkerForAdmission(
+          workerKey,
+          readPaths,
+          renderer,
+          projectKey,
+          kind,
+          undefined,
+          true,
+        );
+        const created = this.pool.get(workerKey);
+        if (created) created.starting = this.finishStart(created);
+        return created;
+      });
+    }
+    if (entry?.starting !== undefined) throw new WorkerStartingError(entry.starting);
+  }
+
+  /** Whether the worker answers. One that does not is retired, unless something else ended it. */
+  private async finishStart(entry: PoolEntry): Promise<boolean> {
+    const answers = await this.waitForAnswer(entry);
+    entry.starting = undefined;
+    if (entry.retirementRequested) this.tryFinalizeRetirement(entry.workerKey, entry);
+    else if (!answers) this.requestRetirement(entry.workerKey, entry, "not_ready");
+    this.pumpQueue();
+    return answers || !START_FAILURES.has(entry.retirementReason);
+  }
+
+  /** Whether a new worker answers. A process can start slowly on a busy server. */
+  private async waitForAnswer(entry: PoolEntry): Promise<boolean> {
+    entry.healthCheckInFlight = true;
+    try {
+      return await entry.worker.isHealthy(this.config.requestTimeoutMs);
+    } catch {
+      return false; // expected: the caller retires a worker that cannot answer
+    } finally {
+      entry.healthCheckInFlight = false;
+    }
   }
 
   /**
@@ -2421,7 +2508,8 @@ export class WorkerPool {
     // A copy, as the loop ends workers.
     for (const [workerKey, entry] of Array.from(this.pool)) {
       if (
-        entry.givesWay && !isEnding(entry) && entry.activeRequests > 0 &&
+        entry.givesWay && !isEnding(entry) &&
+        (entry.activeRequests > 0 || entry.starting !== undefined) &&
         entry.projectKey === projectKey && entry.kind === kind
       ) this.breachWorker(workerKey, entry, gaveWay());
     }
@@ -2483,6 +2571,7 @@ export class WorkerPool {
    * Busy worker threads a project holds for one kind of work. A worker that
    * only finishes work its successor no longer takes is left out, or the
    * successor could not start. So is a successor while the old worker serves.
+   * One that starts for later provisional renders is busy with that.
    */
   private countProjectBusyThreads(
     projectKey: string,
@@ -2494,7 +2583,8 @@ export class WorkerPool {
       if (entry.givesWay && (!withGivingWay || isEnding(entry))) continue;
       if (isProjectWorkKind(entry.kind) && entry.retirementRequested) continue;
       if (this.isBesideSlots(entry)) continue;
-      if (entry.projectKey === projectKey && entry.kind === kind && entry.activeRequests > 0) {
+      if (entry.projectKey !== projectKey || entry.kind !== kind) continue;
+      if (entry.activeRequests > 0 || entry.starting !== undefined) {
         count++;
       }
     }
@@ -2793,15 +2883,7 @@ export class WorkerPool {
   private async warmUpSuccessor(successor: PoolEntry): Promise<void> {
     const { warmUp } = successor;
     if (!warmUp) return;
-    successor.healthCheckInFlight = true;
-    try {
-      // A process can start slowly on a busy server, and the old worker serves meanwhile.
-      warmUp.ready = await successor.worker.isHealthy(this.config.requestTimeoutMs);
-    } catch {
-      /* expected: a successor that cannot answer is retired below */
-    } finally {
-      successor.healthCheckInFlight = false;
-    }
+    warmUp.ready = await this.waitForAnswer(successor);
     if (this.pool.get(successor.workerKey) !== successor) return;
     if (!warmUp.ready && successor.warmUp === warmUp) {
       this.requestRetirement(successor.workerKey, successor, "not_ready");

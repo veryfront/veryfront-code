@@ -1,3 +1,4 @@
+import type { OkfDocumentDiagnostic, OkfDocumentInspection } from "veryfront/knowledge";
 import type { CanonicalKnowledgeIndexReceipt } from "./indexing.ts";
 import type { PublishedFileReceipt } from "../files/command.ts";
 export type KnowledgeIngestSkipReason =
@@ -46,12 +47,12 @@ export interface KnowledgeIngestFileResult {
   stats: Record<string, unknown>;
   warnings: string[];
   documentKind?: "generated" | "okf_concept" | "okf_index" | "okf_log";
-  okf?: {
-    path: string;
-    envelope_conforms: boolean;
-    diagnostics: Array<{ code: string; message: string }>;
-    metadata: Record<string, unknown>;
-  };
+  okf?:
+    & Pick<
+      OkfDocumentInspection,
+      "path" | "diagnostics" | "metadata" | "trust" | "lifecycle" | "sources"
+    >
+    & { envelope_conforms: boolean };
 }
 
 export interface KnowledgeIngestSkippedFileResult {
@@ -63,6 +64,7 @@ export interface KnowledgeIngestSkippedFileResult {
 
 export interface KnowledgeIngestFailedFileResult {
   published?: PublishedFileReceipt;
+  diagnostics?: OkfDocumentDiagnostic[];
   source: string;
   localSourcePath: string;
   reason: KnowledgeIngestFailureReason;

@@ -34,7 +34,7 @@ describe("stored server pages with page-only client imports", () => {
           assertMatch(html, /veryfront-client-boundary/);
           assertStringIncludes(
             html,
-            'data-client-ref="/_vf_modules/components/Counter.tsx.js#default"',
+            'data-client-ref="/_vf_modules/components/Counter.tsx.js?vf_source=exact#default"',
           );
         });
       });

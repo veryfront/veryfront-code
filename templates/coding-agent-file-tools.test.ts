@@ -90,6 +90,7 @@ function hostedProject(
   };
   const context: ToolExecutionContext = {
     projectSlug: "<PROJECT_SLUG>",
+    requestToolApproval: () => Promise.resolve({ approved: true, outcome: "approved" }),
     ...options.context,
     executePlatformTool,
   };
@@ -385,6 +386,7 @@ describe("templates/coding-agent file tools", () => {
 
     it("surfaces a read failure instead of reporting a missing file", async () => {
       const context: ToolExecutionContext = {
+        requestToolApproval: () => Promise.resolve({ approved: true, outcome: "approved" }),
         executePlatformTool: () => Promise.reject(new Error("<PLATFORM_FAILURE>")),
       };
       await assertRejects(
