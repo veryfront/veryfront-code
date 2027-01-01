@@ -366,7 +366,7 @@ export function extractCacheKeyContext(handlerCtx: HandlerContext): CacheKeyCont
     }
     versionId = handlerCtx.releaseId;
   } else {
-    versionId = handlerCtx.parsedDomain?.branch || "main";
+    versionId = handlerCtx.requestContext?.branch || handlerCtx.parsedDomain?.branch || "main";
   }
 
   return { projectId, mode, versionId };

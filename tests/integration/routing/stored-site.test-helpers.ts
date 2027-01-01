@@ -4,7 +4,11 @@ import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/sou
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import type { MiddlewareHandler } from "#veryfront/middleware/core/types.ts";
 import { runtime } from "#veryfront/platform/adapters/detect.ts";
-import { createAdapter } from "#veryfront/platform/adapters/fs/veryfront/adapter.test-helpers.ts";
+import {
+  createAdapter,
+  getAdapterTestTransport,
+  waitFor,
+} from "#veryfront/platform/adapters/fs/veryfront/adapter.test-helpers.ts";
 import { wrapFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { registerManifestFetcherForRelease } from "#veryfront/release-assets/manifest-cache.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
@@ -61,6 +65,15 @@ export type SiteRequest = (
   body?: string,
 ) => Promise<Response>;
 
+/** Save a file of a preview while it is served, as the API reports it to the server. */
+export type SiteEdit = (path: string, content: string) => Promise<void>;
+
+type RunSite = (
+  request: SiteRequest,
+  handlers: ReadonlyArray<Handler>,
+  edit: SiteEdit,
+) => Promise<void>;
+
 /** Serve a project stored in the API through the server's request handlers. */
 async function serveStoredSite(
   {
@@ -79,7 +92,7 @@ async function serveStoredSite(
     normalizeUrl,
     hostExecution = true,
   }: StoredSite,
-  run: (request: SiteRequest, handlers: ReadonlyArray<Handler>) => Promise<void>,
+  run: RunSite,
 ): Promise<void> {
   const projectSlug = project ?? `${name}-${router}-${environment}`;
   const projectDir = `/${projectSlug}`;
@@ -183,18 +196,27 @@ async function serveStoredSite(
     return undefined;
   };
   try {
-    await run(async (address, method = "GET", headers = {}, body = "") => {
-      const init: RequestInit = { method, headers };
-      if (body) init.body = body;
-      const request = readPageDataRequest(new Request(`http://localhost${address}`, init));
-      const response = await projectMiddleware.execute({
-        request,
-        handlerContext: ctx,
-        isSharedProxy: false,
-        next: () => answer(request),
-      });
-      return response ?? new Response(null, { status: 404 });
-    }, handlers);
+    await run(
+      async (address, method = "GET", headers = {}, body = "") => {
+        const init: RequestInit = { method, headers };
+        if (body) init.body = body;
+        const request = readPageDataRequest(new Request(`http://localhost${address}`, init));
+        const response = await projectMiddleware.execute({
+          request,
+          handlerContext: ctx,
+          isSharedProxy: false,
+          next: () => answer(request),
+        });
+        return response ?? new Response(null, { status: 404 });
+      },
+      handlers,
+      async (path, content) => {
+        const version = adapter.getSourceSnapshotVersion();
+        files[path] = content;
+        getAdapterTestTransport(adapter).poke({ branchName: branch, changedPaths: [path] });
+        await waitFor(() => Promise.resolve(adapter.getSourceSnapshotVersion() !== version));
+      },
+    );
   } finally {
     removeManifest?.();
     adapter.dispose();
@@ -204,7 +226,7 @@ async function serveStoredSite(
 /** Serve a stored site with the requested project execution mode. */
 export async function withStoredSite(
   site: StoredSite,
-  run: (request: SiteRequest, handlers: ReadonlyArray<Handler>) => Promise<void>,
+  run: RunSite,
 ): Promise<void> {
   if (!site.isolated) return await serveStoredSite(site, run);
   const flags = ["WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_DATA", "WORKER_ISOLATION_SSR"];

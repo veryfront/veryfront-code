@@ -537,6 +537,17 @@ describe("cache-key-builder", () => {
       );
       assertEquals(
         extractCacheKeyContext(
+          handlerContext({
+            projectSlug: "p-slug",
+            resolvedEnvironment: "preview",
+            requestContext: { branch: "feat-y" },
+          }),
+        ),
+        { projectId: "p-slug", mode: "preview", versionId: "feat-y" },
+        "preview must scope the key by the branch that only the request names",
+      );
+      assertEquals(
+        extractCacheKeyContext(
           handlerContext({ projectSlug: "p-slug", resolvedEnvironment: "preview" }),
         ),
         { projectId: "p-slug", mode: "preview", versionId: "main" },
