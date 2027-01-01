@@ -393,7 +393,7 @@ export async function routeCommand(args: ParsedArgs): Promise<void> {
   }, {
     onError: async (error, vfError) => {
       if (!isJsonMode()) {
-        console.error((await import("veryfront/errors")).formatCLIError(vfError, {
+        console.error((await import("veryfront/internal/errors")).formatCLIError(vfError, {
           color: shouldUseColor(),
           verbose: isVerbose(),
         }));
