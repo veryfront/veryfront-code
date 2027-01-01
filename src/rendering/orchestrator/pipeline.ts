@@ -2057,22 +2057,26 @@ export class RenderPipeline {
       whileWaiting,
     );
     for (const file of files) {
-      let buildMs: number | undefined;
+      let built = { ms: 0 };
       try {
         const problems = await runInSpareTime(
-          (giveWay) =>
-            runInBackground(
+          (giveWay) => {
+            // The check can start again.
+            const own = { ms: 0 };
+            built = own;
+            return runInBackground(
               () =>
                 this.checkPageFile(file, options, giveWay, (ms) => {
-                  buildMs = ms;
+                  own.ms += ms;
                 }),
               () => giveWay(signal),
-            ),
+            );
+          },
           signal,
           whileWaiting,
         );
         signal.throwIfAborted();
-        if (problems) results.push({ path: file.path, problems, buildMs });
+        if (problems) results.push({ path: file.path, problems, buildMs: built.ms });
       } catch (error) {
         signal.throwIfAborted();
         results.push(failedPageCheck(file.path, error));
@@ -2090,7 +2094,7 @@ export class RenderPipeline {
     file: ProjectPageFile,
     options: RenderOptions,
     giveWay: GiveWay,
-    onBuilt: (buildMs: number) => void,
+    onBuildTime: (ms: number) => void,
   ): Promise<string[] | undefined> {
     const { projectDir, adapter, config, pageRenderer, pageResolver } = this.config;
     const signal = options.abortSignal;
@@ -2158,7 +2162,7 @@ export class RenderPipeline {
         options.environment === "preview" ? "preview" : "production",
       ) === "trial",
       giveWay,
-      onBuilt,
+      onBuildTime,
       pageInfo,
       nestedLayouts,
       layoutBundle,
@@ -2168,7 +2172,7 @@ export class RenderPipeline {
       config,
       pageRenderer,
       dataModulePaths: dataModules.map(({ path }) => pathHelper.resolve(projectDir, path)),
-      prepareDataModule: (modulePath, giveWay) =>
+      prepareDataModule: (modulePath) =>
         prepareDataModule({
           projectDir,
           modulePath,
@@ -2177,6 +2181,7 @@ export class RenderPipeline {
           dependencies: snapshot.dependencies,
           background: true,
           giveWay,
+          onBuildTime,
         }),
     });
   }

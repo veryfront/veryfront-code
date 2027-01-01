@@ -25,7 +25,6 @@ import {
 } from "../isolated-worker-render.ts";
 import { isUnreadableSourceError } from "#veryfront/routing/api/module-loader/project-source-snapshot.ts";
 import { projectBuildLimitRefusalCount } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
-import { BuildTime, type GiveWay } from "../spare-build.ts";
 import { isCapacityError } from "../capacity-error.ts";
 import { projectExecutionUnavailableDetail } from "../ssr-isolation-gate.ts";
 import { allIsolatedRenderBlockers } from "./isolated-render-blockers/index.ts";
@@ -41,7 +40,7 @@ export type IsolatedPageCheckResult =
   | {
     readonly path: string;
     readonly problems: readonly string[];
-    /** How long the builds of a ready page took. */
+    /** How long the builds of the page took. */
     readonly buildMs?: number;
   }
   | { readonly path: string; readonly problems: null; readonly failure: string };
@@ -50,9 +49,7 @@ export interface IsolatedPageCheckInput extends IsolatedPageModulesInput {
   layoutBundle: IsolatedRenderSupportInput["layoutBundle"];
   /** The page's and its layouts' modules that can have data functions. */
   dataModulePaths: readonly string[];
-  prepareDataModule: (modulePath: string, giveWay?: GiveWay) => Promise<PreparedWorkerModule>;
-  /** Hears how long the builds took that the first visitor of a ready page would wait for. */
-  onBuilt?: (buildMs: number) => void;
+  prepareDataModule: (modulePath: string) => Promise<PreparedWorkerModule>;
 }
 
 /**
@@ -180,11 +177,10 @@ export async function checkIsolatedPage(
     if (blockers.length > 0) return blockers;
     await ensureIsolatedSsrRendererProvider();
     const checkedSources = new Map<string, string>();
-    const time = new BuildTime();
-    const { contentBundle, errorPath, build } = await time.measure(
-      input.giveWay,
-      (giveWay) => prepareIsolatedPageModules({ ...input, giveWay, checkedSources }),
-    );
+    const { contentBundle, errorPath, build } = await prepareIsolatedPageModules({
+      ...input,
+      checkedSources,
+    });
     // Whether its value can leave the worker is only known once it has run.
     if (contentBundle && await codeMayExportMetadata(contentBundle)) {
       return ["metadata in MDX that is not plain frontmatter"];
@@ -205,9 +201,8 @@ export async function checkIsolatedPage(
     if (missing !== undefined) return [`the component "${missing}" without an import in MDX`];
     for (const path of input.dataModulePaths) {
       throwIfAborted(signal);
-      await time.measure(input.giveWay, (giveWay) => input.prepareDataModule(path, giveWay));
+      await input.prepareDataModule(path);
     }
-    input.onBuilt?.(time.ms);
     return [];
   } catch (error) {
     throwIfAborted(signal);
@@ -231,7 +226,7 @@ export async function checkIsolatedPage(
 export function buildTimes(pages: readonly IsolatedPageCheckResult[]): Map<string, number> {
   return new Map(
     pages.flatMap((page) =>
-      page.problems === null || page.buildMs === undefined
+      page.problems === null || page.problems.length > 0 || page.buildMs === undefined
         ? []
         : [[page.path, page.buildMs] as const]
     ),

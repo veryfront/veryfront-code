@@ -46,6 +46,7 @@ import { ReleaseCheckQueue } from "#veryfront/rendering/release-check-queue.ts";
 import {
   __resetRenderTrialsForTests,
   __setRenderTrialSinkForTests,
+  type PageBuild,
   parseRenderTrialTimeout,
   recentRenderTrialFailure,
   recordCheckedPreviewPage,
@@ -58,7 +59,6 @@ import {
 import {
   __setServerLoadForTests,
   __spareBuildForTests,
-  BuildTime,
   type GiveWay,
   runInSpareTime,
 } from "#veryfront/rendering/spare-build.ts";
@@ -160,26 +160,6 @@ describe("rendering/project-render-trial", () => {
       await broken.run(render(fail(new ProjectRenderError({ name: "Error", message: "no" }))));
       broken.renderedHere();
       assertEquals(lastTimes(), ["failed", 40, 7_000]);
-    });
-
-    it("counts no time in which a build gives way", async () => {
-      using time = new FakeTime();
-      const wait = (ms: number) => () => {
-        time.tick(ms);
-        return Promise.resolve();
-      };
-      const build = new BuildTime();
-      const signal = new AbortController().signal;
-      for (let round = 0; round < 2; round++) {
-        await build.measure(wait(1_000), async (giveWay) => {
-          time.tick(30);
-          // Two files wait at the same time.
-          await Promise.all([giveWay!(signal), giveWay!(signal)]);
-          time.tick(12);
-        });
-      }
-      await build.measure(undefined, wait(5));
-      assertEquals(build.ms, 89);
     });
   });
 
@@ -644,7 +624,7 @@ describe("rendering/project-render-trial", () => {
     const outcomes = () => logged.splice(0).map(({ outcome, reason }) => `${outcome} ${reason}`);
 
     async function visit(
-      build: (giveWay: GiveWay) => Promise<unknown>,
+      build: PageBuild,
       page = PAGE,
       notBuilt = new ModuleNotBuiltError(),
     ) {
@@ -673,6 +653,17 @@ describe("rendering/project-render-trial", () => {
       assertEquals([outcomes(), builds], [["not-built build-follows"], 2]);
       // It says nothing about the project's worker.
       assertEquals(recentRenderTrialFailure(PAGE.projectSlug, 60_000), undefined);
+    });
+
+    it("logs the time of all parts of its build", async () => {
+      await visit((_giveWay, onBuildTime) => {
+        onBuildTime(1_200);
+        onBuildTime(34);
+        return Promise.resolve();
+      });
+      await __spareBuildForTests();
+      await visit(() => Promise.resolve());
+      assertEquals(logged.at(-1)!.buildMs, 1_234);
     });
 
     it("is not built again right after a failure, and other pages go on", async () => {

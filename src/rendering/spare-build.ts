@@ -18,6 +18,7 @@ import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { getHeapStats } from "#veryfront/utils/memory/index.ts";
 import { sleep } from "#veryfront/utils/sleep.ts";
+import { WaitTime } from "#veryfront/utils/wait-time.ts";
 import process from "node:process";
 import { isRendering } from "./renderer-concurrency.ts";
 import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
@@ -104,47 +105,6 @@ export type GiveWay = (signal: AbortSignal) => Promise<void>;
 
 /** Hears of each wait for visitors or for room, such as to stop a time limit. */
 export type WhileWaiting = <T>(wait: Promise<T>) => Promise<T>;
-
-/** Adds up the time of waits. Those at the same time count once. */
-class WaitTime {
-  #endedMs = 0;
-  #waiting = 0;
-  #waitingSince = 0;
-
-  async during<T>(wait: () => Promise<T>): Promise<T> {
-    if (this.#waiting++ === 0) this.#waitingSince = Date.now();
-    try {
-      return await wait();
-    } finally {
-      if (--this.#waiting === 0) this.#endedMs += Date.now() - this.#waitingSince;
-    }
-  }
-
-  get ms(): number {
-    return this.#endedMs + (this.#waiting > 0 ? Date.now() - this.#waitingSince : 0);
-  }
-}
-
-/** Measures how long builds work, without the time in which they give way to visitors. */
-export class BuildTime {
-  #ms = 0;
-
-  async measure<T>(
-    giveWay: GiveWay | undefined,
-    build: (giveWay: GiveWay | undefined) => Promise<T>,
-  ): Promise<T> {
-    const startedAt = Date.now();
-    const waits = new WaitTime();
-    const result = await build(giveWay && ((signal) => waits.during(() => giveWay(signal))));
-    this.#ms += Math.max(0, Date.now() - startedAt - waits.ms);
-    return result;
-  }
-
-  /** In whole milliseconds. */
-  get ms(): number {
-    return Math.round(this.#ms);
-  }
-}
 
 /** Gives way to visitors and knows how much of its time that took. */
 class CourteousBuild {

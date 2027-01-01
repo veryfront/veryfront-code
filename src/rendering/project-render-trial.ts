@@ -38,7 +38,7 @@ import { runWithoutRequestScopedFileCache } from "#veryfront/platform/request-co
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { LASTING_BUILD_MS } from "#veryfront/routing/api/module-loader/loader.ts";
-import { BuildTime, type GiveWay, startSpareBuild } from "./spare-build.ts";
+import { type GiveWay, startSpareBuild } from "./spare-build.ts";
 import { ProjectRenderError } from "./isolated-worker-render.ts";
 import { getProjectRenderStage } from "./project-render-stage.ts";
 import { isSSRControlOutcome } from "./ssr-outcome.ts";
@@ -189,7 +189,7 @@ function recordOf(release: TrialRelease): ReleaseRecord {
   return record;
 }
 
-/** A build can take parts from an earlier one, so the slowest counts. */
+/** A later build leaves out what only the check does, so the slowest counts. */
 function recordBuildTimes({ buildMs }: ReleaseRecord, times: ReadonlyMap<string, number>): void {
   for (const [path, ms] of times) buildMs.set(path, Math.max(ms, buildMs.get(path) ?? 0));
 }
@@ -286,7 +286,7 @@ export interface RenderTrialInput extends TrialRelease {
 }
 
 /** Makes what a try of the page needs. */
-type PageBuild = (giveWay: GiveWay) => Promise<unknown>;
+export type PageBuild = (giveWay: GiveWay, onBuildTime: (ms: number) => void) => Promise<unknown>;
 
 /** What a render in the project's worker needs to be a try. */
 export interface TrialRenderOptions {
@@ -476,9 +476,11 @@ export class RenderTrial {
     if (Date.now() - (builtAt.get(path) ?? -Infinity) < LASTING_BUILD_MS) return "built-lately";
     const started = startSpareBuild(async (giveWay) => {
       builtAt.set(path, Date.now());
-      const time = new BuildTime();
-      await time.measure(giveWay, (wait = giveWay) => build(wait));
-      recordBuildTimes(this.record, new Map([[path, time.ms]]));
+      let buildMs = 0;
+      await build(giveWay, (ms) => {
+        buildMs += ms;
+      });
+      recordBuildTimes(this.record, new Map([[path, buildMs]]));
       unbuilt.delete(path);
     }, {
       skipped: (reason) => {

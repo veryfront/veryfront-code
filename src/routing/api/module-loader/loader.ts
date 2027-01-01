@@ -1,4 +1,5 @@
 import { SERVER_MARKER } from "#veryfront/transforms/shared/package-specifier.ts";
+import { startWorkClock, WaitTime } from "#veryfront/utils/wait-time.ts";
 import { authoredImports } from "#veryfront/config/import-map-provenance.ts";
 import { parseMaskedImports, replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
 import {
@@ -255,6 +256,7 @@ export async function prepareDataModule(
   const module = await prepareWorkerModule(options, "data", {
     background: options.background,
     giveWay: options.giveWay,
+    onBuildTime: options.onBuildTime,
     renderDependencies: options.dependencies,
     onNoDataFunction: () => {
       noDataFunction = true;
@@ -280,6 +282,8 @@ export interface RenderModuleOptions extends LoadModuleOptions {
   lasting?: boolean;
   /** No request needs the build, so it calls this before each file and waits. */
   giveWay?: (signal: AbortSignal) => Promise<void>;
+  /** Hears how long the build took without such waits, also when it is reused. */
+  onBuildTime?: (ms: number) => void;
 }
 
 /**
@@ -312,6 +316,7 @@ export function prepareRenderModule(
     finishedOnly: options.finishedOnly,
     lasting: options.lasting,
     giveWay: options.giveWay,
+    onBuildTime: options.onBuildTime,
     renderLayoutPaths: options.layoutPaths ?? [],
     renderContent: options.content,
     renderStylesheets: stylesheets,
@@ -383,6 +388,7 @@ interface RenderBuildOptions {
   finishedOnly?: boolean;
   lasting?: boolean;
   giveWay?: RenderModuleOptions["giveWay"];
+  onBuildTime?: RenderModuleOptions["onBuildTime"];
   renderLayoutPaths?: readonly string[];
   renderContent?: ReadonlyMap<string, ContentCompileInput>;
   renderStylesheets?: CSSImportReference[];
@@ -450,6 +456,9 @@ function prepareWorkerModule(
       const acceptVariableKeys = deniesUnlistedImports();
       try {
         const projectKey = buildProjectKey(projectDir);
+        const waits = new WaitTime();
+        const waitForOthers = giveWay &&
+          ((signal: AbortSignal) => waits.during(() => giveWay(signal)));
         const source = await buildTranspiledModuleSource({
           background,
           modulePath,
@@ -461,12 +470,15 @@ function prepareWorkerModule(
           inertComponentImports: kind === "data",
           workerRender: kind === "render" || kind === "component",
           acceptVariableKeys,
+          waits,
           ...render,
         }, (build, startedAt) =>
           getProjectBuildLimiter().run(
-            background || giveWay ? backgroundBuildKey(projectKey) : projectKey,
+            background || waitForOthers ? backgroundBuildKey(projectKey) : projectKey,
             ({ analyze, signal }) =>
-              giveWay ? buildGivingWay(build, analyze, giveWay, signal) : build(analyze),
+              waitForOthers
+                ? buildGivingWay(build, analyze, waitForOthers, signal)
+                : build(analyze),
             startedAt,
           ));
         // Not part of the build: requests with and without an environment share one.
@@ -3179,6 +3191,8 @@ interface BuiltModule {
   readonly length: number;
   /** A data module whose source cannot export a data function. */
   readonly noDataFunction: boolean;
+  /** How long the build worked, in whole milliseconds. */
+  readonly buildMs: number;
 }
 
 function createBuiltModuleCache(): LRUCache<string, BuiltModule> {
@@ -3540,7 +3554,8 @@ function suppliedDependenciesKey(
 
 type TranspiledModuleOptions =
   & Omit<Parameters<typeof buildTranspiledModuleSourceUncached>[0], "analyze">
-  & { background?: boolean; finishedOnly?: boolean; lasting?: boolean };
+  & { background?: boolean; finishedOnly?: boolean; lasting?: boolean }
+  & { waits?: WaitTime; onBuildTime?: (ms: number) => void };
 
 /** What tells one build from another, or `undefined` when that cannot be told. */
 function reusedBuildScope(options: TranspiledModuleOptions, isPage: boolean): string[] | undefined {
@@ -3585,8 +3600,9 @@ async function buildTranspiledModuleSource(
   const scope = reusable || isPage && options.lasting
     ? reusedBuildScope(options, isPage)
     : undefined;
-  const build = async (analyze: SourceAnalyzer, takeTurn?: TakeTurn) =>
-    await buildFromSnapshot(
+  const build = async (analyze: SourceAnalyzer, takeTurn?: TakeTurn) => {
+    const readClock = startWorkClock(options.waits);
+    return await buildFromSnapshot(
       await createProjectSourceSnapshot(options.projectDir, options.adapter, {
         maxFileBytes: options.background ? MAX_WORKER_MODULE_SOURCE_BYTES : undefined,
       }),
@@ -3609,11 +3625,12 @@ async function buildTranspiledModuleSource(
           built.push({ readPath, moduleKey, contents: await read!() });
         }
         const length = built.reduce((sum, { contents }) => sum + contents.length, source.length);
-        return { source, stylesheets: built, length, noDataFunction };
+        return { source, stylesheets: built, length, noDataFunction, buildMs: readClock() };
       },
     );
+  };
   const store = isPage ? transpiledPageSources : transpiledModuleSources;
-  const { source, stylesheets, noDataFunction } = reusable || !scope
+  const { source, stylesheets, noDataFunction, buildMs } = reusable || !scope
     ? await reuseTranspiledModuleSource(
       options.adapter,
       scope,
@@ -3627,6 +3644,7 @@ async function buildTranspiledModuleSource(
     options.renderStylesheets?.push({ ...stylesheet, read: () => Promise.resolve(contents) });
   }
   if (noDataFunction) options.onNoDataFunction?.();
+  options.onBuildTime?.(buildMs);
   return source;
 }
 
