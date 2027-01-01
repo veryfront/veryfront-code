@@ -459,20 +459,20 @@ Approved breaks:
 Update imports from `veryfront/oauth` to use these names. The old names have
 no aliases. Service IDs, scopes, routes and token storage are unchanged.
 
-| Old name           | New name                    |
-| ------------------ | --------------------------- |
-| `calendarConfig`   | `googleCalendarConfig`      |
-| `driveConfig`      | `googleDriveConfig`         |
-| `sheetsConfig`     | `googleSheetsConfig`        |
-| `docsGoogleConfig` | `googleDocsConfig`          |
-| `gmailConfig`      | `googleGmailConfig`         |
-| `outlookConfig`    | `microsoftOutlookConfig`    |
-| `teamsConfig`      | `microsoftTeamsConfig`      |
-| `oneDriveConfig`   | `microsoftOneDriveConfig`   |
+| Old name | New name |
+| --- | --- |
+| `calendarConfig` | `googleCalendarConfig` |
+| `driveConfig` | `googleDriveConfig` |
+| `sheetsConfig` | `googleSheetsConfig` |
+| `docsGoogleConfig` | `googleDocsConfig` |
+| `gmailConfig` | `googleGmailConfig` |
+| `outlookConfig` | `microsoftOutlookConfig` |
+| `teamsConfig` | `microsoftTeamsConfig` |
+| `oneDriveConfig` | `microsoftOneDriveConfig` |
 | `sharePointConfig` | `microsoftSharePointConfig` |
-| `jiraConfig`       | `atlassianJiraConfig`       |
+| `jiraConfig` | `atlassianJiraConfig` |
 | `confluenceConfig` | `atlassianConfluenceConfig` |
-| `bitbucketConfig`  | `atlassianBitbucketConfig`  |
+| `bitbucketConfig` | `atlassianBitbucketConfig` |
 
 `veryfront/index.client` remains available for browser and SSR consumers.
 
