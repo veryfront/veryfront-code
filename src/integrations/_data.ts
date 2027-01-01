@@ -88946,6 +88946,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Rooms",
       "description": "List rooms",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://webexapis.com/v1/rooms",
@@ -88986,10 +88987,29 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "webex__get_room",
+      "name": "Get Room",
+      "description": "Get Webex room details by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://webexapis.com/v1/rooms/{roomId}",
+        "params": {
+          "roomId": {
+            "type": "string",
+            "in": "path",
+            "description": "Room ID from List Rooms or the roomId of a message",
+            "required": true,
+          },
+        },
+      },
+    }, {
       "id": "webex__list_messages",
       "name": "List Messages",
       "description": "List messages",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://webexapis.com/v1/messages",
@@ -89014,10 +89034,29 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "webex__get_message",
+      "name": "Get Message",
+      "description": "Get Webex message details by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://webexapis.com/v1/messages/{messageId}",
+        "params": {
+          "messageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Message ID from List Messages or Send Message",
+            "required": true,
+          },
+        },
+      },
+    }, {
       "id": "webex__create_message",
       "name": "Send Message",
       "description": "Send message",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://webexapis.com/v1/messages",
@@ -89042,12 +89081,14 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get My Details",
       "description": "Get my details",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": { "method": "GET", "url": "https://webexapis.com/v1/people/me" },
     }, {
       "id": "webex__list_people",
       "name": "List People",
       "description": "Find people by email or name",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://webexapis.com/v1/people",
@@ -89067,6 +89108,24 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Maximum people to return",
             "default": 25,
+          },
+        },
+      },
+    }, {
+      "id": "webex__get_person",
+      "name": "Get Person",
+      "description": "Get Webex person details by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://webexapis.com/v1/people/{personId}",
+        "params": {
+          "personId": {
+            "type": "string",
+            "in": "path",
+            "description": "Person ID from List People or the personId of a message",
+            "required": true,
           },
         },
       },
