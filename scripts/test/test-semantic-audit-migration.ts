@@ -4559,12 +4559,6 @@ export const TEST_SEMANTIC_AUDIT_MIGRATION_ENTRIES:
         "Inject an environment/runtime-state boundary (and transport fake where applicable) instead of reading or mutating Deno.env, process.env, signals, exits, or global runtime objects.",
       "removalPr": "PR 4c",
     }),
-    entry("src/proxy/main.test.ts", ["filesystem-read"], {
-      "disposition": "hermetic-unit",
-      "owner": "server-routes",
-      "rationale":
-        "Reads checked-in repository fixtures or contract files without mutating process, network, or external runtime state.",
-    }),
     entry("src/proxy/mode-parity.test.ts", ["process"], {
       "disposition": "replaceable-fake",
       "owner": "server-routes",

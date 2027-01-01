@@ -1691,7 +1691,6 @@
   "src/proxy/local-project-resolver.test.ts": 0.03,
   "src/proxy/log-noise.test.ts": 0.01,
   "src/proxy/logger.test.ts": 0.01,
-  "src/proxy/main.test.ts": 0.02,
   "src/proxy/mode-parity.test.ts": 0.04,
   "src/proxy/oauth-client.test.ts": 0.16,
   "src/proxy/project-cookies.test.ts": 0.02,
