@@ -567,6 +567,7 @@ function anthropicUsageCostFields(
   >,
 ): RuntimeUsage {
   return {
+    // These four USD fields are internal provider costs. Customer-facing usage uses costCredits.
     ...(sums.costUsd === undefined ? {} : { costUsd: sums.costUsd }),
     ...(sums.providerInputCostUsd === undefined
       ? {}
@@ -638,6 +639,7 @@ export function addAnthropicUsage(
     sanitizedCurrent.billableOutputTokens,
     sanitizedNext.billableOutputTokens,
   );
+  // Sum internal provider costs in USD independently of customer charges.
   const costUsd = addOptionalCost(
     sanitizedCurrent.costUsd,
     sanitizedNext.costUsd,

@@ -36,6 +36,37 @@ These helpers, which the framework uses itself, are no longer exported:
 `searchProjectKnowledge()`, and the `context` that `retrieve()` returns instead
 of `formatKnowledgeContext()`.
 
+Affected exports
+
+- `./knowledge#createSearchKnowledgeTool changed`
+- `./knowledge#CreateSearchKnowledgeToolOptions changed`
+- `./knowledge#enableHostKnowledgeSearch export-removed`
+- `./knowledge#findUnmatchedProjectKnowledgeScopeIncludes export-removed`
+- `./knowledge#formatKnowledgeContext export-removed`
+- `./knowledge#HostKnowledgeSearch export-removed`
+- `./knowledge#normalizedProjectKnowledgeScopeGrantsAnyPath export-removed`
+- `./knowledge#NormalizedProjectKnowledgeScopeSelector export-removed`
+- `./knowledge#normalizeKnowledgeQuery export-removed`
+- `./knowledge#normalizeProjectKnowledgeScopeSelector export-removed`
+- `./knowledge#OKF_SPEC_REVISION export-removed`
+- `./knowledge#OKF_SPEC_VERSION export-removed`
+- `./knowledge#projectKnowledge export-removed`
+- `./knowledge#ProjectKnowledge export-removed`
+- `./knowledge#ProjectKnowledgeConfig export-removed`
+- `./knowledge#ProjectKnowledgeLookupFrontmatterField export-removed`
+- `./knowledge#ProjectKnowledgeLookupInput export-removed`
+- `./knowledge#ProjectKnowledgeLookupItem export-removed`
+- `./knowledge#ProjectKnowledgeLookupOutput export-removed`
+- `./knowledge#ProjectKnowledgeLookupPageInfo export-removed`
+- `./knowledge#ProjectKnowledgeLookupShard export-removed`
+- `./knowledge#ProjectKnowledgeResult export-removed`
+- `./knowledge#ProjectKnowledgeRetrieveOptions export-removed`
+- `./knowledge#ProjectKnowledgeScopeSelector export-removed`
+- `./knowledge#projectKnowledgeScopeSelectorGrantsAnyPath export-removed`
+- `./knowledge#SearchKnowledgeTool changed`
+- `./knowledge#searchProjectKnowledge export-removed`
+- `./knowledge#searchRunProjectKnowledge export-removed`
+
 ### Breaking: `veryfront/sandbox` exports only the sandbox and its shell tools
 
 The names that start with `AgentServiceSandbox`, `createAgentServiceSandbox`,
@@ -49,6 +80,27 @@ option, use `CreateSandboxBashTool`.
 `resolveDefaultSandboxRuntimeEndpoint` and
 `unwrapSandboxWorkingDirectoryCommand` are internal now and have no
 replacement.
+
+Affected exports
+
+- `./sandbox#AgentServiceSandboxBackgroundCommandClient export-removed`
+- `./sandbox#AgentServiceSandboxClient export-removed`
+- `./sandbox#AgentServiceSandboxClientOptions export-removed`
+- `./sandbox#AgentServiceSandboxToolsOptions export-removed`
+- `./sandbox#AgentServiceSandboxToolsResult export-removed`
+- `./sandbox#createAgentServiceSandboxClient export-removed`
+- `./sandbox#createAgentServiceSandboxTools export-removed`
+- `./sandbox#createHostedSandboxClient export-removed`
+- `./sandbox#createHostedSandboxTools export-removed`
+- `./sandbox#HostedSandboxBackgroundCommandClient export-removed`
+- `./sandbox#HostedSandboxClient export-removed`
+- `./sandbox#HostedSandboxClientOptions export-removed`
+- `./sandbox#HostedSandboxToolsOptions export-removed`
+- `./sandbox#HostedSandboxToolsResult export-removed`
+- `./sandbox#normalizeBashToolSet export-removed`
+- `./sandbox#renameSandboxFileTools export-removed`
+- `./sandbox#resolveDefaultSandboxRuntimeEndpoint export-removed`
+- `./sandbox#unwrapSandboxWorkingDirectoryCommand export-removed`
 
 ### Fixed: Prompt starters require an explicit choice to send content
 
@@ -81,6 +133,13 @@ Affected exports
 - `./eval#EvalUsageSummary changed`
 - `src/agent/schemas/agent.schema#getAgentResponseSchema changed`
 
+### Breaking: Replace deprecated beta worker client methods
+
+If you use the beta worker client from `veryfront/agent/service`, replace
+`registerWorker` with `createWorker`, `heartbeatWorker` with `heartbeat`,
+`recordSession` with `updateRunSession` and `renewLease` with `renewRunLease`.
+The arguments and results are unchanged.
+
 ### Fixed: Pages can use packages that look up `import.meta.env`
 
 Pages and API routes that run in a project worker failed to build when a
@@ -92,6 +151,14 @@ Use `getEnv()` to read a server variable.
 
 A package that uses `import.meta` in a way that cannot be bundled still fails
 to build. The error now names the package and what it does.
+
+### Fixed: Show task, workflow and direct tool console output in project logs
+
+What your tasks, workflow functions and directly called tools print with `console`
+now appears in project logs. Lines carry the run ID when the call belongs to a run,
+and tool calls carry the tool name. MCP tool calls use the same capture. Worker task
+output also carries its run ID. The existing redaction, message size and project
+rate limits apply.
 
 ### Fixed: Show what an agent's tools print in project logs
 
@@ -113,6 +180,43 @@ That call now passes when "x" is absent. A check with no threshold behaves as
 before. If you gave one of these checks a threshold that its own verdict used
 to override, review it: a judge that returns `pass: false` with a score of 0.9
 now passes `.gate({ min: 0.8 })`.
+
+### Breaking: OAuth configuration names identify their provider
+
+Update imports from `veryfront/oauth` to use these names. The old names have
+no aliases. Service IDs, scopes, routes and token storage are unchanged.
+
+| Old name | New name |
+| --- | --- |
+| `calendarConfig` | `googleCalendarConfig` |
+| `driveConfig` | `googleDriveConfig` |
+| `sheetsConfig` | `googleSheetsConfig` |
+| `docsGoogleConfig` | `googleDocsConfig` |
+| `gmailConfig` | `googleGmailConfig` |
+| `outlookConfig` | `microsoftOutlookConfig` |
+| `teamsConfig` | `microsoftTeamsConfig` |
+| `oneDriveConfig` | `microsoftOneDriveConfig` |
+| `sharePointConfig` | `microsoftSharePointConfig` |
+| `jiraConfig` | `atlassianJiraConfig` |
+| `confluenceConfig` | `atlassianConfluenceConfig` |
+| `bitbucketConfig` | `atlassianBitbucketConfig` |
+
+`veryfront/index.client` remains available for browser and SSR consumers.
+
+Approved breaks:
+
+- `./oauth#bitbucketConfig export-removed`
+- `./oauth#calendarConfig export-removed`
+- `./oauth#confluenceConfig export-removed`
+- `./oauth#docsGoogleConfig export-removed`
+- `./oauth#driveConfig export-removed`
+- `./oauth#gmailConfig export-removed`
+- `./oauth#jiraConfig export-removed`
+- `./oauth#oneDriveConfig export-removed`
+- `./oauth#outlookConfig export-removed`
+- `./oauth#sharePointConfig export-removed`
+- `./oauth#sheetsConfig export-removed`
+- `./oauth#teamsConfig export-removed`
 
 ### Changed: Isolated tool tests and evals run without network access
 

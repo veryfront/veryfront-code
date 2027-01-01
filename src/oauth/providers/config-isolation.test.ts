@@ -1,15 +1,15 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertNotStrictEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { atlassianServices, confluenceConfig, jiraConfig } from "./atlassian.ts";
+import { atlassianConfluenceConfig, atlassianJiraConfig, atlassianServices } from "./atlassian.ts";
 import {
-  calendarConfig,
-  driveConfig,
-  gmailConfig,
+  googleCalendarConfig,
+  googleDriveConfig,
+  googleGmailConfig,
   googleServices,
-  sheetsConfig,
+  googleSheetsConfig,
 } from "./google.ts";
-import { microsoftServices, outlookConfig, teamsConfig } from "./microsoft.ts";
+import { microsoftOutlookConfig, microsoftServices, microsoftTeamsConfig } from "./microsoft.ts";
 
 const authParamOwners: Array<readonly [string, Record<string, string>]> = Object
   .entries({ ...googleServices, ...microsoftServices, ...atlassianServices })
@@ -19,9 +19,18 @@ const authParamOwners: Array<readonly [string, Record<string, string>]> = Object
 
 describe("OAuth provider configuration isolation", () => {
   it("does not share nested authorization parameter maps between services", () => {
-    assertNotStrictEquals(gmailConfig.additionalAuthParams, calendarConfig.additionalAuthParams);
-    assertNotStrictEquals(outlookConfig.additionalAuthParams, teamsConfig.additionalAuthParams);
-    assertNotStrictEquals(jiraConfig.additionalAuthParams, confluenceConfig.additionalAuthParams);
+    assertNotStrictEquals(
+      googleGmailConfig.additionalAuthParams,
+      googleCalendarConfig.additionalAuthParams,
+    );
+    assertNotStrictEquals(
+      microsoftOutlookConfig.additionalAuthParams,
+      microsoftTeamsConfig.additionalAuthParams,
+    );
+    assertNotStrictEquals(
+      atlassianJiraConfig.additionalAuthParams,
+      atlassianConfluenceConfig.additionalAuthParams,
+    );
 
     for (let left = 0; left < authParamOwners.length; left++) {
       for (let right = left + 1; right < authParamOwners.length; right++) {
@@ -39,21 +48,21 @@ describe("OAuth provider configuration isolation", () => {
   it("gives each service exclusive ownership of its authorization parameters", () => {
     // Reference inequality alone cannot tell a real copy from a delegating
     // alias, so mutate one service and prove its siblings keep their values.
-    const restored = driveConfig.additionalAuthParams?.prompt;
+    const restored = googleDriveConfig.additionalAuthParams?.prompt;
     try {
-      driveConfig.additionalAuthParams!.prompt = "select_account";
+      googleDriveConfig.additionalAuthParams!.prompt = "select_account";
       assertEquals(
-        sheetsConfig.additionalAuthParams?.prompt,
+        googleSheetsConfig.additionalAuthParams?.prompt,
         "consent",
         "mutating Drive's additionalAuthParams must not rewrite Google Sheets consent behavior",
       );
       assertEquals(
-        gmailConfig.additionalAuthParams?.prompt,
+        googleGmailConfig.additionalAuthParams?.prompt,
         "consent",
         "mutating Drive's additionalAuthParams must not rewrite Gmail consent behavior",
       );
     } finally {
-      driveConfig.additionalAuthParams!.prompt = restored!;
+      googleDriveConfig.additionalAuthParams!.prompt = restored!;
     }
 
     for (const [serviceId, params] of authParamOwners) {

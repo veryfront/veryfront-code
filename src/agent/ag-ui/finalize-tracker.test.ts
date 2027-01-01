@@ -106,6 +106,28 @@ describe("agent/ag-ui-finalize-tracker", () => {
     });
   });
 
+  it("preserves internal provider costs across metadata updates", () => {
+    const tracker = createAgUiFinalizeTracker<{
+      providerCostUsd?: number;
+      providerInputCostUsd?: number;
+      providerOutputCostUsd?: number;
+      costCredits?: number;
+    }>({
+      getMetadataFromChunk: (chunk) => chunk,
+    });
+
+    tracker.observeChunk({ providerInputCostUsd: 0.0004 });
+    tracker.observeChunk({ providerOutputCostUsd: 0.0006 });
+    tracker.observeChunk({ providerCostUsd: 0.001 });
+    tracker.observeChunk({ costCredits: 1 });
+
+    const metadata = tracker.getFinalResponse()?.metadata;
+    assertEquals(metadata?.providerInputCostUsd, 0.0004);
+    assertEquals(metadata?.providerOutputCostUsd, 0.0006);
+    assertEquals(metadata?.providerCostUsd, 0.001);
+    assertEquals(metadata?.costCredits, 1);
+  });
+
   it("keeps deferred billing sticky across later chunks", () => {
     const tracker = createAgUiFinalizeTracker<{
       billingMode?: "direct" | "deferred";

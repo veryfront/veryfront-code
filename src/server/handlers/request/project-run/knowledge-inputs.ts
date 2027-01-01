@@ -1,3 +1,4 @@
+import type { KnowledgeIngestFailedFileResult } from "#cli/commands/knowledge/result";
 import { INVALID_ARGUMENT, RESOURCE_NOT_FOUND } from "#veryfront/errors";
 import type { ProjectRunExecuteRequest } from "./contract.ts";
 import { isRecord } from "./execute-request.ts";
@@ -66,10 +67,16 @@ export function resolveKnowledgeOutputDestination(
 }
 
 export function knowledgeIngestFailureMessage(
-  failedCount: number,
+  failed: readonly Pick<KnowledgeIngestFailedFileResult, "reason" | "published">[],
   ingestedCount: number,
 ): string | null {
+  const failedCount = failed.length;
   if (failedCount > 0) {
+    if (failed.every((file) => file.reason === "index_error" && file.published?.path)) {
+      return failedCount === 1
+        ? "The document was saved to Knowledge, but indexing failed."
+        : `${failedCount} documents were saved to Knowledge, but indexing failed.`;
+    }
     return `${failedCount} knowledge source${failedCount === 1 ? "" : "s"} failed`;
   }
   if (ingestedCount === 0) return "No knowledge sources were ingested";

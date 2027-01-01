@@ -2,28 +2,28 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
-  calendarConfig,
-  docsGoogleConfig,
-  driveConfig,
-  gmailConfig,
+  googleCalendarConfig,
+  googleDocsConfig,
+  googleDriveConfig,
+  googleGmailConfig,
   googleServices,
-  sheetsConfig,
+  googleSheetsConfig,
 } from "./google.ts";
-import { docsGoogleConfig as exportedDocsGoogleConfig } from "./index.ts";
+import { googleDocsConfig as exportedDocsGoogleConfig } from "./index.ts";
 
 describe("Google OAuth provider configs", () => {
   it("requests one Gmail scope without permanent message deletion", () => {
-    assertEquals(gmailConfig.defaultScopes, [
+    assertEquals(googleGmailConfig.defaultScopes, [
       "https://www.googleapis.com/auth/gmail.modify",
     ]);
   });
 
   it("exposes a dedicated Google Docs service contract", () => {
-    assertEquals(exportedDocsGoogleConfig, docsGoogleConfig);
-    assertEquals(googleServices["docs-google"], docsGoogleConfig);
-    assertEquals(docsGoogleConfig.serviceId, "docs-google");
-    assertEquals(docsGoogleConfig.apiBaseUrl, "https://docs.googleapis.com/v1");
-    assertEquals(docsGoogleConfig.defaultScopes, [
+    assertEquals(exportedDocsGoogleConfig, googleDocsConfig);
+    assertEquals(googleServices["docs-google"], googleDocsConfig);
+    assertEquals(googleDocsConfig.serviceId, "docs-google");
+    assertEquals(googleDocsConfig.apiBaseUrl, "https://docs.googleapis.com/v1");
+    assertEquals(googleDocsConfig.defaultScopes, [
       "https://www.googleapis.com/auth/documents",
       "https://www.googleapis.com/auth/drive.readonly",
       "https://www.googleapis.com/auth/drive.file",
@@ -34,12 +34,18 @@ describe("Google OAuth provider configs", () => {
     const connector = JSON.parse(
       await Deno.readTextFile("templates/integrations/docs-google/connector.json"),
     ) as { auth: { scopes: string[] } };
-    assertEquals(docsGoogleConfig.defaultScopes, connector.auth.scopes);
+    assertEquals(googleDocsConfig.defaultScopes, connector.auth.scopes);
   });
 
   it("keeps every Google runtime scope set aligned with its connector", async () => {
     for (
-      const config of [gmailConfig, calendarConfig, sheetsConfig, driveConfig, docsGoogleConfig]
+      const config of [
+        googleGmailConfig,
+        googleCalendarConfig,
+        googleSheetsConfig,
+        googleDriveConfig,
+        googleDocsConfig,
+      ]
     ) {
       const connector = JSON.parse(
         await Deno.readTextFile(
@@ -62,7 +68,13 @@ describe("Google OAuth provider configs", () => {
 
   it("pins the shared Google authorization contract for every service", () => {
     for (
-      const config of [gmailConfig, calendarConfig, sheetsConfig, driveConfig, docsGoogleConfig]
+      const config of [
+        googleGmailConfig,
+        googleCalendarConfig,
+        googleSheetsConfig,
+        googleDriveConfig,
+        googleDocsConfig,
+      ]
     ) {
       assertEquals(
         config.additionalAuthParams,

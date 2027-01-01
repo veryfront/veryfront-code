@@ -326,11 +326,17 @@ const CODE_LOADERS: Record<string, CodeLoader> = {
     loads: "The project worker script",
     count: 1,
   },
-  "src/security/sandbox/worker-script.ts": {
+  "src/security/sandbox/worker-module-loader.ts": {
     code: "project",
     runsIn: "project process",
     loads: "Project modules, inside the project worker",
-    count: 3,
+    count: 2,
+  },
+  "src/security/sandbox/worker-script.ts": {
+    code: "project",
+    runsIn: "project process",
+    loads: "The isolated SSR renderer, inside the project worker",
+    count: 1,
   },
   "src/server/dev-server/middleware.ts": {
     code: "project",
