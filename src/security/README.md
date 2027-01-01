@@ -639,11 +639,11 @@ worker ends when another request needs the place or the memory. If a check
 refuses to start the worker, the server renders the page, and the log says
 `start-refused`. Redirects, not-found results and refusals are answers and are not
 repeated. Requests with GET or HEAD can be sent twice. The log line "Render
-trial" has each page's outcome, how long the worker had the page (`renderMs`) and how
-long its slowest build in this process took (`buildMs`), both in milliseconds. The
-build time covers the page with its layouts and data functions, but not the time in which the
-build gave way to visitors. "Isolated render check" names the 100 ready pages with the slowest
-builds (`builds`). The server still runs the project's code, so a
+trial" has each page's outcome, how long the worker had the page (`renderMs`, with any wait for
+a place in it) and how long its slowest build in this process took (`buildMs`), both in
+milliseconds. The build time covers the page with its layouts and data functions. It leaves out
+the time in which the build gave way to visitors and the separate compile of Markdown layouts.
+"Isolated render check" names the 100 ready pages with the slowest builds (`builds`). The server still runs the project's code, so a
 trial separates nothing.
 
 With `<project id>:enforced` every page of the project's releases renders only in
