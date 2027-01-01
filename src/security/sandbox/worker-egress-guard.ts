@@ -313,6 +313,8 @@ type UnixConnect = (options: { transport: "unix"; path: string }) => Promise<Den
 export interface WorkerEgressGuardOptions {
   allowInternalEgress?: boolean;
   allowedInternalHosts?: readonly string[];
+  /** Optional exact destination hostnames. An empty set denies every destination. */
+  allowedExternalHosts?: readonly string[];
   resolveHost?: ResolveWorkerHost;
   socksProxy?: WorkerEgressSocksProxyConfig;
   httpBroker?: WorkerEgressHttpBrokerConfig;
@@ -572,6 +574,22 @@ function getUrlHostname(input: string | URL | Request): string | null {
   return stripIpv6Brackets(url.hostname);
 }
 
+function assertDeclaredHost(hostname: string, options: WorkerEgressGuardOptions): void {
+  const host = normalizeInternalHost(hostname);
+  if (options.allowedExternalHosts !== undefined) {
+    const declared = options.allowedExternalHosts;
+    let admitted = false;
+    for (let index = 0; index < declared.length; index++) {
+      if (host === normalizeInternalHost(declared[index]!)) admitted = true;
+    }
+    if (!admitted) {
+      throw new WorkerEgressBlockedError(
+        `Worker network egress blocked for undeclared host: ${hostname}`,
+      );
+    }
+  }
+}
+
 export async function assertWorkerEgressAllowed(
   target: string | URL | Request,
   options: WorkerEgressGuardOptions = {},
@@ -611,6 +629,7 @@ async function resolveWorkerHostEgressAddresses(
   const allowInternalEgress = options.allowInternalEgress === true;
 
   const host = stripIpv6Brackets(privateTextToLowerCase(privateTextTrim(hostname)));
+  assertDeclaredHost(host, options);
   const allowedInternalHost = isAllowedInternalHost(host, options);
   if (
     !allowInternalEgress && !allowedInternalHost &&
@@ -1774,6 +1793,7 @@ export async function guardedEgressFetch(
     const parsedUrl = new NativeURL(url);
     await deps.authorizeUrl?.(parsedUrl);
     const hostname = getUrlHostname(parsedUrl);
+    if (hostname) assertDeclaredHost(hostname, options);
     let tunnel: PinnedSocksTunnel | undefined;
     let client: Deno.HttpClient | undefined;
     let response: Response;
@@ -2386,6 +2406,7 @@ export async function guardedWorkerConnect(
 ): Promise<Deno.TcpConn> {
   const runtime = getPinnedEgressRuntime(runtimeOverride);
   const hostname = connectOptions.hostname ?? "127.0.0.1";
+  assertDeclaredHost(hostname, options);
   if (options.socksProxy) {
     return await connectThroughWorkerEgressProxy(
       hostname,
@@ -2426,6 +2447,7 @@ export async function guardedWorkerConnectTls(
 
   const runtime = getPinnedEgressRuntime(runtimeOverride);
   const hostname = connectOptions.hostname ?? "127.0.0.1";
+  assertDeclaredHost(hostname, options);
   let connection: Deno.TcpConn;
   if (options.socksProxy) {
     connection = await connectThroughWorkerEgressProxy(
@@ -2470,6 +2492,9 @@ export function installWorkerEgressGuard(
   const baseOptions = {
     ...options,
     allowedInternalHosts: options.allowedInternalHosts ?? getAllowedInternalHosts(),
+    ...(options.allowedExternalHosts !== undefined
+      ? { allowedExternalHosts: Object.freeze([...options.allowedExternalHosts]) }
+      : {}),
   };
 
   const originalFetch = globalThis.fetch.bind(globalThis);
