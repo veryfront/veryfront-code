@@ -20,12 +20,12 @@ import { clearEmbeddingProviders, registerEmbeddingProvider } from "#veryfront/e
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import {
   createSearchKnowledgeTool,
-  findUnmatchedProjectKnowledgeScopeIncludes,
+  findUnmatchedKnowledgeScopeIncludes,
   formatKnowledgeContext,
-  normalizeProjectKnowledgeScopeSelector,
-  projectKnowledge,
-  searchProjectKnowledge,
-} from "./index.ts";
+  knowledge,
+  normalizeKnowledgeScopeSelector,
+  searchKnowledge,
+} from "./knowledge.ts";
 
 function registerTestEmbeddingProvider(): void {
   registerEmbeddingProvider("test", () =>
@@ -51,7 +51,7 @@ function registerTestEmbeddingProvider(): void {
     }) as never);
 }
 
-describe("projectKnowledge", () => {
+describe("knowledge", () => {
   afterEach(() => {
     clearEmbeddingProviders();
   });
@@ -61,8 +61,8 @@ describe("projectKnowledge", () => {
       await mkdir(join(projectDir, "knowledge"), { recursive: true });
       const content = "---\ntype: [unfinished\n---\n\n# Original body\n[Related](related.md)\n";
       await writeTextFile(join(projectDir, "knowledge", "malformed.md"), content);
-      const knowledge = projectKnowledge({ projectDir, model: "test/demo" });
-      const result = await knowledge.lookup({
+      const docs = knowledge({ projectDir, model: "test/demo" });
+      const result = await docs.lookup({
         query: "malformed",
         lookup_target: { path: "knowledge/malformed.md" },
       });
@@ -75,7 +75,7 @@ describe("projectKnowledge", () => {
     await withTempDir(async (projectDir) => {
       await mkdir(join(projectDir, "knowledge"), { recursive: true });
       await writeTextFile(join(projectDir, "knowledge", "empty.md"), "");
-      const result = await projectKnowledge({ projectDir, model: "test/demo" }).lookup({
+      const result = await knowledge({ projectDir, model: "test/demo" }).lookup({
         query: "empty",
         lookup_target: { path: "knowledge/empty.md" },
       });
@@ -98,13 +98,13 @@ describe("projectKnowledge", () => {
         ].join("\n"),
       );
 
-      const knowledge = projectKnowledge({
+      const docs = knowledge({
         projectDir,
         model: "test/demo",
       });
-      await knowledge.index();
+      await docs.index();
 
-      const result = await knowledge.retrieve("SSO login after deployment");
+      const result = await docs.retrieve("SSO login after deployment");
 
       assertEquals(result.query, "SSO login after deployment");
       assertEquals(result.matches.length, 1);
@@ -122,11 +122,11 @@ describe("projectKnowledge", () => {
       await mkdir(join(projectDir, "knowledge"), { recursive: true });
       await writeTextFile(join(projectDir, "knowledge", "login.md"), "Login help");
 
-      const knowledge = projectKnowledge({
+      const docs = knowledge({
         projectDir,
         model: "test/demo",
       });
-      const result = await knowledge.retrieve(" \n\t ");
+      const result = await docs.retrieve(" \n\t ");
 
       assertEquals(result, { query: "", matches: [], context: "" });
       assertEquals(await exists(join(projectDir, "data", "knowledge-index.json")), false);
@@ -134,11 +134,11 @@ describe("projectKnowledge", () => {
   });
 
   it("rejects caller-supplied semantic document scopes", async () => {
-    const knowledge = projectKnowledge({ model: "test/demo" });
+    const docs = knowledge({ model: "test/demo" });
 
     await assertRejects(
       () =>
-        knowledge.retrieve("policy", {
+        docs.retrieve("policy", {
           documentScope: {
             version: 1,
             path_flavor: "posix",
@@ -179,15 +179,15 @@ describe("projectKnowledge", () => {
       await mkdir(join(projectDir, "knowledge"), { recursive: true });
       await writeTextFile(join(projectDir, "knowledge", "login.md"), "login");
 
-      const knowledge = projectKnowledge({
+      const docs = knowledge({
         projectDir,
         model: "capture/demo",
         maxQueryChars: 1,
       });
-      await knowledge.index();
+      await docs.index();
       embeddedValues.length = 0;
 
-      const result = await knowledge.retrieve("login failed", { maxQueryChars: 5 });
+      const result = await docs.retrieve("login failed", { maxQueryChars: 5 });
 
       assertEquals(result.query, "login");
       assertEquals(embeddedValues.includes("login"), true);
@@ -210,14 +210,14 @@ describe("projectKnowledge", () => {
         "Public login runbook.",
       );
 
-      const knowledge = projectKnowledge({
+      const docs = knowledge({
         projectDir,
         model: "test/demo",
         scope: "knowledge/public/**",
       });
 
-      await knowledge.index();
-      const result = await knowledge.retrieve("login SSO", { topK: 1 });
+      await docs.index();
+      const result = await docs.retrieve("login SSO", { topK: 1 });
 
       assertEquals(result.matches.length, 1);
       assertEquals(result.matches[0]?.source, join(projectDir, "knowledge", "public", "login.md"));
@@ -284,14 +284,14 @@ describe("projectKnowledge", () => {
         }),
       );
 
-      const knowledge = projectKnowledge({
+      const docs = knowledge({
         projectDir,
         storagePath,
         model: "test/demo",
         scope: "knowledge/public/**",
       });
 
-      const result = await knowledge.retrieve("login", { topK: 10 });
+      const result = await docs.retrieve("login", { topK: 10 });
 
       assertEquals(result.matches.map((match) => match.source), ["knowledge/public/login.md"]);
       assertStringIncludes(result.context, "Public login content.");
@@ -343,7 +343,7 @@ describe("projectKnowledge", () => {
         }),
       );
 
-      const knowledge = projectKnowledge({
+      const docs = knowledge({
         projectDir,
         storagePath,
         model: "test/demo",
@@ -353,7 +353,7 @@ describe("projectKnowledge", () => {
         },
       });
 
-      const result = await knowledge.retrieve("login", { topK: 1 });
+      const result = await docs.retrieve("login", { topK: 1 });
 
       assertEquals(result.matches.map((match) => match.source), ["knowledge/public/answer.md"]);
       assertStringIncludes(result.context, "Public login content.");
@@ -390,14 +390,14 @@ describe("projectKnowledge", () => {
         }),
       );
 
-      const knowledge = projectKnowledge({
+      const docs = knowledge({
         projectDir,
         storagePath,
         model: "test/demo",
         scope: false,
       });
 
-      const result = await knowledge.retrieve("login", { topK: 10 });
+      const result = await docs.retrieve("login", { topK: 10 });
 
       assertEquals(result.matches, []);
       assertEquals(result.context, "");
@@ -421,7 +421,7 @@ describe("projectKnowledge", () => {
         "Private login SSO runbook.",
       );
 
-      const knowledge = projectKnowledge({
+      const docs = knowledge({
         projectDir,
         contentDir: "docs/knowledge",
         model: "test/demo",
@@ -431,8 +431,8 @@ describe("projectKnowledge", () => {
         },
       });
 
-      await knowledge.index();
-      const result = await knowledge.retrieve("login SSO", { topK: 10 });
+      await docs.index();
+      const result = await docs.retrieve("login SSO", { topK: 10 });
 
       assertEquals(result.matches.length, 1);
       assertEquals(
@@ -456,11 +456,11 @@ describe("projectKnowledge", () => {
         "Login troubleshooting content.",
       );
 
-      const knowledge = projectKnowledge({
+      const docs = knowledge({
         projectDir,
         model: "test/demo",
       });
-      const result = await knowledge.retrieve("login");
+      const result = await docs.retrieve("login");
 
       assertEquals(result.matches, []);
       assertEquals(result.context, "");
@@ -504,7 +504,7 @@ describe("projectKnowledge", () => {
         ].join("\n"),
       );
 
-      const result = await projectKnowledge({ projectDir }).lookup({
+      const result = await knowledge({ projectDir }).lookup({
         query: "billing escalation",
         limit: 3,
       });
@@ -544,7 +544,7 @@ describe("projectKnowledge", () => {
         ].join("\n"),
       );
 
-      const result = await projectKnowledge({ projectDir }).lookup({ query: "signing key" });
+      const result = await knowledge({ projectDir }).lookup({ query: "signing key" });
 
       assertEquals(result.mode, "search");
       assertEquals(result.data[0]?.path, "knowledge/sso-recovery.md");
@@ -563,16 +563,16 @@ describe("projectKnowledge", () => {
       const text = ["---", "---", "[confidential](private.md)", "", label, "", "---", "", "More."];
       await writeTextFile(join(projectDir, "knowledge", "guide.md"), text.join("\n"));
       await writeTextFile(join(projectDir, "knowledge", "private.md"), "Restricted text.");
-      const unrestricted = await searchProjectKnowledge({ query: "confidential" }, { projectDir });
+      const unrestricted = await searchKnowledge({ query: "confidential" }, { projectDir });
       assertEquals(unrestricted.mode, "search");
       const options = {
         projectDir,
         scope: { "knowledge/**": true, "knowledge/private.md": false },
       };
-      const visible = await searchProjectKnowledge({ query: "vacation policy" }, options);
+      const visible = await searchKnowledge({ query: "vacation policy" }, options);
       assertEquals(visible.shard.total_items, 1);
       assertEquals(visible.data[0]?.passages, [{ text: label }]);
-      const hidden = await searchProjectKnowledge({ query: "confidential" }, options);
+      const hidden = await searchKnowledge({ query: "confidential" }, options);
       assertEquals(hidden.mode, "browse");
     });
   });
@@ -596,14 +596,14 @@ describe("projectKnowledge", () => {
         allPaths.push(`knowledge/${name}.md`);
       }
 
-      const knowledge = projectKnowledge({ projectDir });
-      const firstShard = await knowledge.lookup({
+      const docs = knowledge({ projectDir });
+      const firstShard = await docs.lookup({
         query: "zxqv yjkp",
         limit: 100,
         shard_count: 2,
         shard_index: 0,
       });
-      const secondShard = await knowledge.lookup({
+      const secondShard = await docs.lookup({
         query: "zxqv yjkp",
         limit: 100,
         shard_count: 2,
@@ -648,10 +648,10 @@ describe("projectKnowledge", () => {
         );
       }
 
-      const knowledge = projectKnowledge({ projectDir });
-      const capped = await knowledge.lookup({ query: "zxqv yjkp", limit: 100 });
-      const floored = await knowledge.lookup({ query: "zxqv yjkp", limit: 0 });
-      const defaulted = await knowledge.lookup({ query: "zxqv yjkp" });
+      const docs = knowledge({ projectDir });
+      const capped = await docs.lookup({ query: "zxqv yjkp", limit: 100 });
+      const floored = await docs.lookup({ query: "zxqv yjkp", limit: 0 });
+      const defaulted = await docs.lookup({ query: "zxqv yjkp" });
 
       assertEquals(capped.returned, 12, "lookup limits are capped at MAX_LOOKUP_LIMIT");
       assertEquals(floored.returned, 1, "a non-positive limit clamps up to one entry");
@@ -683,9 +683,9 @@ describe("projectKnowledge", () => {
         ].join("\n"),
       );
 
-      const knowledge = projectKnowledge({ projectDir });
-      const searchResult = await knowledge.lookup({ query: "login troubleshooting" });
-      const lookupResult = await knowledge.lookup({
+      const docs = knowledge({ projectDir });
+      const searchResult = await docs.lookup({ query: "login troubleshooting" });
+      const lookupResult = await docs.lookup({
         query: "login troubleshooting",
         lookup_target: { path: "knowledge/login-troubleshooting.md" },
       });
@@ -727,12 +727,12 @@ describe("projectKnowledge", () => {
         ].join("\n"),
       );
 
-      const knowledge = projectKnowledge({
+      const docs = knowledge({
         projectDir,
         scope: "knowledge/public/**",
       });
-      const browse = await knowledge.lookup({ query: "zxqv yjkp", limit: 10 });
-      const deniedTarget = await knowledge.lookup({
+      const browse = await docs.lookup({ query: "zxqv yjkp", limit: 10 });
+      const deniedTarget = await docs.lookup({
         query: "payroll",
         lookup_target: { path: "knowledge/private/payroll.md" },
       });
@@ -773,7 +773,7 @@ describe("projectKnowledge", () => {
         ].join("\n"),
       );
 
-      const result = await searchProjectKnowledge(
+      const result = await searchKnowledge(
         { query: "support", limit: 10 },
         {
           projectDir,
@@ -840,7 +840,7 @@ describe("projectKnowledge", () => {
         ].join("\n"),
       );
 
-      const result = await searchProjectKnowledge(
+      const result = await searchKnowledge(
         { query: "zxqv yjkp", limit: 10 },
         {
           projectDir,
@@ -886,19 +886,19 @@ describe("projectKnowledge", () => {
         ].join("\n"),
       );
 
-      const disabled = await searchProjectKnowledge(
+      const disabled = await searchKnowledge(
         { query: "zxqv yjkp", limit: 10 },
         { projectDir, scope: false },
       );
-      const excluded = await searchProjectKnowledge(
+      const excluded = await searchKnowledge(
         { query: "zxqv yjkp", limit: 10 },
         { projectDir, scope: { "knowledge/private.md": false } },
       );
-      const emptyArray = await searchProjectKnowledge(
+      const emptyArray = await searchKnowledge(
         { query: "zxqv yjkp", limit: 10 },
         { projectDir, scope: [] },
       );
-      const emptyMap = await searchProjectKnowledge(
+      const emptyMap = await searchKnowledge(
         { query: "zxqv yjkp", limit: 10 },
         { projectDir, scope: {} },
       );
@@ -922,7 +922,7 @@ describe("projectKnowledge", () => {
         ["---", "type: runbook", "title: Public", "---", "", "Public content."].join("\n"),
       );
 
-      const scopedSearch = await searchProjectKnowledge(
+      const scopedSearch = await searchKnowledge(
         { query: "zxqv yjkp", limit: 10 },
         { projectDir, scope: ["knowledge/absent.md"] },
       );
@@ -969,7 +969,7 @@ describe("projectKnowledge", () => {
 
   it("rejects unsupported knowledge scope objects and unsafe scoped paths", async () => {
     const unsupportedCollectionScope = await assertRejects(() =>
-      searchProjectKnowledge(
+      searchKnowledge(
         { query: "billing" },
         {
           projectDir: ".",
@@ -978,22 +978,22 @@ describe("projectKnowledge", () => {
       )
     );
     const unsupportedCollectionNamespace = await assertRejects(() =>
-      searchProjectKnowledge(
+      searchKnowledge(
         { query: "billing" },
         { projectDir: ".", scope: "collection:support" },
       )
     );
     const unsupportedBangScope = await assertRejects(() =>
-      searchProjectKnowledge(
+      searchKnowledge(
         { query: "billing" },
         { projectDir: ".", scope: ["knowledge/**", "!knowledge/private/**"] },
       )
     );
     const escapingScope = await assertRejects(() =>
-      searchProjectKnowledge({ query: "billing" }, { projectDir: ".", scope: "../secrets/**" })
+      searchKnowledge({ query: "billing" }, { projectDir: ".", scope: "../secrets/**" })
     );
     const escapingTarget = await assertRejects(() =>
-      searchProjectKnowledge(
+      searchKnowledge(
         { query: "billing", lookup_target: { path: "../secrets.md" } },
         { projectDir: "." },
       )
@@ -1012,7 +1012,7 @@ describe("projectKnowledge", () => {
   });
 
   it("normalizes knowledge scopes with bounded plain data selectors", () => {
-    const normalized = normalizeProjectKnowledgeScopeSelector({
+    const normalized = normalizeKnowledgeScopeSelector({
       "knowledge/support/**": true,
       "knowledge/support/drafts/**": false,
     });
@@ -1022,27 +1022,27 @@ describe("projectKnowledge", () => {
       excludes: ["knowledge/support/drafts/**"],
       includeAll: false,
     });
-    assertEquals(normalizeProjectKnowledgeScopeSelector(["knowledge/support/**"]).includes, [
+    assertEquals(normalizeKnowledgeScopeSelector(["knowledge/support/**"]).includes, [
       "knowledge/support/**",
     ]);
     assertEquals(Object.isFrozen(normalized.includes), true);
     assertThrows(
-      () => normalizeProjectKnowledgeScopeSelector(["knowledge/**", ...Array(1_024).fill("x")]),
+      () => normalizeKnowledgeScopeSelector(["knowledge/**", ...Array(1_024).fill("x")]),
       Error,
       "Invalid knowledge scope selector",
     );
     assertThrows(
-      () => normalizeProjectKnowledgeScopeSelector("knowledge/" + "x".repeat(4_097)),
+      () => normalizeKnowledgeScopeSelector("knowledge/" + "x".repeat(4_097)),
       Error,
       "Invalid knowledge scope path",
     );
     assertThrows(
-      () => normalizeProjectKnowledgeScopeSelector(["knowledge/**", "!knowledge/private/**"]),
+      () => normalizeKnowledgeScopeSelector(["knowledge/**", "!knowledge/private/**"]),
       Error,
       "Invalid knowledge scope selector",
     );
     assertThrows(
-      () => normalizeProjectKnowledgeScopeSelector({ "!knowledge/private/**": false }),
+      () => normalizeKnowledgeScopeSelector({ "!knowledge/private/**": false }),
       Error,
       "Invalid knowledge scope selector",
     );
@@ -1055,7 +1055,7 @@ describe("projectKnowledge", () => {
       },
     });
     assertThrows(
-      () => normalizeProjectKnowledgeScopeSelector(accessorScope),
+      () => normalizeKnowledgeScopeSelector(accessorScope),
       Error,
       "Invalid knowledge scope selector",
     );
@@ -1069,10 +1069,10 @@ describe("projectKnowledge", () => {
       }
       const config = { projectDir, scope: { "knowledge/**": true, "knowledge/c.md": false } };
       const context = { runId: "parent", agentId: "reader" };
-      const first = await searchProjectKnowledge({ query: "billing", limit: 1 }, config, context);
+      const first = await searchKnowledge({ query: "billing", limit: 1 }, config, context);
       const cursor = first.page_info.next!;
       assertEquals(typeof cursor, "string");
-      const next = await searchProjectKnowledge({ cursor }, config, context);
+      const next = await searchKnowledge({ cursor }, config, context);
       assertEquals(next.data.map((item) => item.path), ["knowledge/b.md"]);
       for (
         const scope of [true, false, "knowledge/b.md", {
@@ -1080,16 +1080,14 @@ describe("projectKnowledge", () => {
           "knowledge/a.md": false,
         }]
       ) {
-        await assertRejects(() =>
-          searchProjectKnowledge({ cursor }, { projectDir, scope }, context)
-        );
+        await assertRejects(() => searchKnowledge({ cursor }, { projectDir, scope }, context));
       }
       await assertRejects(() =>
-        searchProjectKnowledge({ cursor }, config, { ...context, runId: "child" })
+        searchKnowledge({ cursor }, config, { ...context, runId: "child" })
       );
       await withTempDir(async (other) => {
         await assertRejects(() =>
-          searchProjectKnowledge({ cursor }, { ...config, projectDir: other }, context)
+          searchKnowledge({ cursor }, { ...config, projectDir: other }, context)
         );
       });
     });
@@ -1109,10 +1107,10 @@ describe("projectKnowledge", () => {
         async () => {
           const query = { query: "billing" };
           const apiUrl = "https://api.example.test";
-          await searchProjectKnowledge(query);
-          await searchProjectKnowledge(query, {}, { apiUrl });
-          await searchProjectKnowledge(query, {}, { apiUrl, authToken: "" });
-          await searchProjectKnowledge(query, {}, { apiUrl, authToken: "fixture-two" });
+          await searchKnowledge(query);
+          await searchKnowledge(query, {}, { apiUrl });
+          await searchKnowledge(query, {}, { apiUrl, authToken: "" });
+          await searchKnowledge(query, {}, { apiUrl, authToken: "fixture-two" });
         },
       ));
     assertEquals(origins.length, 4);
@@ -1139,12 +1137,10 @@ describe("projectKnowledge", () => {
       }));
     }, async () => {
       const context = { projectSlug: "acme", authToken: "fixture", branch: "one" };
-      const first = await searchProjectKnowledge({ query: "billing", limit: 1 }, {}, context);
+      const first = await searchKnowledge({ query: "billing", limit: 1 }, {}, context);
       const cursor = first.page_info.next!;
       assertEquals(typeof cursor, "string");
-      await assertRejects(() =>
-        searchProjectKnowledge({ cursor }, {}, { ...context, branch: "two" })
-      );
+      await assertRejects(() => searchKnowledge({ cursor }, {}, { ...context, branch: "two" }));
       assertEquals(calls, 1);
     });
   });
@@ -1153,39 +1149,39 @@ describe("projectKnowledge", () => {
     const paths = ["knowledge/bosch-steam-oven.md", "knowledge/support/login.md"];
 
     assertEquals(
-      findUnmatchedProjectKnowledgeScopeIncludes(["Some sentence that is not a path."], paths),
+      findUnmatchedKnowledgeScopeIncludes(["Some sentence that is not a path."], paths),
       ["Some sentence that is not a path."],
     );
     assertEquals(
-      findUnmatchedProjectKnowledgeScopeIncludes("knowledge/manuals/**", paths),
+      findUnmatchedKnowledgeScopeIncludes("knowledge/manuals/**", paths),
       ["knowledge/manuals/**"],
     );
     assertEquals(
-      findUnmatchedProjectKnowledgeScopeIncludes(
+      findUnmatchedKnowledgeScopeIncludes(
         ["knowledge/bosch-steam-oven.md", "knowledge/absent.md"],
         paths,
       ),
       ["knowledge/absent.md"],
     );
     assertEquals(
-      findUnmatchedProjectKnowledgeScopeIncludes(["knowledge/support/**"], paths),
+      findUnmatchedKnowledgeScopeIncludes(["knowledge/support/**"], paths),
       [],
     );
     assertEquals(
-      findUnmatchedProjectKnowledgeScopeIncludes("knowledge/support/login.md", paths),
+      findUnmatchedKnowledgeScopeIncludes("knowledge/support/login.md", paths),
       [],
     );
-    assertEquals(findUnmatchedProjectKnowledgeScopeIncludes(undefined, paths), []);
-    assertEquals(findUnmatchedProjectKnowledgeScopeIncludes(true, paths), []);
-    assertEquals(findUnmatchedProjectKnowledgeScopeIncludes(false, paths), []);
-    assertEquals(findUnmatchedProjectKnowledgeScopeIncludes([], paths), []);
+    assertEquals(findUnmatchedKnowledgeScopeIncludes(undefined, paths), []);
+    assertEquals(findUnmatchedKnowledgeScopeIncludes(true, paths), []);
+    assertEquals(findUnmatchedKnowledgeScopeIncludes(false, paths), []);
+    assertEquals(findUnmatchedKnowledgeScopeIncludes([], paths), []);
     // Exclusions and excluded matches resolve to files, so neither is unmatched.
     assertEquals(
-      findUnmatchedProjectKnowledgeScopeIncludes({ "knowledge/absent.md": false }, paths),
+      findUnmatchedKnowledgeScopeIncludes({ "knowledge/absent.md": false }, paths),
       [],
     );
     assertEquals(
-      findUnmatchedProjectKnowledgeScopeIncludes(
+      findUnmatchedKnowledgeScopeIncludes(
         { "knowledge/support/**": true, "knowledge/support/login.md": false },
         paths,
       ),
@@ -1193,12 +1189,12 @@ describe("projectKnowledge", () => {
     );
     // A manifest path the scope matcher rejects grants no entry either.
     assertEquals(
-      findUnmatchedProjectKnowledgeScopeIncludes(["knowledge/absent.md"], [
+      findUnmatchedKnowledgeScopeIncludes(["knowledge/absent.md"], [
         "../knowledge/absent.md",
       ]),
       ["knowledge/absent.md"],
     );
-    assertEquals(Object.isFrozen(findUnmatchedProjectKnowledgeScopeIncludes([], paths)), true);
+    assertEquals(Object.isFrozen(findUnmatchedKnowledgeScopeIncludes([], paths)), true);
   });
 
   it("falls back to browse order and paginates local knowledge lookups", async () => {
@@ -1226,15 +1222,15 @@ describe("projectKnowledge", () => {
           "Login content.",
         ].join("\n"),
       );
-      const knowledge = projectKnowledge({ projectDir });
-      const firstPage = await knowledge.lookup({ query: "zxqv yjkp", limit: 1 });
+      const docs = knowledge({ projectDir });
+      const firstPage = await docs.lookup({ query: "zxqv yjkp", limit: 1 });
 
       assertEquals(firstPage.mode, "browse");
       assertEquals(firstPage.returned, 1);
       assertEquals(firstPage.total_matches, 2);
       assertEquals(typeof firstPage.page_info.next, "string");
 
-      const secondPage = await knowledge.lookup({
+      const secondPage = await docs.lookup({
         query: "zxqv yjkp",
         cursor: firstPage.page_info.next ?? undefined,
       });
@@ -1273,16 +1269,16 @@ describe("projectKnowledge", () => {
         ].join("\n"),
       );
 
-      const knowledge = projectKnowledge({ projectDir });
-      const firstPage = await knowledge.lookup({ query: "zxqv yjkp", limit: 1 });
+      const docs = knowledge({ projectDir });
+      const firstPage = await docs.lookup({ query: "zxqv yjkp", limit: 1 });
       const nextCursor = firstPage.page_info.next ?? "";
 
-      const blankCursorPage = await knowledge.lookup({
+      const blankCursorPage = await docs.lookup({
         query: "zxqv yjkp",
         cursor: " \n\t ",
         limit: 1,
       });
-      const paddedCursorPage = await knowledge.lookup({
+      const paddedCursorPage = await docs.lookup({
         query: "zxqv yjkp",
         cursor: ` \n${nextCursor}\t `,
       });
@@ -1295,10 +1291,10 @@ describe("projectKnowledge", () => {
   });
 
   it("does not expose malformed cursor contents", async () => {
-    const knowledge = projectKnowledge({ projectDir: "." });
+    const docs = knowledge({ projectDir: "." });
     const cursor = ` \n${btoa("private cursor <TOKEN>")}\t `;
 
-    const error = await assertRejects(() => knowledge.lookup({ query: "billing", cursor }));
+    const error = await assertRejects(() => docs.lookup({ query: "billing", cursor }));
 
     assertInstanceOf(error, Error);
     assertStringIncludes(
@@ -1340,12 +1336,8 @@ describe("projectKnowledge", () => {
       query: "billing",
       cursor: 1 as unknown as string,
     };
-    const lookupError = await assertRejects(() =>
-      projectKnowledge({ projectDir: "." }).lookup(input)
-    );
-    const searchError = await assertRejects(() =>
-      searchProjectKnowledge(input, { projectDir: "." })
-    );
+    const lookupError = await assertRejects(() => knowledge({ projectDir: "." }).lookup(input));
+    const searchError = await assertRejects(() => searchKnowledge(input, { projectDir: "." }));
 
     for (const error of [lookupError, searchError]) {
       assertInstanceOf(error, Error);
@@ -1736,7 +1728,7 @@ describe("projectKnowledge", () => {
         page_info: { self: null, first: null, next, prev: null },
       }));
     }, () =>
-      searchProjectKnowledge(
+      searchKnowledge(
         { query: "policy" },
         { contentDir: "./docs/team notes/" },
         { projectSlug: "acme", authToken: "fixture", branch: "one" },
@@ -1754,17 +1746,17 @@ describe("projectKnowledge", () => {
         "Login troubleshooting content.",
       );
 
-      const knowledge = projectKnowledge({
+      const docs = knowledge({
         projectDir,
         model: "test/demo",
       });
 
-      await knowledge.index();
+      await docs.index();
       await writeTextFile(
         join(projectDir, "knowledge", "billing.md"),
         "Billing troubleshooting content.",
       );
-      const beforeRefresh = await knowledge.retrieve("billing");
+      const beforeRefresh = await docs.retrieve("billing");
 
       const indexPayload = JSON.parse(
         await Deno.readTextFile(join(projectDir, "data", "knowledge-index.json")),
@@ -1776,7 +1768,7 @@ describe("projectKnowledge", () => {
         [join(projectDir, "knowledge", "login.md")],
       );
 
-      await knowledge.index();
+      await docs.index();
 
       const refreshedPayload = JSON.parse(
         await Deno.readTextFile(join(projectDir, "data", "knowledge-index.json")),

@@ -2,7 +2,7 @@ import {
   type AgentServiceSandboxToolsOptions,
   type AgentServiceSandboxToolsResult,
   createAgentServiceSandboxTools,
-} from "#veryfront/sandbox";
+} from "#veryfront/sandbox/agent-service-tools.ts";
 import type { HostToolSet } from "#veryfront/tool";
 import { withPlatformHostToolAliases } from "../platform-host-tools.ts";
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";

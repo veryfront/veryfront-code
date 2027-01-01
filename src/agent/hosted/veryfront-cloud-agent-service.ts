@@ -1,4 +1,4 @@
-import type { AgentServiceSandboxToolsOptions } from "#veryfront/sandbox";
+import type { AgentServiceSandboxToolsOptions } from "#veryfront/sandbox/agent-service-tools.ts";
 import type { RemoteMCPToolSourceConfig, RemoteToolSource } from "#veryfront/tool";
 import { agentLogger } from "#veryfront/utils";
 import { __registerTraceContextGetter } from "#veryfront/utils/logger/logger.ts";
