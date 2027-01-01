@@ -1,4 +1,9 @@
 import { getHostEnvExcludingEnvFile } from "#veryfront/platform/compat/process.ts";
+import {
+  type EnvironmentAddress,
+  isEnvironmentAddressLabel,
+  parseEnvironmentAddressLabel,
+} from "#veryfront/utils/environment-address.ts";
 
 const stringRaw = String.raw;
 
@@ -10,6 +15,13 @@ export interface ParsedDomain {
   isDraft: boolean;
   /** Whether this domain allows iframe embedding (veryfront, localhost, xip.io, zip.io) */
   allowIframeEmbed: boolean;
+  /**
+   * Set only for a host whose label starts with `vfe---`, which names an
+   * environment by ID and never a project slug, so `slug` is null. It holds the
+   * IDs, or null when the host is not a valid environment address. The IDs come
+   * from the host: check them against the API before serving the environment.
+   */
+  environmentAddress?: EnvironmentAddress | null;
 }
 
 type Environment = ParsedDomain["environment"];
@@ -253,7 +265,20 @@ function parseLocalProjectDomain(domain: string): ParsedDomain | null {
  */
 export function parseProjectDomain(host: string): ParsedDomain {
   const domain = stripPort(host);
+  const parsed = parseDomain(domain);
+  const [label = "", environment] = domain.split(".", 2);
+  if (!parsed.isVeryfrontDomain || !isEnvironmentAddressLabel(label)) return parsed;
+  return {
+    ...parsed,
+    slug: null,
+    branch: null,
+    environmentAddress: environment?.toLowerCase() === "production"
+      ? parseEnvironmentAddressLabel(label)
+      : null,
+  };
+}
 
+function parseDomain(domain: string): ParsedDomain {
   // Plain local dev domain without slug.
   // Bare `localhost` is checked here, ahead of IFRAME_EMBED_DOMAINS, so that it is a full
   // veryfront local-dev root: a project-less local host is how the project chooser is

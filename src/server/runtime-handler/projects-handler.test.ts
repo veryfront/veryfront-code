@@ -30,6 +30,26 @@ describe("shouldHandleProjectsUI", () => {
     );
   });
 
+  it("does not offer the project chooser on an environment address", () => {
+    for (
+      const host of [
+        "vfe---app.localhost",
+        `vfe---${"0".repeat(25)}-${"0".repeat(25)}.production.localhost`,
+      ]
+    ) {
+      assertEquals(
+        shouldHandleProjectsUI(
+          requestFromPeer("127.0.0.1"),
+          "/",
+          undefined,
+          parseProjectDomain(host),
+        ),
+        false,
+        host,
+      );
+    }
+  });
+
   it("rejects proxy-marked local requests", () => {
     const request = requestFromPeer("127.0.0.1");
     request.headers.set("x-forwarded-for", "203.0.113.8");

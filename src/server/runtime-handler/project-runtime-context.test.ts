@@ -286,6 +286,37 @@ describe("prepareProjectRequest", () => {
     assertEquals((await prepare()).proxyGuard?.response.status, 502);
   });
 
+  it("requires the trusted identity to match an environment address", async () => {
+    const label = "vfe---0y3mdbdz8bvsyssyv792px9mp-0y3mdbdz8bvsyssyv792px9mq";
+    const projectId = "10000000-1000-4000-8000-100000000001";
+    const environmentId = "10000000-1000-4000-8000-100000000002";
+    const guard = async (host: string, headers: Record<string, string>) => {
+      const req = new Request("http://runtime.internal/page", {
+        headers: {
+          "x-forwarded-host": host,
+          "x-project-slug": "demo",
+          "x-environment-name": "Test Kitchen",
+          "x-token": "test-token",
+          ...headers,
+        },
+      });
+      const prepared = await prepareProjectRequest({
+        req,
+        url: new URL(req.url),
+        isProxyMode: true,
+        trustProxy: () => Promise.resolve(true),
+      });
+      return prepared.proxyGuard?.response.status;
+    };
+    const identity = { "x-project-id": projectId, "x-environment-id": environmentId };
+    const host = `${label}.production.veryfront.org`;
+    assertEquals(await guard(host, identity), undefined);
+    assertEquals(await guard(host, { ...identity, "x-project-id": environmentId }), 502);
+    assertEquals(await guard(host, { ...identity, "x-environment-id": projectId }), 502);
+    assertEquals(await guard(`${label}0.production.veryfront.org`, identity), 502);
+    assertEquals(await guard(`${label}.staging.veryfront.org`, identity), 502);
+  });
+
   it("records preview target facts only from a trusted proxy", async () => {
     const req = new Request("http://runtime.internal/page", {
       headers: {

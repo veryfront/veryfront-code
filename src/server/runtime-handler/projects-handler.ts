@@ -34,6 +34,7 @@ export function shouldHandleProjectsUI(
     isTrustedLocalControlRequest(req) &&
     !projectSlug &&
     !parsedDomain.slug &&
+    parsedDomain.environmentAddress === undefined &&
     parsedDomain.isVeryfrontDomain &&
     isProjectsPath
   );

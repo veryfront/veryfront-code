@@ -15,7 +15,11 @@ import { previewBranchIds } from "#veryfront/utils/preview-branch.ts";
 import { getBaseLogger } from "#veryfront/utils";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { type ParsedDomain, parseProjectDomain } from "../utils/domain-parser.ts";
-import { getEnvironmentType, lookupProjectByDomain } from "../utils/domain-lookup.ts";
+import {
+  type DomainLookupResult,
+  getEnvironmentType,
+  lookupProjectByDomain,
+} from "../utils/domain-lookup.ts";
 import { parseProxyEnvironment, type ProxyEnvironment } from "./proxy-environment.ts";
 import { SpanNames, withSpan } from "./tracing.ts";
 import { isInternalHost } from "./request-utils.ts";
@@ -195,6 +199,22 @@ interface ProjectResolutionOptions {
 }
 
 /**
+ * Whether a domain lookup may answer for the host. An address that names an
+ * environment by ID accepts only that environment of the project being served.
+ */
+function servesEnvironmentAddress(
+  { environmentAddress }: ParsedDomain,
+  projectSlug: string,
+  lookup: DomainLookupResult,
+): boolean {
+  if (environmentAddress === undefined) return true;
+  return environmentAddress !== null &&
+    lookup.project_slug === projectSlug &&
+    lookup.project_id === environmentAddress.projectId &&
+    lookup.environment?.id === environmentAddress.environmentId;
+}
+
+/**
  * Resolve project information from multiple sources.
  *
  * Priority order:
@@ -217,6 +237,10 @@ export async function resolveProject(
   if (opts.proxyTrusted && previewBranchIds(parsedDomain)) {
     parsedDomain.slug = opts.reqCtx.slug ?? null;
     parsedDomain.branch = opts.reqCtx.branch ?? null;
+  }
+  // The proxy guard has matched both IDs in the address to the trusted identity.
+  if (opts.proxyTrusted && parsedDomain.environmentAddress) {
+    parsedDomain.slug = opts.reqCtx.slug ?? null;
   }
   const configuredSlug = opts.config?.fs?.veryfront?.projectSlug;
   const resolvedSlugBeforeDefault = opts.reqCtx.slug || opts.wsSlugOverride || configuredSlug;
@@ -309,7 +333,10 @@ export async function resolveProject(
         { "domain.host": host, "domain.project_slug": projectSlug },
       );
 
-      if (lookupResult?.release_id) {
+      if (
+        lookupResult?.release_id &&
+        servesEnvironmentAddress(parsedDomain, projectSlug, lookupResult)
+      ) {
         releaseId = lookupResult.release_id;
         projectId = lookupResult.project_id;
         environmentName = environmentName ?? lookupResult.environment?.name;

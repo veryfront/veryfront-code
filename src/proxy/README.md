@@ -24,6 +24,22 @@ the configured domain.
 If you omit the setting, the proxy retains its hosted sign-in behavior for
 `veryfront.com` and `veryfront.org`.
 
+## Environment addresses
+
+`vfe---{project}-{environment}.production.<root>` serves the active release of one
+environment. Each ID is a UUID written as 25 lowercase base36 digits, padded with
+zeros. The address works for any environment name and does not change when you
+rename the project or the environment.
+
+The proxy looks up the project by its ID and selects the environment by its ID.
+The environment must belong to that project. A malformed label, an unknown ID and
+an environment of another project get the response for an unknown project. Access
+protection and sign-in work as on the project's other addresses.
+
+The `vfe---` prefix is reserved on every platform root. The proxy never uses such a
+label as a project slug. The renderer accepts an environment address only when the
+identity headers from the trusted proxy carry the same IDs.
+
 ## Hosted framework pools in split mode
 
 The split proxy can route active releases to separate shared renderer pools.

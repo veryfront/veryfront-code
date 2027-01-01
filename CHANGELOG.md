@@ -241,6 +241,20 @@ Affected exports
 - `.#APIRoute changed`
 - `./workflow#WorkflowHandlerOptions changed`
 
+### Changed: Host labels that start with `vfe---` name an environment by ID
+
+`vfe---{project}-{environment}.production.<root>` serves the release of one
+project environment. Both IDs are 25 lowercase base36 digits. A project slug
+that starts with `vfe---` no longer resolves from a host: rename that project,
+or open it on a custom domain. Other hosts resolve as before.
+
+`parseProjectDomain` returns `slug: null` and `environmentAddress` for these
+hosts. Check the IDs against the API before you serve the environment.
+
+Affected exports
+
+- `./server#parseProjectDomain changed`
+
 ## 0.1.1298 - 2026-12-30
 
 ### Breaking

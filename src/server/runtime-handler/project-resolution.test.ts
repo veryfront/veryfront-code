@@ -717,6 +717,55 @@ describe("server/runtime-handler/project-resolution", () => {
       );
     });
 
+    it("accepts a release for an environment address only from that environment", async () => {
+      const lookup: DomainLookupResult = {
+        project_id: "10000000-1000-4000-8000-100000000001",
+        project_slug: "my-project",
+        project_name: "My Project",
+        environment: { id: "10000000-1000-4000-8000-100000000002", name: "Test Kitchen" },
+        release_id: "rel-7",
+      };
+      const resolveWith = async (label: string, result: DomainLookupResult) => {
+        __injectDepsForTests({
+          lookupProjectByDomain: () => Promise.resolve(result),
+          getEnvironmentType: () => undefined,
+        });
+        const req = new Request(`http://${label}.production.veryfront.com/`);
+        const url = new URL(req.url);
+        const headers = extractRequestHeaders(req, url);
+        assertEquals(headers.projectSlug, undefined);
+        return await resolveProject(req, url, headers, {
+          config: { fs: { veryfront: { apiToken: "test-token" } } } as unknown as VeryfrontConfig,
+          reqCtx: { slug: "", mode: undefined, branch: null, token: undefined },
+          defaultProjectSlug: "my-project",
+          defaultProjectId: undefined,
+          wsSlugOverride: undefined,
+        });
+      };
+      const label = "vfe---0y3mdbdz8bvsyssyv792px9mp-0y3mdbdz8bvsyssyv792px9mq";
+      try {
+        const served = await resolveWith(label, lookup);
+        assertEquals(served.releaseId, "rel-7");
+        assertEquals(served.environmentName, "Test Kitchen");
+        for (
+          const [host, result] of [
+            [`${label}0`, lookup],
+            [label, { ...lookup, project_id: "other" }],
+            [label, { ...lookup, project_slug: "other" }],
+            [label, { ...lookup, environment: { id: "other", name: "production" } }],
+            [label, { ...lookup, environment: null }],
+          ] as const
+        ) {
+          const refused = await resolveWith(host, result);
+          assertEquals(refused.releaseId, undefined);
+          assertEquals(refused.projectId, undefined);
+          assertEquals(refused.environmentName, undefined);
+        }
+      } finally {
+        __injectDepsForTests(null);
+      }
+    });
+
     it("skips the release lookup for a draft veryfront domain", async () => {
       let lookupCount = 0;
       __injectDepsForTests({
