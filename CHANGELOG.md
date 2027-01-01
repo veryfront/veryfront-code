@@ -16,6 +16,56 @@ permission presets, move to `veryfront/internal/security`. That entry point is
 internal and can change between minor releases. Use `cors` or `corsSimple` for
 CORS and `createValidator` for path validation in application code.
 
+Affected exports
+
+- `./security#applyCORSHeaders export-removed`
+- `./security#applyCORSHeadersSync export-removed`
+- `./security#AuthHandler export-removed`
+- `./security#BaseHandler export-removed`
+- `./security#BUILD_HELPER_PERMISSIONS export-removed`
+- `./security#buildCacheControl export-removed`
+- `./security#CACHE_DURATIONS export-removed`
+- `./security#CacheStrategy export-removed`
+- `./security#CommonSchemas export-removed`
+- `./security#CORS_MAX_AGE export-removed`
+- `./security#CORSHeaderOptions export-removed`
+- `./security#CORSPreflightOptions export-removed`
+- `./security#CORSValidationResult export-removed`
+- `./security#createResponseBuilder export-removed`
+- `./security#createSecureFs export-removed`
+- `./security#CsrfHandler export-removed`
+- `./security#DEFAULT_CORS_HEADERS export-removed`
+- `./security#DEFAULT_CORS_METHODS export-removed`
+- `./security#DEFAULT_LIMITS export-removed`
+- `./security#getSecurityHeader export-removed`
+- `./security#handleCORSPreflight export-removed`
+- `./security#HandlerHelpers export-removed`
+- `./security#isPreflightRequest export-removed`
+- `./security#PathValidationError export-removed`
+- `./security#ResponseBuilder export-removed`
+- `./security#ResponseBuilderConfig export-removed`
+- `./security#sanitizePathForDisplay export-removed`
+- `./security#SecureFs export-removed`
+- `./security#SecureFsConfig export-removed`
+- `./security#SECURITY_VIOLATION export-removed`
+- `./security#SecurityConfigLoader export-removed`
+- `./security#SecurityContext export-removed`
+- `./security#SecurityEvent export-removed`
+- `./security#SERVER_PERMISSIONS export-removed`
+- `./security#setCors export-removed`
+- `./security#shouldApplyCORS export-removed`
+- `./security#SyncCORSConfig export-removed`
+- `./security#SyncCORSHeaderOptions export-removed`
+- `./security#SyncOriginValidator export-removed`
+- `./security#validateCORSConfig export-removed`
+- `./security#validateOrigin export-removed`
+- `./security#validateOriginSync export-removed`
+- `./security#validatePath export-removed`
+- `./security#validateRequestLimits export-removed`
+- `./security#ValidationPresets export-removed`
+- `./security#WORKFLOW_RUN_PERMISSIONS export-removed`
+- `./security#wrapAdapterWithSecurity export-removed`
+
 ### Breaking: OAuth handoff results use camelCase
 
 `IntegrationOAuthHandoff` in `veryfront/integrations` renames `project_id` to
