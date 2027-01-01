@@ -503,9 +503,50 @@ describe("chat/knowledge-passage-citations", () => {
     });
   }
 
+  it("cites the readable name after a legacy ingest batch prefix", () => {
+    const text = "Customers can cancel their booking within fourteen calendar days.";
+    const item = {
+      path: "knowledge/knowledge-ingest-20260723131451088-6d16440c-cancellation-policy.md",
+      passages: [{ text }],
+    };
+    const events = run([searchOutput({ data: [item] }), ...answer(text)]);
+    assertEquals(textOf(events), `${text}[1]`);
+    assertEquals(sourcesOf(events).map((source) => source.title), ["Cancellation policy"]);
+  });
+
+  it("strips generated upload prefixes and source hashes from readable names", () => {
+    const names = [
+      "1797525008760-ef935a-api-setup.md",
+      "cancellation-policy-source-" + "a".repeat(64) + ".md",
+      "refunds-source-0123456789abcdef.md",
+      "open-source-guide.md",
+    ];
+    const data = names.map((name) => ({
+      path: "knowledge/" + name,
+      passages: [{ text: PULPIT_WINDOW }],
+    }));
+    const passages = readSearchKnowledgePassages({
+      toolName: "search_knowledge",
+      output: { data },
+    });
+    assertEquals(passages.map((passage) => passage.title), [
+      "Api setup",
+      "Cancellation policy",
+      "Refunds",
+      "Open source guide",
+    ]);
+  });
+
   it("keeps storage prefixes and upload IDs out of file name citations", () => {
     const names = [
       "1797525008760-ef935a_API_setup.md",
+      "1797525008760-ef935a.md",
+      "knowledge-ingest-20260723131451088-6d16440c-1797525008760-ef935a.md",
+      "knowledge-ingest-20260723131451088-6d16440c.md",
+      "knowledge-ingest-20260723131451088-source.md",
+      "3f2504e0-4f89-41d3-9a0c-0305e82c3301.md",
+      "source_3f2504e0-4f89-41d3-9a0c-0305e82c3301.md",
+      "a".repeat(64) + ".md",
       "source-private-upload.md",
       "source_" + UPLOAD_ID + ".md",
       "internal%2Fpolicy.md",

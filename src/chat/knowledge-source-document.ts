@@ -101,7 +101,7 @@ function isPublicTitle(display: string, uploadId?: string): boolean {
     !/\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/i.test(display);
 }
 
-/** A search result and a bounded file read must publish the same reader-facing title. */
+/** Format an explicit title for both citation paths. Only file reads can supply a heading. */
 export function knowledgeCitationTitle(
   title: string,
   source?: string,
@@ -117,13 +117,27 @@ export function knowledgeCitationTitle(
   return isPublicTitle(display, uploadId) ? display : "Document";
 }
 
+function readableKnowledgeStem(filename: string): string | null {
+  // Legacy ingest flattens the Studio batch directory into the file name.
+  // Slugging also turns the upload prefix's trailing underscore into a hyphen.
+  const stem = filename.trim()
+    .replace(/\.[a-z0-9]+$/i, "")
+    .replace(/-source-(?:[a-f0-9]{16}|[a-f0-9]{64})$/i, "")
+    .replace(/^knowledge-ingest-\d{17}-[a-f0-9]{8}-/i, "")
+    .replace(/^(?:\d{13}-[a-z0-9]{6}(?:[-_]|$))+/i, "");
+  if (/^knowledge-ingest-\d/i.test(stem)) return null;
+  if (/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i.test(stem)) return null;
+  return stem;
+}
+
 /** Use only the file stem, keeping directories and opaque upload names out of citations. */
 export function knowledgeFilenameTitle(path: string, uploadId?: string): string | null {
   if (!isCanonicalRelativePath(path)) return null;
   const filename = path.slice(path.lastIndexOf("/") + 1);
-  const stem = cleanUploadName(decodeURIComponent(filename)).replace(/\.[a-z0-9]+$/i, "");
-  if (uploadId && stem.includes(uploadId)) return null;
+  const stem = readableKnowledgeStem(decodeURIComponent(filename));
+  if (!stem || (uploadId && stem.includes(uploadId))) return null;
   const words = stem.replace(/[-_\s]+/gu, " ").trim();
+  if (/\b[a-f0-9]{16,}\b/i.test(words)) return null;
   const title = words.charAt(0).toUpperCase() + words.slice(1);
   return isPublicTitle(title, uploadId) ? title : null;
 }
