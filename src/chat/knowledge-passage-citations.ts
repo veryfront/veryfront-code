@@ -8,6 +8,7 @@
  * are not sources. No part names the document's path: the source id is opaque and
  * the title comes from the document's frontmatter or file name.
  */
+import { stripFrontmatter } from "../knowledge/content-passages.ts";
 import { knowledgeCitationTitle, knowledgeFilenameTitle } from "./knowledge-source-document.ts";
 import type { ChatStreamEvent } from "./protocol.ts";
 import { lookup as lookupMediaType } from "#veryfront/platform/compat/media-types.ts";
@@ -66,6 +67,7 @@ type SearchPassage = {
   page?: number;
   text: string;
   gramIndex: Map<string, number[]>;
+  exactQuote?: boolean;
 };
 
 type Word = { value: string; start: number; end: number };
@@ -180,30 +182,126 @@ function passageSourceId(path: string, page: number | undefined, text: string): 
   return "kp_" + fnv1aHash("a:" + identity) + fnv1aHash("b:" + identity);
 }
 
+function searchPassage(path: string, title: string, text: string, page?: number): SearchPassage {
+  return {
+    sourceId: passageSourceId(path, page, text),
+    mediaType: lookupMediaType(path) ?? "text/plain",
+    title,
+    ...(page === undefined ? {} : { page }),
+    text,
+    gramIndex: indexGrams(words(text).map((word) => word.value)),
+  };
+}
+
 function readItemPassages(item: unknown): SearchPassage[] {
   if (!isRecord(item) || typeof item.path !== "string" || !Array.isArray(item.passages)) {
     return [];
   }
   const title = passageTitle(item.path, item.frontmatter);
   if (!title) return [];
-  const path = item.path;
-  const mediaType = lookupMediaType(path) ?? "text/plain";
   const passages: SearchPassage[] = [];
   for (const passage of item.passages) {
     if (!isRecord(passage) || typeof passage.text !== "string") continue;
     const page = isPage(passage.page) ? passage.page : undefined;
-    const gramIndex = indexGrams(words(passage.text).map((word) => word.value));
-    if (gramIndex.size === 0) continue;
-    passages.push({
-      sourceId: passageSourceId(path, page, passage.text),
-      mediaType,
-      title,
-      ...(page === undefined ? {} : { page }),
-      text: passage.text,
-      gramIndex,
-    });
+    const candidate = searchPassage(item.path, title, passage.text, page);
+    if (candidate.gramIndex.size > 0) passages.push(candidate);
   }
   return passages;
+}
+
+// Exact path lookups return the document instead of search windows. Keep only a
+// bounded index of quotable phrases. Emit only the span the answer quoted.
+const MAX_DOCUMENT_CHARS = 32_768;
+const MAX_RUN_DOCUMENT_CHARS = 65_536;
+type PassageMatch = { passage: SearchPassage; at: number; quoted: number[] };
+
+type ExactDocument = {
+  path: string;
+  title: string;
+  text: string;
+  tokens: Word[];
+  index: Map<string, number[]>;
+};
+
+function exactDocument(
+  output: unknown,
+  remaining: number,
+  documents: ReadonlyMap<string, ExactDocument>,
+): ExactDocument | undefined {
+  const result = resolveSearchOutput(output);
+  if (result?.mode !== "search" || !Array.isArray(result.data) || result.data.length !== 1) return;
+  const item = result.data[0];
+  if (
+    !isRecord(item) || typeof item.path !== "string" || typeof item.content !== "string" ||
+    item.passages !== undefined || !Array.isArray(item.matched_fields) ||
+    !item.matched_fields.includes("path")
+  ) return;
+  const title = passageTitle(item.path, item.frontmatter);
+  if (!title) return;
+  const body = stripFrontmatter(item.content);
+  // Reuse the space already reserved for this path when comparing or replacing its index.
+  const prior = documents.get(item.path);
+  const capacity = remaining + (prior?.text.length ?? 0);
+  const text = body.slice(0, Math.min(capacity, MAX_DOCUMENT_CHARS));
+  if (!text || (text === prior?.text && title === prior.title)) return;
+  const tokens = words(text);
+  const index = indexGrams(tokens.map((word) => word.value));
+  for (const [key, positions] of index) {
+    const local = positions.filter((i) => {
+      const phrase = text.slice(tokens[i]!.start, tokens[i + MIN_QUOTED_WORDS - 1]!.end);
+      return !/\n\s*\n/.test(phrase);
+    });
+    if (local.length) index.set(key, local);
+    else index.delete(key);
+  }
+  if (index.size > 0) return { path: item.path, title, text, tokens, index };
+}
+
+function quotedPassage(doc: ExactDocument, position: number, length: number): SearchPassage {
+  const from = doc.tokens[position]!.start;
+  const to = doc.tokens[position + length - 1]!.end;
+  const punctuation = SENTENCE_TERMINATORS.has(doc.text[to] ?? "") ? 1 : 0;
+  const text = doc.text.slice(from, to + punctuation);
+  return { ...searchPassage(doc.path, doc.title, text), exactQuote: true };
+}
+
+/** Overlapping six-word matches belong to one quote. A ranked hit covers that quote only. */
+function documentMatches(
+  doc: ExactDocument,
+  values: readonly string[],
+  ranked: readonly SearchPassage[],
+): PassageMatch[] {
+  const quotes: Array<{ start: number; end: number; positions: number[]; covered: boolean }> = [];
+  for (let i = 0; i + MIN_QUOTED_WORDS <= values.length; i++) {
+    const key = gramKey(values, i);
+    if (!key) continue;
+    const positions = doc.index.get(key);
+    if (!positions) continue;
+    const quote = quotes.at(-1);
+    const covered = ranked.some((passage) => passage.gramIndex.has(key));
+    const end = i + MIN_QUOTED_WORDS;
+    if (quote && i < quote.end) {
+      // Extend only occurrences that also overlap at the same place in the document.
+      const shift = i - quote.start;
+      const starts = new Set(positions);
+      const aligned = quote.positions.filter((start) => starts.has(start + shift));
+      if (aligned.length) {
+        quote.end = end;
+        quote.positions = aligned;
+        quote.covered ||= covered;
+        continue;
+      }
+    }
+    quotes.push({ start: i, end, positions, covered });
+  }
+
+  const matches = [];
+  for (const { start, end, positions, covered } of quotes) {
+    if (covered) continue;
+    const passage = quotedPassage(doc, positions[0]!, end - start);
+    matches.push({ passage, at: start, quoted: [] });
+  }
+  return matches;
 }
 
 /** Read the passages a successful `search_knowledge` call returned. */
@@ -440,6 +538,8 @@ function trackCharacter(state: TextState, char: string, isSpace: boolean): void 
  * names the n-th source the message shows.
  */
 export class KnowledgePassageCitations {
+  readonly #documents = new Map<string, ExactDocument>();
+  #remainingDocumentChars = MAX_RUN_DOCUMENT_CHARS;
   readonly #passages = new Map<string, SearchPassage>();
   readonly #citations = new Map<string, Citation>();
   readonly #texts = new Map<string, TextState>();
@@ -490,7 +590,7 @@ export class KnowledgePassageCitations {
         return [...closed, event];
       }
       case "text-delta": {
-        if (this.#passages.size === 0) return [event];
+        if (this.#passages.size === 0 && this.#documents.size === 0) return [event];
         const closed = this.#closeOtherTexts(textKey(event));
         return [...closed, { ...event, delta: this.#scan(event) }];
       }
@@ -517,7 +617,18 @@ export class KnowledgePassageCitations {
   }
 
   #record(toolName: string | undefined, output: unknown): void {
-    for (const passage of readSearchKnowledgePassages({ toolName, output })) {
+    const passages = readSearchKnowledgePassages({ toolName, output });
+    if (
+      passages.length === 0 && isKnowledgeSearchTool(toolName)
+    ) {
+      const doc = exactDocument(output, this.#remainingDocumentChars, this.#documents);
+      if (doc) {
+        this.#remainingDocumentChars += this.#documents.get(doc.path)?.text.length ?? 0;
+        this.#documents.set(doc.path, doc);
+        this.#remainingDocumentChars -= doc.text.length;
+      }
+    }
+    for (const passage of passages) {
       if (!this.#passages.has(passage.sourceId)) this.#passages.set(passage.sourceId, passage);
     }
   }
@@ -607,10 +718,15 @@ export class KnowledgePassageCitations {
   /** The marker for a finished sentence; records each quoted passage for its source. */
   #cite(sentence: string): string {
     const values = words(sentence).map((word) => word.value);
-    const matches: Array<{ passage: SearchPassage; at: number; quoted: number[] }> = [];
+    const matches: PassageMatch[] = [];
     for (const passage of this.#passages.values()) {
       const match = matchPassage(values, passage);
       if (match) matches.push({ passage, ...match });
+    }
+    // Prefer a ranked passage for the same quote, not for other claims in the sentence.
+    const ranked = matches.map(({ passage }) => passage);
+    for (const doc of this.#documents.values()) {
+      matches.push(...documentMatches(doc, values, ranked));
     }
     matches.sort((left, right) => left.at - right.at);
 
@@ -669,7 +785,9 @@ function toSourceDocument(
     mediaType: passage.mediaType,
     title: passage.title,
     ...(passage.page === undefined ? {} : { page: passage.page }),
-    passage: trimCitedPassage(passage.text, quotedWordIndexes),
+    passage: passage.exactQuote
+      ? clipToLength(passage.text)
+      : trimCitedPassage(passage.text, quotedWordIndexes),
   };
 }
 
