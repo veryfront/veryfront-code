@@ -141,7 +141,7 @@
   },
   {
     "reason": "Keep only promised names in the skill and tool entry points",
-    "migration": "Let agent({ skills }) add the skill tools. Use loadRemoteToolsFromSource for remote tools, dynamicTool for host tools, and isErroredToolExecutionResult to detect a failed result. Check a SKILL.md file with veryfront skills validate. Deployed Veryfront services import claimPlatformRemoteMCPToolSourceFactory from veryfront/internal/agent. The other helpers have no public replacement.",
+    "migration": "Let agent({ skills }) add the skill tools. Use loadRemoteToolsFromSource for remote tools; it loads every tool of the source, so remove the ones you excluded before. Use dynamicTool with an id for each host tool, and isErroredToolExecutionResult to detect a failed result. Check a skill directory with veryfront skills validate; no public function returns the parsed file. Veryfront's own services import claimPlatformRemoteMCPToolSourceFactory from veryfront/internal/agent. The other helpers have no public replacement.",
     "breaks": [
       "./skill#ActiveSkillContext export-removed",
       "./skill#AgentCapabilityScope export-removed",

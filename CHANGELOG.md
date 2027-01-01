@@ -11,14 +11,29 @@ versions are listed at
 Framework helpers that carried a beta mark leave these two entry points.
 Replace the ones you use:
 
-| Removed                                                                               | Use                                                                                 |
-| ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `createLoadSkillTool`, `createLoadSkillReferenceTool`, `createExecuteSkillScriptTool` | `agent({ skills })`, which adds the skill tools itself                              |
-| `parseSkillFrontmatter`, `validateSkillMetadata` and the other skill validators       | `veryfront skills validate <directory>`                                             |
-| `createToolsFromRemoteDefinitions`                                                    | `loadRemoteToolsFromSource`                                                         |
-| `createToolsFromHostDefinitions`                                                      | `dynamicTool` for each tool                                                         |
-| `hasToolExecutionErrorMarker`                                                         | `isErroredToolExecutionResult`, which also checks the `output` of a result          |
-| `DEFAULT_SLEEP_TOOL_MAX_SECONDS`                                                      | `createSleepTool({ maxSeconds })` with your own limit; the default stays 60 seconds |
+| Removed | Use |
+| --- | --- |
+| `createLoadSkillTool`, `createLoadSkillReferenceTool`, `createExecuteSkillScriptTool` | `agent({ skills })`, which adds the three tools itself |
+| `createToolsFromRemoteDefinitions` | `loadRemoteToolsFromSource` |
+| `createToolsFromHostDefinitions` | `dynamicTool` for each tool |
+| `hasToolExecutionErrorMarker` | `isErroredToolExecutionResult`, which also checks the `output` of a result |
+| `DEFAULT_SLEEP_TOOL_MAX_SECONDS` | `createSleepTool({ maxSeconds })` with your own limit; the default stays 60 seconds |
+
+Check these differences before you switch:
+
+- `loadRemoteToolsFromSource` is asynchronous and loads every tool of the
+  source. If you passed a filtered list of definitions, remove the other tools
+  from the result before you give it to an agent.
+- `dynamicTool` needs an `id` and throws on an invalid definition instead of
+  skipping it. It doesn't create a `toolCallId`, and it has no `sourceApproval`
+  option.
+- `agent({ skills })` runs skill scripts with the default executor. There is no
+  public way to set another one.
+
+`parseSkillFrontmatter`, `validateSkillMetadata` and the other skill parsers
+have no replacement that returns the parsed file. To check a skill, run
+`veryfront skills validate <directory>`. It applies the strict naming rules, so
+it can refuse a name that `validateSkillMetadata` accepted.
 
 `isErroredToolExecutionResult`, `createRemoteMCPToolSourceFactoryWithTransport`
 and `RemoteMCPToolSourceTransportOptions` are now stable.

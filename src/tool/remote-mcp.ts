@@ -2031,8 +2031,8 @@ function createRemoteMCPToolSourceWithFetch(
  *
  * The source does not attach the hosted run's writer token or the tool call's
  * admission receipt, also when a cloud agent service's `createRemoteToolSource`
- * builds it. Use {@link claimPlatformRemoteMCPToolSourceFactory} for the
- * deployment's platform sources.
+ * builds it. Veryfront's own services create those platform sources through
+ * `veryfront/internal/agent`.
  */
 export function createRemoteMCPToolSource(
   config: RemoteMCPToolSourceConfig,
@@ -2078,7 +2078,12 @@ export function claimPlatformRemoteMCPToolSourceFactory(): (
 
 /** Deployment-owned transport policy for trusted MCP endpoint roots. */
 export interface RemoteMCPToolSourceTransportOptions {
-  /** Complete endpoint URLs allowed to use {@link requestFetch}. */
+  /**
+   * Complete endpoint URLs allowed to use {@link requestFetch}. An endpoint
+   * whose path ends in `/mcp` also allows its project routes, for example
+   * `/projects/<id>/mcp` next to `/mcp`. The query string of a request is not
+   * compared.
+   */
   trustedEndpoints: readonly string[];
   /** Host transport captured by the trusted deployment at startup. */
   requestFetch: typeof fetch;
@@ -2178,6 +2183,7 @@ function createTransportSourceFactory(
   options: RemoteMCPToolSourceTransportOptions,
   platformAdmission: boolean,
 ): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
+  const { requestFetch } = options;
   const trustedEndpoints = new Set<string>();
   const trustedEndpointUrls: ParsedTrustedEndpoint[] = [];
   for (const value of options.trustedEndpoints) {
@@ -2194,7 +2200,7 @@ function createTransportSourceFactory(
       config,
       (endpoint) =>
         isTrustedDeploymentMcpEndpoint(endpoint, trustedEndpoints, trustedEndpointUrls)
-          ? options.requestFetch
+          ? requestFetch
           : guardedOutboundFetch,
       platformAdmission,
     );
