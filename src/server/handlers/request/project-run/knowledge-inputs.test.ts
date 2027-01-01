@@ -86,10 +86,40 @@ describe("knowledge inputs", () => {
   });
 
   it("reports empty and failed ingest results", () => {
-    assertEquals(knowledgeIngestFailureMessage(0, 0), "No knowledge sources were ingested");
-    assertEquals(knowledgeIngestFailureMessage(1, 2), "1 knowledge source failed");
-    assertEquals(knowledgeIngestFailureMessage(2, 0), "2 knowledge sources failed");
-    assertEquals(knowledgeIngestFailureMessage(0, 2), null);
+    assertEquals(knowledgeIngestFailureMessage([], 0), "No knowledge sources were ingested");
+    assertEquals(
+      knowledgeIngestFailureMessage([{ reason: "parser_error" }], 2),
+      "1 knowledge source failed",
+    );
+    assertEquals(
+      knowledgeIngestFailureMessage([{ reason: "upload_error" }, { reason: "parser_error" }], 0),
+      "2 knowledge sources failed",
+    );
+    assertEquals(knowledgeIngestFailureMessage([], 2), null);
+  });
+
+  it("confirms publication only when every failed source reached indexing with a receipt", () => {
+    const saved = { reason: "index_error", published: { path: "knowledge/report.md" } } as const;
+    assertEquals(
+      knowledgeIngestFailureMessage([saved], 0),
+      "The document was saved to Knowledge, but indexing failed.",
+    );
+    assertEquals(
+      knowledgeIngestFailureMessage([saved, saved], 1),
+      "2 documents were saved to Knowledge, but indexing failed.",
+    );
+    assertEquals(
+      knowledgeIngestFailureMessage([saved, { reason: "upload_error" }], 0),
+      "2 knowledge sources failed",
+    );
+    assertEquals(
+      knowledgeIngestFailureMessage([{ reason: "index_error" }], 0),
+      "1 knowledge source failed",
+    );
+    assertEquals(
+      knowledgeIngestFailureMessage([{ ...saved, reason: "retire_error" }], 0),
+      "1 knowledge source failed",
+    );
   });
 
   it("reads a canonical selection or an explicitly legacy version", () => {
