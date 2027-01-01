@@ -9,6 +9,7 @@ import {
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   buildRuntimeAgentControlPlaneStreamRequestFromInvocation,
+  getRuntimeAgentRunInvocationSchema,
   parseRuntimeAgentRunInvocation,
   parseRuntimeAgentRunInvocationOrError,
   type RuntimeAgentControlPlaneStreamRequest,
@@ -95,11 +96,11 @@ describe("agent/runtime-agent-invocation-contract", () => {
       },
     };
     assertEquals(
-      RuntimeAgentRunInvocationSchema.parse({ ...invocation, run, allowDelegation: false }).run
+      getRuntimeAgentRunInvocationSchema().parse({ ...invocation, run, allowDelegation: false }).run
         .requestedByUserId,
       null,
     );
-    assertThrows(() => RuntimeAgentRunInvocationSchema.parse({ ...invocation, run }));
+    assertThrows(() => getRuntimeAgentRunInvocationSchema().parse({ ...invocation, run }));
     for (
       const invalid of [
         { ...run, eventCursor: undefined },
@@ -108,7 +109,7 @@ describe("agent/runtime-agent-invocation-contract", () => {
       ]
     ) {
       assertThrows(() =>
-        RuntimeAgentRunInvocationSchema.parse({
+        getRuntimeAgentRunInvocationSchema().parse({
           ...invocation,
           run: invalid,
           allowDelegation: false,
