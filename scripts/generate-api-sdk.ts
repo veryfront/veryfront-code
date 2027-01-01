@@ -28,6 +28,7 @@ interface Operation {
     { content?: Record<string, unknown>; $ref?: string }
   >;
   "x-veryfront-operation"?: Metadata;
+  "x-canonical-documentation"?: { domain?: string };
 }
 type PathItem =
   & { parameters?: Parameter[] }
@@ -113,7 +114,15 @@ function operationMetadata(
   if (metadata.sdk?.exclude && !metadata.sdk.reason) {
     throw new Error(`Missing exclusion reason: ${id}`);
   }
-  return { id, metadata };
+  const domain = internal
+    ? metadata.domain
+    : operation["x-canonical-documentation"]?.domain;
+  if (!domain || !/^[a-z][a-z-]*$/.test(domain)) {
+    throw new Error(
+      `Missing or invalid SDK reference area: ${method} ${route}`,
+    );
+  }
+  return { id, metadata, domain };
 }
 function operationParameters(
   document: KitDocument,
@@ -199,7 +208,7 @@ function collectPath(
   for (const method of METHODS) {
     const operation = item[method];
     if (!operation) continue;
-    const { id, metadata } = operationMetadata(
+    const { id, metadata, domain } = operationMetadata(
       operation,
       internal,
       route,
@@ -211,7 +220,7 @@ function collectPath(
     const deprecated = deprecationNote(operation);
     result.push({
       id,
-      domain: metadata.domain,
+      domain,
       internal,
       ...(excluded ? { excluded } : {}),
       ...(deprecated ? { deprecated } : {}),
@@ -274,7 +283,9 @@ export function create${name}Api(config: ApiConfig) {
   return {
 ${
     selected.map(({ id, ...descriptor }) =>
-      `${deprecationComment(descriptor.deprecated)}    ${id}: (...args: ApiArgs<${
+      `${
+        deprecationComment(descriptor.deprecated)
+      }    ${id}: (...args: ApiArgs<${
         JSON.stringify(id)
       }>): Promise<ApiResult<${
         JSON.stringify(id)

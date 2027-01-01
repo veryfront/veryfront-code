@@ -102,7 +102,11 @@ describe("previews of a project on trial", () => {
       outcomes.push([page, outcome, reason, embedded && "embedded"].filter(Boolean).join(" "));
     });
     __setIsolatedRenderCheckSinkForTests((_message, context) => {
-      if (context.projectId === name) checks.push(context);
+      if (context.projectId !== name) return;
+      // The times differ, so only the pages that have one stay.
+      const { builds, ...line } = context;
+      const built = (builds as { page: string }[] | undefined)?.map(({ page }) => page);
+      checks.push(built ? { ...line, built } : line);
     });
     await withStoredSite({
       name,
@@ -165,6 +169,7 @@ describe("previews of a project on trial", () => {
           page: "pages/index.tsx",
           pageCount: 1,
           readyCount: 1,
+          built: ["pages/index.tsx"],
         })),
       );
     });

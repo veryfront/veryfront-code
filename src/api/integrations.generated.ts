@@ -249,6 +249,23 @@ export function createIntegrationsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    createWebhook: (
+      ...args: ApiArgs<"createWebhook">
+    ): Promise<ApiResult<"createWebhook", false>> =>
+      callOperation<"createWebhook", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/webhooks",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     deleteChannel: (
       ...args: ApiArgs<"deleteChannel">
     ): Promise<ApiResult<"deleteChannel", false>> =>
@@ -407,6 +424,27 @@ export function createIntegrationsApi(config: ApiConfig) {
           "method": "DELETE",
           "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
             "name": "app_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    deleteWebhook: (
+      ...args: ApiArgs<"deleteWebhook">
+    ): Promise<ApiResult<"deleteWebhook", false>> =>
+      callOperation<"deleteWebhook", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/webhooks/{webhook_id}",
+          "method": "DELETE",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "webhook_id",
             "in": "path",
             "required": true,
           }],
@@ -636,6 +674,23 @@ export function createIntegrationsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    getPublicMcpTool: (
+      ...args: ApiArgs<"getPublicMcpTool">
+    ): Promise<ApiResult<"getPublicMcpTool", false>> =>
+      callOperation<"getPublicMcpTool", false>(
+        config,
+        {
+          "route": "/mcp/tools/{tool_name}",
+          "method": "GET",
+          "parameters": [{ "name": "tool_name", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     getSlackOwnAppManifest: (
       ...args: ApiArgs<"getSlackOwnAppManifest">
     ): Promise<ApiResult<"getSlackOwnAppManifest", false>> =>
@@ -649,6 +704,46 @@ export function createIntegrationsApi(config: ApiConfig) {
             "in": "path",
             "required": true,
           }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getWebhook: (...args: ApiArgs<"getWebhook">): Promise<ApiResult<"getWebhook", false>> =>
+      callOperation<"getWebhook", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/webhooks/{webhook_id}",
+          "method": "GET",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "webhook_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getWebhookEvent: (
+      ...args: ApiArgs<"getWebhookEvent">
+    ): Promise<ApiResult<"getWebhookEvent", false>> =>
+      callOperation<"getWebhookEvent", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/webhooks/{webhook_id}/events/{webhook_event_id}",
+          "method": "GET",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "webhook_id",
+            "in": "path",
+            "required": true,
+          }, { "name": "webhook_event_id", "in": "path", "required": true }],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -889,6 +984,28 @@ export function createIntegrationsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    listPublicMcpTools: (
+      ...args: ApiArgs<"listPublicMcpTools">
+    ): Promise<ApiResult<"listPublicMcpTools", false>> =>
+      callOperation<"listPublicMcpTools", false>(
+        config,
+        {
+          "route": "/mcp/tools",
+          "method": "GET",
+          "parameters": [
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "cursor", "in": "query", "required": false },
+            { "name": "type", "in": "query", "required": false },
+            { "name": "category", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     listSalesforceObjectFields: (
       ...args: ApiArgs<"listSalesforceObjectFields">
     ): Promise<ApiResult<"listSalesforceObjectFields", false>> =>
@@ -1029,6 +1146,72 @@ export function createIntegrationsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    listSourceWebhooks: (
+      ...args: ApiArgs<"listSourceWebhooks">
+    ): Promise<ApiResult<"listSourceWebhooks", false>> =>
+      callOperation<"listSourceWebhooks", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/source-webhooks",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "runtime_target_kind", "in": "query", "required": false },
+            { "name": "target_environment_id", "in": "query", "required": false },
+            { "name": "target_branch_id", "in": "query", "required": false },
+            { "name": "source_target_kind", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listWebhookEvents: (
+      ...args: ApiArgs<"listWebhookEvents">
+    ): Promise<ApiResult<"listWebhookEvents", false>> =>
+      callOperation<"listWebhookEvents", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/webhooks/{webhook_id}/events",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "webhook_id", "in": "path", "required": true },
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "cursor", "in": "query", "required": false },
+            { "name": "sort_order", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listWebhooks: (...args: ApiArgs<"listWebhooks">): Promise<ApiResult<"listWebhooks", false>> =>
+      callOperation<"listWebhooks", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/webhooks",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "cursor", "in": "query", "required": false },
+            { "name": "sort_order", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     moveExternalFile: (
       ...args: ApiArgs<"moveExternalFile">
     ): Promise<ApiResult<"moveExternalFile", false>> =>
@@ -1063,6 +1246,49 @@ export function createIntegrationsApi(config: ApiConfig) {
             "in": "path",
             "required": true,
           }, { "name": "file_id", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    replayWebhookEvent: (
+      ...args: ApiArgs<"replayWebhookEvent">
+    ): Promise<ApiResult<"replayWebhookEvent", false>> =>
+      callOperation<"replayWebhookEvent", false>(
+        config,
+        {
+          "route":
+            "/projects/{project_reference}/webhooks/{webhook_id}/events/{webhook_event_id}/replay",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "webhook_id",
+            "in": "path",
+            "required": true,
+          }, { "name": "webhook_event_id", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    rotateWebhookSecret: (
+      ...args: ApiArgs<"rotateWebhookSecret">
+    ): Promise<ApiResult<"rotateWebhookSecret", false>> =>
+      callOperation<"rotateWebhookSecret", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/webhooks/{webhook_id}/secret",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "webhook_id",
+            "in": "path",
+            "required": true,
+          }],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -1208,6 +1434,27 @@ export function createIntegrationsApi(config: ApiConfig) {
           "method": "PATCH",
           "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
           "bodyRequired": true,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    updateWebhook: (
+      ...args: ApiArgs<"updateWebhook">
+    ): Promise<ApiResult<"updateWebhook", false>> =>
+      callOperation<"updateWebhook", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/webhooks/{webhook_id}",
+          "method": "PATCH",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "webhook_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
           "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],

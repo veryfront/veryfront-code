@@ -22,6 +22,7 @@ import {
   readReleaseProjectImportAliases,
   resolveProjectImportAlias,
 } from "#veryfront/release-assets/project-imports.ts";
+import type { ModuleLinks } from "#veryfront/release-assets/client-module-map.ts";
 import {
   configuredRoutePath,
   isPrivateRouteFolder,
@@ -113,6 +114,8 @@ const SCRIPT_TEXT_IMPORT = new RegExp(
 );
 /** How many different addresses that code completes are matched exactly. */
 const MAX_ADDRESS_PATTERNS = 200;
+/** The same for folders in which the module server looks next. */
+const MAX_NEXT_FOLDER_PATTERNS = 50;
 /** Longer import paths name no project file. */
 const MAX_SPECIFIER_LENGTH = 2_000;
 /** A script element in HTML text, up to its end tag. */
@@ -213,6 +216,10 @@ export interface BrowserModuleInput {
   looseFilesFor?: "imports" | "addresses";
   /** True for a hosted release, which looks files up in its own folder order. */
   hostedRelease?: boolean;
+  /** Keeps checks that did not finish apart, so that no project waits for another. */
+  projectId?: string;
+  /** Also collect `addressed`, `links` and `findFile`, for pages that list only their own files. */
+  withPageFiles?: boolean;
   /** The project's last list. Keeps its loose files while a server file does not compile. */
   previous?: BrowserModules;
 }
@@ -221,6 +228,12 @@ export interface BrowserModules {
   paths: ReadonlySet<string>;
   /** The files in `paths` that are listed only because code can name any file. */
   loose: ReadonlySet<string>;
+  /** The files that project code names by a module address. Empty without `withPageFiles`. */
+  addressed: ReadonlySet<string>;
+  /** What each file imports. Empty without `withPageFiles`. */
+  links: ModuleLinks;
+  /** The file that the module server sends for an address. */
+  findFile: (address: string) => string | undefined;
   /** The files that the bundle of a loose file may contain. */
   bundleable: ReadonlySet<string>;
   /** False when a file could not be read, so files may be missing from `paths`. */
@@ -406,6 +419,25 @@ function decodeMdxImport(specifier: string): string {
 }
 
 const MODULE_ROOT = "/_vf_modules/";
+/** A line that holds only a comment, or a part of one. */
+const COMMENT_LINE = /^[ \t]*(?:\/\/.*|\/?\*(?:(?!\*\/).)*(?:\*\/[ \t]*)?)$/gm;
+/** The start of an address without a leading slash, as in `<script src="_vf_modules/a.js">`. */
+const RELATIVE_ADDRESS = /(["'`=(])(?:\.{1,2}\/)*(?=_vf_modules\/)/g;
+
+/** Write an address as the module server reads it, which leaves out `@/` and a repeated root. */
+function plainAddress(address: string): { address: string; isAliased: boolean } {
+  const pattern = address.replace(/[?#].*$/s, "");
+  const nameStart = fixedStart(pattern).lastIndexOf("/") + 1;
+  const folder = normalizeLogicalPath(
+    pattern.slice(0, nameStart).replace(/^\/?_vf_modules\//, ""),
+  );
+  const path = (folder === null ? "" : `${folder}/`) + pattern.slice(nameStart);
+  const plain = path.replace(/^_vf_modules\//, "").replace(/^@(?:\/|$)/, "");
+  return {
+    address: MODULE_ROOT + plain.replace(/\.js$/i, ".js"),
+    isAliased: /^(?:_vf_modules\/)?@\//.test(path),
+  };
+}
 const LAST_EXTENSION = /\.[^./]+$/;
 /** A path that `import()` reads as a project file. */
 const IMPORT_PATH = /^(?:\.{1,2}|@|\/_vf_modules)\//;
@@ -932,8 +964,9 @@ async function checkFile<T>(
   path: string,
   hash: string,
   check: () => Promise<T>,
+  projectId = "",
 ): Promise<T | null> {
-  const file = `${path}\0${hash}`;
+  const file = `${projectId}\0${path}\0${hash}`;
   if (Date.now() - (uncheckedFiles.get(file) ?? -Infinity) < UNCHECKED_FILE_RETRY_MS) {
     throw new UncheckedFileError();
   }
@@ -956,13 +989,15 @@ async function readFileImports(
   source: string,
   path: string,
   reading: Reading,
+  projectId?: string,
 ): Promise<FileImports> {
   const hash = await computeHash(source);
   const key = `${reading}\0${path}\0${hash}`;
   const cached = fileImportsCache.get(key);
   if (cached) return cached;
-  const imports = await checkFile(path, hash, () => analyzeFile(source, path, reading)) ??
-    UNREAD_IMPORTS;
+  const imports =
+    await checkFile(path, hash, () => analyzeFile(source, path, reading), projectId) ??
+      UNREAD_IMPORTS;
   fileImportsCache.set(key, imports);
   return imports;
 }
@@ -1190,8 +1225,10 @@ function browserNames(path: string): string[] {
   return names;
 }
 
+type AddressPattern = { folder: string; name: string };
+
 /** Split an address that code completes. Null unless it starts with a fixed folder. */
-function splitAddressPattern(pattern: string): { folder: string; name: string } | null {
+function splitAddressPattern(pattern: string): AddressPattern | null {
   if (pattern.length > MAX_SPECIFIER_LENGTH) return null;
   const folderEnd = fixedStart(pattern).lastIndexOf("/") + 1;
   const folder = normalizeLogicalPath(pattern.slice(MODULE_ROOT.length, folderEnd));
@@ -1200,7 +1237,7 @@ function splitAddressPattern(pattern: string): { folder: string; name: string } 
 
 /** Files that an address can name when code completes it. */
 function resolveAddressPattern(
-  { folder, name }: { folder: string; name: string },
+  { folder, name }: AddressPattern,
   sorted: readonly string[],
 ): string[] {
   // `ui/a.js` can name `ui/a.ts`.
@@ -1328,6 +1365,20 @@ interface LooseFile {
  */
 type ServerUse = "server" | "component" | "page" | "script";
 
+function createFileFinder(project: ProjectFiles): BrowserModules["findFile"] {
+  return (address) => {
+    const { address: plain } = plainAddress(address);
+    const { files } = resolveAddress(plain, project, "browser");
+    // The module server reads `a.js` as `a`, and finds `a.ts` before `a.js`.
+    return plain.endsWith(".js") ? files.at(-1) : files[0];
+  };
+}
+
+const findNoFile = () => undefined;
+
+/** Stands for all files that a computed import with this fixed start can name. */
+const folderLink = (start: string) => `\0${start}`;
+
 class BrowserModuleCollector {
   readonly #browser = new Set<string>();
   /** Files with `use server` or `import "server-only"`, which the browser never loads. */
@@ -1338,7 +1389,19 @@ class BrowserModuleCollector {
   readonly #project: ProjectFiles;
   #aliases: ReadonlyMap<string, string> = new Map();
   readonly #sortedPaths: readonly string[];
+  readonly #addressed = new Set<string>();
+  readonly #links = {
+    server: new Map<string, string[]>(),
+    browser: new Map<string, string[]>(),
+    open: new Set<string>(),
+  };
   readonly #addressPatterns = new Set<string>();
+  /** Patterns in files that could not be read. */
+  readonly #markedPatterns = new Set<string>();
+  readonly #rootPaths: readonly string[];
+  readonly #lookupFolders = new Map<string, readonly string[]>();
+  /** A standalone server looks files up in another order than a hosted release. */
+  readonly #lookupOrders: readonly ProjectFiles[];
   readonly #computedStarts = new Set<string>();
   readonly #protected = new Map<string, boolean>();
   #queue: Array<
@@ -1369,6 +1432,8 @@ class BrowserModuleCollector {
   readonly #unresolved = new Map<string, Set<string>>();
   /** True when code completes an address without a fixed folder. */
   #hasOpenAddress = false;
+  /** True when such an address is in a file whose check did not finish. */
+  #namesAnyFile = false;
   /** Files that server code reaches. Null until loose files are added. */
   #serverFiles: ReadonlySet<string> | null = null;
 
@@ -1376,7 +1441,13 @@ class BrowserModuleCollector {
     this.#input = input;
     this.#paths = input.sources.paths;
     this.#project = readProjectFiles(this.#paths, this.#input.hostedRelease);
+    this.#lookupOrders = [this.#project, {
+      ...this.#project,
+      hostedRelease: !this.#project.hostedRelease,
+      found: { browser: new Map(), server: new Map() },
+    }];
     this.#sortedPaths = [...this.#paths].sort(compareCodeUnits);
+    this.#rootPaths = this.#sortedPaths.filter((path) => !path.includes("/"));
   }
 
   async collect(): Promise<BrowserModules> {
@@ -1415,6 +1486,9 @@ class BrowserModuleCollector {
     return {
       paths: this.#browser,
       loose,
+      addressed: this.#listAddressed(),
+      links: this.#links,
+      findFile: this.#input.withPageFiles ? createFileFinder(this.#project) : findNoFile,
       bundleable: server ? this.#listBundleable(server) : this.#browser,
       complete: this.#complete,
       provisional: this.#provisional,
@@ -1815,6 +1889,7 @@ class BrowserModuleCollector {
 
   #reportFailure(message: string, path: string, error: unknown): void {
     this.#complete = false;
+    this.#markOpen(path);
     logger.warn(message, { path, error: error instanceof Error ? error.message : String(error) });
   }
 
@@ -1879,17 +1954,16 @@ class BrowserModuleCollector {
     for (const completed of new Set(imports.completed)) {
       const path = normalizeLogicalPath(completed.slice(MODULE_ROOT.length));
       if (path === null || ++this.#completed > MAX_COMPLETED_ADDRESSES) continue;
+      this.#markNamed({ addresses: [completed], addressPatterns: [] }, isOpenFolder);
       // The module server also looks in other folders, which the code does not name.
       const names = [path, path.replace(LAST_EXTENSION, "")];
       const { files, folder } = resolveAddress(completed, this.#project, "browser");
-      this.#addNamed(
-        files.filter((file) => {
-          const name = file.replace(LAST_EXTENSION, "");
-          return isOpenFolder(file) &&
-            (names.includes(name) || names.includes(name.replace(/\/index$/, "")));
-        }),
-        folder,
-      );
+      const named = files.filter((file) => {
+        const name = file.replace(LAST_EXTENSION, "");
+        return isOpenFolder(file) &&
+          (names.includes(name) || names.includes(name.replace(/\/index$/, "")));
+      });
+      this.#addNamed(named, folder);
     }
     for (const path of imports.importPaths) {
       if (!IMPORT_PATH.test(path) && !isAlias(path, this.#aliases)) continue;
@@ -1903,7 +1977,7 @@ class BrowserModuleCollector {
   #addNamed(files: readonly string[], folder: string): void {
     for (const file of files) {
       if (IMPORTABLE_FILE.test(file) && !NEVER_BROWSER_FILE.test(file)) {
-        this.#add(file, "browser", folder);
+        this.#addAddressed(file, folder);
       }
     }
   }
@@ -1912,6 +1986,12 @@ class BrowserModuleCollector {
   async #follow(path: string, audience: Audience, folder: string): Promise<void> {
     const source = await this.#read(path);
     if (source === null) return;
+    // These only keep their address, and list nothing.
+    if (this.#input.withPageFiles && source.search(RELATIVE_ADDRESS) >= 0) {
+      const code = !/\.mdx?$/.test(path) ? source.replace(COMMENT_LINE, "") : source;
+      const absolute = code.replaceAll(RELATIVE_ADDRESS, "$1/");
+      if (absolute !== code) this.#markNamed(findModuleAddresses(absolute));
+    }
     if (/\.mdx?$/.test(path)) this.#addAddresses(findFrontmatterScripts(source, path));
     if (path.endsWith(".md")) return;
     if (path.endsWith(".json")) {
@@ -1955,6 +2035,8 @@ class BrowserModuleCollector {
 
   #addImports(imports: FileImports, path: string, address: string, audience: Audience): void {
     const isBrowser = audience === "browser";
+    const linked = this.#input.withPageFiles ? this.#links[audience].get(path) ?? [] : null;
+    if (linked) this.#links[audience].set(path, linked);
     for (const specifier of [...imports.specifiers, ...imports.named]) {
       let isFound = false;
       for (const lookup of this.#lookups(specifier)) {
@@ -1966,6 +2048,7 @@ class BrowserModuleCollector {
           audience,
         );
         isFound ||= files.length > 0;
+        linked?.push(...files);
         for (const target of files) this.#add(target, audience, folder);
       }
       if (isBrowser && !isFound) this.#addUnresolved(path, specifier);
@@ -1973,6 +2056,7 @@ class BrowserModuleCollector {
     this.#addStarts(new Set(this.#findStarts(imports.prefixes, address)), path, audience);
     const openImports = this.#countOpenImports(imports, address);
     if (isBrowser && openImports > 0) this.#computed.set(path, openImports);
+    if (!isBrowser && openImports > 0) this.#markOpen(path);
     this.#addAddresses(imports);
     this.#addAddresses(imports.passed, isOpenFolder);
     if (isBrowser) this.#addCompleted(imports, address);
@@ -1984,13 +2068,20 @@ class BrowserModuleCollector {
     if (audience === "browser" && starts.size > 0) {
       this.#starts.set(path, new Set([...this.#starts.get(path) ?? [], ...starts]));
     }
-    for (const start of starts) this.#addComputedStart(start, audience);
+    for (const start of starts) {
+      this.#addComputedStart(start, audience);
+      // Importers of the same folder share one entry for its files.
+      if (audience === "server" && start !== "") {
+        this.#links.server.get(path)?.push(folderLink(start));
+      }
+    }
   }
 
   /** The page can only use the addresses themselves, so other files stay unlisted. */
   #addPageAddresses({ passed, ...written }: DataAddresses): void {
     for (const [found, accepts] of [[written], [passed, isOpenFolder]] as const) {
       this.#addAddresses({ ...found, addressPatterns: [] }, accepts);
+      this.#markNamed(found, accepts);
       for (const pattern of new Set(found.addressPatterns)) this.#addPatternFiles(pattern, accepts);
     }
   }
@@ -2000,20 +2091,34 @@ class BrowserModuleCollector {
     const key = `${audience}\0${start}`;
     if (start === "" || this.#computedStarts.has(key)) return;
     this.#computedStarts.add(key);
-    for (const target of findImportable(this.#sortedPaths, start)) this.#add(target, audience);
-    if (audience === "server" || !this.#input.looseFilesFor) return;
+    const { looseFilesFor, withPageFiles } = this.#input;
+    const targets = findImportable(this.#sortedPaths, start);
+    for (const target of targets) this.#add(target, audience);
+    if (audience === "server") {
+      if (withPageFiles) this.#links.server.set(folderLink(start), targets);
+      return;
+    }
+    if (!looseFilesFor && !withPageFiles) return;
+    // The browser imports these by an address that it completes itself.
+    for (const target of targets) this.#markAddressed(target);
     // A lookup finds a name that is missing in this folder in some other folders.
     for (const stem of listModuleSourceStems(start, this.#input.hostedRelease).slice(1)) {
       for (const path of findImportable(this.#sortedPaths, stem)) {
         if (!SCRIPT_FILE.test(path) || (stem === "" && path.includes("/"))) continue;
+        this.#markAddressed(path);
         // The browser resolves the imports of the file from the address it asked for.
-        const folder = parentFolder(start + path.slice(stem.length));
-        const fileKey = `${path}\0${folder}`;
-        if (this.#otherFolderKeys.has(fileKey)) continue;
-        this.#otherFolderKeys.add(fileKey);
-        this.#otherFolders.push({ path, folder });
+        if (looseFilesFor) {
+          this.#addOtherFolder(path, parentFolder(start + path.slice(stem.length)));
+        }
       }
     }
+  }
+
+  #addOtherFolder(path: string, folder: string): void {
+    const key = `${path}\0${folder}`;
+    if (this.#otherFolderKeys.has(key)) return;
+    this.#otherFolderKeys.add(key);
+    this.#otherFolders.push({ path, folder });
   }
 
   /** Add what strings and script elements name. */
@@ -2025,22 +2130,55 @@ class BrowserModuleCollector {
     for (const address of new Set(addresses)) {
       const { files, folder } = resolveAddress(address, this.#project, "browser");
       for (const target of files) {
-        if (accepts?.(target) !== false) this.#add(target, "browser", folder);
+        if (accepts?.(target) !== false) this.#addAddressed(target, folder);
       }
     }
+    this.#markNamed({ addresses, addressPatterns }, accepts);
   }
 
   #addPatternFiles(pattern: string, accepts?: PathFilter): void {
-    let split = splitAddressPattern(pattern);
-    if (split === null) return;
-    // Matching is slow, so a project with very many patterns gets whole folders.
-    if (this.#addressPatterns.size >= MAX_ADDRESS_PATTERNS) split = { ...split, name: UNREAD_REST };
-    const key = split.folder + split.name + (accepts ? "\0passed" : "");
-    if (this.#addressPatterns.has(key)) return;
-    this.#addressPatterns.add(key);
-    for (const target of resolveAddressPattern(split, this.#sortedPaths)) {
-      if (accepts?.(target) !== false) this.#add(target, "browser");
+    const kind = accepts ? "\0passed" : "";
+    const split = splitAddressPattern(pattern);
+    for (const target of split ? this.#matchOnce(split, this.#addressPatterns, kind) : []) {
+      if (accepts?.(target) !== false) this.#addAddressed(target);
     }
+  }
+
+  /** The files that a pattern can name, or none when `seen` has the pattern. */
+  #matchOnce(
+    pattern: AddressPattern,
+    seen: Set<string>,
+    kind: string,
+    limit = MAX_ADDRESS_PATTERNS,
+  ): readonly string[] {
+    // Matching is slow, so a project with very many patterns gets whole folders.
+    const split = seen.size >= limit ? { ...pattern, name: UNREAD_REST } : pattern;
+    const key = split.folder + split.name + kind;
+    if (seen.has(key)) return [];
+    seen.add(key);
+    // For the project folder itself, the lookup only finds its own files.
+    return resolveAddressPattern(split, split.folder === "" ? this.#rootPaths : this.#sortedPaths);
+  }
+
+  #listAddressed(): ReadonlySet<string> {
+    const namesAnyFile = this.#computed.size > 0 || this.#hasOpenAddress || this.#namesAnyFile;
+    return this.#input.withPageFiles && namesAnyFile
+      ? new Set([...this.#browser].filter(isOpenFolder))
+      : this.#addressed;
+  }
+
+  #addAddressed(path: string, folder?: string): void {
+    this.#markAddressed(path);
+    this.#add(path, "browser", folder);
+  }
+
+  /** A page that reaches this file can load files that are not known here. */
+  #markOpen(path: string): void {
+    if (this.#input.withPageFiles) this.#links.open.add(path);
+  }
+
+  #markAddressed(path: string): void {
+    if (this.#input.withPageFiles) this.#addressed.add(path);
   }
 
   async #readImports(
@@ -2049,9 +2187,9 @@ class BrowserModuleCollector {
     reading: Reading,
   ): Promise<FileImports | null> {
     try {
-      return await readFileImports(source, path, reading);
+      return await readFileImports(source, path, reading, this.#input.projectId);
     } catch (error) {
-      this.#reportUnread(path, error);
+      this.#reportUnread(source, path, error);
       return null;
     }
   }
@@ -2062,16 +2200,82 @@ class BrowserModuleCollector {
         path,
         await computeHash(source),
         async () => CodeValues.parse(await compileForBrowser(source, path)),
+        this.#input.projectId,
       );
     } catch (error) {
-      this.#reportUnread(path, error);
+      this.#reportUnread(source, path, error);
       return null;
     }
   }
 
-  #reportUnread(path: string, error: unknown): void {
-    if (error instanceof UncheckedFileError) this.#provisional = true;
-    else this.#reportFailure("Imports could not be read", path, error);
+  #reportUnread(source: string, path: string, error: unknown): void {
+    // The text still shows the addresses that it names.
+    if (this.#input.withPageFiles) this.#markNamed(findModuleAddresses(source));
+    if (error instanceof UncheckedFileError) {
+      this.#provisional = true;
+      this.#markOpen(path);
+    } else this.#reportFailure("Imports could not be read", path, error);
+  }
+
+  /** Note the files that addresses name for the module server, without listing them. */
+  #markNamed({ addresses, addressPatterns }: Addresses, accepts?: PathFilter): void {
+    if (!this.#input.withPageFiles) return;
+    for (const named of new Set(addresses)) {
+      const { address } = plainAddress(named);
+      for (const project of this.#lookupOrders) {
+        this.#markFiles(resolveAddress(address, project, "browser").files, accepts);
+      }
+      this.#markFiles(this.#findJson(address), accepts);
+      // Other code can add a file to a folder that is stored without its last slash.
+      if (!LAST_EXTENSION.test(address)) this.#markPattern(`${address}/${UNREAD_REST}`, accepts);
+    }
+    for (const pattern of new Set(addressPatterns)) {
+      const { address, isAliased } = plainAddress(pattern);
+      // An import also finds files in folders below, and reads `@/` only here.
+      this.#markPattern(isAliased ? fixedStart(address) + UNREAD_REST : address, accepts);
+    }
+  }
+
+  #markPattern(pattern: string, accepts?: PathFilter): void {
+    const split = splitAddressPattern(pattern);
+    if (split === null) {
+      this.#namesAnyFile = true;
+      return;
+    }
+    const kind = accepts ? "\0passed" : "";
+    for (const folder of this.#listLookupFolders(split.folder)) {
+      // The files of a pattern that was matched to list them are noted already.
+      const isNoted = [split.name, UNREAD_REST].some((name) =>
+        this.#addressPatterns.has(folder + name + kind)
+      );
+      if (isNoted) continue;
+      const pattern = { ...split, folder };
+      this.#markFiles(
+        this.#matchOnce(pattern, this.#markedPatterns, kind, MAX_NEXT_FOLDER_PATTERNS),
+        accepts,
+      );
+    }
+  }
+
+  /** The folders with files in which the module server looks for a file of this folder. */
+  #listLookupFolders(folder: string): readonly string[] {
+    const known = this.#lookupFolders.get(folder);
+    if (known) return known;
+    const folders = listModuleSourceStems(folder)
+      .filter((next) => findByStart(this.#sortedPaths, next).length > 0);
+    this.#lookupFolders.set(folder, folders);
+    return folders;
+  }
+
+  /** The module server also finds `lib/a.json` for `lib/a`. */
+  #findJson(address: string): string[] {
+    const stem = address.slice(MODULE_ROOT.length).replace(/\.js$/, "");
+    return listModuleSourceStems(stem).map((next) => `${next}.json`)
+      .filter((path) => this.#project.paths.has(path));
+  }
+
+  #markFiles(files: readonly string[], accepts?: PathFilter): void {
+    for (const file of files) if (accepts?.(file) !== false) this.#markAddressed(file);
   }
 }
 

@@ -35,7 +35,10 @@ import {
   startsAsAppRouterPage,
 } from "#veryfront/rendering/rsc/page-island.ts";
 import type { RenderEnvironment } from "#veryfront/rendering/context/render-context.ts";
-import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
+import {
+  forStudioEmbed,
+  getReleaseManifestForPage,
+} from "#veryfront/modules/server/project-browser-modules.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import { resolveProjectReactVersion } from "#veryfront/transforms/esm/package-registry.ts";
 import { profilePhase, profileSyncPhase } from "#veryfront/observability";
@@ -187,12 +190,19 @@ async function resolveReleaseAssetManifestForHTML(
   options: OptionsWithReleaseAssetManifest | undefined,
   scope: Parameters<typeof getReleaseManifestForPage>[1],
 ): Promise<ReleaseAssetManifest | null> {
-  if (options?.studioEmbed) return null;
-  if (options?.releaseAssetManifest !== undefined) return options.releaseAssetManifest;
+  if (options?.releaseAssetManifest !== undefined) {
+    return options.studioEmbed
+      ? forStudioEmbed(options.releaseAssetManifest)
+      : options.releaseAssetManifest;
+  }
 
   return await profilePhase(
     "html.release_asset_manifest",
-    () => getReleaseManifestForPage(resolveReleaseId(options), scope),
+    () =>
+      getReleaseManifestForPage(resolveReleaseId(options), {
+        ...scope,
+        studioEmbed: options?.studioEmbed,
+      }),
   );
 }
 
@@ -531,6 +541,7 @@ export class HTMLGenerator {
       projectStylesheetHref,
       dependencyPinningCacheKey: context.options?.dependencyPinningCacheKey,
       releaseAssetManifest,
+      layoutFiles: htmlOptions.layoutFiles,
       prodHydrationModulePath: htmlOptions.prodHydrationModulePath ??
         (hydrateIsland ? PROD_HYDRATION_MODULE_PATH : undefined),
       wrapBodyInPageIsland: localDocumentIsland,
@@ -667,7 +678,9 @@ export class HTMLGenerator {
       projectId: context.options?.projectId,
       config,
     });
-    return buildReleaseAssetModules(manifest) !== undefined;
+    return buildReleaseAssetModules(manifest, {
+      pageFiles: [extractRelativePath(pagePath, projectDir)],
+    }) !== undefined;
   }
 
   private async generateShellParts(
@@ -1033,7 +1046,7 @@ export class HTMLGenerator {
     context: HTMLGenerationContext,
     mergedFrontmatter: MDXFrontmatter,
     includeProdHydrationRuntime: boolean,
-  ): Promise<HTMLGenerationOptions> {
+  ): Promise<HTMLGenerationOptions & { layoutFiles: string[] }> {
     const stylesheetPath = this.config.config?.tailwind?.stylesheet || "globals.css";
     const [appComponentPathOrNull, globalCSS] = await Promise.all([
       profilePhase("html.resolve_app_path", () => this.resolveAppPath()),
@@ -1134,6 +1147,11 @@ export class HTMLGenerator {
       isolatedClientPage: context.options?.clientPageIsland ? true : undefined,
       clientBoundaries: context.options?.clientBoundaries,
       layoutProps: hydrationLayoutProps,
+      // Client components below a layout start in the browser, also if it stays on the server.
+      layoutFiles: [
+        ...context.nestedLayouts.map((layout) => layout.componentPath ?? layout.path ?? ""),
+        context.options?.errorPath ?? "",
+      ].filter(Boolean).map((path) => extractRelativePath(path, this.config.projectDir)),
       pagePath,
       pageType,
       nonce: context.options?.nonce,

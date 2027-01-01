@@ -90,6 +90,7 @@
       "name": "Get Session Result",
       "description": "Get session result",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/sessions/{sessionId}",
@@ -114,6 +115,7 @@
       "name": "List Payment Methods",
       "description": "List payment methods",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/paymentMethods",
@@ -268,6 +270,25 @@
           "merchantRefundReason": {
             "type": "string",
             "description": "Reason for the refund, such as FRAUD, CUSTOMER REQUEST, RETURN, DUPLICATE, or OTHER"
+          }
+        }
+      }
+    },
+    {
+      "id": "adyen__get_payment_link",
+      "name": "Get Payment Link",
+      "description": "Get payment link",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/paymentLinks/{linkId}",
+        "params": {
+          "linkId": {
+            "type": "string",
+            "in": "path",
+            "description": "Payment link ID returned when the link was created",
+            "required": true
           }
         }
       }

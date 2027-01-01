@@ -3,7 +3,6 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { type ApiConfig, type ApiResult, callOperation } from "./client.ts";
 import apiContract from "./contract/openapi.sdk.json" with { type: "json" };
 import { createProjectsApi } from "./projects.generated.ts";
-import { createRuntimeApi } from "./runtime.generated.ts";
 import type { TransportRequestInit } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
 
 function recorder() {
@@ -20,7 +19,7 @@ function recorder() {
 }
 describe("generated API request transport", () => {
   it("lists keys with the served filters and request usage", async () => {
-    const { createIdentityAccessApi } = await import("./identity-access.generated.ts");
+    const { createAccountsAccessApi } = await import("./accounts-access.generated.ts");
     const { config, calls } = recorder();
     config.transport = {
       request(path, init) {
@@ -28,7 +27,7 @@ describe("generated API request transport", () => {
         return Promise.resolve({ data: [{ requests_30d: 12 }] });
       },
     };
-    const api = createIdentityAccessApi(config);
+    const api = createAccountsAccessApi(config);
     const query = {
       search: "release reader",
       permission: ["read", "files:write"],
@@ -59,9 +58,9 @@ describe("generated API request transport", () => {
   });
 
   it("sends execution fences on both worker renewals and session updates", async () => {
-    const { createExecutionApi } = await import("./execution.generated.ts");
+    const { createRunsAutomationApi } = await import("./runs-automation.generated.ts");
     const { config, calls } = recorder();
-    const api = createExecutionApi(config);
+    const api = createRunsAutomationApi(config);
     const path = { worker_id: "22222222-2222-4222-8222-222222222222", run_id: "run-1" };
     const execution_id = "77777777-7777-4777-8777-777777777777";
     await api.renewAgentWorkerRunLease({
@@ -115,7 +114,7 @@ describe("generated API request transport", () => {
   });
 
   it("reads the calling key metadata without a secret", async () => {
-    const { createIdentityAccessApi } = await import("./identity-access.generated.ts");
+    const { createAccountsAccessApi } = await import("./accounts-access.generated.ts");
     const record = {
       id: "22222222-2222-4222-8222-222222222222",
       project_id: null,
@@ -139,7 +138,7 @@ describe("generated API request transport", () => {
         return Promise.resolve(record);
       },
     };
-    const result = await createIdentityAccessApi(config).getApiKeySelf();
+    const result = await createAccountsAccessApi(config).getApiKeySelf();
     assertEquals(calls[0]?.path, "/api-keys/self");
     assertEquals(calls[0]?.init?.method, "GET");
     assertEquals(result, record);
@@ -147,10 +146,10 @@ describe("generated API request transport", () => {
   });
 
   it("sends the creation idempotency header and accepts metadata-only replay", async () => {
-    const { createIdentityAccessApi } = await import("./identity-access.generated.ts");
+    const { createAccountsAccessApi } = await import("./accounts-access.generated.ts");
     const { config, calls } = recorder();
     const body = { name: "Build key", scopes: ["read"] };
-    const api = createIdentityAccessApi(config);
+    const api = createAccountsAccessApi(config);
     await api.createApiKey({ body, headers: { "idempotency-key": "create-build-key-1" } });
     assertEquals(calls[0]?.path, "/api-keys");
     assertEquals(calls[0]?.init?.method, "POST");
@@ -195,7 +194,7 @@ describe("generated API request transport", () => {
   });
 
   it("reads linked, unlinked and older source schedules through the REST client", async () => {
-    const { createExecutionApi } = await import("./execution.generated.ts");
+    const { createRunsAutomationApi } = await import("./runs-automation.generated.ts");
     type Entry = ApiResult<"listSourceSchedules", false>["data"][number];
     const base = {
       id: "daily",
@@ -225,7 +224,9 @@ describe("generated API request transport", () => {
       { ...base, materialized_schedule_id: null },
       base,
     ];
-    const api = createExecutionApi({ transport: { request: () => Promise.resolve({ data }) } });
+    const api = createRunsAutomationApi({
+      transport: { request: () => Promise.resolve({ data }) },
+    });
     const page = await api.listSourceSchedules({ path: { project_reference: "example" } });
     assertEquals(page.data.map((entry) => entry.materialized_schedule_id), [
       "22222222-2222-4222-8222-222222222222",
@@ -268,9 +269,9 @@ describe("generated API request transport", () => {
   });
 
   it("sends the exact environment name with the pagination cursor", async () => {
-    const { createRuntimeApi } = await import("./runtime.generated.ts");
+    const { createProjectsApi } = await import("./projects.generated.ts");
     const { config, calls } = recorder();
-    await createRuntimeApi(config).listEnvironments({
+    await createProjectsApi(config).listEnvironments({
       path: { project_reference: "my-project" },
       query: { name: "QA + Preview", cursor: "page-2" },
     });
@@ -281,7 +282,7 @@ describe("generated API request transport", () => {
   });
 
   it("lists environments by search and visibility with the matching total", async () => {
-    const { createRuntimeApi } = await import("./runtime.generated.ts");
+    const { createProjectsApi } = await import("./projects.generated.ts");
     const { config, calls } = recorder();
     config.transport = {
       request(path, init) {
@@ -292,7 +293,7 @@ describe("generated API request transport", () => {
         });
       },
     };
-    const page = await createRuntimeApi(config).listEnvironments({
+    const page = await createProjectsApi(config).listEnvironments({
       path: { project_reference: "my-project" },
       query: { search: "stag", protected: "true" },
     });
@@ -303,14 +304,14 @@ describe("generated API request transport", () => {
       "/projects/my-project/environments?search=stag&protected=true",
     );
     // Existing callers that send only the earlier filters keep compiling.
-    await createRuntimeApi(config).listEnvironments({
+    await createProjectsApi(config).listEnvironments({
       path: { project_reference: "my-project" },
       query: { name: "preview", sort_by: "updated_at" },
     });
   });
 
-  it("reads conversation records without a category or responder across the execution API", async () => {
-    const { createExecutionApi } = await import("./execution.generated.ts");
+  it("reads conversation records without a category or responder across the chat API", async () => {
+    const { createChatApi } = await import("./chat.generated.ts");
     type Conversation =
       & ApiResult<"createConversation", false>
       & ApiResult<"listConversations", false>["data"][number]
@@ -329,7 +330,7 @@ describe("generated API request transport", () => {
       metadata: { type: "ticket" },
       initial_message_id: null,
     } satisfies Conversation;
-    const api = createExecutionApi({
+    const api = createChatApi({
       transport: {
         request: (path, init) =>
           Promise.resolve(
@@ -350,7 +351,7 @@ describe("generated API request transport", () => {
   });
 
   it("preserves absent and human requesters in schedule and child run summaries", async () => {
-    const { createExecutionApi } = await import("./execution.generated.ts");
+    const { createRunsAutomationApi } = await import("./runs-automation.generated.ts");
     type Requester = Pick<
       & ApiResult<"listScheduleAgentRunSummaries", false>["data"][number]
       & ApiResult<"listConversationChildAgentRunSummaries", false>["data"][number]
@@ -362,7 +363,7 @@ describe("generated API request transport", () => {
       { requested_by_user_id: null },
       { requested_by_user_id: userId },
     ];
-    const api = createExecutionApi({
+    const api = createRunsAutomationApi({
       transport: { request: () => Promise.resolve({ data }) },
     });
     const path = { conversation_id: "conversation" };
@@ -378,15 +379,15 @@ describe("generated API request transport", () => {
     }
   });
 
-  it("accepts a source tool target on the execution API", async () => {
-    const { createExecutionApi } = await import("./execution.generated.ts");
+  it("accepts a source tool target on the runs and automation API", async () => {
+    const { createRunsAutomationApi } = await import("./runs-automation.generated.ts");
     const { config, calls } = recorder();
     const body = {
       project_id: "22222222-2222-4222-8222-222222222222",
       target: { type: "tool" as const, id: "design-review" },
       input: { surface: "payments desk" },
     };
-    await createExecutionApi(config).createRun({ body });
+    await createRunsAutomationApi(config).createRun({ body });
     assertEquals(calls[0]?.path, "/runs");
     assertEquals(calls[0]?.init?.body, JSON.stringify(body));
   });
@@ -535,7 +536,7 @@ function checkTypes(config: ApiConfig) {
   projects.listProjects({ query: { limti: 1 } });
   // @ts-expect-error A project body requires its name when supplied.
   projects.createProject({ body: { description: "missing name" } });
-  const runtime = createRuntimeApi(config);
+  const runtime = createProjectsApi(config);
   const path = {
     project_reference: "example",
     environment_id: "22222222-2222-4222-8222-222222222222",
@@ -571,7 +572,7 @@ describe("contract response decoding", () => {
     const { readVeryfrontApiResponse } = await import(
       "#veryfront/platform/adapters/veryfront-api-transport.ts"
     );
-    const { createExecutionApi } = await import("./execution.generated.ts");
+    const { createRunsAutomationApi } = await import("./runs-automation.generated.ts");
     const path = { worker_id: "22222222-2222-4222-8222-222222222222", run_id: "run-1" };
     const replies = [
       { run: null, outcome: "idle" },
@@ -579,7 +580,7 @@ describe("contract response decoding", () => {
       { run: null, outcome: "run_terminal" },
     ];
     const calls: string[] = [];
-    const api = createExecutionApi({
+    const api = createRunsAutomationApi({
       transport: {
         request(route, init = {}) {
           calls.push(route);
@@ -623,7 +624,7 @@ describe("contract response decoding", () => {
     const { readVeryfrontApiResponse } = await import(
       "#veryfront/platform/adapters/veryfront-api-transport.ts"
     );
-    const { createExecutionApi } = await import("./execution.generated.ts");
+    const { createRunsAutomationApi } = await import("./runs-automation.generated.ts");
     const worker_id = "22222222-2222-4222-8222-222222222222";
     const run_id = "run-1";
     const run = {
@@ -652,7 +653,7 @@ describe("contract response decoding", () => {
       & ApiResult<"claimExactAgentWorkerRun", false>["run"]
       & ApiResult<"renewExactAgentWorkerRunLease", false>["run"]
     >;
-    const api = createExecutionApi({
+    const api = createRunsAutomationApi({
       transport: {
         request(path, init = {}) {
           const response = path.endsWith("/exact")
@@ -698,7 +699,7 @@ describe("contract response decoding", () => {
 
   it("lists filtered environment variables with either updated_at order and existing paging options", async () => {
     const { config, calls } = recorder();
-    const api = createRuntimeApi(config);
+    const api = createProjectsApi(config);
     const path = {
       project_reference: "my-project",
       environment_id: "22222222-2222-4222-8222-222222222222",
@@ -740,7 +741,7 @@ describe("contract response decoding", () => {
     const { readVeryfrontApiResponse } = await import(
       "#veryfront/platform/adapters/veryfront-api-transport.ts"
     );
-    const { createRuntimeApi } = await import("./runtime.generated.ts");
+    const { createProjectsApi } = await import("./projects.generated.ts");
     const variable = {
       id: "33333333-3333-4333-8333-333333333333",
       key: "DATABASE_URL",
@@ -759,7 +760,7 @@ describe("contract response decoding", () => {
       environment_id: "22222222-2222-4222-8222-222222222222",
     };
     const base = `/projects/my-project/environments/${path.environment_id}`;
-    const api = createRuntimeApi({
+    const api = createProjectsApi({
       transport: {
         request(route, init = {}) {
           assertEquals(init.method, "GET");
@@ -834,7 +835,7 @@ describe("contract response decoding", () => {
     const { readVeryfrontApiResponse } = await import(
       "#veryfront/platform/adapters/veryfront-api-transport.ts"
     );
-    const { createExecutionApi } = await import("./execution.generated.ts");
+    const { createRunsAutomationApi } = await import("./runs-automation.generated.ts");
     // Selected fields from a schedule response with a staleness budget configured.
     const record = {
       schedule: "0 6 * * *",
@@ -859,7 +860,7 @@ describe("contract response decoding", () => {
       next_run_at: "2026-12-28T06:00:00.000Z",
     } as const;
     let createStatus = 201;
-    const api = createExecutionApi({
+    const api = createRunsAutomationApi({
       transport: {
         request(path, init = {}) {
           const created = init.method === "POST";
@@ -905,7 +906,7 @@ describe("contract response decoding", () => {
     const { readVeryfrontApiResponse } = await import(
       "#veryfront/platform/adapters/veryfront-api-transport.ts"
     );
-    const { createIdentityAccessApi } = await import("./identity-access.generated.ts");
+    const { createAccountsAccessApi } = await import("./accounts-access.generated.ts");
     const config: ApiConfig = {
       transport: {
         request(path, init = {}) {
@@ -919,7 +920,7 @@ describe("contract response decoding", () => {
       },
     };
     assertEquals(
-      await createIdentityAccessApi(config).probeMagicLink(
+      await createAccountsAccessApi(config).probeMagicLink(
         { query: { token: "example" } } as never,
       ),
       undefined,
@@ -950,7 +951,7 @@ describe("contract response decoding", () => {
     const { readVeryfrontApiResponse } = await import(
       "#veryfront/platform/adapters/veryfront-api-transport.ts"
     );
-    const { createExecutionApi } = await import("./execution.generated.ts");
+    const { createRunsAutomationApi } = await import("./runs-automation.generated.ts");
     const calls: TransportRequestInit[] = [];
     const config: ApiConfig = {
       transport: {
@@ -967,7 +968,7 @@ describe("contract response decoding", () => {
         },
       },
     };
-    const api = createExecutionApi(config);
+    const api = createRunsAutomationApi(config);
     let etag = "";
     await api.getRun({ path: { run_id: "example" } }, {
       onHeaders: (headers: Headers) => {
@@ -990,9 +991,9 @@ describe("generated API failures", () => {
 
 describe("contract query scope and response negotiation", () => {
   it("keeps explicit-main embedding reads distinct from project-wide reads", async () => {
-    const { createKnowledgeApi } = await import("./knowledge.generated.ts");
+    const { createProjectsApi } = await import("./projects.generated.ts");
     const { config, calls } = recorder();
-    const api = createKnowledgeApi(config);
+    const api = createProjectsApi(config);
     const path = { project_reference: "example", chunk_id: "chunk" };
     await api.listEmbeddings({ path, query: { dimension: "768", branch_id: null } });
     await api.getChunkEmbedding({ path, query: { dimension: "768", branch_id: null } });
@@ -1031,7 +1032,7 @@ describe("environment serving metadata responses", () => {
   });
 
   it("decodes deployment and domain metadata on every environment response", async () => {
-    const { createRuntimeApi } = await import("./runtime.generated.ts");
+    const { createProjectsApi } = await import("./projects.generated.ts");
     const { readVeryfrontApiResponse } = await import(
       "#veryfront/platform/adapters/veryfront-api-transport.ts"
     );
@@ -1076,7 +1077,7 @@ describe("environment serving metadata responses", () => {
         domain_metadata: [],
       }]
     ) {
-      const api = createRuntimeApi({
+      const api = createProjectsApi({
         transport: {
           request(path, init = {}) {
             const body = init.method === "GET" && path.endsWith("/environments")

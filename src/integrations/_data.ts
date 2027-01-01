@@ -3493,6 +3493,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Session Result",
       "description": "Get session result",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/sessions/{sessionId}",
@@ -3516,6 +3517,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Payment Methods",
       "description": "List payment methods",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/paymentMethods",
@@ -3666,6 +3668,24 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "description":
               "Reason for the refund, such as FRAUD, CUSTOMER REQUEST, RETURN, DUPLICATE, or OTHER",
+          },
+        },
+      },
+    }, {
+      "id": "adyen__get_payment_link",
+      "name": "Get Payment Link",
+      "description": "Get payment link",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/paymentLinks/{linkId}",
+        "params": {
+          "linkId": {
+            "type": "string",
+            "in": "path",
+            "description": "Payment link ID returned when the link was created",
+            "required": true,
           },
         },
       },
@@ -5440,7 +5460,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Apollo.io",
     "icon": "apollo.svg",
     "description":
-      "Search and enrich people and companies, and manage contacts, accounts, deals and tasks in Apollo.io",
+      "Find sequences, search and enrich people and companies, and manage contacts, accounts, deals and tasks in Apollo.io",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -6135,6 +6155,36 @@ export const connectors: IntegrationConfig[] = [
           "note": { "type": "string", "description": "Task description for the owner" },
         },
         "response": { "transform": "task" },
+      },
+    }, {
+      "id": "apollo__search_sequences",
+      "name": "Search Sequences",
+      "description": "Find outreach sequences by name",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/emailer_campaigns/search",
+        "params": {
+          "q_name": {
+            "type": "string",
+            "in": "query",
+            "description": "Part or all of the sequence name",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "per_page": { "type": "number", "in": "query", "description": "Results per page" },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["emailer_campaigns"],
+            "collectionName": "sequences",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "active" }, {
+              "name": "archived",
+            }],
+            "outputFields": [{ "name": "pagination", "kind": "object" }],
+            "omitted": "sequence steps, sharing settings and provider-specific payload fields",
+          },
+        },
       },
     }, {
       "id": "apollo__list_users",
@@ -10959,6 +11009,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Orders",
       "description": "List orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders",
@@ -11009,6 +11060,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders/{orderId}",
@@ -11032,6 +11084,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Order Products",
       "description": "List order products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders/{orderId}/products",
@@ -11067,6 +11120,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Order",
       "description": "Update order",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders/{orderId}",
@@ -11102,6 +11156,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Products",
       "description": "List products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v3/catalog/products",
@@ -11149,6 +11204,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Product",
       "description": "Get product",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v3/catalog/products/{productId}",
@@ -11179,6 +11235,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v3/customers",
@@ -11219,6 +11276,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Product",
       "description": "Create product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "POST",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v3/catalog/products",
@@ -11270,6 +11328,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Product",
       "description": "Update product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.bigcommerce.com/stores/{storeHash}/v3/catalog/products/{productId}",
@@ -11568,6 +11627,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Orders",
       "description": "List orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.billbee.io/api/v1/orders",
@@ -11617,6 +11677,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.billbee.io/api/v1/orders/{orderId}",
@@ -11634,6 +11695,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Order State",
       "description": "Update order state",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.billbee.io/api/v1/orders/{orderId}/orderstate",
@@ -11659,6 +11721,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Products",
       "description": "List products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.billbee.io/api/v1/products",
@@ -11687,6 +11750,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.billbee.io/api/v1/customers",
@@ -11710,6 +11774,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Invoices",
       "description": "List invoices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.billbee.io/api/v1/orders/invoices",
@@ -11749,12 +11814,14 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order States",
       "description": "Get order states",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": { "method": "GET", "url": "https://api.billbee.io/api/v1/enums/orderstates" },
     }, {
       "id": "billbee__update_stock",
       "name": "Update Stock",
       "description": "Set stock quantity",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.billbee.io/api/v1/products/updatestock",
@@ -15893,6 +15960,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Subscriptions",
       "description": "List subscriptions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/subscriptions",
@@ -15943,6 +16011,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Subscription",
       "description": "Get subscription",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/subscriptions/{subscriptionId}",
@@ -15967,6 +16036,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/customers",
@@ -16011,6 +16081,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Invoices",
       "description": "List invoices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/invoices",
@@ -16066,6 +16137,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Item Prices",
       "description": "List item prices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/item_prices",
@@ -16125,6 +16197,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Invoice",
       "description": "Get invoice",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/invoices/{invoiceId}",
@@ -16149,6 +16222,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Transactions",
       "description": "List transactions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{site}.chargebee.com/api/v2/transactions",
@@ -16210,6 +16284,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Customer",
       "description": "Create customer",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://{site}.chargebee.com/api/v2/customers",
@@ -22078,6 +22153,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Clients",
       "description": "List clients",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://accounting-documents.api.datev.de/platform/v2/clients",
@@ -22087,6 +22163,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Document Types",
       "description": "List document types",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url":
@@ -22105,6 +22182,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Upload Document",
       "description": "Upload document",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://accounting-documents.api.datev.de/platform/v2/clients/{clientId}/documents",
@@ -27017,6 +27095,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Banks",
       "description": "Search banks",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://live.finapi.io/api/v2/banks",
@@ -27089,6 +27168,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Bank",
       "description": "Get bank",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://live.finapi.io/api/v2/banks/{bankId}",
@@ -27106,12 +27186,14 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Client Configuration",
       "description": "Get client configuration",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": { "method": "GET", "url": "https://live.finapi.io/api/v2/clientConfiguration" },
     }, {
       "id": "finapi__create_user",
       "name": "Create User",
       "description": "Create user",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://live.finapi.io/api/v2/users",
@@ -33480,6 +33562,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gocardless.com/customers",
@@ -33516,6 +33599,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Payments",
       "description": "List payments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gocardless.com/payments",
@@ -33563,6 +33647,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Payment",
       "description": "Get payment",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gocardless.com/payments/{paymentId}",
@@ -33588,6 +33673,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Mandates",
       "description": "List mandates",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gocardless.com/mandates",
@@ -33725,6 +33811,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Events",
       "description": "List events",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gocardless.com/events",
@@ -47484,6 +47571,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.KLARNA_API_HOST}}/ordermanagement/v1/orders/{orderId}",
@@ -47606,6 +47694,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Capture",
       "description": "Get capture",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url":
@@ -54815,6 +54904,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Payments",
       "description": "List payments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.mollie.com/v2/payments",
@@ -54843,6 +54933,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Payment",
       "description": "Get payment",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.mollie.com/v2/payments/{paymentId}",
@@ -54912,6 +55003,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.mollie.com/v2/customers",
@@ -54935,6 +55027,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Payment Methods",
       "description": "List payment methods",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.mollie.com/v2/methods",
@@ -55004,6 +55097,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Payment Refunds",
       "description": "List payment refunds",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.mollie.com/v2/payments/{paymentId}/refunds",
@@ -62751,6 +62845,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Products",
       "description": "List products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/products",
@@ -62784,6 +62879,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Prices",
       "description": "List prices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/prices",
@@ -62817,6 +62913,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/customers",
@@ -62850,6 +62947,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Transactions",
       "description": "List transactions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/transactions",
@@ -62895,6 +62993,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Subscriptions",
       "description": "List subscriptions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/subscriptions",
@@ -62934,6 +63033,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Subscription",
       "description": "Get subscription",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/subscriptions/{subscriptionId}",
@@ -62958,6 +63058,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Customer",
       "description": "Create customer",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.paddle.com/customers",
@@ -63030,6 +63131,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Product",
       "description": "Create product",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.paddle.com/products",
@@ -77482,6 +77584,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Shipments",
       "description": "List shipments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://panel.sendcloud.sc/api/v3/shipments",
@@ -77531,6 +77634,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Shipment",
       "description": "Get shipment",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://panel.sendcloud.sc/api/v3/shipments/{shipmentId}",
@@ -77601,6 +77705,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Shipping Options",
       "description": "List shipping options",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://panel.sendcloud.sc/api/v3/shipping-options",
@@ -77635,6 +77740,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Tracking",
       "description": "Get tracking",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://panel.sendcloud.sc/api/v3/parcels/tracking/{trackingNumber}",
@@ -77652,6 +77758,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Cancel Shipment",
       "description": "Cancel shipment before carrier collection",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://panel.sendcloud.sc/api/v3/shipments/{shipmentId}/cancel",
@@ -77663,6 +77770,358 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
           },
         },
+      },
+    }, {
+      "id": "sendcloud__list_orders",
+      "name": "List Orders",
+      "description": "List orders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/orders",
+        "params": {
+          "order_number": {
+            "type": "string",
+            "in": "query",
+            "description": "Only orders with this order number (case insensitive)",
+          },
+          "order_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Only the order with this shop order ID",
+          },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description": "Only orders with this status, e.g. unshipped (case sensitive)",
+          },
+          "integration": {
+            "type": "string",
+            "in": "query",
+            "description": "Only orders from these integration IDs, comma-separated, e.g. 41,68",
+          },
+          "order_created_at_min": {
+            "type": "string",
+            "in": "query",
+            "description": "Only orders created on or after this day, YYYY-MM-DD (Amsterdam time)",
+          },
+          "order_created_at_max": {
+            "type": "string",
+            "in": "query",
+            "description": "Only orders created on or before this day, YYYY-MM-DD (Amsterdam time)",
+          },
+          "order_updated_at_min": {
+            "type": "string",
+            "in": "query",
+            "description": "Only orders updated on or after this day, YYYY-MM-DD (Amsterdam time)",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort field, prefix - for descending, e.g. -order_created_at",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 200)",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor returned as cursor by the previous page",
+          },
+        },
+        "response": { "linkCursor": "cursor", "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__get_order",
+      "name": "Get Order",
+      "description": "Get order",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/orders/{orderId}",
+        "params": {
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sendcloud order ID from List Orders",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__list_returns",
+      "name": "List Returns",
+      "description": "List returns",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/returns",
+        "params": {
+          "from_date": {
+            "type": "string",
+            "in": "query",
+            "description": "Only returns from this date and time, e.g. 2026-12-01 00:00:00",
+            "required": true,
+          },
+          "to_date": {
+            "type": "string",
+            "in": "query",
+            "description": "Only returns up to this date and time, e.g. 2026-12-31 23:59:59",
+            "required": true,
+          },
+          "parent_parcel_status": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only returns whose parcel has this status, e.g. announced, delayed, delivery-failed",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 40)",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from the next link of the previous page",
+          },
+        },
+      },
+    }, {
+      "id": "sendcloud__get_return",
+      "name": "Get Return",
+      "description": "Get return",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/returns/{returnId}",
+        "params": {
+          "returnId": {
+            "type": "string",
+            "in": "path",
+            "description": "Return ID from List Returns",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sendcloud__list_pickups",
+      "name": "List Pickups",
+      "description": "List carrier pickups",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/pickups/",
+        "params": {
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 100)",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor returned as cursor by the previous page",
+          },
+        },
+        "response": { "linkCursor": "cursor", "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__get_pickup",
+      "name": "Get Pickup",
+      "description": "Get pickup",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/pickups/{pickupId}",
+        "params": {
+          "pickupId": {
+            "type": "string",
+            "in": "path",
+            "description": "Pickup ID from List Pickups",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__list_sender_addresses",
+      "name": "List Sender Addresses",
+      "description": "List sender addresses",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/addresses/sender-addresses/",
+        "params": {
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 100)",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor returned as cursor by the previous page",
+          },
+        },
+        "response": { "linkCursor": "cursor", "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__get_sender_address",
+      "name": "Get Sender Address",
+      "description": "Get sender address",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/addresses/sender-addresses/{senderAddressId}",
+        "params": {
+          "senderAddressId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sender address ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__list_brands",
+      "name": "List Brands",
+      "description": "List brands",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/brands",
+        "params": {
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 100)",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor returned as cursor by the previous page",
+          },
+        },
+        "response": { "linkCursor": "cursor", "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__list_contracts",
+      "name": "List Carrier Contracts",
+      "description": "List carrier contracts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/contracts/",
+        "params": {
+          "carrier_code": {
+            "type": "string",
+            "in": "query",
+            "description": "Only contracts for this carrier code, e.g. dhl",
+          },
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only active (true) or inactive (false) contracts",
+          },
+          "country_code": {
+            "type": "string",
+            "in": "query",
+            "description": "Only contracts for this ISO 3166-1 alpha-2 country, e.g. NL",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 100)",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor returned as cursor by the previous page",
+          },
+        },
+        "response": { "linkCursor": "cursor", "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__list_parcel_statuses",
+      "name": "List Parcel Statuses",
+      "description": "List parcel statuses",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/parcels/statuses",
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "sendcloud__list_service_points",
+      "name": "List Service Points",
+      "description": "Find carrier service points",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://panel.sendcloud.sc/api/v3/service-points",
+        "params": {
+          "country_code": {
+            "type": "string",
+            "in": "query",
+            "description": "ISO 3166-1 alpha-2 country to search in, e.g. NL",
+            "required": true,
+          },
+          "carrier_code": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Carrier codes to search, e.g. dhl, postnl",
+            "required": true,
+          },
+          "address": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Address to search around, e.g. Stadhuisplein 10, Eindhoven; give an address or latitude and longitude, not both",
+          },
+          "address_postal_code": {
+            "type": "string",
+            "in": "query",
+            "description": "Postal code to search around, as an address alternative to address",
+          },
+          "latitude": {
+            "type": "number",
+            "in": "query",
+            "description": "Latitude to search around, with longitude, instead of an address",
+          },
+          "longitude": {
+            "type": "number",
+            "in": "query",
+            "description": "Longitude to search around, with latitude, instead of an address",
+          },
+          "radius": {
+            "type": "number",
+            "in": "query",
+            "description": "Search radius in meters (100-50000)",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum service points to return (max 200)",
+          },
+        },
+        "response": { "transform": "data" },
       },
     }],
     "prompts": [{
@@ -80855,6 +81314,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Contacts",
       "description": "List contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://my.sevdesk.de/api/v1/Contact",
@@ -80885,6 +81345,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Invoices",
       "description": "List invoices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://my.sevdesk.de/api/v1/Invoice",
@@ -80936,6 +81397,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Invoice",
       "description": "Get invoice",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://my.sevdesk.de/api/v1/Invoice/{invoiceId}",
@@ -80954,6 +81416,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Invoice",
       "description": "Create invoice",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://my.sevdesk.de/api/v1/Invoice/Factory/saveInvoice",
@@ -80994,6 +81457,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Upload Voucher File",
       "description": "Upload voucher file",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://my.sevdesk.de/api/v1/Voucher/Factory/uploadTempFile",
@@ -81021,6 +81485,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Vouchers",
       "description": "List vouchers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://my.sevdesk.de/api/v1/Voucher",
@@ -81065,6 +81530,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Voucher",
       "description": "Create voucher",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://my.sevdesk.de/api/v1/Voucher/Factory/saveVoucher",
@@ -81098,6 +81564,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Invoice PDF",
       "description": "Get invoice PDF",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://my.sevdesk.de/api/v1/Invoice/{invoiceId}/getPdf",
@@ -81126,6 +81593,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Book Invoice Amount",
       "description": "Record invoice payment",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://my.sevdesk.de/api/v1/Invoice/{invoiceId}/bookAmount",
@@ -84237,6 +84705,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Products",
       "description": "Search products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/product",
@@ -84268,6 +84737,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Orders",
       "description": "Search orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/order",
@@ -84299,6 +84769,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Customers",
       "description": "Search customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/search/customer",
@@ -84330,6 +84801,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/order/{orderId}",
@@ -84348,6 +84820,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Product",
       "description": "Get product",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/product/{productId}",
@@ -84674,6 +85147,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Product",
       "description": "Create product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/product",
@@ -84701,6 +85175,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Product",
       "description": "Update product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "PATCH",
         "url": "https://{{env.SHOPWARE_SHOP_DOMAIN}}/api/product/{productId}",
@@ -84734,6 +85209,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Transition Order State",
       "description": "Transition order state",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url":
@@ -87295,6 +87771,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.stripe.com/v1/customers",
@@ -87338,6 +87815,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Customer",
       "description": "Get customer",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.stripe.com/v1/customers/{customerId}",
@@ -87355,6 +87833,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Payments",
       "description": "List payments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.stripe.com/v1/payment_intents",
@@ -87400,12 +87879,14 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Balance",
       "description": "Get balance",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": { "method": "GET", "url": "https://api.stripe.com/v1/balance" },
     }, {
       "id": "stripe__list_subscriptions",
       "name": "List Subscriptions",
       "description": "List subscriptions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.stripe.com/v1/subscriptions",
@@ -87460,6 +87941,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Invoices",
       "description": "List invoices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.stripe.com/v1/invoices",
@@ -87514,6 +87996,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Charges",
       "description": "List charges",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.stripe.com/v1/charges",
@@ -90140,6 +90623,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Reviews",
       "description": "List reviews",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/reviews",
@@ -90224,6 +90708,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Review",
       "description": "Get review",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/reviews/{reviewId}",
@@ -90241,12 +90726,14 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Channels",
       "description": "List channels",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": { "method": "GET", "url": "https://api.etrusted.com/channels" },
     }, {
       "id": "trusted-shops__get_channel_rating",
       "name": "Get Channel Aggregate Rating",
       "description": "Get channel aggregate rating",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/channels/{channelId}/service-reviews/aggregate-rating",
@@ -90264,6 +90751,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Review Invites",
       "description": "Schedule review invitations",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.etrusted.com/invites",
@@ -90297,6 +90785,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Reviews Count",
       "description": "Get reviews count",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.etrusted.com/reviews/count",
@@ -90349,6 +90838,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Reply to Review",
       "description": "Save public review reply",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.etrusted.com/reviews/{reviewId}/reply",
@@ -91429,6 +91919,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Payment",
       "description": "Get payment",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.unzer.com/v1/payments/{paymentId}",
@@ -91446,6 +91937,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Charge",
       "description": "Get charge",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.unzer.com/v1/payments/{paymentId}/charges/{chargeId}",
@@ -91638,6 +92130,60 @@ export const connectors: IntegrationConfig[] = [
             "description": "Reference text for the reversal",
           },
         },
+      },
+    }, {
+      "id": "unzer__list_webhooks",
+      "name": "List Webhooks",
+      "description": "List webhooks",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.unzer.com/v1/webhooks" },
+    }, {
+      "id": "unzer__get_webhook",
+      "name": "Get Webhook",
+      "description": "Get webhook",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.unzer.com/v1/webhooks/{webhookId}",
+        "params": {
+          "webhookId": {
+            "type": "string",
+            "in": "path",
+            "description": "Webhook ID (e.g. s-whk-1)",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "unzer__get_metadata",
+      "name": "Get Metadata",
+      "description": "Get payment metadata",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.unzer.com/v1/metadata/{metadataId}",
+        "params": {
+          "metadataId": {
+            "type": "string",
+            "in": "path",
+            "description": "Metadata ID (e.g. s-mtd-1)",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "unzer__get_keypair_types",
+      "name": "Get Key Pair Types",
+      "description": "List enabled payment types",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.unzer.com/v1/keypair/types",
+        "response": { "transform": "paymentTypes" },
       },
     }],
     "prompts": [{
@@ -93366,6 +93912,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Query Products",
       "description": "Query products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/stores/v1/products/query",
@@ -93387,6 +93934,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Orders",
       "description": "Search orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/ecom/v1/orders/search",
@@ -93404,6 +93952,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://www.wixapis.com/ecom/v1/orders/{orderId}",
@@ -93422,6 +93971,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Query Contacts",
       "description": "Query contacts (1000 maximum per request)",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/contacts/v4/contacts/query",
@@ -93439,6 +93989,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Fulfillment",
       "description": "Mark order items as fulfilled",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/ecom/v1/fulfillments/orders/{orderId}/create-fulfillment",
@@ -93464,6 +94015,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Contact",
       "description": "Create contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/contacts/v4/contacts",
@@ -93487,6 +94039,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Product",
       "description": "Create product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "POST",
         "url": "https://www.wixapis.com/stores/v1/products",
@@ -93499,6 +94052,166 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "response": { "transform": "product" },
+      },
+    }, {
+      "id": "wix__list_order_fulfillments",
+      "name": "List Order Fulfillments",
+      "description": "List order fulfillments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://www.wixapis.com/ecom/v1/fulfillments/orders/{orderId}",
+        "params": {
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "orderWithFulfillments" },
+      },
+    }, {
+      "id": "wix__list_order_transactions",
+      "name": "List Order Transactions",
+      "description": "List order payments and refunds",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://www.wixapis.com/ecom/v1/payments/orders/{orderId}",
+        "params": {
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "orderTransactions" },
+      },
+    }, {
+      "id": "wix__list_order_invoices",
+      "name": "List Order Invoices",
+      "description": "List invoices for orders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://www.wixapis.com/ecom/v1/invoices/list-by-ids",
+        "body": {
+          "orderIds": {
+            "type": "array",
+            "description": "Order IDs to list invoices for (up to 100)",
+            "required": true,
+          },
+        },
+        "response": { "transform": "invoicesForOrder" },
+      },
+    }, {
+      "id": "wix__get_contact",
+      "name": "Get Contact",
+      "description": "Get contact",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://www.wixapis.com/contacts/v4/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Contact ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "contact" },
+      },
+    }, {
+      "id": "wix__get_product",
+      "name": "Get Product",
+      "description": "Get product",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://www.wixapis.com/stores-reader/v1/products/{productId}",
+        "params": {
+          "productId": {
+            "type": "string",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "product" },
+      },
+    }, {
+      "id": "wix__get_collection",
+      "name": "Get Collection",
+      "description": "Get product collection",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://www.wixapis.com/stores-reader/v1/collections/{collectionId}",
+        "params": {
+          "collectionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Collection ID",
+            "required": true,
+          },
+          "includeNumberOfProducts": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Whether to return the collection's product count",
+          },
+        },
+        "response": { "transform": "collection" },
+      },
+    }, {
+      "id": "wix__query_collections",
+      "name": "Query Collections",
+      "description": "Query product collections",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://www.wixapis.com/stores-reader/v1/collections/query",
+        "body": {
+          "query": {
+            "type": "object",
+            "description":
+              'Query options, e.g. {"filter":"{\\"name\\":{\\"$startsWith\\":\\"Summer\\"}}","paging":{"limit":25,"offset":0}} (filter is a stringified JSON object)',
+          },
+          "includeNumberOfProducts": {
+            "type": "boolean",
+            "description": "Whether to return each collection's product count",
+          },
+          "includeDescription": {
+            "type": "boolean",
+            "description": "Whether to return each collection's description",
+          },
+        },
+      },
+    }, {
+      "id": "wix__query_inventory",
+      "name": "Query Inventory",
+      "description": "Query inventory items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://www.wixapis.com/stores-reader/v2/inventoryItems/query",
+        "body": {
+          "query": {
+            "type": "object",
+            "description":
+              'Query options, e.g. {"filter":"{\\"productId\\":{\\"$eq\\":\\"<product id>\\"}}","paging":{"limit":25,"offset":0}} (filter is a stringified JSON object)',
+          },
+        },
       },
     }],
     "prompts": [{
@@ -93600,6 +94313,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Orders",
       "description": "List orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/orders",
@@ -93641,6 +94355,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/orders/{orderId}",
@@ -93658,6 +94373,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Order Status",
       "description": "Update order status",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/orders/{orderId}",
@@ -93687,6 +94403,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Products",
       "description": "List products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/products",
@@ -93726,6 +94443,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Product",
       "description": "Create product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/products",
@@ -93770,6 +94488,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Product",
       "description": "Get product",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/products/{productId}",
@@ -93787,6 +94506,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Product",
       "description": "Update product",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "PUT",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/products/{productId}",
@@ -93837,6 +94557,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Sales Report",
       "description": "Get sales report",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/reports/sales",
@@ -93864,6 +94585,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/customers",
@@ -94697,6 +95419,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Sales Orders",
       "description": "List sales orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v1/salesOrders",
@@ -94739,6 +95462,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Sales Order",
       "description": "Get sales order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v1/salesOrders/{salesOrderId}",
@@ -94757,6 +95481,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Products",
       "description": "List products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v2/products",
@@ -94793,6 +95518,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v2/customers",
@@ -94829,6 +95555,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Sales Order",
       "description": "Create sales order",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v1/salesOrders/actions/import",
@@ -94880,6 +95607,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Product",
       "description": "Get product",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v2/products/{productId}",
@@ -94898,6 +95626,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Customer",
       "description": "Get customer",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v2/customers/{customerId}",
@@ -94910,6 +95639,533 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "response": { "transform": "data" },
+      },
+    }, {
+      "id": "xentral__list_invoices",
+      "name": "List Invoices",
+      "description": "List invoices",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/invoices",
+        "params": {
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Search invoices by number, date, address name or email",
+          },
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Field to filter on: documentNumber, documentDate, address.id or project.id",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter operator: equals or notEquals on any key, contains or startsWith on documentNumber, greaterThan or lessThan on documentDate",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated sort fields; prefix a field with - for descending, e.g. -documentDate,documentNumber",
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+          "perPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 15, max 1000)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+        },
+      },
+    }, {
+      "id": "xentral__get_invoice",
+      "name": "Get Invoice",
+      "description": "Get invoice",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/invoices/{invoiceId}",
+        "params": {
+          "invoiceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Invoice ID from the list tool",
+            "required": true,
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "xentral__list_credit_notes",
+      "name": "List Credit Notes",
+      "description": "List credit notes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/creditNotes",
+        "params": {
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Search credit notes by number, date, address name or email",
+          },
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Field to filter on: documentNumber, documentDate, address.id or project.id",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter operator: equals or notEquals on any key, contains or startsWith on documentNumber, greaterThan or lessThan on documentDate",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated sort fields; prefix a field with - for descending, e.g. -documentDate,documentNumber",
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+          "perPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 15, max 1000)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+        },
+      },
+    }, {
+      "id": "xentral__get_credit_note",
+      "name": "Get Credit Note",
+      "description": "Get credit note",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/creditNotes/{creditNoteId}",
+        "params": {
+          "creditNoteId": {
+            "type": "string",
+            "in": "path",
+            "description": "Credit note ID from the list tool",
+            "required": true,
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "xentral__list_delivery_notes",
+      "name": "List Delivery Notes",
+      "description": "List delivery notes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/deliveryNotes",
+        "params": {
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Search delivery notes by number, date, address name or email",
+          },
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Field to filter on: documentNumber, documentDate, address.id or project.id",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter operator: equals or notEquals on any key, contains or startsWith on documentNumber, greaterThan or lessThan on documentDate",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated sort fields; prefix a field with - for descending, e.g. -documentDate,documentNumber",
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+          "perPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 15, max 1000)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+        },
+      },
+    }, {
+      "id": "xentral__get_delivery_note",
+      "name": "Get Delivery Note",
+      "description": "Get delivery note",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/deliveryNotes/{deliveryNoteId}",
+        "params": {
+          "deliveryNoteId": {
+            "type": "string",
+            "in": "path",
+            "description": "Delivery note ID from the list tool",
+            "required": true,
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "xentral__list_offers",
+      "name": "List Offers",
+      "description": "List offers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/offers",
+        "params": {
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Search offers by number, date, address name or email",
+          },
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Field to filter on: documentNumber, documentDate, address.id or project.id",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter operator: equals or notEquals on any key, contains or startsWith on documentNumber, greaterThan or lessThan on documentDate",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated sort fields; prefix a field with - for descending, e.g. -documentDate,documentNumber",
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+          "perPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 15, max 1000)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+        },
+      },
+    }, {
+      "id": "xentral__get_offer",
+      "name": "Get Offer",
+      "description": "Get offer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/offers/{offerId}",
+        "params": {
+          "offerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Offer ID from the list tool",
+            "required": true,
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "xentral__list_return_orders",
+      "name": "List Return Orders",
+      "description": "List return orders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/returnOrders",
+        "params": {
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Search return orders by number, date, address name or email",
+          },
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Field to filter on: documentNumber, documentDate, address.id or project.id",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter operator: equals or notEquals on any key, contains or startsWith on documentNumber, greaterThan or lessThan on documentDate",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated sort fields; prefix a field with - for descending, e.g. -documentDate,documentNumber",
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+          "perPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 15, max 1000)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+        },
+      },
+    }, {
+      "id": "xentral__get_return_order",
+      "name": "Get Return Order",
+      "description": "Get return order",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/returnOrders/{returnOrderId}",
+        "params": {
+          "returnOrderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Return order ID from the list tool",
+            "required": true,
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "xentral__list_purchase_orders",
+      "name": "List Purchase Orders",
+      "description": "List purchase orders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/purchaseOrders",
+        "params": {
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Search purchase orders by number, date, address name or email",
+          },
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Field to filter on: documentNumber, documentDate, address.id or project.id",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter operator: equals or notEquals on any key, contains or startsWith on documentNumber, greaterThan or lessThan on documentDate",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated sort fields; prefix a field with - for descending, e.g. -documentDate,documentNumber",
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+          "perPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 15, max 1000)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+        },
+      },
+    }, {
+      "id": "xentral__get_purchase_order",
+      "name": "Get Purchase Order",
+      "description": "Get purchase order",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/purchaseOrders/{purchaseOrderId}",
+        "params": {
+          "purchaseOrderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Purchase order ID from the list tool",
+            "required": true,
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related data to embed, e.g. lineItems,address,project",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "xentral__list_shipments",
+      "name": "List Shipments",
+      "description": "List shipments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/shipments",
+        "params": {
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description": "Field to filter on: id, deliveryNote.id or salesOrder.id",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter operator: equals or notEquals",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated sort fields; prefix a field with - for descending, e.g. -createdAt,id",
+          },
+          "perPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 15, max 100)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+        },
+      },
+    }, {
+      "id": "xentral__get_product_stock",
+      "name": "Get Product Stock",
+      "description": "Get product stock",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/products/{productId}/stock",
+        "params": {
+          "productId": {
+            "type": "string",
+            "in": "path",
+            "description": "Product ID from List Products",
+            "required": true,
+          },
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description": "Field to filter on: warehouse.id or salesChannel.id",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter operator: equals",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "xentral__list_stock_movements",
+      "name": "List Stock Movements",
+      "description": "List stock movements",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.XENTRAL_INSTANCE_HOST}}/api/v3/stockMovements",
+        "params": {
+          "filter[0][key]": {
+            "type": "string",
+            "in": "query",
+            "description": "Field to filter on: product.id, warehouse.id or postedAt",
+          },
+          "filter[0][op]": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter operator: equals or notEquals on any key, greaterThan or lessThan on postedAt",
+          },
+          "filter[0][value]": { "type": "string", "in": "query", "description": "Filter value" },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated sort fields; prefix a field with - for descending, e.g. -postedAt,id",
+          },
+          "perPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 15, max 100)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+        },
       },
     }],
     "prompts": [{

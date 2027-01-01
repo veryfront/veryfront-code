@@ -113,7 +113,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   const { setTimeout, clearTimeout } = env;
   const { log, logError, logBackgroundFetchFailure, perfStart, perfEnd } = logging;
   const { emitRouteTiming, buildPageDataTimingDetail } = routeTiming;
-  const { loadComponent } = componentLoader;
+  const { isListed, loadComponent } = componentLoader;
   const documentPinKey = deps.documentDependencyPinningCacheKey;
   // Local page data targets the framework shell. An authored document has
   // no such root, so keep its native links and history across page changes.
@@ -845,6 +845,12 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     options: { allowDocumentReload?: AllowDocumentReload } = {},
   ): Promise<unknown> {
     if (!pageData.isolatedClientPage) return loadComponent(path, pageData, options);
+    if (pageData.listsOwnFiles && isListed(path, pageData)) {
+      const component = await loadComponent(path, pageData, options);
+      // The page would show without this file. Opening its document instead tries again.
+      if (!component) throw new Error("Failed to load page module: " + path);
+      return component;
+    }
 
     const moduleUrl = buildPinnedRscModuleUrl(path, pageData);
     const module = await snapshotModules.importSnapshotBoundModule(

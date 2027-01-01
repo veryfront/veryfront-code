@@ -33,6 +33,7 @@
       "name": "List Payments",
       "description": "List payments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.mollie.com/v2/payments",
@@ -64,6 +65,7 @@
       "name": "Get Payment",
       "description": "Get payment",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.mollie.com/v2/payments/{paymentId}",
@@ -131,6 +133,7 @@
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.mollie.com/v2/customers",
@@ -157,6 +160,7 @@
       "name": "List Payment Methods",
       "description": "List payment methods",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.mollie.com/v2/methods",
@@ -225,6 +229,7 @@
       "name": "List Payment Refunds",
       "description": "List payment refunds",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.mollie.com/v2/payments/{paymentId}/refunds",

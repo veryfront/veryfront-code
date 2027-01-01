@@ -1,4 +1,5 @@
 import { isLayoutDocumentsEnabled } from "#veryfront/rendering/layout-documents-setting.ts";
+import { getPageFileListVariant } from "#veryfront/release-assets/page-file-lists-setting.ts";
 import { buildRenderCachePrefix } from "#veryfront/cache/keys.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import type { HandlerContext } from "#veryfront/types/server.ts";
@@ -62,6 +63,7 @@ export function buildEnrichedContext(options: BuildEnrichedContextOptions): Enri
       mode,
       getReadyManifestForRender(options.releaseId)?.manifestVersion,
       isLayoutDocumentsEnabled(),
+      getPageFileListVariant(options.projectId),
     ),
 
     moduleServerUrl: options.moduleServerUrl,

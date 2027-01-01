@@ -4,6 +4,7 @@ import { isPageAddress, shouldHideRoute } from "../route-visibility-policy.ts";
 import { computeEtag, hasMatchingEtag } from "../../utils/etag.ts";
 import { ResponseBuilder } from "#veryfront/security/index.ts";
 import {
+  checkPageAddress,
   getBrowserPageCode,
   hasBrowserPageCode,
   isServerRenderedPage,
@@ -94,6 +95,19 @@ export function handlePageModule(
           );
         }
 
+        const { access, useHashes } = await checkPageAddress(slug, ctx, req.signal);
+        if (access === "closed" || access === "unavailable") {
+          const isMissing = access === "closed";
+          const refused = ResponseBuilder.error(
+            isMissing ? 404 : 503,
+            isMissing ? "Module not found" : "Module unavailable",
+            req,
+            { securityConfig: ctx.securityConfig, corsConfig: ctx.securityConfig?.cors },
+          );
+          if (!isMissing) refused.headers.set("cache-control", "no-store");
+          return respond(refused);
+        }
+
         const applicationUrl = stripSnapshotQuery(requestUrl);
         const renderer = await getRendererForProject(ctx);
         const { pageModule } = await renderer.renderPage(slug, {
@@ -106,7 +120,8 @@ export function handlePageModule(
           dependencyPinningSource,
         });
 
-        const code = pageModule && await getBrowserPageCode(pageModule);
+        const pageCode = pageModule && await getBrowserPageCode(pageModule);
+        const code = pageCode && useHashes ? await useHashes(pageCode, requestUrl) : pageCode;
         if (!code) {
           return respond(
             ResponseBuilder.error(404, "Module not found", req, {

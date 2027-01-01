@@ -42,23 +42,6 @@ export function createBillingUsageApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    clearApiKeyInferenceLimits: (
-      ...args: ApiArgs<"clearApiKeyInferenceLimits">
-    ): Promise<ApiResult<"clearApiKeyInferenceLimits", false>> =>
-      callOperation<"clearApiKeyInferenceLimits", false>(
-        config,
-        {
-          "route": "/api-keys/{id}/limits",
-          "method": "DELETE",
-          "parameters": [{ "name": "id", "in": "path", "required": true }],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     createBillingPortalSession: (
       ...args: ApiArgs<"createBillingPortalSession">
     ): Promise<ApiResult<"createBillingPortalSession", false>> =>
@@ -119,6 +102,72 @@ export function createBillingUsageApi(config: ApiConfig) {
           "route": "/budgets/{budget_id}",
           "method": "DELETE",
           "parameters": [{ "name": "budget_id", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getAccountMemberAiUsageAnalytics: (
+      ...args: ApiArgs<"getAccountMemberAiUsageAnalytics">
+    ): Promise<ApiResult<"getAccountMemberAiUsageAnalytics", false>> =>
+      callOperation<"getAccountMemberAiUsageAnalytics", false>(
+        config,
+        {
+          "route": "/account/users/{user_id}/analytics/ai-usage",
+          "method": "GET",
+          "parameters": [
+            { "name": "user_id", "in": "path", "required": true },
+            { "name": "preset", "in": "query", "required": false },
+            { "name": "from", "in": "query", "required": false },
+            { "name": "to", "in": "query", "required": false },
+            { "name": "timezone", "in": "query", "required": false },
+            { "name": "granularity", "in": "query", "required": false },
+            {
+              "name": "group_by",
+              "in": "query",
+              "required": false,
+              "style": "form",
+              "explode": true,
+            },
+            { "name": "compare", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getAccountModelUsage: (
+      ...args: ApiArgs<"getAccountModelUsage">
+    ): Promise<ApiResult<"getAccountModelUsage", false>> =>
+      callOperation<"getAccountModelUsage", false>(
+        config,
+        {
+          "route": "/accounts/{account_id}/usage/models",
+          "method": "GET",
+          "parameters": [
+            { "name": "account_id", "in": "path", "required": true },
+            { "name": "preset", "in": "query", "required": false },
+            { "name": "from", "in": "query", "required": false },
+            { "name": "to", "in": "query", "required": false },
+            { "name": "timezone", "in": "query", "required": false },
+            { "name": "granularity", "in": "query", "required": false },
+            {
+              "name": "group_by",
+              "in": "query",
+              "required": false,
+              "style": "form",
+              "explode": true,
+            },
+            { "name": "compare", "in": "query", "required": false },
+            { "name": "member_id", "in": "query", "required": false },
+            { "name": "project_reference", "in": "query", "required": false },
+          ],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -223,23 +272,6 @@ export function createBillingUsageApi(config: ApiConfig) {
             { "name": "project_reference", "in": "query", "required": false },
             { "name": "api_key_id", "in": "query", "required": false },
           ],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    getApiKeyInferenceLimits: (
-      ...args: ApiArgs<"getApiKeyInferenceLimits">
-    ): Promise<ApiResult<"getApiKeyInferenceLimits", false>> =>
-      callOperation<"getApiKeyInferenceLimits", false>(
-        config,
-        {
-          "route": "/api-keys/{id}/limits",
-          "method": "GET",
-          "parameters": [{ "name": "id", "in": "path", "required": true }],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -470,6 +502,39 @@ export function createBillingUsageApi(config: ApiConfig) {
               "explode": true,
             },
             { "name": "compare", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getProjectModelUsage: (
+      ...args: ApiArgs<"getProjectModelUsage">
+    ): Promise<ApiResult<"getProjectModelUsage", false>> =>
+      callOperation<"getProjectModelUsage", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/usage/models",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "preset", "in": "query", "required": false },
+            { "name": "from", "in": "query", "required": false },
+            { "name": "to", "in": "query", "required": false },
+            { "name": "timezone", "in": "query", "required": false },
+            { "name": "granularity", "in": "query", "required": false },
+            {
+              "name": "group_by",
+              "in": "query",
+              "required": false,
+              "style": "form",
+              "explode": true,
+            },
+            { "name": "compare", "in": "query", "required": false },
+            { "name": "member_id", "in": "query", "required": false },
           ],
           "bodyRequired": false,
           "media": [],
@@ -805,23 +870,6 @@ export function createBillingUsageApi(config: ApiConfig) {
           "method": "POST",
           "parameters": [{ "name": "account_id", "in": "path", "required": true }],
           "bodyRequired": false,
-          "media": ["application/json"],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    replaceApiKeyInferenceLimits: (
-      ...args: ApiArgs<"replaceApiKeyInferenceLimits">
-    ): Promise<ApiResult<"replaceApiKeyInferenceLimits", false>> =>
-      callOperation<"replaceApiKeyInferenceLimits", false>(
-        config,
-        {
-          "route": "/api-keys/{id}/limits",
-          "method": "PUT",
-          "parameters": [{ "name": "id", "in": "path", "required": true }],
-          "bodyRequired": true,
           "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],

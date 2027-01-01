@@ -46,6 +46,7 @@ import { ReleaseCheckQueue } from "#veryfront/rendering/release-check-queue.ts";
 import {
   __resetRenderTrialsForTests,
   __setRenderTrialSinkForTests,
+  type PageBuild,
   parseRenderTrialTimeout,
   recentRenderTrialFailure,
   recordCheckedPreviewPage,
@@ -127,6 +128,40 @@ describe("rendering/project-render-trial", () => {
     const { outcome, reason } = logged.at(-1)!;
     return { outcome, reason, again: startRenderTrial(PAGE) !== undefined };
   }
+
+  describe("times", () => {
+    const names = ["outcome", "renderMs", "buildMs"];
+    const lastTimes = () => names.map((name) => logged.at(-1)![name]);
+
+    it("logs how long the worker had the page, and its slowest build", async () => {
+      using time = new FakeTime();
+      recordReadyPages(RELEASE, [PAGE.path], new Map([[PAGE.path, 7_000]]));
+      recordReadyPages(RELEASE, [PAGE.path], new Map([[PAGE.path, 20]]));
+      const render = (outcome: () => unknown, begun = true) => (options: TrialRenderOptions) => {
+        const result = inWorker(() => {
+          time.tick(40);
+          options.onRender?.("end");
+          // Making the document is not the worker's time.
+          time.tick(500);
+          return outcome();
+        }, begun)(options);
+        options.onRender?.("start");
+        return result;
+      };
+      assert(await startRenderTrial(PAGE)!.run(render(() => "shown")));
+      assertEquals(lastTimes(), ["rendered", 40, 7_000]);
+
+      const late = startRenderTrial(PAGE)!;
+      await late.run(render(fail(new WorkerPoolLimitError("project_queue_full", "full")), false));
+      late.renderedHere();
+      assertEquals(lastTimes(), ["not-started", undefined, 7_000]);
+
+      const broken = startRenderTrial(PAGE)!;
+      await broken.run(render(fail(new ProjectRenderError({ name: "Error", message: "no" }))));
+      broken.renderedHere();
+      assertEquals(lastTimes(), ["failed", 40, 7_000]);
+    });
+  });
 
   describe("of a preview", () => {
     beforeEach(() => setEnv(PREVIEW_RENDER_STAGES_ENV, "one:trial"));
@@ -589,7 +624,7 @@ describe("rendering/project-render-trial", () => {
     const outcomes = () => logged.splice(0).map(({ outcome, reason }) => `${outcome} ${reason}`);
 
     async function visit(
-      build: (giveWay: GiveWay) => Promise<unknown>,
+      build: PageBuild,
       page = PAGE,
       notBuilt = new ModuleNotBuiltError(),
     ) {
@@ -618,6 +653,17 @@ describe("rendering/project-render-trial", () => {
       assertEquals([outcomes(), builds], [["not-built build-follows"], 2]);
       // It says nothing about the project's worker.
       assertEquals(recentRenderTrialFailure(PAGE.projectSlug, 60_000), undefined);
+    });
+
+    it("logs the time of all parts of its build", async () => {
+      await visit((_giveWay, onBuildTime) => {
+        onBuildTime(1_200);
+        onBuildTime(34);
+        return Promise.resolve();
+      });
+      await __spareBuildForTests();
+      await visit(() => Promise.resolve());
+      assertEquals(logged.at(-1)!.buildMs, 1_234);
     });
 
     it("is not built again right after a failure, and other pages go on", async () => {

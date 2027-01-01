@@ -1,4 +1,5 @@
 import { isLayoutDocumentsEnabled } from "#veryfront/rendering/layout-documents-setting.ts";
+import { getPageFileListVariant } from "#veryfront/release-assets/page-file-lists-setting.ts";
 import { relative } from "#veryfront/compat/path/index.ts";
 import type { DocumentState } from "#veryfront/routing/page-data-address.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
@@ -93,6 +94,7 @@ import { HTMLGenerator } from "./orchestrator/html.ts";
 import { SSROrchestrator } from "./orchestrator/ssr-orchestrator.ts";
 import { RenderPipeline } from "./orchestrator/pipeline.ts";
 import {
+  buildTimes,
   type IsolatedPageCheckResult,
   logIsolatedRenderCheck,
   logIsolatedRenderCheckFailure,
@@ -682,8 +684,11 @@ export class Renderer {
     if (options?.releaseAssetManifest !== undefined) {
       return options.releaseAssetManifest;
     }
-    if (options?.studioEmbed || ctx.environment !== "production") return null;
-    return await getReleaseManifestForPage(ctx.releaseId, ctx);
+    if (ctx.environment !== "production") return null;
+    return await getReleaseManifestForPage(ctx.releaseId, {
+      ...ctx,
+      studioEmbed: options?.studioEmbed,
+    });
   }
 
   private withEnvironmentCachePrefix(ctx: RenderContext, suffix: string): RenderContext {
@@ -707,6 +712,7 @@ export class Renderer {
         ctx.mode,
         releaseManifest.manifestVersion,
         isLayoutDocumentsEnabled(),
+        getPageFileListVariant(ctx.projectId, releaseManifest),
       ),
     };
   }
@@ -853,6 +859,7 @@ export class Renderer {
         recordReadyPages(
           release,
           pages.filter(({ problems }) => problems?.length === 0).map(({ path }) => path),
+          buildTimes(pages),
         );
         logIsolatedRenderCheck(release, pages, ctx.projectDir);
         if (pages.some(({ problems }) => problems === null)) return "incomplete";
@@ -917,7 +924,7 @@ export class Renderer {
           // Without a result the file is no page on its own.
           const problems = pages.length === 0 ? undefined : pages[0]?.problems;
           if (problems === null) return false;
-          recordCheckedPreviewPage(release, path, problems?.length === 0);
+          recordCheckedPreviewPage(release, path, problems?.length === 0, buildTimes(pages));
           return true;
         },
         onEdited: () => recordEditedPreviewPage(release, path),

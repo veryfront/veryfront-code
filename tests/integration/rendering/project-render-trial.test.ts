@@ -4,7 +4,7 @@
  */
 import "../../_helpers/context.ts";
 import { spy, stub } from "#std/testing/mock";
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import {
@@ -80,6 +80,7 @@ describe("rendering/project-render-trial", () => {
   ): Promise<void> {
     const checked = Promise.withResolvers<void>();
     const outcomes: string[] = [];
+    const times: unknown[] = [];
     Reflect.set(globalThis, "__renderTrialServer", true);
     Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
     Deno.env.set("WORKER_ISOLATION_API", "1");
@@ -94,9 +95,11 @@ describe("rendering/project-render-trial", () => {
       cpuShare: () => Promise.resolve(0),
     });
     __setIsolatedRenderCheckSinkForTests(() => checked.resolve());
-    __setRenderTrialSinkForTests((_message, { projectId, page, outcome, reason }) => {
+    __setRenderTrialSinkForTests((_message, context) => {
+      const { projectId, page, outcome, reason, renderMs, buildMs } = context;
       // A page that the test before rendered in the background can end only now.
       if (projectId !== `${name}-pages-production`) return;
+      if (outcome === "rendered") times.push(renderMs, buildMs);
       outcomes.push([page, outcome, reason].filter(Boolean).join(" "));
     });
     const site = {
@@ -137,6 +140,8 @@ describe("rendering/project-render-trial", () => {
       takeRuns();
       outcomes.length = 0;
       await test({ visit, startWorker, outcomes });
+      // Each page really took some time, in whole milliseconds.
+      for (const ms of times) assert(Number.isInteger(ms) && Number(ms) > 0, String(times));
     });
   }
 

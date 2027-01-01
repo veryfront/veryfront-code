@@ -8,8 +8,25 @@ order: 65
 
 The generated API modules provide typed methods for the REST operation contracts.
 Import the domain you need, for example `veryfront/api/projects` or
-`veryfront/api/execution`. Methods use the operation IDs in the API reference.
-Existing Veryfront clients and the Runs SDK continue to work.
+`veryfront/api/runs-automation`. Methods use the operation IDs in the API reference.
+The higher-level Runs client continues to work.
+
+Each public operation belongs to the same area as in the API reference:
+`accounts-access`, `agents`, `ai-gateway`, `billing-usage`, `chat`, `deploy`,
+`integrations`, `observability`, `projects` or `runs-automation`. Import the area's
+factory, such as `createAccountsAccessApi` or `createRunsAutomationApi`.
+
+The older `identity-access`, `deployments`, `execution`, `runtime`, `platform`,
+`evaluations`, `knowledge` and `mcp` API modules are removed. Find each method in
+its reference area. For example, conversation methods move to `chat`, sandbox and
+run methods to `runs-automation`, and environment methods to `projects`.
+
+## Field names
+
+Objects returned directly by the API keep the API field spelling, such as
+`page_info`. Hand-written SDK options and results use camelCase. For example,
+`IntegrationOAuthHandoff` exposes `projectId`, `connectUrl` and `expiresAt`.
+The higher-level `veryfront/runs` client retains its existing field names.
 
 ## Supply a host transport
 
@@ -84,7 +101,7 @@ uses the canonical decoder.
 
 ## Display the agent on a conversation
 
-In the execution API, `createConversation`, `getConversation`, `updateConversation`
+In the chat API, `createConversation`, `getConversation`, `updateConversation`
 and the records returned by `listConversations` omit `type` and `responding_agent_id`.
 Use `conversation.agent?.id` to identify the displayed agent. The agent can be
 `null`. Read the sender on a message to identify its author. A `type` key in
@@ -92,7 +109,7 @@ Use `conversation.agent?.id` to identify the displayed agent. The agent can be
 
 ## Read the requester on an agent run
 
-In the execution API, `listScheduleAgentRunSummaries`,
+In the runs and automation API, `listScheduleAgentRunSummaries`,
 `listConversationChildAgentRunSummaries` and
 `listAllConversationChildAgentRunSummaries` return a `requested_by_user_id` on
 each summary. Its value is a user UUID or `null` when the run has no on-behalf

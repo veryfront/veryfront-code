@@ -256,6 +256,8 @@ describe("HTTP module source capture", () => {
   });
 
   it("captures a recovered distributed graph after local cache loss", async () => {
+    // Distributed keys omit the cache directory, so isolate both modules from late refreshes.
+    const recoveryCode = 'export const load = () => import("https://recovery.invalid/entry.mjs");';
     let fetches = 0;
     await withMockFetch(async (input) => {
       fetches++;
@@ -280,11 +282,13 @@ describe("HTTP module source capture", () => {
         };
         __setDistributedCacheAccessorForTests(() => Promise.resolve(backend));
         const options = { cacheDir, importMap: { imports: {} } };
-        const fresh = await captureHttpImportsToLocal(code, options, limits);
+        const fresh = await captureHttpImportsToLocal(recoveryCode, options, limits);
+        assertEquals(fetches, 2, "cold capture must fetch the entry and child");
+        assertEquals(fresh.modules.length, 2);
         const fs = createFileSystem();
         await fs.remove(cacheDir, { recursive: true });
         __injectCachesForTests({ cachedPaths: new Map(), lastDistributedRefresh: new Map() });
-        const recovered = await captureHttpImportsToLocal(code, options, limits);
+        const recovered = await captureHttpImportsToLocal(recoveryCode, options, limits);
         const modules = (result: typeof fresh) =>
           [...result.modules].sort((a, b) => a.url.localeCompare(b.url));
         assertEquals(modules(recovered), modules(fresh));

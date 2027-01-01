@@ -22,6 +22,7 @@ function collect(
   config: VeryfrontConfig = {} as VeryfrontConfig,
   rscEnabled = false,
   looseFilesFor?: BrowserModuleInput["looseFilesFor"],
+  withPageFiles = true,
 ): Promise<BrowserModules> {
   return collectBrowserModules({
     sources: {
@@ -34,6 +35,7 @@ function collect(
     config,
     rscEnabled,
     looseFilesFor,
+    withPageFiles,
   });
 }
 
@@ -2552,6 +2554,99 @@ describe("browser modules", () => {
     }
   });
 
+  it("finds the file that the module server sends for an address", async () => {
+    const empty = "export {};";
+    const { findFile } = await collect({
+      "lib/value.ts": empty,
+      "lib/value.js": empty,
+      "lib/only.js": empty,
+      "pages/index.tsx": "export default () => null;",
+    });
+    for (
+      const [address, file] of [
+        ["lib/value.js", "lib/value.ts"],
+        ["lib/value.js.js", "lib/value.js"],
+        ["lib/value.ts", "lib/value.ts"],
+        ["lib/value", "lib/value.ts"],
+        ["lib/only.js", "lib/only.js"],
+        ["lib/missing.js", undefined],
+      ]
+    ) assertEquals(findFile(`/_vf_modules/${address}`), file, address);
+  });
+
+  it("collects the same files without what lists of single pages need", async () => {
+    const files = {
+      "pages/index.tsx": `import { load } from "../lib/load.ts";
+        export default () => <script type="module" src="/_vf_modules/lib/named.js" onLoad={load} />;`,
+      "lib/load.ts": `export const load = (name) => import("../views/" + name);`,
+      "lib/named.ts": `export {};`,
+      "lib/other.ts": `export {};`,
+      "views/first.tsx": `export default () => null;`,
+    };
+    const full = await collect(files);
+    const plain = await collect(files, undefined, false, undefined, false);
+    assertEquals(plain.paths, full.paths);
+    assertEquals([plain.loose, plain.complete], [full.loose, full.complete]);
+    assertEquals([plain.links.server.size, plain.links.browser.size], [0, 0]);
+    assertEquals([full.addressed.size > 0, plain.addressed.size], [true, 0]);
+    const open = { ...files, "lib/load.ts": `export const load = (name) => import(name);` };
+    assertEquals((await collect(open)).addressed.size > 1, true);
+    assertEquals((await collect(open, undefined, false, undefined, false)).addressed.size, 0);
+    const onServer = {
+      "app/page.tsx":
+        `export default async ({ k }) => [(await import("../views/" + k)).default, await import(k)];`,
+      "views/first.tsx": `export default () => null;`,
+    };
+    for (const withPageFiles of [true, false]) {
+      const { links } = await collect(onServer, undefined, true, undefined, withPageFiles);
+      assertEquals([links.server.size > 0, links.open.size], [
+        withPageFiles,
+        withPageFiles ? 1 : 0,
+      ]);
+    }
+    assertEquals(plain.findFile("/_vf_modules/lib/named.js"), undefined);
+  });
+
+  it("links server code to what its computed imports can load", async () => {
+    const island = `"use client"; export default () => null;`;
+    const page = (name: string) =>
+      `export default async function Page({ kind }) { return (await import(${name})).default; }`;
+    const { links, addressed } = await collect(
+      {
+        "app/fixed/page.tsx": page('"../../views/" + kind + ".tsx"'),
+        "app/same/page.tsx": page('"../../views/" + kind + ".tsx"'),
+        "app/any/page.tsx": page("kind"),
+        "views/first.tsx": `import "../ui/Island.tsx"; export default () => null;`,
+        "views/second.tsx": `export default () => null;`,
+        "ui/Island.tsx": island,
+      },
+      {} as VeryfrontConfig,
+      true,
+    );
+    const views = ["views/first.tsx", "views/second.tsx"];
+    for (const page of ["app/fixed/page.tsx", "app/same/page.tsx"]) {
+      assertEquals(links.server.get(page)?.flatMap((link) => links.server.get(link)), views);
+    }
+    assertEquals(links.server.get("views/first.tsx"), ["ui/Island.tsx"]);
+    assertEquals([...links.open], ["app/any/page.tsx"]);
+    assertEquals([...addressed], []);
+  });
+
+  it("lists what computed imports in browser code can name by its address", async () => {
+    const files = {
+      "pages/index.tsx":
+        `const pick = (name) => import("../views/" + name + ".tsx"); export default () => pick("a");`,
+      "pages/other.tsx": `import "../ui/Card.tsx"; export default () => null;`,
+      "views/first.tsx": `import "../ui/Inner.tsx"; export default () => null;`,
+      "ui/Inner.tsx": `export default () => null;`,
+      "ui/Card.tsx": `export default () => null;`,
+    };
+    assertEquals([...(await collect(files)).addressed], ["views/first.tsx"]);
+    const open = { ...files, "ui/Card.tsx": `export const open = (name) => import(name);` };
+    const { addressed, paths } = await collect(open);
+    assertEquals(addressed, new Set(paths));
+  });
+
   it("tells whether a computed import can name other files", async () => {
     for (
       const [expression, expected] of [
@@ -3640,6 +3735,188 @@ describe("browser modules", () => {
       time.tick(30_001);
       assertEquals(await list("one", "lib/a.ts"), [true, true, true, false]);
       assertEquals(checks, 2);
+    } finally {
+      register("Bundler", bundler);
+    }
+  });
+
+  it("notes files that are named with `@/`, and lists nothing for it", async () => {
+    const names = {
+      "lib/literal.ts": `export const a = "/_vf_modules/@/lib/a.js";`,
+      "lib/pattern.ts": "export const a = (n) => `/_vf_modules/@/lib/${n}.js`;",
+      "pages/script.tsx":
+        `export default () => <script type="module" src="/_vf_modules/@/lib/a.js" />;`,
+      "pages/data.tsx":
+        "export const getServerData = ({ params }) => ({ props: { src: `/_vf_modules/@/lib/${params.n}.js` } }); export default () => null;",
+      "lib/joined.ts": `const paths = { a: "../lib/a.js" };
+        export const load = (name) => fetch("/_vf_modules/@/ui/" + paths[name]);`,
+      "pages/note.mdx": `---\nscripts:\n  - src: /_vf_modules/@/lib/a.js\n---\n`,
+    };
+    for (const [path, source] of Object.entries(names)) {
+      const files: Record<string, string> = {
+        "pages/index.tsx":
+          `import "../lib/other.ts"; import "../${path}"; export default () => null;`,
+        "lib/other.ts": `export {};`,
+        "lib/a.ts": `export {};`,
+        [path]: source,
+      };
+      const { addressed, paths, findFile } = await collect(files);
+      assertEquals([addressed.has("lib/a.ts"), paths.has("lib/a.ts")], [true, false], path);
+      assertEquals(findFile("/_vf_modules/@/lib/a.js"), "lib/a.ts");
+      const plain = await collect(files, undefined, false, undefined, false);
+      assertEquals([plain.addressed.size, plain.paths], [0, paths], path);
+    }
+  });
+
+  it("notes the files that the module server finds for other spellings", async () => {
+    const script = (src: string) => `export default () => <script type="module" src=${src} />;`;
+    const cases: [target: string, source: string, other?: string][] = [
+      ["src/ui/a.tsx", script("{`/_vf_modules/ui/${n}.js`}")],
+      ["src/ui/a.tsx", script("{`/_vf_modules/@/ui/${n}.js`}")],
+      ["ui/a.ts", script("{`/_vf_modules/src/ui/${n}.js`}")],
+      ["ui/a.ts", `import { ROOT } from "../lib/root.ts"; ${script('{ROOT + "/a.js"}')}`, "/ui"],
+      ["ui/a.ts", `import { ROOT } from "../lib/root.ts"; ${script('{ROOT + "/a.js"}')}`, "/@/ui"],
+      ["ui/a.ts", `import { ROOT } from "../lib/root.ts"; ${script('{ROOT + "/ui/a.js"}')}`, "/@"],
+      ["ui/deep/a.ts", "export const load = (n) => import(`/_vf_modules/@/ui/${n}.js`);"],
+      ["src/ui/a.tsx", "export const load = (n) => import(`/_vf_modules/@/ui/${n}.js`);"],
+      ["ui/a.ts", script('"_vf_modules/ui/a.js"')],
+      ["ui/a.ts", script('"../_vf_modules/@/ui/a.js"')],
+      ["ui/a.ts", script("{`_vf_modules/ui/${n}.js`}")],
+      ["ui/a.ts", script('"/_vf_modules/./@/ui/a.js"')],
+      ["ui/a.ts", script('"/_vf_modules/ui/a.JS"')],
+      ["ui/a.ts", script('"/_vf_modules/_vf_modules/@/ui/a.js"')],
+      ["src/hooks/a.ts", script('"/_vf_modules/hooks/a.js"')],
+      ["lib/hooks/a.ts", script('"/_vf_modules/hooks/a.js"')],
+      ["ui/a.json", script('"/_vf_modules/ui/a.js"')],
+      ["lib/a.ts", script("{`/_vf_modules/@/lib/${n}.js`}")],
+      ["ui/a.ts", `/* note */ ${script('"_vf_modules/ui/a.js"')}`],
+      ["ui/a.ts", `// "_vf_modules/"\n${script('"/_vf_modules/ui/a.js"')}`],
+    ];
+    for (const [target, source, root] of cases) {
+      const files: Record<string, string> = {
+        "pages/index.tsx": source,
+        "pages/other.tsx": `import "../${target}"; export default () => null;`,
+        "lib/root.ts": `export const ROOT = "/_vf_modules${root ?? "/none"}";`,
+        "src/hooks/a.ts": `export {};`,
+        "lib/hooks/a.ts": `export {};`,
+        [target]: target.endsWith(".json") ? "{}" : `export {};`,
+      };
+      const { addressed, paths } = await collect(files);
+      const isAnyFile = root === "/@";
+      assertEquals(
+        [addressed.has(target), addressed.has("pages/other.tsx")],
+        [true, isAnyFile],
+        source,
+      );
+      const plain = await collect(files, undefined, false, undefined, false);
+      assertEquals([plain.addressed.size, plain.paths], [0, paths], source);
+    }
+  });
+
+  it("keeps what a file names when its check did not finish, and no other project waits", async () => {
+    const files = {
+      "pages/index.tsx": `import "../ui/Slow.tsx"; export default () => null;`,
+      "pages/other.tsx":
+        `import "../lib/chart.tsx"; import "../lib/plain.ts"; import "../maps/one.ts"; export default () => null;`,
+      "ui/Slow.tsx":
+        `export const load = (n) => [import("/_vf_modules/@/lib/chart.js"), import(\`/_vf_modules/maps/\${n}.js\`), "APART"];`,
+      "lib/chart.tsx": `export {};`,
+      "lib/plain.ts": `export {};`,
+      "maps/one.ts": `export {};`,
+    };
+    const bundler = resolve<Bundler>("Bundler");
+    let checks = 0;
+    register<Bundler>("Bundler", {
+      bundle: (options) => bundler.bundle(options),
+      transform: (options) => {
+        if (!options.code.includes("APART")) return bundler.transform(options);
+        checks++;
+        return Promise.reject(Object.assign(new Error("Too slow."), { name: "SourceCheckError" }));
+      },
+    });
+    try {
+      for (const projectId of ["first", "second", "first"]) {
+        const { addressed, links, provisional } = await collectBrowserModules({
+          sources: {
+            paths: new Set(Object.keys(files)),
+            read: (path) => Promise.resolve(files[path as keyof typeof files]),
+          },
+          rscEnabled: false,
+          projectId,
+          withPageFiles: true,
+        });
+        assertEquals(provisional, true);
+        assertEquals([...addressed].toSorted(), ["lib/chart.tsx", "maps/one.ts"]);
+        assertEquals([...links.open], ["ui/Slow.tsx"]);
+      }
+      assertEquals(checks, 2);
+    } finally {
+      register("Bundler", bundler);
+    }
+  });
+
+  it("matches whole folders for an unchecked file with very many computed addresses", async () => {
+    const addresses = Array.from(
+      { length: 201 },
+      (_, index) => `\`/_vf_modules/maps/\${n}-${index}.js\``,
+    );
+    const files: Record<string, string> = {
+      "pages/index.tsx":
+        `import "../ui/Many.tsx"; import "../maps/one-0.ts"; import "../maps/plain.ts"; export default () => null;`,
+      "ui/Many.tsx": `export const load = (n) => ["MANY", ${addresses.join()}];`,
+      "maps/one-0.ts": `export {};`,
+      "maps/plain.ts": `export {};`,
+    };
+    const bundler = resolve<Bundler>("Bundler");
+    register<Bundler>("Bundler", {
+      bundle: (options) => bundler.bundle(options),
+      transform: (options) =>
+        options.code.includes("MANY")
+          ? Promise.reject(Object.assign(new Error("Too slow."), { name: "SourceCheckError" }))
+          : bundler.transform(options),
+    });
+    try {
+      const { addressed } = await collect(files);
+      assertEquals([...addressed].toSorted(), ["maps/one-0.ts", "maps/plain.ts"]);
+    } finally {
+      register("Bundler", bundler);
+    }
+  });
+
+  it("checks a file again for another project", async () => {
+    const files: Record<string, string> = {
+      "pages/index.tsx": `import "../lib/large"; import { text } from "../lib/text";
+        export default () => <script type="module">{text}</script>;`,
+      "lib/large.ts": `import "./a"; export const large = "SLOW_ONCE";`,
+      "lib/text.ts": `export const text = 'import "/_vf_modules/lib/b.js"; "SLOW_ONCE"';`,
+      "lib/a.ts": `export {};`,
+      "lib/b.ts": `export {};`,
+    };
+    const bundler = resolve<Bundler>("Bundler");
+    let isSlow = true;
+    register<Bundler>("Bundler", {
+      bundle: (options) => bundler.bundle(options),
+      transform: (options) =>
+        isSlow && options.code.includes("SLOW_ONCE")
+          ? Promise.reject(Object.assign(new Error("Too slow."), { name: "SourceCheckError" }))
+          : bundler.transform(options),
+    });
+    const list = async (projectId: string) => {
+      const { paths, provisional } = await collectBrowserModules({
+        sources: {
+          paths: new Set(Object.keys(files)),
+          read: (path) => Promise.resolve(files[path]!),
+        },
+        rscEnabled: false,
+        projectId,
+      });
+      return [paths.has("lib/a.ts"), paths.has("lib/b.ts"), provisional];
+    };
+    try {
+      assertEquals(await list("first"), [false, false, true]);
+      isSlow = false;
+      assertEquals(await list("first"), [false, false, true]);
+      assertEquals(await list("second"), [true, true, false]);
     } finally {
       register("Bundler", bundler);
     }

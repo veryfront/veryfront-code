@@ -1,416 +1,56 @@
 [
   {
-    "reason": "Use named lookup, enumeration and registration functions for every public registry",
-    "migration": "Replace toolRegistry, promptRegistry, resourceRegistry and skillRegistry imports with getX/getAllX/registerX from the same entry point. Use getAllAgents for an ID-keyed agent snapshot. Replace toolRegistry.get(id) with getTool(id), registry.getAll() with getAllX(), and registry.register(id, value) with registerX(id, value). Pass { get: getTool } to workflow executors.",
+    "reason": "Align generated SDK areas with the API reference and hand-written OAuth handoff fields with SDK naming.",
+    "migration": "Import moved REST methods from their API reference area using the factories listed in the Breaking changelog. Replace IntegrationOAuthHandoff.project_id, connect_url and expires_at with projectId, connectUrl and expiresAt. API response field spelling and CLI JSON output stay unchanged.",
     "breaks": [
-      "./prompt#promptRegistry export-removed",
-      "./resource#resourceRegistry export-removed",
-      "./skill#skillRegistry export-removed",
-      "./skill#skillRegistry no-longer-stable",
-      "./tool#toolRegistry export-removed",
-      "./tool#toolRegistry no-longer-stable"
+      "./api/agents#createAgentsApi changed",
+      "./api/ai-gateway#createAiGatewayApi changed",
+      "./api/billing-usage#createBillingUsageApi changed",
+      "./api/deployments entry-removed",
+      "./api/deployments no-longer-stable",
+      "./api/evaluations entry-removed",
+      "./api/evaluations no-longer-stable",
+      "./api/execution entry-removed",
+      "./api/execution no-longer-stable",
+      "./api/identity-access entry-removed",
+      "./api/identity-access no-longer-stable",
+      "./api/integrations#createIntegrationsApi changed",
+      "./api/knowledge entry-removed",
+      "./api/knowledge no-longer-stable",
+      "./api/mcp entry-removed",
+      "./api/mcp no-longer-stable",
+      "./api/observability#createObservabilityApi changed",
+      "./api/platform entry-removed",
+      "./api/platform no-longer-stable",
+      "./api/projects#createProjectsApi changed",
+      "./api/runtime entry-removed",
+      "./api/runtime no-longer-stable",
+      "./integrations#IntegrationOAuthHandoff changed"
     ],
     "digests": {
-      "./prompt#promptRegistry export-removed": "removed",
-      "./resource#resourceRegistry export-removed": "removed",
-      "./skill#skillRegistry export-removed": "removed",
-      "./tool#toolRegistry export-removed": "removed",
-      "./tool#toolRegistry no-longer-stable": "removed",
-      "./skill#skillRegistry no-longer-stable": "removed"
-    }
-  },
-  {
-    "reason": "Use provider-qualified OAuth service names consistently",
-    "migration": "Rename calendarConfig to googleCalendarConfig, driveConfig to googleDriveConfig, sheetsConfig to googleSheetsConfig, docsGoogleConfig to googleDocsConfig, gmailConfig to googleGmailConfig, outlookConfig to microsoftOutlookConfig, oneDriveConfig to microsoftOneDriveConfig, teamsConfig to microsoftTeamsConfig, sharePointConfig to microsoftSharePointConfig, jiraConfig to atlassianJiraConfig, confluenceConfig to atlassianConfluenceConfig and bitbucketConfig to atlassianBitbucketConfig.",
-    "breaks": [
-      "./oauth#bitbucketConfig export-removed",
-      "./oauth#calendarConfig export-removed",
-      "./oauth#confluenceConfig export-removed",
-      "./oauth#docsGoogleConfig export-removed",
-      "./oauth#driveConfig export-removed",
-      "./oauth#gmailConfig export-removed",
-      "./oauth#jiraConfig export-removed",
-      "./oauth#oneDriveConfig export-removed",
-      "./oauth#outlookConfig export-removed",
-      "./oauth#sharePointConfig export-removed",
-      "./oauth#sheetsConfig export-removed",
-      "./oauth#teamsConfig export-removed"
-    ],
-    "digests": {
-      "./oauth#bitbucketConfig export-removed": "removed",
-      "./oauth#calendarConfig export-removed": "removed",
-      "./oauth#confluenceConfig export-removed": "removed",
-      "./oauth#docsGoogleConfig export-removed": "removed",
-      "./oauth#driveConfig export-removed": "removed",
-      "./oauth#gmailConfig export-removed": "removed",
-      "./oauth#jiraConfig export-removed": "removed",
-      "./oauth#oneDriveConfig export-removed": "removed",
-      "./oauth#outlookConfig export-removed": "removed",
-      "./oauth#sharePointConfig export-removed": "removed",
-      "./oauth#sheetsConfig export-removed": "removed",
-      "./oauth#teamsConfig export-removed": "removed"
-    }
-  },
-  {
-    "reason": "A schedule file can name the release environment with the optional runtimeTargetEnvironmentId field.",
-    "migration": "No application change is required. Set runtimeTargetEnvironmentId to the project environment UUID to select its deployed release.",
-    "compatible": true,
-    "breaks": [
-      "./schedule#ScheduleDefinition changed"
-    ],
-    "digests": {
-      "./schedule#ScheduleDefinition changed": "cd6836f1ca6b"
-    }
-  },
-  {
-    "reason": "Agent refers to the response schema whose usage drops deprecated USD charge fields.",
-    "migration": "Read costCredits for customer charges. Provider costs remain in USD.",
-    "breaks": [
-      "./agent#Agent changed"
-    ],
-    "digests": {
-      "./agent#Agent changed": "d11191d3c574"
-    }
-  },
-  {
-    "reason": "AgentConfig refers to the response schema whose usage drops deprecated USD charge fields.",
-    "migration": "Read costCredits for customer charges. Provider costs remain in USD.",
-    "breaks": [
-      "./agent#AgentConfig changed"
-    ],
-    "digests": {
-      "./agent#AgentConfig changed": "f80835edb192"
-    }
-  },
-  {
-    "reason": "Chat metadata omits deprecated customer charges in USD and costUsd.",
-    "migration": "Read costCredits for customer charges. Provider costs remain in USD.",
-    "breaks": [
-      "./chat#ChatMessageMetadata changed"
-    ],
-    "digests": {
-      "./chat#ChatMessageMetadata changed": "bd8eeaad8a8e"
-    }
-  },
-  {
-    "reason": "Comparison policies reject unmeasured USD charge metrics and costUsd.",
-    "migration": "Use costCredits for constraints and objectives and recalculate thresholds in credits.",
-    "breaks": [
-      "./eval#EvalModelComparisonMetricName changed"
-    ],
-    "digests": {
-      "./eval#EvalModelComparisonMetricName changed": "429454a39ff8"
-    }
-  },
-  {
-    "reason": "Per-model summaries omit deprecated USD charge fields.",
-    "migration": "Read costCredits for customer charges. Provider costs remain in USD.",
-    "breaks": [
-      "./eval#EvalModelReportSummary changed"
-    ],
-    "digests": {
-      "./eval#EvalModelReportSummary changed": "d7a0ef0b3cac"
-    }
-  },
-  {
-    "reason": "Eval record usage omits deprecated USD charge fields.",
-    "migration": "Read costCredits for customer charges. Provider costs remain in USD.",
-    "breaks": [
-      "./eval#EvalUsage changed"
-    ],
-    "digests": {
-      "./eval#EvalUsage changed": "fc3184be3ece"
-    }
-  },
-  {
-    "reason": "Eval report totals omit deprecated USD charge fields.",
-    "migration": "Read costCredits for customer charges. Provider costs remain in USD.",
-    "breaks": [
-      "./eval#EvalUsageSummary changed"
-    ],
-    "digests": {
-      "./eval#EvalUsageSummary changed": "9b148bd329d3"
-    }
-  },
-  {
-    "reason": "Agent response usage omits deprecated USD charge fields.",
-    "migration": "Read costCredits for customer charges. Provider costs remain in USD.",
-    "breaks": [
-      "src/agent/schemas/agent.schema#getAgentResponseSchema changed"
-    ],
-    "digests": {
-      "src/agent/schemas/agent.schema#getAgentResponseSchema changed": "4be488255b97"
-    }
-  },
-  {
-    "reason": "useChatScroll and UseChatScrollResult take an optional second type argument for the element of contentRef. It defaults to HTMLElement, the type used before.",
-    "migration": "None. To attach contentRef to a div, call useChatScroll<HTMLDivElement, HTMLDivElement>().",
-    "compatible": true,
-    "breaks": [
-      "./chat#useChatScroll changed"
-    ],
-    "digests": {
-      "./chat#useChatScroll changed": "73e9fb26f608"
-    }
-  },
-  {
-    "reason": "UseChatScrollResult takes the same optional second type argument as useChatScroll. It defaults to HTMLElement, the type used before.",
-    "migration": "None.",
-    "compatible": true,
-    "breaks": [
-      "./chat#UseChatScrollResult changed"
-    ],
-    "digests": {
-      "./chat#UseChatScrollResult changed": "06511ab86ed3"
-    }
-  },
-  {
-    "reason": "UploadHandlerConfig gains optional settings from the published guide.",
-    "migration": "No change required. Existing configurations remain valid.",
-    "compatible": true,
-    "breaks": [
-      "./embedding#UploadHandlerConfig changed"
-    ],
-    "digests": {
-      "./embedding#UploadHandlerConfig changed": "05e08c696e13"
-    }
-  },
-  {
-    "reason": "Agent.respond takes optional route options. The one-argument form remains available, but how routes supply context changes.",
-    "migration": "Pass route context with agent.respond(request, { context }). Keep system instructions on the agent.",
-    "breaks": [
-      "./agent#Agent changed"
-    ],
-    "digests": {
-      "./agent#Agent changed": "6848efd6a0f5"
-    }
-  },
-  {
-    "reason": "APIRoute and WorkflowHandlerOptions gain an optional maxBodySize setting for the new request size default.",
-    "migration": "If you host the app yourself, export maxBodySize in bytes from routes that take requests over 1 MiB. For workflow requests over 10 MiB, set it in the workflow handler options too.",
-    "breaks": [
-      "./workflow#WorkflowHandlerOptions changed",
-      ".#APIRoute changed"
-    ],
-    "digests": {
-      "./workflow#WorkflowHandlerOptions changed": "813aa5018933",
-      ".#APIRoute changed": "37752262e080"
-    }
-  },
-  {
-    "reason": "OAuth callback options include a current-user resolver as part of browser transaction completion.",
-    "migration": "Complete OAuth connections in the initiating browser. Custom start or callback routes must forward the framework response headers, including Set-Cookie. Provide getUserId to check the current signed-in user.",
-    "breaks": [
-      "./oauth#OAuthCallbackHandlerOptions changed"
-    ],
-    "digests": {
-      "./oauth#OAuthCallbackHandlerOptions changed": "98565355c62a"
-    }
-  },
-  {
-    "reason": "AgentConfig.security accepts an object with output settings alongside false, including the optional output.filterStreamedPII.",
-    "migration": "Existing configurations stay valid. If you read agent.config.security, handle an object as well as false.",
-    "breaks": [
-      "./agent#AgentConfig changed"
-    ],
-    "digests": {
-      "./agent#AgentConfig changed": "53997bf3979a"
-    }
-  },
-  {
-    "reason": "Agent refers to AgentConfig, whose security setting accepts an object alongside false. Agent itself has no further change.",
-    "migration": "Follow the AgentConfig.security guidance. The earlier guidance for agent.respond still applies.",
-    "breaks": [
-      "./agent#Agent changed"
-    ],
-    "digests": {
-      "./agent#Agent changed": "c4f0ae6b1c8c"
-    }
-  },
-  {
-    "reason": "AgentConfig gains the optional answers setting: the answers a workflow step asks the agent for.",
-    "migration": "None. Existing configurations stay valid; a project may add answers to an agent its workflows branch on.",
-    "compatible": true,
-    "breaks": [
-      "./agent#AgentConfig changed"
-    ],
-    "digests": {
-      "./agent#AgentConfig changed": "c164231d72d6"
-    }
-  },
-  {
-    "reason": "Agent refers to AgentConfig, which gains the optional answers setting. Agent itself has no further change.",
-    "migration": "None. Follow the AgentConfig.answers note.",
-    "compatible": true,
-    "breaks": [
-      "./agent#Agent changed"
-    ],
-    "digests": {
-      "./agent#Agent changed": "1c4c7838f98d"
-    }
-  },
-  {
-    "reason": "OKF 0.3 inspection adds optional context and returns lifecycle diagnostics with an expanded code union.",
-    "migration": "Existing calls remain valid. Handle new diagnostic codes in exhaustive consumers and use severity or envelopeConforms to reject errors.",
-    "breaks": [
-      "./knowledge#inspectOkfDocument changed"
-    ],
-    "digests": {
-      "./knowledge#inspectOkfDocument changed": "e9c2773cce14"
-    }
-  },
-  {
-    "reason": "OKF 0.3 requires additional diagnostic codes and explicit severity and rule fields.",
-    "migration": "Handle new codes in exhaustive switches. Include severity and rule in typed fixtures; reject only severity error.",
-    "breaks": [
-      "./knowledge#OkfDocumentDiagnostic changed"
-    ],
-    "digests": {
-      "./knowledge#OkfDocumentDiagnostic changed": "e0f18a069846"
-    }
-  },
-  {
-    "reason": "OKF 0.3 inspection exposes companion paths and optional trust, lifecycle and sources, and carries the expanded diagnostic union.",
-    "migration": "Include companionPaths in typed fixtures, using [] without assets. Handle new diagnostic codes and distinguish warnings from errors.",
-    "breaks": [
-      "./knowledge#OkfDocumentInspection changed"
-    ],
-    "digests": {
-      "./knowledge#OkfDocumentInspection changed": "7ba00f9f07df"
-    }
-  },
-  {
-    "reason": "Gate failures carry the label of the failed check, so a report names it in plain words.",
-    "migration": "None. The new label property is optional.",
-    "compatible": true,
-    "breaks": [
-      "./eval#EvalGateFailureSummary changed"
-    ],
-    "digests": {
-      "./eval#EvalGateFailureSummary changed": "e122f8355902"
-    }
-  },
-  {
-    "reason": "PromptConfig adds the optional suggestionSource content selection while keeping unmarked prompts unchanged.",
-    "migration": "No application change is required. The optional marker selects non-empty static content for a starter.",
-    "compatible": true,
-    "breaks": [
-      "src/prompt/schemas/prompt.schema#getPromptConfigSchema changed"
-    ],
-    "digests": {
-      "src/prompt/schemas/prompt.schema#getPromptConfigSchema changed": "a5ed76e441d6"
-    }
-  },
-  {
-    "reason": "Clean entry points before 1.0: one name per thing, and only promised names in veryfront/knowledge and veryfront/sandbox",
-    "migration": "Knowledge: drop Project from the name, for example projectKnowledge() is knowledge(). Use knowledge().lookup() for searchProjectKnowledge(). Sandbox: use LazySandbox, createSandboxShellTools() and CreateSandboxBashTool. See the changelog",
-    "breaks": [
-      "./knowledge#createSearchKnowledgeTool changed",
-      "./knowledge#CreateSearchKnowledgeToolOptions changed",
-      "./knowledge#enableHostKnowledgeSearch export-removed",
-      "./knowledge#findUnmatchedProjectKnowledgeScopeIncludes export-removed",
-      "./knowledge#formatKnowledgeContext export-removed",
-      "./knowledge#HostKnowledgeSearch export-removed",
-      "./knowledge#normalizedProjectKnowledgeScopeGrantsAnyPath export-removed",
-      "./knowledge#NormalizedProjectKnowledgeScopeSelector export-removed",
-      "./knowledge#normalizeKnowledgeQuery export-removed",
-      "./knowledge#normalizeProjectKnowledgeScopeSelector export-removed",
-      "./knowledge#OKF_SPEC_REVISION export-removed",
-      "./knowledge#OKF_SPEC_VERSION export-removed",
-      "./knowledge#projectKnowledge export-removed",
-      "./knowledge#ProjectKnowledge export-removed",
-      "./knowledge#ProjectKnowledgeConfig export-removed",
-      "./knowledge#ProjectKnowledgeLookupFrontmatterField export-removed",
-      "./knowledge#ProjectKnowledgeLookupInput export-removed",
-      "./knowledge#ProjectKnowledgeLookupItem export-removed",
-      "./knowledge#ProjectKnowledgeLookupOutput export-removed",
-      "./knowledge#ProjectKnowledgeLookupPageInfo export-removed",
-      "./knowledge#ProjectKnowledgeLookupShard export-removed",
-      "./knowledge#ProjectKnowledgeResult export-removed",
-      "./knowledge#ProjectKnowledgeRetrieveOptions export-removed",
-      "./knowledge#ProjectKnowledgeScopeSelector export-removed",
-      "./knowledge#projectKnowledgeScopeSelectorGrantsAnyPath export-removed",
-      "./knowledge#SearchKnowledgeTool changed",
-      "./knowledge#searchProjectKnowledge export-removed",
-      "./knowledge#searchRunProjectKnowledge export-removed",
-      "./sandbox#AgentServiceSandboxBackgroundCommandClient export-removed",
-      "./sandbox#AgentServiceSandboxClient export-removed",
-      "./sandbox#AgentServiceSandboxClientOptions export-removed",
-      "./sandbox#AgentServiceSandboxToolsOptions export-removed",
-      "./sandbox#AgentServiceSandboxToolsResult export-removed",
-      "./sandbox#createAgentServiceSandboxClient export-removed",
-      "./sandbox#createAgentServiceSandboxTools export-removed",
-      "./sandbox#createHostedSandboxClient export-removed",
-      "./sandbox#createHostedSandboxTools export-removed",
-      "./sandbox#HostedSandboxBackgroundCommandClient export-removed",
-      "./sandbox#HostedSandboxClient export-removed",
-      "./sandbox#HostedSandboxClientOptions export-removed",
-      "./sandbox#HostedSandboxToolsOptions export-removed",
-      "./sandbox#HostedSandboxToolsResult export-removed",
-      "./sandbox#normalizeBashToolSet export-removed",
-      "./sandbox#renameSandboxFileTools export-removed",
-      "./sandbox#resolveDefaultSandboxRuntimeEndpoint export-removed",
-      "./sandbox#unwrapSandboxWorkingDirectoryCommand export-removed"
-    ],
-    "digests": {
-      "./knowledge#createSearchKnowledgeTool changed": "f7437e77a09d",
-      "./knowledge#CreateSearchKnowledgeToolOptions changed": "a011f5ac06eb",
-      "./knowledge#enableHostKnowledgeSearch export-removed": "removed",
-      "./knowledge#findUnmatchedProjectKnowledgeScopeIncludes export-removed": "removed",
-      "./knowledge#formatKnowledgeContext export-removed": "removed",
-      "./knowledge#HostKnowledgeSearch export-removed": "removed",
-      "./knowledge#normalizedProjectKnowledgeScopeGrantsAnyPath export-removed": "removed",
-      "./knowledge#NormalizedProjectKnowledgeScopeSelector export-removed": "removed",
-      "./knowledge#normalizeKnowledgeQuery export-removed": "removed",
-      "./knowledge#normalizeProjectKnowledgeScopeSelector export-removed": "removed",
-      "./knowledge#OKF_SPEC_REVISION export-removed": "removed",
-      "./knowledge#OKF_SPEC_VERSION export-removed": "removed",
-      "./knowledge#projectKnowledge export-removed": "removed",
-      "./knowledge#ProjectKnowledge export-removed": "removed",
-      "./knowledge#ProjectKnowledgeConfig export-removed": "removed",
-      "./knowledge#ProjectKnowledgeLookupFrontmatterField export-removed": "removed",
-      "./knowledge#ProjectKnowledgeLookupInput export-removed": "removed",
-      "./knowledge#ProjectKnowledgeLookupItem export-removed": "removed",
-      "./knowledge#ProjectKnowledgeLookupOutput export-removed": "removed",
-      "./knowledge#ProjectKnowledgeLookupPageInfo export-removed": "removed",
-      "./knowledge#ProjectKnowledgeLookupShard export-removed": "removed",
-      "./knowledge#ProjectKnowledgeResult export-removed": "removed",
-      "./knowledge#ProjectKnowledgeRetrieveOptions export-removed": "removed",
-      "./knowledge#ProjectKnowledgeScopeSelector export-removed": "removed",
-      "./knowledge#projectKnowledgeScopeSelectorGrantsAnyPath export-removed": "removed",
-      "./knowledge#SearchKnowledgeTool changed": "6d55e015011a",
-      "./knowledge#searchProjectKnowledge export-removed": "removed",
-      "./knowledge#searchRunProjectKnowledge export-removed": "removed",
-      "./sandbox#AgentServiceSandboxBackgroundCommandClient export-removed": "removed",
-      "./sandbox#AgentServiceSandboxClient export-removed": "removed",
-      "./sandbox#AgentServiceSandboxClientOptions export-removed": "removed",
-      "./sandbox#AgentServiceSandboxToolsOptions export-removed": "removed",
-      "./sandbox#AgentServiceSandboxToolsResult export-removed": "removed",
-      "./sandbox#createAgentServiceSandboxClient export-removed": "removed",
-      "./sandbox#createAgentServiceSandboxTools export-removed": "removed",
-      "./sandbox#createHostedSandboxClient export-removed": "removed",
-      "./sandbox#createHostedSandboxTools export-removed": "removed",
-      "./sandbox#HostedSandboxBackgroundCommandClient export-removed": "removed",
-      "./sandbox#HostedSandboxClient export-removed": "removed",
-      "./sandbox#HostedSandboxClientOptions export-removed": "removed",
-      "./sandbox#HostedSandboxToolsOptions export-removed": "removed",
-      "./sandbox#HostedSandboxToolsResult export-removed": "removed",
-      "./sandbox#normalizeBashToolSet export-removed": "removed",
-      "./sandbox#renameSandboxFileTools export-removed": "removed",
-      "./sandbox#resolveDefaultSandboxRuntimeEndpoint export-removed": "removed",
-      "./sandbox#unwrapSandboxWorkingDirectoryCommand export-removed": "removed"
-    }
-  },
-  {
-    "reason": "The optional filesystem history method is now getDependencyMetadataHistory. APIRoute refers to the same adapter through the route context, so its declaration digest changes too.",
-    "migration": "Rename readDependencyMetadataHistory to getDependencyMetadataHistory in custom filesystem adapters and calls. The arguments and result are unchanged. No route changes are required.",
-    "breaks": [
-      ".#APIRoute changed",
-      "src/platform/adapters/base#FileSystemAdapter changed"
-    ],
-    "digests": {
-      ".#APIRoute changed": "5f7ae8c4e1ed",
-      "src/platform/adapters/base#FileSystemAdapter changed": "b775170292fa"
+      "./api/agents#createAgentsApi changed": "544865e0ab70",
+      "./api/ai-gateway#createAiGatewayApi changed": "3b2c31eada28",
+      "./api/billing-usage#createBillingUsageApi changed": "13d365490454",
+      "./api/deployments entry-removed": "removed",
+      "./api/evaluations entry-removed": "removed",
+      "./api/execution entry-removed": "removed",
+      "./api/identity-access entry-removed": "removed",
+      "./api/integrations#createIntegrationsApi changed": "49a336b4cbf8",
+      "./api/knowledge entry-removed": "removed",
+      "./api/mcp entry-removed": "removed",
+      "./api/observability#createObservabilityApi changed": "65d72fc65ec1",
+      "./api/platform entry-removed": "removed",
+      "./api/projects#createProjectsApi changed": "402962c42413",
+      "./api/runtime entry-removed": "removed",
+      "./integrations#IntegrationOAuthHandoff changed": "e0529fbb0205",
+      "./api/deployments no-longer-stable": "removed",
+      "./api/evaluations no-longer-stable": "removed",
+      "./api/execution no-longer-stable": "removed",
+      "./api/identity-access no-longer-stable": "removed",
+      "./api/knowledge no-longer-stable": "removed",
+      "./api/mcp no-longer-stable": "removed",
+      "./api/platform no-longer-stable": "removed",
+      "./api/runtime no-longer-stable": "removed"
     }
   },
   {

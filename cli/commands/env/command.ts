@@ -1,5 +1,5 @@
 import { type ApiConfig, createApiConfig, readVeryfrontApiProblem } from "veryfront/api";
-import { createRuntimeApi } from "veryfront/api/runtime";
+import { createProjectsApi } from "veryfront/api/projects";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import { getStdinReader, isInteractive, type StdinReader } from "veryfront/internal/platform";
 
@@ -558,7 +558,7 @@ export async function createEnvironment(
     createApiConfig({ apiUrl: targetConfig.apiUrl, authToken: targetConfig.apiToken });
   // Generate once per invocation so any replay of this request keeps the same key.
   const idempotencyKey = `env-create:${crypto.randomUUID()}`;
-  const api = createRuntimeApi({
+  const api = createProjectsApi({
     transport: {
       request(path, init) {
         const headers = new Headers(init?.headers);

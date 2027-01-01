@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { RESOURCE_NOT_FOUND } from "#veryfront/errors";
 import { assertEquals, assertExists, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
@@ -8,6 +9,7 @@ import {
   getReadyManifestForBrowserModuleAdmission,
   getReadyManifestForRender,
   getReadyManifestForRenderAsync,
+  isManifestUnread,
   registerManifestFetcherForRelease,
 } from "./manifest-cache.ts";
 import { FakeTime } from "#std/testing/time";
@@ -347,6 +349,25 @@ describe("release asset manifest fetcher ownership", () => {
 
     assertEquals(signal?.aborted, true);
     assertEquals(await pendingRead, null);
+  });
+
+  it("tells a failed read from a release without a usable manifest", async () => {
+    const fail = (name: string) => () =>
+      Promise.reject(Object.assign(new Error("failed"), { name }));
+    const missing = RESOURCE_NOT_FOUND.create({ detail: "missing", status: 404 });
+    const cases: Array<[Parameters<typeof registerManifestFetcherForRelease>[1], boolean]> = [
+      [() => Promise.resolve(null), false],
+      [() => Promise.reject(missing), false],
+      [fail("ZodError"), false],
+      [() => Promise.resolve(readyManifestResponse("release-2", 1)), false],
+      [fail("TypeError"), true],
+    ];
+    for (const [fetcher, isUnread] of cases) {
+      registerManifestFetcherForRelease("release-1", fetcher);
+      assertEquals(await getReadyManifestForRenderAsync("release-1"), null);
+      assertEquals(isManifestUnread("release-1"), isUnread);
+    }
+    assertEquals(isManifestUnread("release-without-a-server"), false);
   });
 
   it("rejects a manifest returned for a different release", async () => {

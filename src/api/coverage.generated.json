@@ -1,81 +1,81 @@
 [
   {
     "operationId": "acceptAccountInvitation",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "acceptRecipientAccountInvitation",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "acceptSsoLink",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "addAccountApproverGroupMember",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "appendEmbeddingContexts",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "appendExactEmbeddingContexts",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "appendExactRunEvents",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "appendRunEvents",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "authorizeMcpOAuthClient",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
     "excluded": "OAuth 2.0 authorization endpoint: it redirects the browser to consent and back to the client (RFC 6749 section 4.1.1)."
   },
   {
     "operationId": "callMcpTool",
-    "domain": "mcp",
+    "domain": "integrations",
     "internal": false,
     "excluded": "The MCP transport endpoint: MCP clients call it, not a Veryfront SDK method."
   },
   {
     "operationId": "cancelInputRequest",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "cancelRun",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "cancelSandboxBackgroundCommand",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "cancelSubscription",
@@ -115,15 +115,15 @@
   },
   {
     "operationId": "checkSandboxHealth",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "checkSandboxReadiness",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "checkSlackOwnAppToken",
@@ -133,27 +133,27 @@
   },
   {
     "operationId": "claimAgentWorkerRun",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "claimExactAgentWorkerRun",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "claimRunRuntimeAdmission",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "clearApiKeyInferenceLimits",
-    "domain": "billing-usage",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "billing-usage"
+    "module": "accounts-access"
   },
   {
     "operationId": "commit",
@@ -193,69 +193,69 @@
   },
   {
     "operationId": "completeSsoSignIn",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
     "excluded": "The identity provider redirects the browser here."
   },
   {
     "operationId": "createAccessToken",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "createAccount",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "createAccountAccessInvitation",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "createAccountAgentChatAttachment",
-    "domain": "agents",
+    "domain": "chat",
     "internal": false,
-    "module": "agents"
+    "module": "chat"
   },
   {
     "operationId": "createAccountApiKey",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "createAccountApproverGroup",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "createAccountDelegatedAudience",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "createAccountEmailDomain",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "createAccountInvitation",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "createAccountInvitationLink",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "createAccountProject",
@@ -265,15 +265,15 @@
   },
   {
     "operationId": "createAccountScimToken",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "createAccountSsoConnection",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "createAgent",
@@ -289,9 +289,9 @@
   },
   {
     "operationId": "createAgentLabel",
-    "domain": "agents",
+    "domain": "projects",
     "internal": false,
-    "module": "agents"
+    "module": "projects"
   },
   {
     "operationId": "createAgentPushRuntimeService",
@@ -301,15 +301,15 @@
   },
   {
     "operationId": "createAgentWorker",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "createApiKey",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "createBillingPortalSession",
@@ -355,27 +355,27 @@
   },
   {
     "operationId": "createConversation",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "createConversationMessage",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "createConversationMessageBranch",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "createConversationParticipant",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "createCreditCheckout",
@@ -391,45 +391,45 @@
   },
   {
     "operationId": "createDeployment",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "createDeviceAuthorization",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
     "excluded": "CLI sign-in exchange using the device authorization flow (RFC 8628)."
   },
   {
     "operationId": "createDomain",
-    "domain": "runtime",
+    "domain": "deploy",
     "internal": false,
-    "module": "runtime"
+    "module": "deploy"
   },
   {
     "operationId": "createEnvironment",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "createEnvironmentAccessToken",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "createEnvironmentVariable",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "createEval",
-    "domain": "evaluations",
+    "domain": "agents",
     "internal": false,
-    "module": "evaluations"
+    "module": "agents"
   },
   {
     "operationId": "createExternalFile",
@@ -451,15 +451,15 @@
   },
   {
     "operationId": "createInputResponse",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "createMagicLinkRequest",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "createProject",
@@ -475,9 +475,9 @@
   },
   {
     "operationId": "createProjectInvitation",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "createProjectLabel",
@@ -511,75 +511,75 @@
   },
   {
     "operationId": "createRelease",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "createRetrievalDocument",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "createRun",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "createRunCancellationAcknowledgement",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "createRunEventToken",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "createRunHeartbeat",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "createRunInputRequest",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "createRunPauseAcknowledgement",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "createSandbox",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "createSchedule",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "createServer",
-    "domain": "runtime",
+    "domain": "deploy",
     "internal": false,
-    "module": "runtime"
+    "module": "deploy"
   },
   {
     "operationId": "createServerEnvironmentLink",
-    "domain": "runtime",
+    "domain": "deploy",
     "internal": false,
-    "module": "runtime"
+    "module": "deploy"
   },
   {
     "operationId": "createSkill",
@@ -637,39 +637,39 @@
   },
   {
     "operationId": "createWebhook",
-    "domain": "execution",
+    "domain": "integrations",
     "internal": false,
-    "module": "execution"
+    "module": "integrations"
   },
   {
     "operationId": "createWorkflow",
-    "domain": "agents",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "agents"
+    "module": "runs-automation"
   },
   {
     "operationId": "decideMcpAuthorizationRequest",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "declineRecipientAccountInvitation",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "declineSsoLink",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "deleteAccountAgentChat",
-    "domain": "agents",
+    "domain": "chat",
     "internal": false,
-    "module": "agents"
+    "module": "chat"
   },
   {
     "operationId": "deleteAccountAgentDelegationAllowance",
@@ -679,21 +679,21 @@
   },
   {
     "operationId": "deleteAccountApiKey",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "deleteAccountApproverGroup",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "deleteAccountEmailDomain",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "deleteAccountInferencePolicy",
@@ -703,33 +703,33 @@
   },
   {
     "operationId": "deleteAccountInvitation",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "deleteAccountInvitationAccess",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "deleteAccountMember",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "deleteAccountScimToken",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "deleteAccountSsoConnection",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "deleteAgent",
@@ -739,21 +739,21 @@
   },
   {
     "operationId": "deleteAgentLabel",
-    "domain": "agents",
+    "domain": "projects",
     "internal": false,
-    "module": "agents"
+    "module": "projects"
   },
   {
     "operationId": "deleteAgentWorker",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "deleteApiKey",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "deleteBranch",
@@ -787,15 +787,15 @@
   },
   {
     "operationId": "deleteCacheEntries",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "deleteCacheEntry",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "deleteChannel",
@@ -805,9 +805,9 @@
   },
   {
     "operationId": "deleteChunkEmbedding",
-    "domain": "knowledge",
+    "domain": "projects",
     "internal": false,
-    "module": "knowledge"
+    "module": "projects"
   },
   {
     "operationId": "deleteConnection",
@@ -817,63 +817,63 @@
   },
   {
     "operationId": "deleteConversation",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "deleteConversationMessage",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "deleteConversationParticipant",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "deleteCurrentUser",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "deleteCurrentUserAvatar",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "deleteDeployment",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "deleteDomain",
-    "domain": "runtime",
+    "domain": "deploy",
     "internal": false,
-    "module": "runtime"
+    "module": "deploy"
   },
   {
     "operationId": "deleteEnvironment",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "deleteEnvironmentVariable",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "deleteEval",
-    "domain": "evaluations",
+    "domain": "agents",
     "internal": false,
-    "module": "evaluations"
+    "module": "agents"
   },
   {
     "operationId": "deleteExternalFile",
@@ -925,9 +925,9 @@
   },
   {
     "operationId": "deleteProjectInvitation",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "deleteProjectLabel",
@@ -943,9 +943,9 @@
   },
   {
     "operationId": "deleteProjectMember",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "deleteProjectResource",
@@ -961,51 +961,51 @@
   },
   {
     "operationId": "deleteRelease",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "deleteRetrievalDocument",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "deleteRun",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "deleteSandbox",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "deleteSchedule",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "deleteServer",
-    "domain": "runtime",
+    "domain": "deploy",
     "internal": false,
-    "module": "runtime"
+    "module": "deploy"
   },
   {
     "operationId": "deleteServerEnvironmentLink",
-    "domain": "runtime",
+    "domain": "deploy",
     "internal": false,
-    "module": "runtime"
+    "module": "deploy"
   },
   {
     "operationId": "deleteSession",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "deleteSkill",
@@ -1063,15 +1063,15 @@
   },
   {
     "operationId": "deleteWebhook",
-    "domain": "execution",
+    "domain": "integrations",
     "internal": false,
-    "module": "execution"
+    "module": "integrations"
   },
   {
     "operationId": "deleteWorkflow",
-    "domain": "agents",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "agents"
+    "module": "runs-automation"
   },
   {
     "operationId": "disconnectProjectMcpServerOAuth",
@@ -1087,15 +1087,15 @@
   },
   {
     "operationId": "dismissAccessNotification",
-    "domain": "identity-access",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "identity-access"
+    "module": "runs-automation"
   },
   {
     "operationId": "dismissAccessNotifications",
-    "domain": "identity-access",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "identity-access"
+    "module": "runs-automation"
   },
   {
     "operationId": "dismissBranchApproval",
@@ -1105,39 +1105,39 @@
   },
   {
     "operationId": "dismissInbox",
-    "domain": "identity-access",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "identity-access"
+    "module": "runs-automation"
   },
   {
     "operationId": "exchangeMcpOAuthToken",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
     "excluded": "OAuth 2.0 token endpoint (RFC 6749 section 3.2) that MCP clients call directly."
   },
   {
     "operationId": "exportAccountAuditEventsCsv",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "exportAccountAuditEventsJsonl",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "exportKnowledgeBundle",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "failRun",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "finalizeGatewayBillingGroup",
@@ -1147,21 +1147,21 @@
   },
   {
     "operationId": "finalizeRun",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "findKnowledgeIngestSource",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "getAccount",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "getAccountAgentAudience",
@@ -1171,15 +1171,15 @@
   },
   {
     "operationId": "getAccountAgentChat",
-    "domain": "agents",
+    "domain": "chat",
     "internal": false,
-    "module": "agents"
+    "module": "chat"
   },
   {
     "operationId": "getAccountAgentChatAttachmentUrl",
-    "domain": "agents",
+    "domain": "chat",
     "internal": false,
-    "module": "agents"
+    "module": "chat"
   },
   {
     "operationId": "getAccountAgentDelegationConsent",
@@ -1195,9 +1195,9 @@
   },
   {
     "operationId": "getAccountApiKey",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "getAccountInferencePolicy",
@@ -1207,27 +1207,27 @@
   },
   {
     "operationId": "getAccountInvitation",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "getAccountMember",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "getAccountMemberAiUsageAnalytics",
-    "domain": "identity-access",
+    "domain": "billing-usage",
     "internal": false,
-    "module": "identity-access"
+    "module": "billing-usage"
   },
   {
     "operationId": "getAccountModelUsage",
-    "domain": "ai-gateway",
+    "domain": "billing-usage",
     "internal": false,
-    "module": "ai-gateway"
+    "module": "billing-usage"
   },
   {
     "operationId": "getAccountRunAnalytics",
@@ -1237,15 +1237,15 @@
   },
   {
     "operationId": "getAccountScim",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "getAccountSsoConnection",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "getAgent",
@@ -1285,21 +1285,21 @@
   },
   {
     "operationId": "getApiKey",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "getApiKeyInferenceLimits",
-    "domain": "billing-usage",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "billing-usage"
+    "module": "accounts-access"
   },
   {
     "operationId": "getApiKeySelf",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "getApiKeyUsage",
@@ -1369,15 +1369,15 @@
   },
   {
     "operationId": "getCacheEntry",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "getCanonicalEvent",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "getChannel",
@@ -1387,9 +1387,9 @@
   },
   {
     "operationId": "getChunkEmbedding",
-    "domain": "knowledge",
+    "domain": "projects",
     "internal": false,
-    "module": "knowledge"
+    "module": "projects"
   },
   {
     "operationId": "getConnectionStatus",
@@ -1399,9 +1399,9 @@
   },
   {
     "operationId": "getConversation",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "getConversationAnalytics",
@@ -1411,15 +1411,15 @@
   },
   {
     "operationId": "getConversationMessage",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "getConversationReadState",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "getCreditBalance",
@@ -1435,51 +1435,51 @@
   },
   {
     "operationId": "getCurrentUser",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "getDeployment",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "getDeviceApproval",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
     "excluded": "Answers a device approval HTML page for a browser."
   },
   {
     "operationId": "getDeviceAuthorizationResult",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
     "excluded": "CLI sign-in exchange using the device authorization flow (RFC 8628)."
   },
   {
     "operationId": "getDomain",
-    "domain": "runtime",
+    "domain": "deploy",
     "internal": false,
-    "module": "runtime"
+    "module": "deploy"
   },
   {
     "operationId": "getDomainOwnershipChallenge",
-    "domain": "runtime",
+    "domain": "deploy",
     "internal": false,
-    "module": "runtime"
+    "module": "deploy"
   },
   {
     "operationId": "getEmbeddingContext",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "getEnvironment",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "getEnvironmentFile",
@@ -1495,15 +1495,15 @@
   },
   {
     "operationId": "getEnvironmentServingSource",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "getEnvironmentVariable",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "getErrorType",
@@ -1513,15 +1513,15 @@
   },
   {
     "operationId": "getEval",
-    "domain": "evaluations",
+    "domain": "agents",
     "internal": false,
-    "module": "evaluations"
+    "module": "agents"
   },
   {
     "operationId": "getExactRunEvent",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "getExternalFile",
@@ -1555,9 +1555,9 @@
   },
   {
     "operationId": "getInboxCounts",
-    "domain": "identity-access",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "identity-access"
+    "module": "runs-automation"
   },
   {
     "operationId": "getInferencePolicy",
@@ -1567,9 +1567,9 @@
   },
   {
     "operationId": "getInputRequest",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "getIntegration",
@@ -1585,43 +1585,43 @@
   },
   {
     "operationId": "getJwks",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
     "excluded": "JSON Web Key Set (RFC 7517) that token verifiers read from the well-known path."
   },
   {
     "operationId": "getKnowledgeGraph",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "getLatestRelease",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "getMcpAuthorizationRequest",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "getMcpAuthorizationServerMetadata",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
     "excluded": "OAuth 2.0 Authorization Server Metadata (RFC 8414) that MCP clients read from the well-known path."
   },
   {
     "operationId": "getMcpPlayground",
-    "domain": "mcp",
+    "domain": "integrations",
     "internal": false,
     "excluded": "Answers the MCP playground HTML page for a browser."
   },
   {
     "operationId": "getMcpProtectedResourceMetadata",
-    "domain": "mcp",
+    "domain": "accounts-access",
     "internal": false,
     "excluded": "OAuth 2.0 Protected Resource Metadata (RFC 9728) that MCP clients read from the well-known path."
   },
@@ -1663,9 +1663,9 @@
   },
   {
     "operationId": "getProjectDependencyHistory",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "getProjectIntegration",
@@ -1681,19 +1681,19 @@
   },
   {
     "operationId": "getProjectInvitation",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "getProjectKnowledgeIndexStatus",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "getProjectMcpProtectedResourceMetadata",
-    "domain": "mcp",
+    "domain": "accounts-access",
     "internal": false,
     "excluded": "OAuth 2.0 Protected Resource Metadata (RFC 9728) that MCP clients read from the well-known path."
   },
@@ -1711,9 +1711,9 @@
   },
   {
     "operationId": "getProjectMember",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "getProjectMembersUsage",
@@ -1723,9 +1723,9 @@
   },
   {
     "operationId": "getProjectModelUsage",
-    "domain": "ai-gateway",
+    "domain": "billing-usage",
     "internal": false,
-    "module": "ai-gateway"
+    "module": "billing-usage"
   },
   {
     "operationId": "getProjectProxyAccess",
@@ -1741,9 +1741,9 @@
   },
   {
     "operationId": "getProjectPublicInferenceRun",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "getProjectResource",
@@ -1765,21 +1765,21 @@
   },
   {
     "operationId": "getPublicMcpTool",
-    "domain": "mcp",
+    "domain": "integrations",
     "internal": false,
-    "module": "mcp"
+    "module": "integrations"
   },
   {
     "operationId": "getRelease",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "getReleaseAssetManifest",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "getReleaseFile",
@@ -1795,21 +1795,21 @@
   },
   {
     "operationId": "getReleaseSourceManifest",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "getRetrievalDocument",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "getRun",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "getRunAnalytics",
@@ -1819,105 +1819,105 @@
   },
   {
     "operationId": "getRunCancellationStatus",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "getRunEvent",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "getRunEventDataSchema",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "getRunEventsSummary",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "getRunPauseCheckpoint",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "getRunRuntimeOwnership",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "getRunRuntimeRecoveryEvents",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "getRunRuntimeRecoveryOwnership",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "getRunSnapshot",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "getRuntimeVersion",
-    "domain": "platform",
+    "domain": "observability",
     "internal": false,
-    "module": "platform"
+    "module": "observability"
   },
   {
     "operationId": "getSandbox",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "getSandboxBackgroundCommand",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "getSandboxBackgroundCommandOutput",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "getSandboxCapabilities",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "getSandboxEnvironment",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "getSchedule",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "getServer",
-    "domain": "runtime",
+    "domain": "deploy",
     "internal": false,
-    "module": "runtime"
+    "module": "deploy"
   },
   {
     "operationId": "getSharedAccountAgent",
@@ -1945,15 +1945,15 @@
   },
   {
     "operationId": "getSsoLink",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "getStyleArtifact",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "getSubscription",
@@ -2005,27 +2005,27 @@
   },
   {
     "operationId": "getUserAvatar",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "getWebhook",
-    "domain": "execution",
+    "domain": "integrations",
     "internal": false,
-    "module": "execution"
+    "module": "integrations"
   },
   {
     "operationId": "getWebhookEvent",
-    "domain": "execution",
+    "domain": "integrations",
     "internal": false,
-    "module": "execution"
+    "module": "integrations"
   },
   {
     "operationId": "getWorkflow",
-    "domain": "agents",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "agents"
+    "module": "runs-automation"
   },
   {
     "operationId": "grantAccountAgentDelegationConsent",
@@ -2041,15 +2041,15 @@
   },
   {
     "operationId": "heartbeatAgentWorker",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "heartbeatSandbox",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "importExternalFile",
@@ -2059,9 +2059,9 @@
   },
   {
     "operationId": "ingestKnowledge",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "installAgent",
@@ -2077,9 +2077,9 @@
   },
   {
     "operationId": "leaveProject",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listAccessibleAgents",
@@ -2089,9 +2089,9 @@
   },
   {
     "operationId": "listAccessNotifications",
-    "domain": "identity-access",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "identity-access"
+    "module": "runs-automation"
   },
   {
     "operationId": "listAccountAgentAudienceCandidates",
@@ -2107,9 +2107,9 @@
   },
   {
     "operationId": "listAccountAgentChats",
-    "domain": "agents",
+    "domain": "chat",
     "internal": false,
-    "module": "agents"
+    "module": "chat"
   },
   {
     "operationId": "listAccountAgentDelegationAllowances",
@@ -2125,21 +2125,21 @@
   },
   {
     "operationId": "listAccountApiKeys",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listAccountApproverGroups",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listAccountAuditEvents",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listAccountBudgets",
@@ -2149,15 +2149,15 @@
   },
   {
     "operationId": "listAccountDelegatedAudiences",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listAccountEmailDomains",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listAccountInferenceProviders",
@@ -2167,33 +2167,33 @@
   },
   {
     "operationId": "listAccountInputRequests",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "listAccountInvitations",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listAccountInvites",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listAccountMemberDirectory",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listAccountMembers",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listAccountProjectAgentPublications",
@@ -2215,21 +2215,21 @@
   },
   {
     "operationId": "listAccounts",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listAccountScimGroups",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listAccountUsers",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listAgentAvatarPreviews",
@@ -2239,15 +2239,15 @@
   },
   {
     "operationId": "listAgentLabels",
-    "domain": "agents",
+    "domain": "projects",
     "internal": false,
-    "module": "agents"
+    "module": "projects"
   },
   {
     "operationId": "listAgentRuntimes",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "listAgents",
@@ -2257,21 +2257,21 @@
   },
   {
     "operationId": "listAgentTemplates",
-    "domain": "agents",
+    "domain": "projects",
     "internal": false,
-    "module": "agents"
+    "module": "projects"
   },
   {
     "operationId": "listAllConversationChildAgentRunSummaries",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "listApiKeys",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listApiKeysUsage",
@@ -2335,9 +2335,9 @@
   },
   {
     "operationId": "listCacheEntries",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "listChannelAgents",
@@ -2359,51 +2359,51 @@
   },
   {
     "operationId": "listConversationChildAgentRunSummaries",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "listConversationChildRuns",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "listConversationInputRequests",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "listConversationMessageBranches",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "listConversationMessages",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "listConversationParticipants",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "listConversationRuns",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "listConversations",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "listCreditPackages",
@@ -2419,21 +2419,21 @@
   },
   {
     "operationId": "listDeployments",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "listDomains",
-    "domain": "runtime",
+    "domain": "deploy",
     "internal": false,
-    "module": "runtime"
+    "module": "deploy"
   },
   {
     "operationId": "listEmbeddings",
-    "domain": "knowledge",
+    "domain": "projects",
     "internal": false,
-    "module": "knowledge"
+    "module": "projects"
   },
   {
     "operationId": "listEnvironmentFileChunks",
@@ -2449,15 +2449,15 @@
   },
   {
     "operationId": "listEnvironments",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "listEnvironmentVariables",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "listErrorTypes",
@@ -2467,21 +2467,21 @@
   },
   {
     "operationId": "listEvalRuns",
-    "domain": "evaluations",
+    "domain": "agents",
     "internal": false,
-    "module": "evaluations"
+    "module": "agents"
   },
   {
     "operationId": "listEvals",
-    "domain": "evaluations",
+    "domain": "agents",
     "internal": false,
-    "module": "evaluations"
+    "module": "agents"
   },
   {
     "operationId": "listExactRunEvents",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "listExternalFiles",
@@ -2503,9 +2503,9 @@
   },
   {
     "operationId": "listInbox",
-    "domain": "identity-access",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "identity-access"
+    "module": "runs-automation"
   },
   {
     "operationId": "listIntegrations",
@@ -2521,9 +2521,9 @@
   },
   {
     "operationId": "listInvitations",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listInvoices",
@@ -2533,21 +2533,21 @@
   },
   {
     "operationId": "listKnowledgeCatalog",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "listKnowledgeFacets",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "listMcpAuthorizationGrants",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listModels",
@@ -2569,9 +2569,9 @@
   },
   {
     "operationId": "listParticipantIdentities",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "listPaymentMethods",
@@ -2623,9 +2623,9 @@
   },
   {
     "operationId": "listProjectInputRequests",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "listProjectIntegrations",
@@ -2635,9 +2635,9 @@
   },
   {
     "operationId": "listProjectInvitations",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listProjectLabels",
@@ -2659,15 +2659,15 @@
   },
   {
     "operationId": "listProjectMemberCandidates",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listProjectMembers",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listProjectNames",
@@ -2683,9 +2683,9 @@
   },
   {
     "operationId": "listProjectRuns",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "listProjects",
@@ -2713,9 +2713,9 @@
   },
   {
     "operationId": "listProjectWebhookRuns",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "listPrompts",
@@ -2725,9 +2725,9 @@
   },
   {
     "operationId": "listPublicMcpTools",
-    "domain": "mcp",
+    "domain": "integrations",
     "internal": false,
-    "module": "mcp"
+    "module": "integrations"
   },
   {
     "operationId": "listPublicModelCatalog",
@@ -2737,9 +2737,9 @@
   },
   {
     "operationId": "listRecipientAccountInvitations",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listReleaseFileChunks",
@@ -2755,63 +2755,63 @@
   },
   {
     "operationId": "listReleases",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "listResourceTrash",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "listRetrievalDocuments",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "listRunChildRuns",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "listRunEvents",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "listRunEventTypes",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "listRunInputRequests",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "listRunModelCallInputs",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "listRunModelCallUsage",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "listRuns",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "listSalesforceObjectFields",
@@ -2827,39 +2827,39 @@
   },
   {
     "operationId": "listSandboxBackgroundCommands",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "listSandboxes",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "listSandboxFiles",
-    "domain": "projects",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "projects"
+    "module": "runs-automation"
   },
   {
     "operationId": "listScheduleAgentRunSummaries",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "listSchedules",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "listServers",
-    "domain": "runtime",
+    "domain": "deploy",
     "internal": false,
-    "module": "runtime"
+    "module": "deploy"
   },
   {
     "operationId": "listSharedAccountAgents",
@@ -2905,15 +2905,15 @@
   },
   {
     "operationId": "listSourceSchedules",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "listSourceWebhooks",
-    "domain": "execution",
+    "domain": "integrations",
     "internal": false,
-    "module": "execution"
+    "module": "integrations"
   },
   {
     "operationId": "listTasks",
@@ -2947,27 +2947,27 @@
   },
   {
     "operationId": "listWebhookEvents",
-    "domain": "execution",
+    "domain": "integrations",
     "internal": false,
-    "module": "execution"
+    "module": "integrations"
   },
   {
     "operationId": "listWebhooks",
-    "domain": "execution",
+    "domain": "integrations",
     "internal": false,
-    "module": "execution"
+    "module": "integrations"
   },
   {
     "operationId": "listWorkflows",
-    "domain": "agents",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "agents"
+    "module": "runs-automation"
   },
   {
     "operationId": "lookupEnvironmentVariables",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "mergeBranch",
@@ -2989,9 +2989,9 @@
   },
   {
     "operationId": "moveResourceToTrash",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "moveUpload",
@@ -3067,7 +3067,7 @@
   },
   {
     "operationId": "openSandboxTerminal",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
     "excluded": "Answers the terminal HTML page; the browser then opens a WebSocket on the same path."
   },
@@ -3079,15 +3079,15 @@
   },
   {
     "operationId": "pauseRun",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "previewAccountApproval",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "previewAccountInferenceProvider",
@@ -3097,15 +3097,15 @@
   },
   {
     "operationId": "previewAccountInvitation",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "previewAccountInvitationByToken",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "previewSubscriptionChange",
@@ -3115,9 +3115,9 @@
   },
   {
     "operationId": "probeMagicLink",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "publishAccountAgent",
@@ -3133,9 +3133,9 @@
   },
   {
     "operationId": "publishKnowledgeBinaryCompanion",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "queryProjectMetrics",
@@ -3145,33 +3145,33 @@
   },
   {
     "operationId": "quoteAccountInvitations",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "readAccessNotification",
-    "domain": "identity-access",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "identity-access"
+    "module": "runs-automation"
   },
   {
     "operationId": "readAccountAuditEventFeed",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "readCacheEntries",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "readEvalSource",
-    "domain": "evaluations",
+    "domain": "agents",
     "internal": false,
-    "module": "evaluations"
+    "module": "agents"
   },
   {
     "operationId": "readExternalFile",
@@ -3181,15 +3181,15 @@
   },
   {
     "operationId": "readKnowledgeBinaryCompanion",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "readKnowledgeDocument",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "readProjectResourceSource",
@@ -3205,21 +3205,21 @@
   },
   {
     "operationId": "readRunArtifact",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "readSandboxFile",
-    "domain": "projects",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "projects"
+    "module": "runs-automation"
   },
   {
     "operationId": "readSharedSourceKnowledgeDocument",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "readSkillSource",
@@ -3241,9 +3241,9 @@
   },
   {
     "operationId": "readWorkflowSource",
-    "domain": "agents",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "agents"
+    "module": "runs-automation"
   },
   {
     "operationId": "redeemCreditCoupon",
@@ -3253,15 +3253,15 @@
   },
   {
     "operationId": "registerMcpOAuthClient",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
     "excluded": "OAuth 2.0 Dynamic Client Registration (RFC 7591) that MCP clients call directly."
   },
   {
     "operationId": "removeAccountApproverGroupMember",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "removeAccountInferenceProviderCredential",
@@ -3271,57 +3271,57 @@
   },
   {
     "operationId": "renewAgentWorkerRunLease",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "renewExactAgentWorkerRunLease",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "replaceApiKeyInferenceLimits",
-    "domain": "billing-usage",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "billing-usage"
+    "module": "accounts-access"
   },
   {
     "operationId": "replayWebhookEvent",
-    "domain": "execution",
+    "domain": "integrations",
     "internal": false,
-    "module": "execution"
+    "module": "integrations"
   },
   {
     "operationId": "replyToAccountAgentChat",
-    "domain": "agents",
+    "domain": "chat",
     "internal": false,
-    "module": "agents"
+    "module": "chat"
   },
   {
     "operationId": "resendAccountInvitation",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "resendProjectInvitation",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "resolveProjectDependencies",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "restoreResourceFromTrash",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "restoreUpload",
@@ -3331,9 +3331,9 @@
   },
   {
     "operationId": "resumeRun",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "resumeSubscription",
@@ -3343,15 +3343,15 @@
   },
   {
     "operationId": "retryAccountAgentChatTurn",
-    "domain": "agents",
+    "domain": "chat",
     "internal": false,
-    "module": "agents"
+    "module": "chat"
   },
   {
     "operationId": "retryKnowledgeIndex",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "revokeAccountInferenceProviderCredential",
@@ -3361,27 +3361,27 @@
   },
   {
     "operationId": "revokeAccountMemberSessions",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "revokeMcpAuthorizationGrant",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "revokeMcpOAuthToken",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
     "excluded": "OAuth 2.0 Token Revocation (RFC 7009) that MCP clients call directly."
   },
   {
     "operationId": "rotateWebhookSecret",
-    "domain": "execution",
+    "domain": "integrations",
     "internal": false,
-    "module": "execution"
+    "module": "integrations"
   },
   {
     "operationId": "runIntegrationTool",
@@ -3391,15 +3391,15 @@
   },
   {
     "operationId": "runSandboxCommand",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "searchBranchContent",
-    "domain": "knowledge",
+    "domain": "projects",
     "internal": false,
-    "module": "knowledge"
+    "module": "projects"
   },
   {
     "operationId": "searchBranchFiles",
@@ -3409,9 +3409,9 @@
   },
   {
     "operationId": "searchEnvironmentContent",
-    "domain": "knowledge",
+    "domain": "projects",
     "internal": false,
-    "module": "knowledge"
+    "module": "projects"
   },
   {
     "operationId": "searchFileText",
@@ -3421,9 +3421,9 @@
   },
   {
     "operationId": "searchKnowledge",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "searchProjectTemplates",
@@ -3433,15 +3433,15 @@
   },
   {
     "operationId": "searchReleaseContent",
-    "domain": "knowledge",
+    "domain": "projects",
     "internal": false,
-    "module": "knowledge"
+    "module": "projects"
   },
   {
     "operationId": "searchSharedSourceKnowledge",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "setAccountAgentDelegationAllowance",
@@ -3451,15 +3451,15 @@
   },
   {
     "operationId": "setAccountMemberStatus",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "startAccountAgentChat",
-    "domain": "agents",
+    "domain": "chat",
     "internal": false,
-    "module": "agents"
+    "module": "chat"
   },
   {
     "operationId": "startConnection",
@@ -3475,19 +3475,19 @@
   },
   {
     "operationId": "startReleaseAssetManifestBuild",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "startSandboxBackgroundCommand",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "startSignIn",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
     "excluded": "Redirects the browser to the sign-in provider."
   },
@@ -3505,69 +3505,69 @@
   },
   {
     "operationId": "startSsoSignIn",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
     "excluded": "Redirects the browser to the account's identity provider."
   },
   {
     "operationId": "startStyleArtifactBuild",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "stopAccountAgentChat",
-    "domain": "agents",
+    "domain": "chat",
     "internal": false,
-    "module": "agents"
+    "module": "chat"
   },
   {
     "operationId": "streamAccountAgentChat",
-    "domain": "agents",
+    "domain": "chat",
     "internal": false,
-    "module": "agents"
+    "module": "chat"
   },
   {
     "operationId": "streamConversationAgentRun",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "streamInboxEvents",
-    "domain": "identity-access",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "identity-access"
+    "module": "runs-automation"
   },
   {
     "operationId": "streamRunEvents",
-    "domain": "execution",
+    "domain": "observability",
     "internal": false,
-    "module": "execution"
+    "module": "observability"
   },
   {
     "operationId": "streamSandboxCommand",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "submitDeviceApproval",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
     "excluded": "Answers a device approval HTML page for a browser."
   },
   {
     "operationId": "succeedRun",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "testAccountSsoConnection",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "testProjectMcpServer",
@@ -3583,9 +3583,9 @@
   },
   {
     "operationId": "updateAccount",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "updateAccountAgentAudience",
@@ -3595,21 +3595,21 @@
   },
   {
     "operationId": "updateAccountAgentChat",
-    "domain": "agents",
+    "domain": "chat",
     "internal": false,
-    "module": "agents"
+    "module": "chat"
   },
   {
     "operationId": "updateAccountApiKey",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "updateAccountApproverGroup",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "updateAccountBudget",
@@ -3619,9 +3619,9 @@
   },
   {
     "operationId": "updateAccountDelegatedAudience",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "updateAccountInferencePolicy",
@@ -3637,33 +3637,33 @@
   },
   {
     "operationId": "updateAccountInvitation",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "updateAccountMember",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "updateAccountScim",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "updateAccountScimGroup",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "updateAccountSsoConnection",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "updateAgent",
@@ -3673,21 +3673,21 @@
   },
   {
     "operationId": "updateAgentLabel",
-    "domain": "agents",
+    "domain": "projects",
     "internal": false,
-    "module": "agents"
+    "module": "projects"
   },
   {
     "operationId": "updateAgentWorkerRunSession",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "updateApiKey",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "updateBillingDetails",
@@ -3727,69 +3727,69 @@
   },
   {
     "operationId": "updateConversation",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "updateConversationBranchSelection",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "updateConversationMessage",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "updateConversationParticipant",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "updateConversationReadState",
-    "domain": "execution",
+    "domain": "chat",
     "internal": false,
-    "module": "execution"
+    "module": "chat"
   },
   {
     "operationId": "updateCurrentUser",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "updateCurrentUserAvatar",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "updateDomain",
-    "domain": "runtime",
+    "domain": "deploy",
     "internal": false,
-    "module": "runtime"
+    "module": "deploy"
   },
   {
     "operationId": "updateEnvironment",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "updateEnvironmentVariable",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "updateEval",
-    "domain": "evaluations",
+    "domain": "agents",
     "internal": false,
-    "module": "evaluations"
+    "module": "agents"
   },
   {
     "operationId": "updateExternalFile",
@@ -3799,9 +3799,9 @@
   },
   {
     "operationId": "updateInputRequest",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "updateProject",
@@ -3835,15 +3835,15 @@
   },
   {
     "operationId": "updateProjectMember",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "updateProjectOwner",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "updateProjectResource",
@@ -3859,33 +3859,33 @@
   },
   {
     "operationId": "updateReleaseAssetManifestState",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "updateRetrievalDocument",
-    "domain": "knowledge",
+    "domain": "agents",
     "internal": false,
-    "module": "knowledge"
+    "module": "agents"
   },
   {
     "operationId": "updateRun",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "updateSandboxLifetime",
-    "domain": "runtime",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "runtime"
+    "module": "runs-automation"
   },
   {
     "operationId": "updateSchedule",
-    "domain": "execution",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "execution"
+    "module": "runs-automation"
   },
   {
     "operationId": "updateSkill",
@@ -3895,9 +3895,9 @@
   },
   {
     "operationId": "updateStyleArtifact",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "updateSubscription",
@@ -3937,15 +3937,15 @@
   },
   {
     "operationId": "updateWebhook",
-    "domain": "execution",
+    "domain": "integrations",
     "internal": false,
-    "module": "execution"
+    "module": "integrations"
   },
   {
     "operationId": "updateWorkflow",
-    "domain": "agents",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "agents"
+    "module": "runs-automation"
   },
   {
     "operationId": "upsertBranchFileChunks",
@@ -3955,19 +3955,19 @@
   },
   {
     "operationId": "upsertEmbeddings",
-    "domain": "knowledge",
+    "domain": "projects",
     "internal": false,
-    "module": "knowledge"
+    "module": "projects"
   },
   {
     "operationId": "verifyAccountEmailDomain",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
-    "module": "identity-access"
+    "module": "accounts-access"
   },
   {
     "operationId": "verifyMagicLink",
-    "domain": "identity-access",
+    "domain": "accounts-access",
     "internal": false,
     "excluded": "The magic link opens it in a browser, and it redirects the browser into the app."
   },
@@ -3979,15 +3979,15 @@
   },
   {
     "operationId": "writeCacheEntries",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "writeCacheEntry",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "writeDependencyArtifactAsset",
@@ -3997,9 +3997,9 @@
   },
   {
     "operationId": "writeEnvironmentVariable",
-    "domain": "runtime",
+    "domain": "projects",
     "internal": false,
-    "module": "runtime"
+    "module": "projects"
   },
   {
     "operationId": "writeFile",
@@ -4015,20 +4015,20 @@
   },
   {
     "operationId": "writeReleaseAsset",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "writeReleaseAssetManifest",
-    "domain": "deployments",
+    "domain": "deploy",
     "internal": false,
-    "module": "deployments"
+    "module": "deploy"
   },
   {
     "operationId": "writeSandboxFiles",
-    "domain": "projects",
+    "domain": "runs-automation",
     "internal": false,
-    "module": "projects"
+    "module": "runs-automation"
   }
 ]

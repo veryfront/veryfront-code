@@ -10,6 +10,7 @@
 import { HASH_SEED_DJB2, RSC_MANIFEST_CACHE_TTL_MS } from "#veryfront/utils";
 import { buildClientManifest } from "#veryfront/rendering/rsc/component-analyzer.ts";
 import type { ClientComponentMeta } from "#veryfront/rendering/rsc/types.ts";
+import { normalizeLogicalPath } from "#veryfront/release-assets/route-path.ts";
 import type { CacheRepository } from "#veryfront/repositories/types.ts";
 import type { ManifestCacheEntry, ManifestData } from "./types.ts";
 import {
@@ -69,6 +70,7 @@ export class ManifestHandler {
   async handle(
     clientManifest: Map<string, ClientComponentMeta> | null,
     dependencyPinningCacheKey?: string,
+    isNamed?: ((path: string) => boolean) | null,
   ): Promise<Response> {
     const pinKey = dependencyPinningCacheKey ??
       await getDependencyPinningCacheKey(this.projectDir);
@@ -79,12 +81,34 @@ export class ManifestHandler {
 
       const cachedData = await this.getCachedData(pinKey);
       if (generation !== this.generation) continue;
-      if (cachedData) return this.createResponse(cachedData);
+      if (cachedData) return this.createResponse(this.withNamedFiles(cachedData, isNamed));
 
       const data = await this.getOrStartBuild(clientManifest, generation, pinKey);
       if (generation !== this.generation) continue;
-      return this.createResponse(data);
+      return this.createResponse(this.withNamedFiles(data, isNamed));
     }
+  }
+
+  /** Leaves out the files that pages load by hash. */
+  private withNamedFiles(
+    data: ManifestData,
+    isNamed: ((path: string) => boolean) | null | undefined,
+  ): ManifestData {
+    if (!isNamed) return data;
+    const root = normalizeLogicalPath(this.appDir);
+    const client = data.graphIds.client.filter(({ rel }) => {
+      const path = normalizeLogicalPath(rel);
+      return isNamed(path.startsWith(`${root}/`) ? path : `${root}/${path}`);
+    });
+    const ids = new Set(client.map(({ id }) => id));
+    return {
+      ...data,
+      components: Object.fromEntries(
+        Object.entries(data.components).filter(([id]) => ids.has(id)),
+      ),
+      modules: data.modules.filter(({ id }) => ids.has(id)),
+      graphIds: { ...data.graphIds, client },
+    };
   }
 
   private getOrStartBuild(

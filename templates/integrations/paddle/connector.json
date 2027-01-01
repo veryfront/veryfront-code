@@ -33,6 +33,7 @@
       "name": "List Products",
       "description": "List products",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/products",
@@ -69,6 +70,7 @@
       "name": "List Prices",
       "description": "List prices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/prices",
@@ -105,6 +107,7 @@
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/customers",
@@ -141,6 +144,7 @@
       "name": "List Transactions",
       "description": "List transactions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/transactions",
@@ -187,6 +191,7 @@
       "name": "List Subscriptions",
       "description": "List subscriptions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/subscriptions",
@@ -228,6 +233,7 @@
       "name": "Get Subscription",
       "description": "Get subscription",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.paddle.com/subscriptions/{subscriptionId}",
@@ -254,6 +260,7 @@
       "name": "Create Customer",
       "description": "Create customer",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.paddle.com/customers",
@@ -327,6 +334,7 @@
       "name": "Create Product",
       "description": "Create product",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.paddle.com/products",

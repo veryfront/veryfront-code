@@ -3,7 +3,12 @@ import { spy, stub } from "#std/testing/mock";
 import { Renderer } from "../../../src/rendering/renderer.ts";
 import { ReleaseCheckQueue } from "../../../src/rendering/release-check-queue.ts";
 import { withTestContext } from "../../_helpers/context.ts";
-import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, readTextFile, writeTextFile } from "#veryfront/compat/fs.ts";
 import { dirname, join, relative } from "#veryfront/compat/path";
@@ -230,6 +235,13 @@ async function check(
   );
 }
 
+/** The pages that a log line names with a build time in whole milliseconds, without the times. */
+function withBuiltPages({ builds, ...line }: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(builds)) return line;
+  for (const { buildMs } of builds) assert(Number.isInteger(buildMs) && buildMs >= 0);
+  return { ...line, builds: builds.map(({ page }) => page).sort() };
+}
+
 describe("rendering/isolated-page-check", () => {
   // The machine that runs the tests may be busy.
   beforeEach(() => __setServerLoadForTests(IDLE));
@@ -354,10 +366,10 @@ describe("rendering/isolated-page-check", () => {
       },
     );
     const release = { projectId: "trial", releaseId: "release" };
-    assertEquals(logged, [
+    assertEquals(logged.map(withBuiltPages), [
       { ...release, pageCount: 1, readyCount: 0, incomplete: true, uncheckedCount: 1 },
       { ...release, page: "pages/index.tsx", checked: false, failure: "service-overloaded" },
-      { ...release, pageCount: 1, readyCount: 1 },
+      { ...release, pageCount: 1, readyCount: 1, builds: ["pages/index.tsx"] },
     ]);
   });
 
@@ -787,11 +799,44 @@ describe("rendering/isolated-page-check", () => {
       page: path,
       problems: [problem],
     });
-    assertEquals(await visitStoredProject({ name: "page-check", stage: "check" }, 3), [
-      { ...release, pageCount: 8, readyCount: 6 },
+    const logged = await visitStoredProject({ name: "page-check", stage: "check" }, 3);
+    assertEquals(logged.map(withBuiltPages), [
+      {
+        ...release,
+        pageCount: 8,
+        readyCount: 6,
+        builds: [
+          "pages/data.tsx",
+          "pages/index.tsx",
+          "pages/item/[id].tsx",
+          "pages/named.mdx",
+          "pages/note.mdx",
+          "pages/words.mdx",
+        ],
+      },
       page("pages/broken.tsx", "a module that does not build"),
       page("pages/lost.mdx", "layouts or packages that cannot be read"),
     ]);
+  });
+
+  it("names the slowest builds first, and no more than a hundred", () => {
+    const logged: Record<string, unknown>[] = [];
+    __setIsolatedRenderCheckSinkForTests((_message, context) => logged.push(context));
+    try {
+      const pages = Array.from({ length: 120 }, (_, index) => ({
+        path: `/project/pages/p${index}.tsx`,
+        problems: [],
+        buildMs: index,
+      }));
+      logIsolatedRenderCheck({ projectId: "one", releaseId: "r" }, pages, "/project");
+    } finally {
+      __setIsolatedRenderCheckSinkForTests(undefined);
+    }
+    assertEquals(logged.length, 1);
+    const builds = logged[0]!.builds as unknown[];
+    assertEquals(builds.length, 100);
+    assertEquals(builds[0], { page: "pages/p119.tsx", buildMs: 119 });
+    assertEquals(builds.at(-1), { page: "pages/p20.tsx", buildMs: 20 });
   });
 
   it("logs the kind of a failure and not its message", () => {

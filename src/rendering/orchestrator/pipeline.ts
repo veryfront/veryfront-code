@@ -151,7 +151,10 @@ import {
   withTimeoutThrow,
 } from "../utils/stream-utils.ts";
 import { extractCandidates, generateTailwindCSS } from "#veryfront/html/styles-builder/index.ts";
-import { buildReleaseAssetModules } from "#veryfront/release-assets/client-module-map.ts";
+import {
+  buildReleaseAssetModules,
+  isFileListPartial,
+} from "#veryfront/release-assets/client-module-map.ts";
 import {
   getCSSByHashAsync,
   regenerateCSSByHash,
@@ -1628,6 +1631,7 @@ export class RenderPipeline {
               sourceGeneration: identity.sourceGeneration,
               timeoutMs: attempt?.timeoutMs,
               provisional: attempt?.provisional,
+              onRender: attempt?.onRender,
             }),
         );
       };
@@ -2056,18 +2060,26 @@ export class RenderPipeline {
       whileWaiting,
     );
     for (const file of files) {
+      let built = { ms: 0 };
       try {
         const problems = await runInSpareTime(
-          (giveWay) =>
-            runInBackground(
-              () => this.checkPageFile(file, options, giveWay),
+          (giveWay) => {
+            // The check can start again.
+            const own = { ms: 0 };
+            built = own;
+            return runInBackground(
+              () =>
+                this.checkPageFile(file, options, giveWay, (ms) => {
+                  own.ms += ms;
+                }),
               () => giveWay(signal),
-            ),
+            );
+          },
           signal,
           whileWaiting,
         );
         signal.throwIfAborted();
-        if (problems) results.push({ path: file.path, problems });
+        if (problems) results.push({ path: file.path, problems, buildMs: built.ms });
       } catch (error) {
         signal.throwIfAborted();
         results.push(failedPageCheck(file.path, error));
@@ -2085,6 +2097,7 @@ export class RenderPipeline {
     file: ProjectPageFile,
     options: RenderOptions,
     giveWay: GiveWay,
+    onBuildTime: (ms: number) => void,
   ): Promise<string[] | undefined> {
     const { projectDir, adapter, config, pageRenderer, pageResolver } = this.config;
     const signal = options.abortSignal;
@@ -2152,6 +2165,7 @@ export class RenderPipeline {
         options.environment === "preview" ? "preview" : "production",
       ) === "trial",
       giveWay,
+      onBuildTime,
       pageInfo,
       nestedLayouts,
       layoutBundle,
@@ -2170,6 +2184,7 @@ export class RenderPipeline {
           dependencies: snapshot.dependencies,
           background: true,
           giveWay,
+          onBuildTime,
         }),
     });
   }
@@ -2396,6 +2411,8 @@ export class RenderPipeline {
     });
 
     throwIfAborted(options?.abortSignal);
+    const pageFiles = [pagePath, appPath, errorPath, ...layouts.map(({ path }) => path)]
+      .filter((path) => path !== undefined);
     return {
       slug,
       pagePath,
@@ -2415,7 +2432,11 @@ export class RenderPipeline {
       isolatedClientPage: pageIslandPlan ? true : undefined,
       requiresFullDocumentNavigation,
       releaseId: options?.releaseId,
-      releaseAssetModules: buildReleaseAssetModules(options?.releaseAssetManifest),
+      releaseAssetModules: buildReleaseAssetModules(options?.releaseAssetManifest, { pageFiles }),
+      ...(options?.releaseAssetManifest?.links ? { listsOwnFiles: true } : {}),
+      ...(isFileListPartial(options?.releaseAssetManifest, pageFiles)
+        ? { hasPartialFileList: true }
+        : {}),
       headings,
       css,
       cssAction,
