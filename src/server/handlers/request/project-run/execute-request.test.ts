@@ -64,6 +64,21 @@ describe("project run execute request", () => {
     });
   }
 
+  it("accepts a binding only on task:eval and rejects malformed targets", () => {
+    const evalTarget = { kind: "agent", id: "shout" };
+    const task = { ...body, kind: "task", target: "task:eval" };
+    assertEquals(parseExecuteRequest({ ...task, evalTarget }, body.runId).evalTarget, evalTarget);
+    assertThrows(() => parseExecuteRequest({ ...body, evalTarget }, body.runId), VeryfrontError);
+    for (
+      const invalid of [null, "shout", {}, { kind: "task", id: "shout" }, { kind: "tool", id: " " }]
+    ) {
+      assertThrows(
+        () => parseExecuteRequest({ ...task, evalTarget: invalid }, body.runId),
+        VeryfrontError,
+      );
+    }
+  });
+
   it("retains the protocol validation error", () => {
     const error = assertThrows(
       () => parseExecuteRequest({ ...body, schema_snapshot_protocol: 2 }, body.runId),

@@ -1218,9 +1218,25 @@ async function runEvalRequest(
   const discovery = await deps.ensureProjectDiscovery(ctx);
   const found = await findRunEval(run, workerEvals);
   if ("response" in found) return found.response;
-  const refusal = await checkEvalRunInput(run, found.value);
+  const admitted = request.evalTarget;
+  let item = found.value;
+  if (admitted) {
+    // Use the same target for the check and the adapter across asynchronous input validation.
+    const definition = { ...item.definition };
+    item = { ...item, definition };
+    const id = definition.targetKind === "tool"
+      ? resolveToolTargetId(definition.target)
+      : getEvalTargetAgentId(definition);
+    if (admitted.kind !== definition.targetKind || admitted.id !== id) {
+      return failedEvalResponse(
+        run,
+        "Eval target changed. Start a new run for the current target.",
+      );
+    }
+  }
+  const refusal = await checkEvalRunInput(run, item);
   if (refusal) return refusal;
-  const graded = await gradeEvalRun(run, found.value, discovery, workerEvals);
+  const graded = await gradeEvalRun(run, item, discovery, workerEvals);
   if ("response" in graded) return graded.response;
   options.signal?.throwIfAborted();
   const stored = await storeEvalRunReport(run, graded.value);
