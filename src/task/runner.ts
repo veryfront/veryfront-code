@@ -5,6 +5,7 @@
  * with the appropriate context.
  */
 
+import { runProjectCode } from "#veryfront/routing/api/project-console.ts";
 import type { RunSchemaPairSnapshot } from "#veryfront/schemas/schema-identity.ts";
 import { getErrorMessage } from "#veryfront/errors";
 import { type HostRuntime, liveHostRuntime } from "#veryfront/platform/compat/process.ts";
@@ -426,7 +427,10 @@ export async function runTask(
     // Schema identity and input validation await; a cancel in that window must not start the task.
     signal?.throwIfAborted();
     onExecutionStarted?.();
-    let result = await reflectApply(run, definition, [ctx]);
+    let result = await runProjectCode(() => reflectApply(run, definition, [ctx]), {
+      ...(runId === undefined ? {} : { run_id: runId }),
+      tool_name: targetKind === "tool" ? task.id : undefined,
+    });
     if (outputSchema !== undefined) {
       let check: Awaited<ReturnType<typeof checkDeclaredSchema>>;
       try {

@@ -692,7 +692,7 @@ export class StepExecutor {
       resolvedTool.execute,
       resolvedTool,
       [input as Record<string, unknown>, markWorkflowToolStepContext(toolContext)],
-      { signal: abortSignal },
+      { signal: abortSignal, toolName: resolvedTool.id },
     );
   }
 
