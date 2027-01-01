@@ -107,6 +107,21 @@ describe("rendering/page-resolution/project-page-files", () => {
     });
   });
 
+  it("leaves out pages below a linked folder, and keeps linked files", async () => {
+    await withProject(["pages/a/index.tsx", "lib/b/index.tsx"], async (projectDir, adapter) => {
+      await symlink(join(projectDir, "lib/b"), join(projectDir, "pages/b"));
+      await symlink(join(projectDir, "lib/b/index.tsx"), join(projectDir, "pages/a/c.tsx"));
+      const input = { projectDir, adapter, config: undefined };
+      const listed = await listProjectPageFiles(input);
+      assertEquals(listed.map(({ slug }) => slug), ["a/c", "a"]);
+      const found = [];
+      for (const file of ["a/c.tsx", "a/index.tsx", "b/index.tsx"]) {
+        found.push(...await findProjectPageFile(input, join(projectDir, "pages", file)));
+      }
+      assertEquals(found, listed);
+    });
+  });
+
   it("lets other work go first before each folder and within a large one", async () => {
     const files = Array.from({ length: 250 }, (_, index) => `pages/blog/${index}.tsx`);
     await withProject(files, async (projectDir, adapter) => {

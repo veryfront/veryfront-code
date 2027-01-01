@@ -78,6 +78,16 @@ function fileBelow(root: string, path: string): string {
   return relative(root, path).replaceAll("\\", "/");
 }
 
+/** Whether one of the folders below `root` is a link, which the listing doesn't follow. */
+async function hasLinkedFolder(
+  { fs }: RuntimeAdapter,
+  root: string,
+  folders: string[],
+): Promise<boolean> {
+  if (!fs.realPath || folders.length === 0) return false;
+  return await fs.realPath(join(root, ...folders)) !== join(await fs.realPath(root), ...folders);
+}
+
 /**
  * The entry that {@link listProjectPageFiles} has for the file at `path`, without
  * reading any folder. Empty when the file is not in that list.
@@ -93,8 +103,9 @@ export async function findProjectPageFile(
     if (folders[0] === ".." || name === ".." || !folders.every(isRouteFolder)) continue;
     const slug = isPageFile(name) ? slugOf(file) : undefined;
     if (slug === undefined) continue;
-    await assertInProject(input.adapter, input.projectDir, root);
-    return [{ path, slug }];
+    const { adapter, projectDir } = input;
+    await assertInProject(adapter, projectDir, root);
+    return await hasLinkedFolder(adapter, root, folders) ? [] : [{ path, slug }];
   }
   return [];
 }
