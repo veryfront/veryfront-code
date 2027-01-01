@@ -112,8 +112,10 @@ import {
 } from "../project-render-trial.ts";
 import { getProjectRenderStage } from "../project-render-stage.ts";
 import { type GiveWay, runInSpareTime, type WhileWaiting } from "../spare-build.ts";
-import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
-import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
+import {
+  prepareDataModule,
+  type PreparedDataModule,
+} from "#veryfront/routing/api/module-loader/loader.ts";
 import {
   assertOwnProcess,
   projectExecutionUnavailableDetail,
@@ -506,7 +508,7 @@ export class RenderPipeline {
   private readonly dataFetcher: DataFetcher;
   private readonly moduleLoaderConfig: ModuleLoaderConfig;
   /** Prepared (built, never host-evaluated) data module sources. */
-  private readonly preparedDataModules = new Map<string, Promise<PreparedWorkerModule>>();
+  private readonly preparedDataModules = new Map<string, Promise<PreparedDataModule>>();
 
   constructor(config: RenderPipelineConfig) {
     this.config = config;
@@ -777,7 +779,7 @@ export class RenderPipeline {
   private prepareDataModule(
     modulePath: string,
     options: RenderOptions | undefined,
-  ): Promise<PreparedWorkerModule> {
+  ): Promise<PreparedDataModule> {
     // The page renders in the worker with these versions, so its data does too.
     const dependencies = rendersOnlyInWorker(options)
       ? options?.dependencyPinningDependencies
@@ -1176,6 +1178,7 @@ export class RenderPipeline {
                     projectDir: this.config.projectDir,
                     select,
                     prepareModule: () => this.prepareDataModule(modulePath, options),
+                    skipsWithoutDataFunction: rendersOnlyInWorker(options),
                     timeoutMs: remainingMs,
                     repeatsFailure: options.repeatsFailure,
                     ...identity,

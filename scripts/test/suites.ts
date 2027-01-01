@@ -276,6 +276,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/rendering/project-render-stage-target.test.ts",
   "tests/integration/rendering/project-render-trial-outcomes.test.ts",
   "tests/integration/rendering/project-render-trial.test.ts",
+  "tests/integration/rendering/page-without-data-function.test.ts",
   "tests/integration/rendering/pipeline-worker-isolation.test.ts",
   // Short busy windows, but the same accounting: a peer allocation during one is charged to it.
   "tests/integration/rendering/isolated-page-check.test.ts",
