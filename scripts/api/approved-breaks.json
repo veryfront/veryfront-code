@@ -159,6 +159,17 @@
     }
   },
   {
+    "reason": "PromptConfig adds the optional suggestionSource content selection while keeping unmarked prompts unchanged.",
+    "migration": "No application change is required. The optional marker selects non-empty static content for a starter.",
+    "compatible": true,
+    "breaks": [
+      "src/prompt/schemas/prompt.schema#getPromptConfigSchema changed"
+    ],
+    "digests": {
+      "src/prompt/schemas/prompt.schema#getPromptConfigSchema changed": "a5ed76e441d6"
+    }
+  },
+  {
     "reason": "Clean entry points before 1.0: one name per thing, and only promised names in veryfront/knowledge and veryfront/sandbox",
     "migration": "Knowledge: drop Project from the name, for example projectKnowledge() is knowledge(). Use knowledge().lookup() for searchProjectKnowledge(). Sandbox: use LazySandbox, createSandboxShellTools() and CreateSandboxBashTool. See the changelog",
     "breaks": [
