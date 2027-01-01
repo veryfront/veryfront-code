@@ -2711,7 +2711,10 @@ export class AgentRuntime {
   private async restoreInputReplayMetadata(inputMessages: Message[]): Promise<void> {
     const checkpoints = getRuntimeProviderReplayCheckpoints(this.config);
     if (!checkpoints?.length) return;
-    const history = mapPrivateArray(await this.memory.getMessages(), cloneMessageForCommit);
+    const history = mapPrivateArray(
+      await runProjectAgentCode(() => this.memory.getMessages()),
+      cloneMessageForCommit,
+    );
     restoreTrustedPlatformPolicyResultsFromPersistedHistory(history);
     applyProviderReplayCheckpointsToMessages(
       concatPrivateArrays(history, inputMessages),
@@ -2971,7 +2974,7 @@ export class AgentRuntime {
     let memoryTransaction =
       transactionalAdmission || validateTurnMessages || validateProjectedMessages ||
         validateProviderRequest
-        ? await beginMemoryTransaction(this.memory)
+        ? await beginMemoryTransaction(this.memory, runProjectAgentCode)
         : undefined;
     let turnMemory = memoryTransaction ?? this.memory;
     let validated = committedInputMessages;
@@ -2982,7 +2985,7 @@ export class AgentRuntime {
         transactionalAdmission || validateTurnMessages || validateProjectedMessages ||
         validateProviderRequest
       ) {
-        history = await turnMemory.getMessages();
+        history = await runProjectAgentCode(() => turnMemory.getMessages());
         restoreTrustedPlatformPolicyResultsFromPersistedHistory(history);
         if (history.length > 0) validated = concatPrivateArrays(history, committedInputMessages);
         // Durable provider replay metadata can keep a reasoning-only assistant
@@ -3015,11 +3018,12 @@ export class AgentRuntime {
         });
       }
       for (let index = 0; index < committedInputMessages.length; index++) {
-        await turnMemory.add(
-          prepareTrustedPlatformPolicyMessageForPersistence(committedInputMessages[index]!),
+        const message = prepareTrustedPlatformPolicyMessageForPersistence(
+          committedInputMessages[index]!,
         );
+        await runProjectAgentCode(() => turnMemory.add(message));
       }
-      persisted = await turnMemory.getMessages();
+      persisted = await runProjectAgentCode(() => turnMemory.getMessages());
       // Newly admitted messages carry only sidecars rebuilt from live runtime
       // ownership. Restore those marks after serializing adapters clone parts.
       restoreTrustedPlatformPolicyResultsFromPersistedHistory(persisted);
@@ -3033,15 +3037,17 @@ export class AgentRuntime {
         }
       }
     } catch (error) {
-      await memoryTransaction?.rollback();
+      await runProjectAgentCode(() => memoryTransaction?.rollback());
       throw error;
     }
     let isFinalized = false;
     const finalization = createPrivateDeferred<void>();
     return {
       messages: persisted.length > 0 ? persisted : committedInputMessages,
-      addMessage: (message) =>
-        turnMemory.add(prepareTrustedPlatformPolicyMessageForPersistence(message)),
+      addMessage: (message) => {
+        const persistedMessage = prepareTrustedPlatformPolicyMessageForPersistence(message);
+        return runProjectAgentCode(() => turnMemory.add(persistedMessage));
+      },
       prepareTerminalDispatch: async () => {
         // Preserve validated admission before a terminal transport can commit.
         // Keep the turn queue held while receipts use a fresh transaction.
@@ -3051,19 +3057,20 @@ export class AgentRuntime {
         ) return;
         if (isFinalized) throw new Error("Cannot dispatch a finalized turn");
         if (memoryTransaction) {
-          await memoryTransaction.commit();
+          const transaction = memoryTransaction;
+          await runProjectAgentCode(() => transaction.commit());
           memoryTransaction = undefined;
         }
-        memoryTransaction = await beginMemoryTransaction(this.memory);
+        memoryTransaction = await beginMemoryTransaction(this.memory, runProjectAgentCode);
         turnMemory = memoryTransaction;
       },
       commit: async () => {
         if (isFinalized) return;
         isFinalized = true;
         try {
-          await memoryTransaction?.commit();
+          await runProjectAgentCode(() => memoryTransaction?.commit());
         } catch (error) {
-          await memoryTransaction?.rollback();
+          await runProjectAgentCode(() => memoryTransaction?.rollback());
           throw error;
         } finally {
           finalization.resolve();
@@ -3073,7 +3080,7 @@ export class AgentRuntime {
         if (isFinalized) return;
         isFinalized = true;
         try {
-          await memoryTransaction?.rollback();
+          await runProjectAgentCode(() => memoryTransaction?.rollback());
         } finally {
           finalization.resolve();
         }
@@ -3226,7 +3233,11 @@ export class AgentRuntime {
    * is unconstrained.
    */
   private resolveOutputSchema(override: unknown): ResolvedAgentOutputSchema | undefined {
-    return resolveAgentOutputSchema(override ?? this.config.outputSchema, this.id);
+    return resolveAgentOutputSchema(
+      override ?? this.config.outputSchema,
+      this.id,
+      runProjectAgentCode,
+    );
   }
 
   /**
@@ -3615,7 +3626,10 @@ export class AgentRuntime {
       // a Redis outage) rejects this call instead of surfacing as an in-band
       // SSE error inside a committed 200 response. The write itself still
       // happens only after the middleware chain accepts the turn.
-      const history = await withSpan("chat.probeMemory", () => this.memory.getMessages());
+      const history = await withSpan(
+        "chat.probeMemory",
+        () => runProjectAgentCode(() => this.memory.getMessages()),
+      );
       const existingMessageIds = createPrivateSet(mapPrivateArray(
         concatPrivateArrays(history, inputMessages),
         (message) => message.id,

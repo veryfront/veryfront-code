@@ -7,8 +7,11 @@
 import "#veryfront/agent/runtime/agent-code-required.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { type AgentConfig, type RuntimeReasoningOption } from "../types.ts";
-import { type ModelRuntime, resolveModel } from "#veryfront/provider";
-import { resolveModelWithCredential } from "#veryfront/provider/model-registry.ts";
+import type { ModelRuntime } from "#veryfront/provider";
+import {
+  resolveModelWithApplicationFactoryRunner,
+  resolveModelWithCredential,
+} from "#veryfront/provider/model-registry.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { warmVeryfrontCloudCatalog } from "#veryfront/provider/veryfront-cloud/provider.ts";
 import { isVeryfrontCloudEnabled } from "#veryfront/platform/cloud/resolver.ts";
@@ -401,7 +404,7 @@ export async function resolveAgentModelTransport(
   const languageModel = privatelyResolvedModel ?? transport?.model ??
     (requestsCredential(transport)
       ? resolveModelWithCredential(resolvedModelString, transport.credential)
-      : resolveModel(resolvedModelString));
+      : resolveModelWithApplicationFactoryRunner(resolvedModelString, runProjectAgentCode));
   // A Veryfront Cloud model settles its protocol and capabilities on its first
   // async step. Settle it here, before anything reads them: the provider option
   // key below and the runtime's tool-calling, structured-output and replay
