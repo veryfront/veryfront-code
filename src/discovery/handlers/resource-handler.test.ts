@@ -158,6 +158,19 @@ describe("MCP resource discovery", () => {
     ]);
   });
 
+  it("keeps an index resource that shares a nested file's name", async () => {
+    const request = await discoverResources({
+      "menus/dinner_list": `export const dinner_list = ${definition()}`,
+      "index": `export const dinner_list = ${definition("restaurant://dinner")}`,
+    });
+    assertEquals(await listResources(request), [
+      ["dinner_list", "restaurant://dinner"],
+      ["menus::dinner_list", "/menus/dinner_list"],
+    ]);
+    const response = await request("resources/read", "restaurant://dinner");
+    assertEquals(response.error, undefined);
+  });
+
   it("keeps disabled resources hidden at both addresses", async () => {
     const request = await discoverResources({
       "private": `export default ${definition("restaurant://private", false)}`,

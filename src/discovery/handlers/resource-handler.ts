@@ -9,6 +9,8 @@ import { registerResource } from "#veryfront/mcp";
 import type { DiscoveryHandler } from "../types.ts";
 import { filenameToId, filePathToPattern, resourceFilePath } from "../discovery-utils.ts";
 
+type DiscoveredResource = Resource & { [resourcePaths]?: { declared: string | undefined } };
+
 export const resourceHandler: DiscoveryHandler<Resource> = {
   typeName: "resource",
   validate: (item): item is Resource =>
@@ -32,10 +34,16 @@ export const resourceHandler: DiscoveryHandler<Resource> = {
     registerResource(id, resourceWithMeta);
     return resourceWithMeta;
   },
-  isReexport: (id, registeredIds) => {
-    for (const registered of registeredIds) {
-      const name = registered.split("::").pop() ?? registered;
-      if (id === name || id === filenameToId(name)) return true;
+  isReexport: (id, item, registered) => {
+    const declared = declaredResourcePattern(item);
+    for (const [registeredId, resource] of registered) {
+      if (resource.load === item.load) return true;
+      const name = registeredId.split("::").pop() ?? registeredId;
+      if (id !== name && id !== filenameToId(name)) continue;
+      if (
+        resource.description === item.description && resource.title === item.title &&
+        (resource as DiscoveredResource)[resourcePaths]?.declared === declared
+      ) return true;
     }
     return false;
   },

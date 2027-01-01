@@ -241,7 +241,8 @@ async function discoverItems<T, Candidate, Prepared>(
     ): void => {
       const id = getCandidateId(candidate, file, dir, handler, useExportName);
       if (
-        isIndexModule(file) && !resultMap.has(id) && handler.isReexport?.(id, resultMap.keys())
+        isIndexModule(file) && !resultMap.has(id) &&
+        handler.isReexport?.(id, candidate.item, resultMap)
       ) {
         if (verbose) logger.warn(`Skipping ${handler.typeName} "${id}" re-exported by ${file}`);
       } else if (resultMap.has(id)) {
