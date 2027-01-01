@@ -88,7 +88,6 @@ import {
   type TaskDeadlineClock,
 } from "#veryfront/server/handlers/request/task-deadline-clock.ts";
 import {
-  getErrorMessage,
   INPUT_VALIDATION_FAILED,
   ORCHESTRATION_ERROR,
   RESOURCE_NOT_FOUND,
@@ -99,7 +98,6 @@ import {
   INPUT_VALIDATION_FAILED_CODE,
   OUTPUT_VALIDATION_FAILED_CODE,
   readSchemaValidationErrors,
-  type SchemaValidationError,
 } from "#veryfront/schemas/validation-errors.ts";
 import { CONTROL_PLANE_RUNS_PATH_PREFIX } from "#veryfront/channels/control-plane.ts";
 import { CONTROL_PLANE_RUN_EXECUTE_PATH } from "#veryfront/channels/control-plane-routes.ts";
@@ -120,7 +118,6 @@ import {
 } from "#veryfront/platform/compat/primordials/promise.ts";
 import {
   primordialArrayFilter,
-  primordialArrayMap,
   primordialArrayPush,
   primordialArraySlice,
   primordialArrayValues,
@@ -167,12 +164,6 @@ import type { DiscoveryResult } from "#veryfront/discovery";
 import type { CapturedRunSchemas, TaskExecutionLifecycle } from "#veryfront/task/run-definition.ts";
 import { runTask, type RunTaskOptions, type TaskRunResult } from "#veryfront/task/runner.ts";
 import { schemaIdentitySha256 } from "#veryfront/task/io-contract.ts";
-import {
-  checkRunOutputBytes,
-  measureSerializedRunOutputBytes,
-  parseSerializedRunOutput,
-  serializeRunOutput,
-} from "#veryfront/task/run-output-limit.ts";
 import { type DiscoveredEval, findEvalById } from "#veryfront/eval/discovery.ts";
 import { runHostedEval } from "#veryfront/eval/runner.ts";
 import {
@@ -238,6 +229,11 @@ import {
 } from "#veryfront/runtime/model-call-context.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { coerceWireEvent } from "#veryfront/agent/ag-ui/sse-parser.ts";
+import {
+  createExecutionFailure,
+  createInputValidationFailure,
+  enforceRunOutputLimit,
+} from "./project-run/execute-response.ts";
 import {
   type ProjectRunExecuteRequest,
   type ProjectRunExecuteResponse,
@@ -421,7 +417,6 @@ const ObjectHasOwn = Object.hasOwn;
 const ObjectFreeze = Object.freeze;
 const ObjectValues = Object.values;
 const ArraySome = Array.prototype.some;
-const ObjectSetPrototypeOf = Object.setPrototypeOf;
 const NativeRequest = Request;
 
 interface WorkflowStartHandle {
@@ -672,115 +667,6 @@ function hasSettledWorkflowWait(
 
 function getRunId(pathname: string): string | null {
   return CONTROL_PLANE_RUN_EXECUTE_PATH.exec(pathname)?.[1] ?? null;
-}
-
-/** A failure's message, read without the live global Error; never throws. */
-function errorMessage(error: unknown): string {
-  return getErrorMessage(error);
-}
-
-/**
- * A workflow input that failed its inputSchema, as a failed run carrying
- * `INPUT_VALIDATION_FAILED` and the validation errors.
- * Any other error yields `null`.
- */
-function createInputValidationFailure(
-  error: unknown,
-  durationMs: number,
-): ProjectRunExecuteResponse | null {
-  if (!(error instanceof VeryfrontError) || error.slug !== "input-validation-failed") return null;
-  const context = error.context;
-  const errors: SchemaValidationError[] | undefined = readSchemaValidationErrors(
-    typeof context === "object" && context !== null
-      ? (context as { errors?: unknown }).errors
-      : undefined,
-  );
-  if (!errors) return null;
-  return {
-    success: false,
-    error: error.message,
-    error_code: INPUT_VALIDATION_FAILED_CODE,
-    error_detail: { errors },
-    logs: null,
-    duration_ms: durationMs,
-  };
-}
-
-/** Keep artifact identity outside the shared prototype graph during wire serialization. */
-function serializeRunResponseEnvelope(response: ProjectRunExecuteResponse): string {
-  const envelope = { __proto__: null, ...response };
-  if (ArrayIsArray(envelope.artifacts)) {
-    envelope.artifacts = ObjectSetPrototypeOf(
-      primordialArrayMap(
-        envelope.artifacts!,
-        (artifact) =>
-          typeof artifact === "object" && artifact !== null && !ArrayIsArray(artifact)
-            ? { __proto__: null, ...artifact }
-            : artifact,
-      ),
-      null,
-    );
-  }
-  return serializeRunOutput(envelope) ?? "null";
-}
-
-/**
- * Applies the run output limit before a response is sent.
- * A successful result over the limit becomes an OUTPUT_TOO_LARGE failure without the result; a
- * failed response drops an oversized result and keeps its own error. Nothing is truncated.
- */
-function enforceRunOutputLimit(response: ProjectRunExecuteResponse): {
-  response: ProjectRunExecuteResponse;
-  wireJson: string;
-} {
-  if (!("result" in response)) {
-    return { response, wireJson: serializeRunResponseEnvelope(response) };
-  }
-  // Serialize once: the checked serialization is the one sent, so a result whose `toJSON`
-  // or getters change between serializations cannot slip past the limit.
-  const serialized = serializeRunOutput(response.result);
-  const tooLarge = checkRunOutputBytes(measureSerializedRunOutputBytes(serialized));
-  if (!tooLarge) {
-    const safeResponse = {
-      ...response,
-      result: serialized === undefined ? undefined : parseSerializedRunOutput(serialized),
-    };
-    // Emit the exact bytes that were measured. Re-serializing the parsed copy can grow it,
-    // for example `JSON.rawJSON("1e20")` is 4 bytes checked but 21 bytes once parsed.
-    const { result: _checked, ...envelope } = response;
-    return {
-      response: safeResponse,
-      wireJson: withSerializedResult(serializeRunResponseEnvelope(envelope), serialized),
-    };
-  }
-
-  const { result: _oversized, ...withoutResult } = response;
-  const safeResponse = response.success
-    ? {
-      ...withoutResult,
-      success: false,
-      error: tooLarge.message,
-      error_code: tooLarge.code,
-      error_detail: tooLarge.detail,
-    }
-    : withoutResult;
-  return { response: safeResponse, wireJson: serializeRunResponseEnvelope(safeResponse) };
-}
-
-/** Appends an already serialized `result` member to a serialized response envelope. */
-function withSerializedResult(envelopeJson: string, serializedResult: string | undefined): string {
-  if (serializedResult === undefined) return envelopeJson;
-  const member = `"result":${serializedResult}`;
-  return envelopeJson === "{}" ? `{${member}}` : `${envelopeJson.slice(0, -1)},${member}}`;
-}
-
-function createExecutionFailure(error: unknown, durationMs: number): ProjectRunExecuteResponse {
-  return {
-    success: false,
-    error: errorMessage(error),
-    logs: null,
-    duration_ms: durationMs,
-  };
 }
 
 type RuntimeWorkflowClientOptions = {
