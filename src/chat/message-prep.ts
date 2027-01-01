@@ -1036,20 +1036,10 @@ function compactNamedArrayValue(value: unknown): string | null {
   return null;
 }
 
-function compactHistoricalContactArray(fieldValue: unknown): unknown {
+function compactHistoricalArray(fieldValue: unknown, compact: (item: unknown) => unknown): unknown {
   if (!Array.isArray(fieldValue)) return null;
-  const contacts = fieldValue
-    .map((item) => compactContactValue(item))
-    .filter((item): item is Record<string, unknown> | string => item !== null);
-  return contacts.length > 0 ? contacts : null;
-}
-
-function compactHistoricalNamedArray(fieldValue: unknown): unknown {
-  if (!Array.isArray(fieldValue)) return null;
-  const names = fieldValue
-    .map((item) => compactNamedArrayValue(item))
-    .filter((item): item is string => item !== null);
-  return names.length > 0 ? names : null;
+  const items = fieldValue.map((item) => compact(item)).filter((item) => item !== null);
+  return items.length > 0 ? items : null;
 }
 
 function compactHistoricalObject(fieldValue: unknown): unknown {
@@ -1061,14 +1051,6 @@ function compactHistoricalObject(fieldValue: unknown): unknown {
     }
   }
   return Object.keys(compact).length > 0 ? compact : null;
-}
-
-function compactHistoricalObjectArray(fieldValue: unknown): unknown {
-  if (!Array.isArray(fieldValue)) return null;
-  const objects = fieldValue
-    .map((item) => compactHistoricalObject(item))
-    .filter((item) => item !== null);
-  return objects.length > 0 ? objects : null;
 }
 
 function compactHistoricalStringArray(fieldValue: unknown[]): unknown {
@@ -1084,18 +1066,24 @@ function compactHistoricalField(
     return compactContactValue(fieldValue);
   }
 
-  if (field.kind === "contact-array") return compactHistoricalContactArray(fieldValue);
+  if (field.kind === "contact-array") {
+    return compactHistoricalArray(fieldValue, compactContactValue);
+  }
 
   if (field.kind === "string-array") {
     if (!Array.isArray(fieldValue)) return null;
     return compactHistoricalStringArray(fieldValue);
   }
 
-  if (field.kind === "named-array") return compactHistoricalNamedArray(fieldValue);
+  if (field.kind === "named-array") {
+    return compactHistoricalArray(fieldValue, compactNamedArrayValue);
+  }
 
   if (field.kind === "object") return compactHistoricalObject(fieldValue);
 
-  if (field.kind === "object-array") return compactHistoricalObjectArray(fieldValue);
+  if (field.kind === "object-array") {
+    return compactHistoricalArray(fieldValue, compactHistoricalObject);
+  }
 
   if (typeof fieldValue === "string") {
     return field.maxLength ? truncate(fieldValue, field.maxLength) : fieldValue;
