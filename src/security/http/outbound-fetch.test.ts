@@ -770,6 +770,40 @@ describe("createVeryfrontApiOriginBoundOutboundFetch", () => {
     }
   }
 
+  it("explains closed public routes before dispatch and preserves gateway access", async () => {
+    const sent: string[] = [];
+    await withGatewayEnv(
+      { ...gatewayEnv, VERYFRONT_PUBLIC_INTERNET_EGRESS: "false" },
+      () =>
+        __runWithOutboundFetchTransportForTests({
+          fetch: () => Promise.reject(new Error("expected pinned transport")),
+          resolveHost: (host) => Promise.resolve([host === gateway ? "10.1.2.3" : "1.1.1.1"]),
+          pinnedFetch: (url) => {
+            sent.push(url.toString());
+            return Promise.resolve(new Response("ok"));
+          },
+        }, async () => {
+          for (
+            const base of [
+              "https://model.example",
+              "https://1.1.1.1",
+              "https://[2606:4700:4700::1111]",
+            ]
+          ) {
+            await assertRejects(
+              () => createOriginBoundOutboundFetch(base)(base + "/v1/messages"),
+              OutboundRequestBlockedError,
+              "Public internet access is disabled",
+            );
+          }
+          await createVeryfrontApiOriginBoundOutboundFetch(STAGING_API)(
+            STAGING_API + "/ai/v1/messages",
+          );
+        }),
+    );
+    assertEquals(sent, [STAGING_API + "/ai/v1/messages"]);
+  });
+
   it("pins the gateway address only for the host HTTPS API while keeping the TLS hostname", async () => {
     const lookups: string[] = [];
     const sent: [string, readonly string[]][] = [];
