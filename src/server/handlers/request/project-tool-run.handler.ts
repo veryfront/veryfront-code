@@ -1,4 +1,3 @@
-import { executeProjectTool } from "#veryfront/tool/executor.ts";
 import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { BaseHandler } from "../response/base.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
@@ -29,7 +28,7 @@ import {
 import { ensureProjectDiscovery } from "./api/project-discovery.ts";
 import { missingToolEnvironmentVariable } from "./tool-environment.ts";
 import type { Tool } from "#veryfront/tool/types.ts";
-import { isToolVisibleTo } from "#veryfront/tool/executor.ts";
+import { executeProjectTool, isToolVisibleTo } from "#veryfront/tool/executor.ts";
 import { isToolResultErrorOutput, readToolResultOwnDataProperty } from "#veryfront/tool/result.ts";
 import { compileJsonSchemaValidator } from "#veryfront/schemas/json-schema.ts";
 import {
