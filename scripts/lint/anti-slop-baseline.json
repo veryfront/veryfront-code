@@ -22,7 +22,6 @@
     "src/agent/hosted/child-run-event-writer-token.ts": 3,
     "src/agent/hosted/child-status.ts": 1,
     "src/agent/runtime/error-utils.ts": 5,
-    "src/agent/runtime/index.ts": 2,
     "src/agent/runtime/skill-prompt.ts": 1,
     "src/build/asset-pipeline/css-optimizer/data-snapshot.ts": 1,
     "src/build/asset-pipeline/css-optimizer/optimization-engine.ts": 1,
