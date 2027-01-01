@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { createMCPServer } from "#veryfront/mcp/server.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
-import { resourceRegistry } from "#veryfront/resource";
+import { resourceRegistry } from "#veryfront/resource/registry.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterAll, afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
