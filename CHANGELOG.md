@@ -6,9 +6,19 @@ versions are listed at
 
 ## Unreleased
 
-### Breaking
+### Breaking: OAuth handoff results use camelCase
 
-#### REST SDK methods use the API reference areas
+`IntegrationOAuthHandoff` in `veryfront/integrations` renames `project_id` to
+`projectId`, `connect_url` to `connectUrl` and `expires_at` to `expiresAt`.
+Update code that reads these fields from `client.connect()`. The one-time
+`connectUrl` remains excluded from default serialization. REST responses and
+explicit CLI headless JSON output keep their existing field names.
+
+Affected exports
+
+- `./integrations#IntegrationOAuthHandoff changed`
+
+### Breaking: REST SDK methods use the API reference areas
 
 Import each operation from its area in the API reference. Method names,
 arguments, responses and request behavior stay the same. Replace the removed
@@ -33,6 +43,31 @@ reference areas. In particular, environment and embedding operations are in
 `projects`, conversations in `chat`, and run, worker and schedule operations in
 `runs-automation`. Import the area's factory to call a moved operation. The
 higher-level `veryfront/runs` client is unchanged.
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/ai-gateway#createAiGatewayApi changed`
+- `./api/billing-usage#createBillingUsageApi changed`
+- `./api/deployments entry-removed`
+- `./api/deployments no-longer-stable`
+- `./api/evaluations entry-removed`
+- `./api/evaluations no-longer-stable`
+- `./api/execution entry-removed`
+- `./api/execution no-longer-stable`
+- `./api/identity-access entry-removed`
+- `./api/identity-access no-longer-stable`
+- `./api/integrations#createIntegrationsApi changed`
+- `./api/knowledge entry-removed`
+- `./api/knowledge no-longer-stable`
+- `./api/mcp entry-removed`
+- `./api/mcp no-longer-stable`
+- `./api/observability#createObservabilityApi changed`
+- `./api/platform entry-removed`
+- `./api/platform no-longer-stable`
+- `./api/projects#createProjectsApi changed`
+- `./api/runtime entry-removed`
+- `./api/runtime no-longer-stable`
 
 ## 0.1.1300 - 2027-01-01
 

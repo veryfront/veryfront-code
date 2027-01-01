@@ -21,6 +21,13 @@ The older `identity-access`, `deployments`, `execution`, `runtime`, `platform`,
 its reference area. For example, conversation methods move to `chat`, sandbox and
 run methods to `runs-automation`, and environment methods to `projects`.
 
+## Field names
+
+Objects returned directly by the API keep the API field spelling, such as
+`page_info`. Hand-written SDK options and results use camelCase. For example,
+`IntegrationOAuthHandoff` exposes `projectId`, `connectUrl` and `expiresAt`.
+The higher-level `veryfront/runs` client retains its existing field names.
+
 ## Supply a host transport
 
 Your host supplies an API transport that owns the API origin, credentials,

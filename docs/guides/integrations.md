@@ -448,7 +448,7 @@ If you keep the project as CommonJS, name the file `first-call.mts` and run
 `deno run --allow-net first-call.ts` from the same directory.
 
 `client.connect("gmail", { redirectUri })` starts the same OAuth handoff as the
-CLI and returns a one-time `connect_url` with an `expires_at` deadline.
+CLI and returns a one-time `connectUrl` with an `expiresAt` deadline.
 `client.createConnectSession("gmail", { scope, redirectUri })` creates the same
 one-time link as a connect session with `connectUrl` and `expiresAt`.
 `client.getConnectionStatus("gmail", scope)` reads whether the scope is
