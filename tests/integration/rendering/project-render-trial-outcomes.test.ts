@@ -32,12 +32,19 @@ import {
   isolatedRenderUnsupported,
   ProjectRenderError,
 } from "#veryfront/rendering/isolated-worker-render.ts";
-import { PROJECT_RENDER_STAGES_ENV } from "#veryfront/rendering/project-render-stage.ts";
+import {
+  PREVIEW_RENDER_STAGES_ENV,
+  PROJECT_RENDER_STAGES_ENV,
+} from "#veryfront/rendering/project-render-stage.ts";
+import { PreviewPageChecks } from "#veryfront/rendering/preview-page-checks.ts";
+import { ReleaseCheckQueue } from "#veryfront/rendering/release-check-queue.ts";
 import {
   __resetRenderTrialsForTests,
   __setRenderTrialSinkForTests,
   parseRenderTrialTimeout,
   recentRenderTrialFailure,
+  recordCheckedPreviewPage,
+  recordEditedPreviewPage,
   recordReadyPages,
   RENDER_TRIAL_TIMEOUT_ENV,
   startRenderTrial,
@@ -115,6 +122,151 @@ describe("rendering/project-render-trial", () => {
     const { outcome, reason } = logged.at(-1)!;
     return { outcome, reason, again: startRenderTrial(PAGE) !== undefined };
   }
+
+  describe("of a preview", () => {
+    beforeEach(() => setEnv(PREVIEW_RENDER_STAGES_ENV, "one:trial"));
+    afterEach(() => deleteEnv(PREVIEW_RENDER_STAGES_ENV));
+
+    /** The page on a branch whose source has `version`, and then `later`. */
+    function onBranch(source: string, version: number | undefined, later = version) {
+      return {
+        ...PAGE,
+        releaseId: undefined,
+        environment: "preview",
+        preview: { source, version, isCurrent: () => Promise.resolve(later === version) },
+      };
+    }
+
+    it("keeps each branch and version apart", () => {
+      const main = onBranch("preview-main", 1);
+      recordCheckedPreviewPage(main, main.path, true);
+      assert(startRenderTrial(main));
+      const others = [
+        onBranch("preview-other", 1),
+        onBranch("preview-main", 2),
+        onBranch("preview-main", undefined),
+        { ...main, path: "/one/pages/other.tsx" },
+      ];
+      for (const other of others) assertEquals(startRenderTrial(other), undefined);
+      assertEquals(logged.map(({ outcome, reason }) => `${outcome} ${reason}`), [
+        "not-built not-checked",
+        "not-built not-checked",
+        "not-tried no-source-version",
+        "not-built not-checked",
+      ]);
+      // The stage of previews says nothing about releases, and the other way round.
+      deleteEnv(PREVIEW_RENDER_STAGES_ENV);
+      assertEquals(startRenderTrial(main), undefined);
+      assert(startRenderTrial(PAGE));
+    });
+
+    it("leaves a failed page to the server for ten minutes, on its branch", async () => {
+      using time = new FakeTime();
+      const main = onBranch("preview-main", 1);
+      const edited = onBranch("preview-main", 2);
+      const other = onBranch("preview-other", 1);
+      for (const page of [main, edited, other]) recordCheckedPreviewPage(page, page.path, true);
+      const trial = startRenderTrial(main)!;
+      assertEquals(await trial.run(inWorker(fail(new ProjectRenderError("broken")))), undefined);
+      trial.renderedHere();
+      time.tick(10 * 60_000 - 1);
+      for (const page of [main, edited]) assertEquals(startRenderTrial(page), undefined);
+      assertEquals(logged.at(-1)?.reason, "failed-lately");
+      assert(startRenderTrial(other));
+      time.tick(1);
+      for (const page of [main, edited]) assert(startRenderTrial(page));
+    });
+
+    it("throws away any result of a source that changed", async () => {
+      const page = onBranch("preview-main", 1, 2);
+      recordCheckedPreviewPage(page, page.path, true);
+      const results = [
+        () => "rendered",
+        fail(new ProjectRenderError("half an edit")),
+        fail(redirect("/old")),
+      ];
+      for (const result of results) {
+        const trial = startRenderTrial(page)!;
+        assertEquals(await trial.run(inWorker(result)), undefined);
+        trial.renderedHere();
+        assertEquals(logged.at(-1)?.outcome, "interrupted");
+        assertEquals(logged.at(-1)?.reason, "source-changed");
+      }
+      // None of them keeps the page in the server.
+      assert(startRenderTrial(page));
+    });
+
+    it("logs every visit, and those that edits keep from being checked apart", async () => {
+      const page = { ...onBranch("preview-main", 1), embedded: true };
+      startRenderTrial(page);
+      recordEditedPreviewPage(page, page.path);
+      for (const _visit of [1, 2]) startRenderTrial(page);
+      recordCheckedPreviewPage(page, page.path, true);
+      for (const _visit of [1, 2]) await startRenderTrial(page)!.run(inWorker(() => "rendered"));
+      const visit = {
+        projectId: "one",
+        preview: "preview-main",
+        page: "pages/index.tsx",
+        embedded: true,
+      };
+      const edited = { ...visit, outcome: "not-built", reason: "edited-before-check" };
+      const rendered = { ...visit, outcome: "rendered", pages: { rendered: 1 } };
+      assertEquals(logged, [
+        { ...visit, outcome: "not-built", reason: "not-checked" },
+        edited,
+        edited,
+        rendered,
+        rendered,
+      ]);
+    });
+
+    it("checks a page once its preview was not edited for five seconds", async () => {
+      using time = new FakeTime();
+      const events: string[] = [];
+      const checked = Promise.withResolvers<void>();
+      const edited = Promise.withResolvers<void>();
+      let current = 1;
+      const checks = new PreviewPageChecks(
+        new ReleaseCheckQueue({
+          timeoutMs: 60_000,
+          lateMs: 60_000,
+          maxPending: 20,
+          maxRunning: 3,
+        }),
+      );
+      const visit = (version: number, path = "index") =>
+        checks.add({ projectId: "one", source: "preview-main", version, path }, {
+          isCurrent: () => Promise.resolve(current === version),
+          run: () => {
+            events.push(`checked ${path} ${version}`);
+            checked.resolve();
+            return Promise.resolve(true);
+          },
+          onEdited: () => {
+            events.push(`edited before ${version}`);
+            if (path === "other") edited.resolve();
+          },
+          onError: () => events.push("error"),
+          onLate: () => events.push("late"),
+        });
+      visit(1);
+      await time.tickAsync(4_000);
+      current = 2;
+      visit(2);
+      visit(2);
+      await time.tickAsync(4_999);
+      assertEquals(events, ["edited before 2"]);
+      await time.tickAsync(1);
+      await checked.promise;
+      assertEquals(events, ["edited before 2", "checked index 2"]);
+      // An edit without a visit after it.
+      visit(2, "other");
+      current = 3;
+      await time.tickAsync(5_000);
+      await edited.promise;
+      assertEquals(events.slice(2), ["edited before 2"]);
+    });
+  });
 
   it("tries only a page of a production release whose check found it ready", () => {
     assert(startRenderTrial(PAGE));

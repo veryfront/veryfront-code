@@ -217,13 +217,18 @@ export async function checkIsolatedPage(
   }
 }
 
+/** Whose pages were checked: a release, or a preview by the name of its content source. */
+type CheckedSource =
+  & { projectId: string | undefined }
+  & ({ releaseId: string } | { preview: string });
+
 type CheckSink = (message: string, context: Record<string, unknown>) => void;
 const logSink: CheckSink = (message, context) => logger.info(message, context);
 let sink: CheckSink = logSink;
 
 /** Log the kind of failure that ended a check. Its message may name paths of the server. */
 export function logIsolatedRenderCheckFailure(
-  release: { projectId: string | undefined; releaseId: string },
+  release: CheckedSource,
   error: unknown,
 ): void {
   sink("Isolated render check failed", { ...release, failure: failureKind(error) });
@@ -231,7 +236,7 @@ export function logIsolatedRenderCheckFailure(
 
 /** Log a release whose check still waits, for example because the server is never idle. */
 export function logIsolatedRenderCheckLate(
-  release: { projectId: string | undefined; releaseId: string },
+  release: CheckedSource,
 ): void {
   sink("Isolated render check is late", { ...release });
 }
@@ -252,7 +257,7 @@ function loggableProblem(problem: string): string {
 
 /** Log how many pages can render in the project worker, and what the others need. */
 export function logIsolatedRenderCheck(
-  release: { projectId: string | undefined; releaseId: string },
+  release: CheckedSource,
   pages: readonly IsolatedPageCheckResult[],
   projectDir: string,
   incomplete = false,

@@ -1447,18 +1447,22 @@ export class RenderPipeline {
       const internalPreResolvedData = (options as InternalRenderOptions | undefined)?.[
         PRE_RESOLVED_DATA
       ];
-      const { trialStartedAt } = options;
+      const { trialStartedAt, previewVisit } = options;
       if (
-        trialStartedAt !== undefined && !isolatedRender && !options.studioEmbed &&
-        !internalPreResolvedData
+        trialStartedAt !== undefined && !isolatedRender && !internalPreResolvedData &&
+        (previewVisit || !options.studioEmbed)
       ) {
+        const path = pathHelper.resolve(this.config.projectDir, pageInfo.entity.path);
+        previewVisit?.onPage(path);
         trial = startRenderTrial({
           projectId: options.projectId,
           projectSlug: options.projectSlug,
           releaseId: options.releaseId,
+          preview: previewVisit,
           environment: options.environment,
-          path: pathHelper.resolve(this.config.projectDir, pageInfo.entity.path),
+          path,
           page: sourceFile,
+          embedded: options.studioEmbed,
           startedAt: trialStartedAt,
         });
       }
@@ -1636,6 +1640,7 @@ export class RenderPipeline {
           options: {
             clientBoundaries,
             studioEmbed: mergedOptions.studioEmbed,
+            environment: mergedOptions.environment,
             dependencyPinningDependencies: mergedOptions.dependencyPinningDependencies,
           },
         }),
@@ -2022,6 +2027,7 @@ export class RenderPipeline {
     options: RenderOptions = {},
     results: IsolatedPageCheckResult[] = [],
     whileWaiting?: WhileWaiting,
+    onlyPath?: string,
   ): Promise<IsolatedPageCheckResult[]> {
     const { projectDir, adapter, config } = this.config;
     const signal = options.abortSignal ?? new AbortController().signal;
@@ -2042,6 +2048,7 @@ export class RenderPipeline {
       whileWaiting,
     );
     for (const file of files) {
+      if (onlyPath !== undefined && file.path !== onlyPath) continue;
       try {
         const problems = await runInSpareTime(
           (giveWay) =>
@@ -2133,7 +2140,10 @@ export class RenderPipeline {
       pageInfo.resolvedRouter ? { ...directories, router: pageInfo.resolvedRouter } : directories,
     );
     return await checkIsolatedPage({
-      lasting: getProjectRenderStage(options.projectId) === "trial",
+      lasting: getProjectRenderStage(
+        options.projectId,
+        options.environment === "preview" ? "preview" : "production",
+      ) === "trial",
       giveWay,
       pageInfo,
       nestedLayouts,
