@@ -73,6 +73,7 @@
       "veryfront/server/http-resolver": ["./src/server/isolated-http/hosted-http-resolver.ts"],
       "veryfront/server/http-host": ["./src/server/isolated-http/hosted-http-composition.ts"],
       "veryfront/internal/*": ["./src/*"],
+      "veryfront/internal/errors": ["./src/errors/internal.ts"],
       "veryfront/internal/agent/executor-runtime": ["./src/agent/hosted/executor-runtime-entrypoint.ts"],
       "veryfront/internal/agent/managed-broker": ["./src/agent/service/managed-broker.ts"],
       "veryfront/internal/agent/trusted-broker": ["./src/agent/service/trusted-managed-broker.ts"],
