@@ -130,7 +130,10 @@ describe("rendering/project-render-trial", () => {
       await checked.promise;
       await __spareBuildForTests();
       const startWorker = async () => {
+        const giveUpAt = Date.now() + 120_000;
         while (true) {
+          // A page that failed once, such as on a busy machine, stays in this process.
+          assert(Date.now() < giveUpAt, `Never rendered in the worker: ${outcomes.join("; ")}`);
           takeRuns();
           await assertShown(await visit("/started"), "started");
           await __spareBuildForTests();
