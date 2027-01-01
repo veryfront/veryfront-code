@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { PermitSemaphore } from "#veryfront/utils/permit-semaphore.ts";
 
@@ -69,7 +70,7 @@ export async function handleRoutedAssetRequest(
   const match = /^\/_vf\/assets\/([0-9a-f]{64})\.(js|css)$/.exec(url.pathname);
   if (!match) return empty(400);
   const deadline = new AbortController();
-  const timer = setTimeout(() => deadline.abort(), 10_000);
+  const timer = runOutsideRequests(() => setTimeout(() => deadline.abort(), 10_000));
   const signal = AbortSignal.any([req.signal, deadline.signal]);
   try {
     const context = await awaitAbortable(
@@ -118,7 +119,9 @@ function assetResponse(asset: AssetResult, method: string, gated: boolean): Resp
 
 function createLoad(key: string, load: (signal: AbortSignal) => Promise<AssetResult>): SharedLoad {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new AssetLoadTimeoutError()), 30_000);
+  const timer = runOutsideRequests(() =>
+    setTimeout(() => controller.abort(new AssetLoadTimeoutError()), 30_000)
+  );
   const promise = Promise.resolve().then(() => load(controller.signal)).finally(() => {
     clearTimeout(timer);
     task.settled = true;
