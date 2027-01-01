@@ -1,6 +1,5 @@
 import {
   type ModelRuntimeCallOptions,
-  type ModelRuntimeToolDefinition,
   type OpenAICompatibleChatRequest,
   type RemoteFileUrlPolicy,
   toOpenAICompatibleMessages,
