@@ -6,7 +6,7 @@ import { executeLocalIntegrationEndpoint } from "./local-endpoint-executor.ts";
 import { toolDefinition } from "./local-tool-source.ts";
 
 // Contract: https://developers.brevo.com/openapi.json (email-api, contact-management,
-// marketing-campaigns and accounts-and-settings specs)
+// marketing-campaigns, sales-crm and accounts-and-settings specs)
 const SENDER = { email: "news@example.com", name: "News" };
 const UUID = "4b5f0a6e-1c1e-4f43-a0d5-3d1b0c2f7a11";
 
@@ -19,7 +19,62 @@ type Case = readonly [
   body: unknown,
 ];
 
+const company = { name: "Acme", linkedContactsIds: [9], linkedDealsIds: ["d1"] };
+const deal = {
+  name: "Renewal",
+  attributes: { pipeline: "p1", deal_stage: "s1" },
+  linkedCompaniesIds: ["c1"],
+  linkedContactsIds: [9],
+};
+const task = {
+  name: "Follow up",
+  date: "2027-03-08T10:00:00Z",
+  taskTypeId: "t1",
+  companiesIds: ["c1"],
+  contactsIds: [9],
+  dealsIds: ["d1"],
+};
+const note = { text: "Interested", companyIds: ["c1"], contactIds: [9], dealIds: ["d1"] };
+
 const cases: readonly Case[] = [
+  [
+    "list_companies",
+    "GET",
+    "/v3/companies",
+    { page: 2, limit: 10 },
+    { page: "2", limit: "10" },
+    null,
+  ],
+  ["create_company", "POST", "/v3/companies", company, null, company],
+  ["list_pipelines", "GET", "/v3/crm/pipeline/details/all", {}, null, null],
+  [
+    "list_deals",
+    "GET",
+    "/v3/crm/deals",
+    { offset: 20, limit: 10 },
+    { offset: "20", limit: "10" },
+    null,
+  ],
+  ["create_deal", "POST", "/v3/crm/deals", deal, null, deal],
+  ["list_task_types", "GET", "/v3/crm/tasktypes", {}, null, null],
+  [
+    "list_tasks",
+    "GET",
+    "/v3/crm/tasks",
+    { offset: 30, limit: 10 },
+    { offset: "30", limit: "10" },
+    null,
+  ],
+  ["create_task", "POST", "/v3/crm/tasks", task, null, task],
+  [
+    "list_notes",
+    "GET",
+    "/v3/crm/notes",
+    { entity: "companies", entityIds: "c1", offset: 0, limit: 5 },
+    { entity: "companies", entityIds: "c1", offset: "0", limit: "5" },
+    null,
+  ],
+  ["create_note", "POST", "/v3/crm/notes", note, null, note],
   [
     "create_contact",
     "POST",
@@ -212,6 +267,7 @@ describe("brevo high-priority operations", () => {
     it(`executes ${id} with the provider request contract`, async () => {
       const tool = spec(id);
       assertExists(tool?.endpoint);
+      assertEquals(tool.requiresWrite, method !== "GET");
       const fixture = { id: "fixture" };
       const result = await executeLocalIntegrationEndpoint({
         connectorName: "brevo",
@@ -232,6 +288,27 @@ describe("brevo high-priority operations", () => {
       assertEquals(result, fixture);
     });
   }
+
+  it("requires task details and validates CRM links before sending", async () => {
+    await assertInvalidField(
+      "create_task",
+      { name: task.name, date: task.date },
+      "taskTypeId",
+      "is required",
+    );
+    await assertInvalidField("create_task", { ...task, contactsIds: ["9"] }, "contactsIds");
+    await assertInvalidField("create_note", { ...note, dealIds: [9] }, "dealIds");
+    await assertInvalidField(
+      "create_company",
+      { ...company, linkedContactsIds: ["9"] },
+      "linkedContactsIds",
+    );
+    await assertInvalidField(
+      "create_deal",
+      { ...deal, linkedCompaniesIds: [9] },
+      "linkedCompaniesIds",
+    );
+  });
 
   it("declares explicit kinds and item schemas for every tool", () => {
     const check = (schema: Record<string, unknown>) => {
