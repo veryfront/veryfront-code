@@ -106,6 +106,11 @@ describe("hosted agent pause capability", () => {
       fetch: (url, init) => {
         assert(init && "method" in init, "fetch must receive request options");
         if (init?.method === "GET") {
+          if (String(url).endsWith("?boundary=true")) {
+            return Promise.resolve(
+              Response.json({ stop: false, checkpoint: null, pauseRequested: false }),
+            );
+          }
           assertEquals(String(url), "https://api.example.com/runs/run_pause_test/pause-checkpoint");
           return Promise.resolve(Response.json({ stop: false, checkpoint }));
         }
