@@ -78,7 +78,7 @@ export interface DiscoveryConfig {
   /** Explicit host-owned capability required before executable modules are imported. */
   allowHostProjectCodeExecution?: boolean;
   /**
-   * Loads agent, tool and prompt modules in place of a host import, for a runtime that
+   * Loads agent, tool, resource and prompt modules in place of a host import, for a runtime that
    * evaluates them elsewhere. Other modules still need the host capability.
    * A {@link DiscoveryUnavailableError} ends the discovery; any other error is
    * the module's own and is reported for its file.

@@ -38,6 +38,7 @@ import {
   isDataIsolationEnabled,
   isSSRIsolationEnabled,
   isWorkerIsolationEnabled,
+  runWithImmediateWorkerAdmission,
   WorkerPool,
   type WorkerPoolDependencies,
   type WorkerPoolLimitConfig,
@@ -2206,6 +2207,31 @@ testSuite("WorkerPool - disposable calls", () => {
       assertEquals(queued, 1);
     });
   }
+
+  it("refuses nested disposable work that cannot acquire the caller's slot", async () => {
+    using time = new FakeTime();
+    const controlled = createControlledPool({
+      maxWorkersPerProject: 1,
+      maxQueuedRequestsPerProject: 2,
+      queueTimeoutMs: 500,
+    });
+    pool = controlled.pool;
+    const roots = ["/tmp"];
+    const projectKey = "shared";
+    const active = pool.execute("api", roots, makeRequest("active"), { projectKey });
+    const nested = limitRejection(
+      runWithImmediateWorkerAdmission(() =>
+        controlled.pool.executeDisposable("agent", roots, makeWorkRequest("nested"), { projectKey })
+      ),
+    );
+    const queued = pool.getMetrics().queuedRequests;
+    await time.tickAsync(500);
+    const error = await nested;
+    latestWorker(controlled.workers, "api").complete("active");
+    await active;
+    assertEquals(queued, 0);
+    assertEquals(error.reason, "project_worker_limit");
+  });
 
   it("queues parallel disposable calls within one CPU and charges waiting to each call", async () => {
     using time = new FakeTime();

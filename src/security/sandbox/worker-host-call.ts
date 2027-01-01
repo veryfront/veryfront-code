@@ -43,6 +43,7 @@ interface WaitingHostCall {
 
 interface HostCallScope {
   requestId: string;
+  readonly mcpDiscovery: boolean;
   active: number;
   /** Calls waiting for a free slot, by arrival. Absent when the request refuses them instead. */
   readonly waiting?: Map<number, WaitingHostCall>;
@@ -65,14 +66,24 @@ export function installWorkerHostCallSender(send: SendHostCall): void {
 }
 
 /** Run one request so framework code inside it can call host services. */
-export function runWithWorkerHostCalls<T>(requestId: string, fn: () => T): T {
-  return requestScope.run({ requestId, active: 0, holds: [], arrivals: 0 }, fn);
+export function runWithWorkerHostCalls<T>(requestId: string, fn: () => T, mcpDiscovery = false): T {
+  return requestScope.run({ requestId, mcpDiscovery, active: 0, holds: [], arrivals: 0 }, fn);
+}
+
+/** Whether the current route has its project's MCP inventory service. */
+export function hasWorkerMCPDiscovery(): boolean {
+  return requestScope.getStore()?.mcpDiscovery === true;
 }
 
 /** As {@link runWithWorkerHostCalls}, with calls above the in-flight limit waiting their turn. */
-export function runWithQueuedWorkerHostCalls<T>(requestId: string, fn: () => T): T {
+export function runWithQueuedWorkerHostCalls<T>(
+  requestId: string,
+  fn: () => T,
+  mcpDiscovery = false,
+): T {
   const scope: HostCallScope = {
     requestId,
+    mcpDiscovery,
     active: 0,
     holds: [],
     waiting: new NativeMap(),

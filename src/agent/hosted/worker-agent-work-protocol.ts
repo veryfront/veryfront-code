@@ -4,14 +4,19 @@
  *
  * The server runs the agent loop, model calls, approvals and persistence. The
  * worker evaluates one project module per request: it describes the agents,
- * tools and prompts the module exports, runs one tool call, or resolves a system prompt
- * function.
+ * tools, resources and prompts the module exports, runs a tool call, reads a resource,
+ * renders a prompt or resolves a system prompt function.
  *
  * @module agent/hosted/worker-agent-work-protocol
  */
 
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema, getJsonValueSchema } from "#veryfront/schemas/index.ts";
+import {
+  JSON_VALUE_MAX_STRING_BYTES,
+  snapshotBoundedJsonValue,
+} from "#veryfront/schemas/json-value.ts";
+import { getMcpConfigSchema } from "#veryfront/resource/schemas/index.ts";
 import { getPromptMCPConfigSchema } from "#veryfront/prompt/schemas/prompt.schema.ts";
 import {
   ACTS_FOR_PERSON_NAME_MAX_LENGTH,
@@ -96,6 +101,17 @@ export const getWorkerAgentWorkInputSchema = defineSchema((v) =>
     v.object({ op: v.literal("describe-module") }).strict(),
     v.object({ op: v.literal("resolve-system"), exportName: getNameSchema() }).strict(),
     v.object({
+      op: v.literal("read-resource"),
+      exportName: getNameSchema(),
+      params: getJsonValueSchema(),
+    }).strict(),
+    v.object({
+      op: v.literal("render-prompt"),
+      exportName: getNameSchema(),
+      variables: v.record(v.string(), getJsonValueSchema()).optional(),
+      deadline: v.number().optional(),
+    }).strict(),
+    v.object({
       op: v.literal("check-tool-input"),
       exportName: getNameSchema(),
       inlineName: getNameSchema().optional(),
@@ -115,6 +131,19 @@ export const getWorkerAgentWorkInputSchema = defineSchema((v) =>
   ])
 );
 export type WorkerAgentWorkInput = InferSchema<ReturnType<typeof getWorkerAgentWorkInputSchema>>;
+
+export const getWorkerResourceReadResultSchema = defineSchema((v) =>
+  v.object({ result: getJsonValueSchema() }).strict()
+);
+
+export const getWorkerPromptRenderResultSchema = defineSchema((v) =>
+  v.object({
+    content: v.string().refine(
+      (content) => snapshotBoundedJsonValue(content).success,
+      { message: "Prompt result exceeds the size limit" },
+    ),
+  }).strict()
+);
 
 const getToolDescriptionSchema = defineSchema((v) => {
   const record = () => v.record(v.string(), getJsonValueSchema());
@@ -167,6 +196,17 @@ export const getWorkerAgentModuleDescriptionSchema = defineSchema((v) => {
         outputSchema: v.union([v.boolean(), v.record(v.string(), getJsonValueSchema())])
           .nullable().optional(),
         unsupported: v.array(getNameSchema()).max(1024),
+      }).strict(),
+      v.object({
+        kind: v.literal("resource"),
+        exportNames,
+        resource: v.object({
+          /** Absent when discovery derives the resource address from its file. */
+          pattern: v.string().max(4096).optional(),
+          description: v.string().max(JSON_VALUE_MAX_STRING_BYTES),
+          title: v.string().max(JSON_VALUE_MAX_STRING_BYTES).optional(),
+          mcp: getMcpConfigSchema().optional(),
+        }).strict(),
       }).strict(),
       v.object({
         kind: v.literal("prompt"),

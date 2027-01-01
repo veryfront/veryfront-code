@@ -4,6 +4,9 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { clearModelProviders, registerModelProvider } from "#veryfront/provider";
 import { agent } from "#veryfront/agent/factory.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
+import type { Resource } from "#veryfront/resource";
+import type { Prompt } from "#veryfront/prompt";
+import { JSON_VALUE_MAX_STRING_BYTES } from "#veryfront/schemas/json-value.ts";
 import { createRuntimeAgentDefinitionFromAgent } from "#veryfront/agent/project/agent-runtime.ts";
 import { runWorkerAgentWork } from "./worker-agent-work.ts";
 import {
@@ -104,6 +107,40 @@ function loadFromWorker(module: Record<string, unknown>) {
     return JSON.parse(JSON.stringify(output));
   });
 }
+
+describe("project worker MCP results", () => {
+  it("rejects malformed or oversized resource and prompt results", async () => {
+    let output: unknown;
+    const loaded = await loadWorkerAgentModule((work) =>
+      Promise.resolve(
+        work.op === "describe-module"
+          ? {
+            items: [
+              { kind: "resource", exportNames: ["info"], resource: { description: "Info" } },
+              { kind: "prompt", exportNames: ["greet"], prompt: { description: "Greet" } },
+            ],
+          }
+          : output,
+      )
+    );
+    const info = loaded.info as Resource;
+    const greet = loaded.greet as Prompt;
+    for (const invalid of [{}, { result: "x".repeat(JSON_VALUE_MAX_STRING_BYTES + 1) }]) {
+      output = invalid;
+      await assertRejects(() => info.load({}), Error, "Invalid resource result");
+    }
+    for (
+      const invalid of [
+        { content: 3 },
+        { content: "x".repeat(JSON_VALUE_MAX_STRING_BYTES + 1) },
+        { content: "é".repeat(JSON_VALUE_MAX_STRING_BYTES / 2 + 1) },
+      ]
+    ) {
+      output = invalid;
+      await assertRejects(() => greet.getContent(), Error, "Invalid prompt result");
+    }
+  });
+});
 
 describe("project worker agent answers", () => {
   it("keeps the answers an agent declares for the workflow steps that run it", async () => {

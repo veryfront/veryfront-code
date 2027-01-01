@@ -150,6 +150,8 @@ Code to review:
 });
 ```
 
+Set `mcp: { enabled: false }` on a prompt to omit it from MCP discovery and prevent MCP clients from rendering it. The prompt is still available to application code.
+
 ## Resources
 
 Resources are data sources that MCP clients can read:
@@ -199,6 +201,10 @@ stays `+`. A malformed percent escape does not match the resource and its loader
 
 Set `mcp: { enabled: false }` to keep a resource registered for application use while hiding it
 from MCP `resources/list`, `resources/templates/list`, and `resources/read`.
+
+On hosted runtimes with API and agent worker isolation enabled, discovery and rendering run
+in project workers. Allow at least two worker slots per project for an MCP route and the
+work it invokes. If no slot is available, the MCP request returns an error and can be retried.
 
 ## Manual registration
 

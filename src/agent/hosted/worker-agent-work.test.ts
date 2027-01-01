@@ -40,7 +40,11 @@ const callTool = (module: Record<string, unknown>, call: Record<string, unknown>
 
 describe("agent/hosted/worker-agent-work", () => {
   it("describes a tool once, under each name it is exported as", async () => {
-    const items = await describeModule({ default: transfer, transfer, helper: () => 1 });
+    const items = await describeModule({
+      default: transfer,
+      transfer,
+      helper: { load: () => 1 },
+    });
     assertEquals(items.length, 1);
     const [item] = items;
     if (item?.kind !== "tool") throw new Error("expected a tool");

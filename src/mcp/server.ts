@@ -1,6 +1,7 @@
 import { readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
-import { getMCPRegistry } from "./registry.ts";
+import { assertMCPDiscoveryAvailable, getMCPRegistry } from "./registry.ts";
+import { getWorkerMCPPrompts, getWorkerMCPResources } from "./worker-registry.ts";
 import { executeTool } from "#veryfront/tool";
 import type { ToolExecutionContext } from "#veryfront/tool";
 import type { Tool } from "#veryfront/tool/types.ts";
@@ -18,7 +19,6 @@ import {
 import { snapshotJsonSchemaObject } from "#veryfront/schemas/schema-input.ts";
 import { resolveMCPResource } from "#veryfront/resource/registry.ts";
 import { resourcePatternToUriTemplate } from "#veryfront/resource/pattern.ts";
-import { promptRegistry } from "#veryfront/prompt/registry.ts";
 import type { MCPServerConfig, ToolListEntry } from "./types.ts";
 import { CONFIG_INVALID, createError, toError } from "#veryfront/errors";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -711,13 +711,23 @@ export class MCPServer {
     );
   }
 
-  private listResourceTemplates(
+  private async resourcesForRequest() {
+    assertMCPDiscoveryAvailable("resource");
+    return new Map([...(await getWorkerMCPResources()), ...getMCPRegistry().resources]);
+  }
+
+  private async promptsForRequest() {
+    assertMCPDiscoveryAvailable("prompt");
+    return new Map([...(await getWorkerMCPPrompts()), ...getMCPRegistry().prompts]);
+  }
+
+  private async listResourceTemplates(
     _params?: JSONRPCParams,
   ): Promise<{ resourceTemplates: Array<Record<string, unknown>> }> {
-    const registry = getMCPRegistry();
+    const resources = await this.resourcesForRequest();
     const templates: Array<Record<string, unknown>> = [];
 
-    for (const [id, resource] of registry.resources.entries()) {
+    for (const [id, resource] of resources) {
       if (resource.mcp?.enabled === false) continue;
       const uriTemplate = resourcePatternToUriTemplate(resource.pattern);
       if (uriTemplate !== undefined) {
@@ -732,16 +742,15 @@ export class MCPServer {
       }
     }
 
-    return Promise.resolve({ resourceTemplates: templates });
+    return { resourceTemplates: templates };
   }
 
-  private listResources(
+  private async listResources(
     _params?: JSONRPCParams,
   ): Promise<{ resources: Array<Record<string, unknown>> }> {
-    const registry = getMCPRegistry();
     const resources: Array<Record<string, unknown>> = [];
 
-    for (const [id, resource] of registry.resources.entries()) {
+    for (const [id, resource] of await this.resourcesForRequest()) {
       if (resource.mcp?.enabled === false) continue;
       if (resourcePatternToUriTemplate(resource.pattern) !== undefined) continue;
       const entry: Record<string, unknown> = {
@@ -754,7 +763,7 @@ export class MCPServer {
       resources.push(entry);
     }
 
-    return Promise.resolve({ resources });
+    return { resources };
   }
 
   private readResource(params: JSONRPCParams | undefined): Promise<Record<string, unknown>> {
@@ -774,7 +783,7 @@ export class MCPServer {
     return withSpan(
       "mcp.readResource",
       async () => {
-        const match = resolveMCPResource(resourceUri);
+        const match = resolveMCPResource(resourceUri, (await this.resourcesForRequest()).values());
         if (!match || match.resource.mcp?.enabled === false) {
           throw toError(
             createError({
@@ -800,20 +809,20 @@ export class MCPServer {
     );
   }
 
-  private listPrompts(
+  private async listPrompts(
     _params?: JSONRPCParams,
   ): Promise<{ prompts: Array<Record<string, unknown>> }> {
-    const registry = getMCPRegistry();
     const prompts: Array<Record<string, unknown>> = [];
 
-    for (const [id, promptInstance] of registry.prompts.entries()) {
+    for (const [id, promptInstance] of await this.promptsForRequest()) {
+      if (promptInstance.mcp?.enabled === false) continue;
       prompts.push({
         name: id,
         description: promptInstance.description,
       });
     }
 
-    return Promise.resolve({ prompts });
+    return { prompts };
   }
 
   private getPrompt(params: JSONRPCParams | undefined): Promise<Record<string, unknown>> {
@@ -833,10 +842,13 @@ export class MCPServer {
     return withSpan(
       "mcp.getPrompt",
       async () => {
-        const content = await promptRegistry.getContent(
-          promptName,
-          args as Record<string, unknown> | undefined,
-        );
+        const prompt = (await this.promptsForRequest()).get(promptName);
+        if (!prompt || prompt.mcp?.enabled === false) {
+          throw toError(
+            createError({ type: "agent", message: `Prompt "${promptName}" not found` }),
+          );
+        }
+        const content = await prompt.getContent(args as Record<string, unknown> | undefined);
 
         return {
           description: `Prompt: ${promptName}`,

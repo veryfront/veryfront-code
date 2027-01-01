@@ -49,8 +49,11 @@ export function registeredResourcePattern(resource: DiscoveredResource): string 
 }
 
 /** File addresses are read aliases and must never shadow a declared template. */
-export function resolveMCPResource(uri: string) {
-  const resources = Array.from(resourceRegistry.getAll().values()).filter(
+export function resolveMCPResource(
+  uri: string,
+  entries: Iterable<RegisteredResource> = resourceRegistry.getAll().values(),
+) {
+  const resources = Array.from(entries).filter(
     (resource) => resource.mcp?.enabled !== false,
   );
   return findMatch(resources, uri, registeredResourcePattern) ??
