@@ -90967,7 +90967,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              "Comma-separated phone number fields, e.g. display_phone_number,verified_name,quality_rating,messaging_limit_tier",
+              "Comma-separated phone number fields, e.g. display_phone_number,verified_name,quality_rating",
           },
         },
       },
