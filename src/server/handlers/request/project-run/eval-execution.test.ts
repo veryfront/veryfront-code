@@ -3,7 +3,9 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
 import type { DiscoveryResult } from "#veryfront/discovery";
-import { datasets, evalTool, metrics, runEval } from "#veryfront/eval";
+import { datasets, evalAgent, evalTool, metrics, runEval } from "#veryfront/eval";
+import type { AgentServiceEvalAdapterConfig } from "#veryfront/eval/agent-service.ts";
+import { withEnv } from "#veryfront/testing/deno-compat.ts";
 import { runTask } from "#veryfront/task/runner.ts";
 import type { HandlerContext } from "../../types.ts";
 import type { ProjectRunExecuteRequest } from "./contract.ts";
@@ -58,6 +60,81 @@ async function execute(config: Record<string, unknown>, context: Partial<Handler
     },
   );
   return { response, uploads, calls };
+}
+
+const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
+const ENVIRONMENT_ID = "22222222-2222-4222-8222-222222222222";
+const PROJECT_LABEL = "10dgnsxljlxoxc3rmyv4e8snl";
+const ENVIRONMENT_LABEL = "20qxblv736i61189qvfxepzj6";
+const OTHER_LABEL = "314dzessmr2n4qcrus0qf76er";
+
+const agentDefinition = evalAgent({
+  id: "agent-check",
+  target: "agent:researcher",
+  dataset: datasets.inline([{ id: "one", input: "France capital?" }]),
+  metrics: [metrics.answer.contains({ text: "Paris" }).gate()],
+});
+
+/** Run an agent eval against an AG-UI endpoint and return the adapter config it got. */
+async function agentAdapterConfig(
+  endpoint: string,
+  environmentId = ENVIRONMENT_ID,
+): Promise<AgentServiceEvalAdapterConfig> {
+  let received: AgentServiceEvalAdapterConfig | undefined;
+  const request: ProjectRunExecuteRequest = {
+    runId: "run-1",
+    canonicalRunId: "88888888-8888-4888-8888-888888888888",
+    kind: "task",
+    target: "task:eval",
+    projectId: PROJECT_ID,
+    runtimeAgUiEndpoint: endpoint,
+    runtimeTargetKind: "environment",
+    runtimeTargetEnvironmentId: environmentId,
+    config: { eval_id: "agent-check" },
+  };
+  const response = await withEnv(
+    { VERYFRONT_API_BASE_URL: "https://api.example.test/", PORT: "4311" },
+    () =>
+      executeEvalTaskRun(
+        request,
+        {
+          projectDir: "/project",
+          adapter: { fs: {} },
+          projectSlug: "demo-project",
+          proxyToken: "runtime-token",
+        } as unknown as HandlerContext,
+        new Request("http://localhost/run"),
+        new AbortController().signal,
+        {
+          runTask: (options) => runTask(options),
+          runEval,
+          findEvalById: (id) =>
+            Promise.resolve(
+              id === "agent-check"
+                ? { id, name: id, filePath: "evals/agent.ts", definition: agentDefinition } as never
+                : null,
+            ),
+          createEvalAgentAdapter: (config) => {
+            received = config;
+            return () => Promise.resolve({ text: "Paris" });
+          },
+          uploadEvalReport: (input) => Promise.resolve(input.reportPath),
+          ensureProjectDiscovery: () => Promise.resolve({ tools: new Map() } as never),
+          now: () => 0,
+        },
+      ),
+  );
+  assertEquals(response.error, undefined);
+  return received!;
+}
+
+function managedShape(config: AgentServiceEvalAdapterConfig) {
+  return {
+    endpoint: config.endpoint,
+    forwardedHost: config.forwardedHost,
+    environment: config.environment,
+    durableFetch: config.fetch !== undefined,
+  };
 }
 
 describe("server/handlers/request/project-run/eval-execution", () => {
@@ -115,5 +192,46 @@ describe("server/handlers/request/project-run/eval-execution", () => {
     const { response, uploads } = await execute({});
     assertEquals(response.error, "task:eval requires config.eval_id");
     assertEquals(uploads, []);
+  });
+
+  describe("managed AG-UI endpoint", () => {
+    const LOCAL = "http://127.0.0.1:4311/api/ag-ui";
+    const address = (label: string) => `https://${label}.production.veryfront.com/api/ag-ui`;
+
+    it("treats the environment's own address like the project's slug address", async () => {
+      const own = `vfe---${PROJECT_LABEL}-${ENVIRONMENT_LABEL}`;
+      assertEquals(managedShape(await agentAdapterConfig(address(own))), {
+        endpoint: LOCAL,
+        forwardedHost: `${own}.production.veryfront.com`,
+        environment: "production",
+        durableFetch: true,
+      });
+      assertEquals(managedShape(await agentAdapterConfig(address("demo-project"))), {
+        endpoint: LOCAL,
+        forwardedHost: "demo-project.production.veryfront.com",
+        environment: "production",
+        durableFetch: true,
+      });
+    });
+
+    it("keeps another project's, another environment's or a malformed address remote", async () => {
+      for (
+        const label of [
+          `vfe---${OTHER_LABEL}-${ENVIRONMENT_LABEL}`,
+          `vfe---${PROJECT_LABEL}-${OTHER_LABEL}`,
+          `vfe---${PROJECT_LABEL}-${ENVIRONMENT_LABEL.slice(1)}`,
+          "other-project",
+        ]
+      ) {
+        const config = await agentAdapterConfig(address(label));
+        assertEquals([config.endpoint, config.fetch], [address(label), undefined]);
+      }
+    });
+
+    it("keeps the address remote when the run targets another environment", async () => {
+      const own = address(`vfe---${PROJECT_LABEL}-${ENVIRONMENT_LABEL}`);
+      const config = await agentAdapterConfig(own, "33333333-3333-4333-8333-333333333333");
+      assertEquals([config.endpoint, config.fetch], [own, undefined]);
+    });
   });
 });
