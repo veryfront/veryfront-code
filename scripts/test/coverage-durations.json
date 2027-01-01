@@ -2095,7 +2095,6 @@
   "src/runtime/tool-call-admission-receipt.test.ts": 0.01,
   "src/runtime/tool-result-mirror-barrier.test.ts": 0.02,
   "src/runtime/tool-result-sequence.test.ts": 0.03,
-  "src/sandbox/agent-service-sandbox-aliases.test.ts": 0.01,
   "src/sandbox/agent-service-tools.test.ts": 0.08,
   "src/sandbox/config.test.ts": 0.01,
   "src/sandbox/exec-stream.test.ts": 0.01,

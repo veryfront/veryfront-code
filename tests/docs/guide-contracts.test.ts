@@ -931,7 +931,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
   "guides/project-knowledge.md": {
     references: ["../api-reference/veryfront/knowledge.md"],
     snippets: [
-      "projectKnowledge",
+      "knowledge",
       "createSearchKnowledgeTool",
       'mode: "browse"',
       "release-backed content",
