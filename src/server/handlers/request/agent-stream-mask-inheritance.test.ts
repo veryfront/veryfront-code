@@ -53,6 +53,7 @@ describe("agent stream masking inheritance negotiation", () => {
       const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
         requestId: "run_1",
         projectId: "10000000-1000-4000-8000-100000000005",
+        audience: "test-project",
       });
       const result = await handler.handle(
         new Request("https://example.com/api/control-plane/runs/run_1/stream", {
@@ -63,7 +64,11 @@ describe("agent stream masking inheritance negotiation", () => {
           },
           body,
         }),
-        createSourceCapableAgentStreamContext(publicKeyPem),
+        {
+          ...createSourceCapableAgentStreamContext(publicKeyPem),
+          projectId: "10000000-1000-4000-8000-100000000005",
+          projectSlug: "test-project",
+        },
       );
       assertExists(result.response);
       const text = await result.response.text();
