@@ -1,4 +1,8 @@
-import { AUTHENTICATION_REQUIRED, INVALID_ARGUMENT, wrapUnknownError } from "veryfront/errors";
+import {
+  AUTHENTICATION_REQUIRED,
+  INVALID_ARGUMENT,
+  wrapUnknownError,
+} from "veryfront/internal/errors";
 import { redactForSerialization } from "veryfront/internal/utils";
 import { createRunsApiTransport, createRunsSdk, runsProblemOf } from "veryfront/runs/target";
 import { getEnvironmentConfig } from "veryfront/config";

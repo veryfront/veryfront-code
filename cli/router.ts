@@ -10,7 +10,7 @@ import {
   readIntegrationThrowableContext,
 } from "veryfront/internal/integrations/diagnostics";
 
-import { cliErrorBoundary, type VeryfrontError } from "veryfront/errors";
+import { cliErrorBoundary, type VeryfrontError } from "veryfront/internal/errors";
 import { cliLogger, isVerbose, VERSION } from "#cli/utils";
 import {
   getStructuredCommandHelp,

@@ -111,7 +111,7 @@ import {
   isNativeErrorWithoutHooks,
   snapshotThrowableDiagnostic,
 } from "#veryfront/errors/safe-diagnostics.ts";
-import { IMPORT_RESOLUTION_ERROR, INITIALIZATION_ERROR } from "#veryfront/errors/index.ts";
+import { IMPORT_RESOLUTION_ERROR, INITIALIZATION_ERROR } from "#veryfront/errors/internal.ts";
 import {
   type IsolatedSsrRenderer,
   validateIsolatedSsrRendererModuleUrl,

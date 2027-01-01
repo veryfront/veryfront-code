@@ -13,7 +13,7 @@ import {
   getSharedServices,
   initializeSharedServices,
 } from "./shared-services.ts";
-import { VeryfrontError } from "#veryfront/errors/index.ts";
+import { VeryfrontError } from "#veryfront/errors/internal.ts";
 
 describe("rendering/shared/shared-services", () => {
   describe("areSharedServicesInitialized", () => {

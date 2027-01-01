@@ -34,7 +34,7 @@ import { readProjectLink } from "./project-link.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#cli/outbound-fetch";
 import { checkCredential } from "./credential-check.ts";
 import { rememberAcceptedLogin, wasLoginAcceptedRecently } from "#cli/auth/token-store";
-import { LOGIN_EXPIRED } from "veryfront/errors";
+import { LOGIN_EXPIRED } from "veryfront/internal/errors";
 
 export interface RuntimeAuthOptions {
   linkedProjectSlug?: string;

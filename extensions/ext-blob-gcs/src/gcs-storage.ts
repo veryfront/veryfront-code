@@ -1,4 +1,4 @@
-import { API_ERROR, CONFIG_INVALID, INVALID_ARGUMENT } from "veryfront/errors";
+import { API_ERROR, CONFIG_INVALID, INVALID_ARGUMENT } from "veryfront/internal/errors";
 import {
   assertSafeBlobId,
   type BlobRef,

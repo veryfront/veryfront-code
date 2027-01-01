@@ -18,7 +18,7 @@ import {
   getEnvSource,
   veryfrontApiCredentialEnvName,
 } from "veryfront/utils/env-loader";
-import { INVALID_ARGUMENT, PROJECT_API_URL, VeryfrontError } from "veryfront/errors";
+import { INVALID_ARGUMENT, PROJECT_API_URL, VeryfrontError } from "veryfront/internal/errors";
 import { cliLogger, VERSION } from "#cli/utils";
 import { isTokenSavedForOtherApi, readToken } from "../auth/token-store.ts";
 import { ensureAuthenticated } from "../auth/login.ts";

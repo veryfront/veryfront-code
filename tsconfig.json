@@ -144,7 +144,7 @@
       "#veryfront/config/*": ["./src/config/*"],
       "#veryfront/data": ["./src/data/index.ts"],
       "#veryfront/data/*": ["./src/data/*"],
-      "#veryfront/errors": ["./src/errors/index.ts"],
+      "#veryfront/errors": ["./src/errors/internal.ts"],
       "#veryfront/errors/*": ["./src/errors/*"],
       "#veryfront/html": ["./src/html/index.ts"],
       "#veryfront/html/*": ["./src/html/*"],

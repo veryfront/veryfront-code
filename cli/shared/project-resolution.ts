@@ -14,7 +14,7 @@
 
 import { createFileSystem } from "veryfront/internal/platform";
 import { join } from "veryfront/internal/platform/path";
-import { PROJECT_LINK_STALE, VeryfrontError } from "veryfront/errors";
+import { PROJECT_LINK_STALE, VeryfrontError } from "veryfront/internal/errors";
 import type { ProjectReferenceSource, ResolvedConfig } from "./config.ts";
 import { readProjectLink, writeProjectLink } from "./project-link.ts";
 import type { SignedInAccount } from "./signed-in-account.ts";

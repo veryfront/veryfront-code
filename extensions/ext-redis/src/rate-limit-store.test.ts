@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { isVeryfrontError, TIMEOUT_ERROR } from "veryfront/errors";
+import { isVeryfrontError, TIMEOUT_ERROR } from "veryfront/internal/errors";
 import { MAX_RATE_LIMIT_KEY_LENGTH } from "veryfront/internal/extensions/distributed/rate-limit-support";
 import { ClientClosedError } from "redis";
 import { type RedisRateLimitOptions, RedisRateLimitStore } from "./index.ts";

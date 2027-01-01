@@ -19,7 +19,7 @@
 
 import * as traverseModule from "@babel/traverse";
 import * as generateModule from "@babel/generator";
-import { BUNDLE_ERROR } from "veryfront/errors";
+import { BUNDLE_ERROR } from "veryfront/internal/errors";
 import type { ExtensionFactory } from "veryfront/extensions";
 import type {
   ASTNode,

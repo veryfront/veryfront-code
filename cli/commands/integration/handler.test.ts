@@ -6,7 +6,7 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { formatCLIError, VeryfrontError } from "veryfront/errors";
+import { formatCLIError, VeryfrontError } from "veryfront/internal/errors";
 import {
   IntegrationApiError,
   type IntegrationClient,

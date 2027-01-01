@@ -1,7 +1,7 @@
 import type { PutObjectCommandInput, S3Client } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
 import { Readable } from "node:stream";
-import { API_ERROR, INVALID_ARGUMENT } from "veryfront/errors";
+import { API_ERROR, INVALID_ARGUMENT } from "veryfront/internal/errors";
 
 export const MIN_MULTIPART_PART_SIZE = 5 * 1024 * 1024;
 export const DEFAULT_MULTIPART_PART_SIZE = 8 * 1024 * 1024;

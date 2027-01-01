@@ -1,6 +1,6 @@
 import type { DiagnosticResult } from "./types.ts";
 import { checkDenoVersion, checkReactCompatibility } from "./version-checks.ts";
-import { createError, toError } from "veryfront/errors";
+import { createError, toError } from "veryfront/internal/errors";
 import { getConfig } from "veryfront/config";
 import { runtime } from "#cli/runtime-adapter";
 import {

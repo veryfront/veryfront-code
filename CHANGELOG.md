@@ -6,6 +6,15 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Errors exports contain only promised names
+
+`veryfront/errors` exports the names listed as stable in its API reference.
+Framework registry entries, CLI boundaries, catalogs and diagnostic helpers move
+to `veryfront/internal/errors` for first-party packages. Application code can
+use `defineError` for its own errors, `VeryfrontError` and `isVeryfrontError`
+to inspect failures, and `getErrorMessage` to read their messages. The promised
+error definitions and response helpers keep their behavior, codes and messages.
+
 ### Fixed: Prompt starters require an explicit choice to send content
 
 A prompt with a null description keeps sending its `suggestion`, including

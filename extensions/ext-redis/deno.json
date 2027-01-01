@@ -19,7 +19,7 @@
   "imports": {
     "@redis/client": "npm:@redis/client@1.5.8",
     "redis": "npm:redis@5.11.0",
-    "veryfront/errors": "../../src/errors/index.ts",
+    "veryfront/internal/errors": "../../src/errors/internal.ts",
     "veryfront/internal/extensions/distributed": "../../src/extensions/distributed/index.ts",
     "veryfront/internal/extensions/distributed/agent-memory-support": "../../src/extensions/distributed/agent-memory-support.ts",
     "veryfront/internal/extensions/distributed/cache-support": "../../src/extensions/distributed/cache-support.ts",

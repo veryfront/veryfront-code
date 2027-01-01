@@ -1,7 +1,7 @@
 import { isInteractive as isStdinTerminal } from "#cli/process-lifecycle";
 import type { ApiClient } from "#cli/shared/config";
 import { cliLogger, confirmPrompt } from "#cli/utils";
-import { API_CLIENT_ERROR, INVALID_ARGUMENT } from "veryfront/errors";
+import { API_CLIENT_ERROR, INVALID_ARGUMENT } from "veryfront/internal/errors";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
 
 export async function deleteStoredSchedule(
