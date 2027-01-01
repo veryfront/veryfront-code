@@ -185,6 +185,11 @@ import {
   markProviderReplayDelivered,
   readAttachedProviderMetadata,
 } from "./provider-metadata.ts";
+import {
+  providerTranscriptIsOrderedSubset,
+  providerTranscriptsEqual,
+  providerValuesEqual,
+} from "./provider-transcript-compare.ts";
 import { isRuntimeProviderSchemaHiddenTool } from "./local-tool.ts";
 import { convertToolsToRuntimeTools } from "./model-tool-converter.ts";
 import {
@@ -583,10 +588,8 @@ const ObjectGetOwnPropertyDescriptors = Object.getOwnPropertyDescriptors;
 const ObjectGetPrototypeOf = Object.getPrototypeOf;
 const ObjectSetPrototypeOf = Object.setPrototypeOf;
 const ObjectHasOwn = Object.hasOwn;
-const ObjectIs = Object.is;
 const ObjectKeys = Object.keys;
 const ObjectValues = Object.values;
-const ObjectPrototype = Object.prototype;
 const WeakMapGet = IntrinsicWeakMap.prototype.get;
 const WeakMapSet = IntrinsicWeakMap.prototype.set;
 const logger = serverLogger.component("agent");
@@ -597,100 +600,6 @@ const EVAL_RETAINED_SKILL_LOADER_TOOL_IDS = [
   "veryfront__load_skill",
   "veryfront__load_skill_reference",
 ] as const;
-
-function providerArraysEqual(
-  left: unknown[],
-  right: unknown[],
-  seen: WeakMap<object, object>,
-): boolean {
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index++) {
-    if (!providerValuesEqual(left[index], right[index], seen)) return false;
-  }
-  return true;
-}
-
-function providerValuesEqual(
-  left: unknown,
-  right: unknown,
-  seen: WeakMap<object, object>,
-): boolean {
-  if (ObjectIs(left, right)) return true;
-  if (
-    left === null || right === null ||
-    typeof left !== "object" || typeof right !== "object"
-  ) return false;
-
-  const knownRight = IntrinsicReflectApply(WeakMapGet, seen, [left]);
-  if (knownRight !== undefined) return knownRight === right;
-  IntrinsicReflectApply(WeakMapSet, seen, [left, right]);
-
-  const leftIsArray = ArrayIsArray(left);
-  if (leftIsArray !== ArrayIsArray(right)) return false;
-  if (leftIsArray) {
-    return providerArraysEqual(left as unknown[], right as unknown[], seen);
-  }
-
-  const leftPrototype = ObjectGetPrototypeOf(left);
-  const rightPrototype = ObjectGetPrototypeOf(right);
-  if (
-    leftPrototype !== rightPrototype ||
-    leftPrototype !== ObjectPrototype && leftPrototype !== null
-  ) return false;
-  const leftRecord = left as Record<string, unknown>;
-  const rightRecord = right as Record<string, unknown>;
-  const leftKeys = ObjectKeys(leftRecord);
-  const rightKeys = ObjectKeys(rightRecord);
-  if (leftKeys.length !== rightKeys.length) return false;
-  for (let index = 0; index < leftKeys.length; index++) {
-    const key = leftKeys[index]!;
-    if (
-      !ObjectHasOwn(rightRecord, key) ||
-      !providerValuesEqual(leftRecord[key], rightRecord[key], seen)
-    ) return false;
-  }
-  return true;
-}
-
-function providerMessagesEqual(left: Message, right: Message): boolean {
-  return left.role === right.role &&
-    providerValuesEqual(left.parts, right.parts, new IntrinsicWeakMap()) &&
-    providerValuesEqual(
-      readAttachedProviderMetadata(left),
-      readAttachedProviderMetadata(right),
-      new IntrinsicWeakMap(),
-    ) && isProviderReplayDelivered(left) === isProviderReplayDelivered(right);
-}
-
-function providerTranscriptsEqual(left: readonly Message[], right: readonly Message[]): boolean {
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index++) {
-    const leftMessage = left[index]!;
-    const rightMessage = right[index]!;
-    if (!providerMessagesEqual(leftMessage, rightMessage)) return false;
-  }
-  return true;
-}
-
-function providerTranscriptIsOrderedSubset(
-  subset: readonly Message[],
-  full: readonly Message[],
-): boolean {
-  let fullIndex = 0;
-  for (let subsetIndex = 0; subsetIndex < subset.length; subsetIndex++) {
-    const candidate = subset[subsetIndex]!;
-    let matched = false;
-    while (fullIndex < full.length) {
-      const current = full[fullIndex++]!;
-      if (providerMessagesEqual(candidate, current)) {
-        matched = true;
-        break;
-      }
-    }
-    if (!matched) return false;
-  }
-  return true;
-}
 
 type DeferredRecoveryOutput =
   | { kind: "sse"; chunk: Uint8Array; isTextEvent: boolean }
@@ -2711,7 +2620,10 @@ export class AgentRuntime {
   private async restoreInputReplayMetadata(inputMessages: Message[]): Promise<void> {
     const checkpoints = getRuntimeProviderReplayCheckpoints(this.config);
     if (!checkpoints?.length) return;
-    const history = mapPrivateArray(await this.memory.getMessages(), cloneMessageForCommit);
+    const history = mapPrivateArray(
+      await runProjectAgentCode(() => this.memory.getMessages()),
+      cloneMessageForCommit,
+    );
     restoreTrustedPlatformPolicyResultsFromPersistedHistory(history);
     applyProviderReplayCheckpointsToMessages(
       concatPrivateArrays(history, inputMessages),
@@ -2971,7 +2883,7 @@ export class AgentRuntime {
     let memoryTransaction =
       transactionalAdmission || validateTurnMessages || validateProjectedMessages ||
         validateProviderRequest
-        ? await beginMemoryTransaction(this.memory)
+        ? await beginMemoryTransaction(this.memory, runProjectAgentCode)
         : undefined;
     let turnMemory = memoryTransaction ?? this.memory;
     let validated = committedInputMessages;
@@ -2982,7 +2894,7 @@ export class AgentRuntime {
         transactionalAdmission || validateTurnMessages || validateProjectedMessages ||
         validateProviderRequest
       ) {
-        history = await turnMemory.getMessages();
+        history = await runProjectAgentCode(() => turnMemory.getMessages());
         restoreTrustedPlatformPolicyResultsFromPersistedHistory(history);
         if (history.length > 0) validated = concatPrivateArrays(history, committedInputMessages);
         // Durable provider replay metadata can keep a reasoning-only assistant
@@ -3015,11 +2927,12 @@ export class AgentRuntime {
         });
       }
       for (let index = 0; index < committedInputMessages.length; index++) {
-        await turnMemory.add(
-          prepareTrustedPlatformPolicyMessageForPersistence(committedInputMessages[index]!),
+        const message = prepareTrustedPlatformPolicyMessageForPersistence(
+          committedInputMessages[index]!,
         );
+        await runProjectAgentCode(() => turnMemory.add(message));
       }
-      persisted = await turnMemory.getMessages();
+      persisted = await runProjectAgentCode(() => turnMemory.getMessages());
       // Newly admitted messages carry only sidecars rebuilt from live runtime
       // ownership. Restore those marks after serializing adapters clone parts.
       restoreTrustedPlatformPolicyResultsFromPersistedHistory(persisted);
@@ -3033,15 +2946,17 @@ export class AgentRuntime {
         }
       }
     } catch (error) {
-      await memoryTransaction?.rollback();
+      await runProjectAgentCode(() => memoryTransaction?.rollback());
       throw error;
     }
     let isFinalized = false;
     const finalization = createPrivateDeferred<void>();
     return {
       messages: persisted.length > 0 ? persisted : committedInputMessages,
-      addMessage: (message) =>
-        turnMemory.add(prepareTrustedPlatformPolicyMessageForPersistence(message)),
+      addMessage: (message) => {
+        const persistedMessage = prepareTrustedPlatformPolicyMessageForPersistence(message);
+        return runProjectAgentCode(() => turnMemory.add(persistedMessage));
+      },
       prepareTerminalDispatch: async () => {
         // Preserve validated admission before a terminal transport can commit.
         // Keep the turn queue held while receipts use a fresh transaction.
@@ -3051,19 +2966,20 @@ export class AgentRuntime {
         ) return;
         if (isFinalized) throw new Error("Cannot dispatch a finalized turn");
         if (memoryTransaction) {
-          await memoryTransaction.commit();
+          const transaction = memoryTransaction;
+          await runProjectAgentCode(() => transaction.commit());
           memoryTransaction = undefined;
         }
-        memoryTransaction = await beginMemoryTransaction(this.memory);
+        memoryTransaction = await beginMemoryTransaction(this.memory, runProjectAgentCode);
         turnMemory = memoryTransaction;
       },
       commit: async () => {
         if (isFinalized) return;
         isFinalized = true;
         try {
-          await memoryTransaction?.commit();
+          await runProjectAgentCode(() => memoryTransaction?.commit());
         } catch (error) {
-          await memoryTransaction?.rollback();
+          await runProjectAgentCode(() => memoryTransaction?.rollback());
           throw error;
         } finally {
           finalization.resolve();
@@ -3073,7 +2989,7 @@ export class AgentRuntime {
         if (isFinalized) return;
         isFinalized = true;
         try {
-          await memoryTransaction?.rollback();
+          await runProjectAgentCode(() => memoryTransaction?.rollback());
         } finally {
           finalization.resolve();
         }
@@ -3226,7 +3142,11 @@ export class AgentRuntime {
    * is unconstrained.
    */
   private resolveOutputSchema(override: unknown): ResolvedAgentOutputSchema | undefined {
-    return resolveAgentOutputSchema(override ?? this.config.outputSchema, this.id);
+    return resolveAgentOutputSchema(
+      override ?? this.config.outputSchema,
+      this.id,
+      runProjectAgentCode,
+    );
   }
 
   /**
@@ -3615,7 +3535,10 @@ export class AgentRuntime {
       // a Redis outage) rejects this call instead of surfacing as an in-band
       // SSE error inside a committed 200 response. The write itself still
       // happens only after the middleware chain accepts the turn.
-      const history = await withSpan("chat.probeMemory", () => this.memory.getMessages());
+      const history = await withSpan(
+        "chat.probeMemory",
+        () => runProjectAgentCode(() => this.memory.getMessages()),
+      );
       const existingMessageIds = createPrivateSet(mapPrivateArray(
         concatPrivateArrays(history, inputMessages),
         (message) => message.id,

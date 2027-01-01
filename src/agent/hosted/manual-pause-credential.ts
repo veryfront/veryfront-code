@@ -67,8 +67,10 @@ const responseStatus = Object.getOwnPropertyDescriptor(Response.prototype, "stat
 const responseBody = Object.getOwnPropertyDescriptor(Response.prototype, "body")!.get!;
 const minimum = Math.min;
 const now = Date.now;
-// How old the early boundary answer may be when the first boundary asks. Older
-// answers are discarded so the boundary asks again.
+// How long after the early boundary answer arrived the first boundary may still
+// use it. Age counts from arrival, not from sending: a fresh request is just as
+// stale by its own round trip, so a slow reply is no reason to ask twice.
+// Older answers are discarded so the boundary asks again.
 const EARLY_BOUNDARY_PROBE_MAX_AGE_MS = 500;
 const logger = getBaseLogger("Agent pause");
 
@@ -227,7 +229,6 @@ export function createRunBoundAgentManualPause(input: {
    * yields undefined, so the caller falls back to the retried probe.
    */
   const probeBoundaryOnce = async () => {
-    const sentAt = now();
     const response = await send("pause-checkpoint?boundary=true", undefined);
     if (!response) return undefined;
     const status = apply(responseStatus, response, []) as number;
@@ -236,7 +237,8 @@ export function createRunBoundAgentManualPause(input: {
       return undefined;
     }
     try {
-      return { reply: getLoadSchema().parse(await readReply(response, lifetime())), sentAt };
+      const reply = getLoadSchema().parse(await readReply(response, lifetime()));
+      return { reply, answeredAt: now() };
     } catch {
       return undefined;
     }
@@ -275,7 +277,7 @@ export function createRunBoundAgentManualPause(input: {
       earlyBoundaryProbe = undefined;
       const answered = early && await early;
       checkLifetime();
-      const reply = answered && now() - answered.sentAt <= EARLY_BOUNDARY_PROBE_MAX_AGE_MS
+      const reply = answered && now() - answered.answeredAt <= EARLY_BOUNDARY_PROBE_MAX_AGE_MS
         ? answered.reply
         : await request(
           "pause-checkpoint?boundary=true",
