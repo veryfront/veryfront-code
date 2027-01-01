@@ -527,6 +527,14 @@ function createMiddlewareContinuation(
   };
 }
 
+function runMiddleware(
+  middleware: AgentMiddleware,
+  context: AgentContext,
+  next: () => Promise<AgentResponse>,
+): Promise<AgentResponse> {
+  return runProjectAgentCode(() => middleware(context, next));
+}
+
 export class MiddlewareChain {
   private middleware: AgentMiddleware[];
 
@@ -546,18 +554,16 @@ export class MiddlewareChain {
 
           if (!currentMiddleware) return finalHandler();
 
+          // What runs behind next() prints outside the middleware's console capture.
+          const runDownstream = bindConsoleCapture(() => dispatch(middlewareIndex + 1));
           let middlewareResult: Promise<AgentResponse> | undefined;
           const tracedResult = withSpan(
             `agent.middleware.chain.dispatch.${middlewareIndex + 1}`,
             async () => {
-              const continuation = createMiddlewareContinuation(
-                bindConsoleCapture(() => dispatch(middlewareIndex + 1)),
-              );
+              const continuation = createMiddlewareContinuation(runDownstream);
 
               try {
-                middlewareResult = runProjectAgentCode(() =>
-                  currentMiddleware(context, continuation.next)
-                );
+                middlewareResult = runMiddleware(currentMiddleware, context, continuation.next);
                 continuation.finishInvocation();
                 return await adoptMiddlewareResult(
                   middlewareResult,

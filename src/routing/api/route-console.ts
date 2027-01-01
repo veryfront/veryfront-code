@@ -370,7 +370,7 @@ function openScope(options: ConsoleCaptureOptions): RouteConsoleScope | undefine
       user_visible: "true",
     });
     return { ...options, logger };
-  } catch (_) {
+  } catch {
     /* expected: a logger that fails must not fail the project's code */
     return undefined;
   }
