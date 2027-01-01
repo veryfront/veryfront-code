@@ -314,10 +314,14 @@ describe("native command deadline measurement isolation", () => {
 
 describe("knowledge ingest test ownership", () => {
   it("assigns the Deno knowledge ingest executor tests to unit and coverage suites", async () => {
-    const testFile = "src/server/handlers/request/project-run/knowledge-ingest.test.ts";
+    const testFile =
+      "src/server/handlers/request/project-run/knowledge-ingest.test.ts";
     for (const suite of ["unit:parallel", "coverage:unit"] as const) {
       const plan = await planSuiteFiles({ suite });
-      assert(plan.files.includes(testFile), `${suite} must execute the ingest tests`);
+      assert(
+        plan.files.includes(testFile),
+        `${suite} must execute the ingest tests`,
+      );
     }
     for (const suite of ["runtime:node", "runtime:bun"] as const) {
       const plan = await planSuiteFiles({ suite });
