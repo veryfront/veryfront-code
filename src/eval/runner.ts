@@ -1,6 +1,7 @@
 import { createEvalCheckContext } from "./expect.ts";
 import { isEvalDefinition } from "./factory.ts";
 import { formatEvalMetricLabel } from "./metric-labels.ts";
+import { allowReasonExport, copyReasonExport } from "./metric-reasons.ts";
 import { createEvalDatasetMetadata, createEvalReport, evalRecordPassed } from "./report.ts";
 import { createEvalRunId } from "./run-id.ts";
 import {
@@ -412,12 +413,12 @@ function normalizeMetricResult(
   if (result.skipped !== undefined && typeof result.skipped !== "boolean") {
     throw createEvalValidationError(`Metric "${metric.name}" skipped must be a boolean`);
   }
-  return {
+  return copyReasonExport(result, {
     ...result,
     name: metric.name,
     family: metric.family,
     severity: metric.severity,
-  } as EvalMetricResult;
+  } as EvalMetricResult);
 }
 
 function createExporterFailureResult(
@@ -687,6 +688,7 @@ async function runRecord(
 
   const metricResults = [];
   const evaluationErrors: string[] = [];
+  const thrownMetrics: EvalMetricResult[] = [];
   for (const metric of definition.metrics) {
     stopIfTimedOut();
     try {
@@ -706,7 +708,9 @@ async function runRecord(
       throwIfModelAccessDenied(definition, error, `metric "${metric.name}"`);
       const message = `Metric evaluation failed: ${stringifyEvalError(error)}`;
       const explanation = diagnosticOverrun(options, "Metric error message", message) ?? message;
-      metricResults.push(metricEvaluationFailure(metric, explanation));
+      const failure = metricEvaluationFailure(metric, explanation);
+      metricResults.push(failure);
+      thrownMetrics.push(failure);
       evaluationErrors.push(explanation);
     }
   }
@@ -740,8 +744,11 @@ async function runRecord(
   if (evaluationErrors.length > 0) {
     delete record.outcome;
     const combined = [record.error, ...evaluationErrors].filter(Boolean).join("; ");
-    record.error = diagnosticOverrun(options, "Combined eval error", combined) ?? combined;
+    const overrun = diagnosticOverrun(options, "Combined eval error", combined);
+    record.error = overrun ?? combined;
     record.completed = false;
+    // The thrown message can quote anything, but every export already carries it in `record.error`.
+    if (overrun === undefined) thrownMetrics.forEach(allowReasonExport);
   }
 
   deadline?.check();
