@@ -53,7 +53,9 @@ describe("project run workflow execution", () => {
   });
 
   it("marks a new run retryable when discovery is unavailable but not a resumed one", async () => {
-    const unavailable = deps(() => Promise.reject(new DiscoveryUnavailableError("down")));
+    const unavailable = deps(async () => {
+      throw new DiscoveryUnavailableError("down");
+    });
     const released: string[] = [];
 
     const fresh = await executeWorkflowRun(
