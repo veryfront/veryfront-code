@@ -81,7 +81,13 @@ describe("Shopware reads", () => {
     it(`reads ${name} by an encoded ${param}`, async () => {
       const { toolId, endpoint } = readTool(name);
       const response = name === "get_order_transitions"
-        ? { transitions: [{ actionName: "process" }], currentState: { technicalName: "open" } }
+        ? {
+          transitions: [{
+            actionName: "process",
+            fromStateName: "open",
+            toStateName: "in_progress",
+          }],
+        }
         : { data: { id: "record" } };
       let calls = 0;
       const invoke = (args: Record<string, unknown>) =>

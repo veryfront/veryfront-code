@@ -82763,7 +82763,8 @@ export const connectors: IntegrationConfig[] = [
         "body": {
           "term": {
             "type": "string",
-            "description": "Free-text search term, e.g. a tracking code",
+            "description":
+              "Free-text search term matched against the delivery's ranked search fields; use filter for an exact order",
           },
           "filter": {
             "type": "array",
@@ -82797,12 +82798,12 @@ export const connectors: IntegrationConfig[] = [
           "term": {
             "type": "string",
             "description":
-              "Free-text search term, e.g. a document number of an invoice, delivery note, credit note or cancellation",
+              "Free-text search term matched against the document's ranked search fields; use filter for an exact document number",
           },
           "filter": {
             "type": "array",
             "description":
-              'Search criteria filters, e.g. [{"type":"equals","field":"orderId","value":"<order uuid>"}]',
+              'Search criteria filters, e.g. [{"type":"equals","field":"documentNumber","value":"10001"}] or [{"type":"equals","field":"orderId","value":"<order uuid>"}]',
           },
           "sort": {
             "type": "array",
@@ -82900,7 +82901,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Order UUID (32-char hex). The response lists the current state and the transition action names that Transition Order State accepts",
+              "Order UUID (32-char hex). The response's transitions array lists each transition available from the order's current state with its actionName, fromStateName and toStateName; actionName is what Transition Order State accepts",
             "required": true,
           },
         },
