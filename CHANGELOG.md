@@ -36,6 +36,37 @@ These helpers, which the framework uses itself, are no longer exported:
 `searchProjectKnowledge()`, and the `context` that `retrieve()` returns instead
 of `formatKnowledgeContext()`.
 
+Affected exports
+
+- `./knowledge#createSearchKnowledgeTool changed`
+- `./knowledge#CreateSearchKnowledgeToolOptions changed`
+- `./knowledge#enableHostKnowledgeSearch export-removed`
+- `./knowledge#findUnmatchedProjectKnowledgeScopeIncludes export-removed`
+- `./knowledge#formatKnowledgeContext export-removed`
+- `./knowledge#HostKnowledgeSearch export-removed`
+- `./knowledge#normalizedProjectKnowledgeScopeGrantsAnyPath export-removed`
+- `./knowledge#NormalizedProjectKnowledgeScopeSelector export-removed`
+- `./knowledge#normalizeKnowledgeQuery export-removed`
+- `./knowledge#normalizeProjectKnowledgeScopeSelector export-removed`
+- `./knowledge#OKF_SPEC_REVISION export-removed`
+- `./knowledge#OKF_SPEC_VERSION export-removed`
+- `./knowledge#projectKnowledge export-removed`
+- `./knowledge#ProjectKnowledge export-removed`
+- `./knowledge#ProjectKnowledgeConfig export-removed`
+- `./knowledge#ProjectKnowledgeLookupFrontmatterField export-removed`
+- `./knowledge#ProjectKnowledgeLookupInput export-removed`
+- `./knowledge#ProjectKnowledgeLookupItem export-removed`
+- `./knowledge#ProjectKnowledgeLookupOutput export-removed`
+- `./knowledge#ProjectKnowledgeLookupPageInfo export-removed`
+- `./knowledge#ProjectKnowledgeLookupShard export-removed`
+- `./knowledge#ProjectKnowledgeResult export-removed`
+- `./knowledge#ProjectKnowledgeRetrieveOptions export-removed`
+- `./knowledge#ProjectKnowledgeScopeSelector export-removed`
+- `./knowledge#projectKnowledgeScopeSelectorGrantsAnyPath export-removed`
+- `./knowledge#SearchKnowledgeTool changed`
+- `./knowledge#searchProjectKnowledge export-removed`
+- `./knowledge#searchRunProjectKnowledge export-removed`
+
 ### Breaking: `veryfront/sandbox` exports only the sandbox and its shell tools
 
 The names that start with `AgentServiceSandbox`, `createAgentServiceSandbox`,
@@ -49,6 +80,27 @@ option, use `CreateSandboxBashTool`.
 `resolveDefaultSandboxRuntimeEndpoint` and
 `unwrapSandboxWorkingDirectoryCommand` are internal now and have no
 replacement.
+
+Affected exports
+
+- `./sandbox#AgentServiceSandboxBackgroundCommandClient export-removed`
+- `./sandbox#AgentServiceSandboxClient export-removed`
+- `./sandbox#AgentServiceSandboxClientOptions export-removed`
+- `./sandbox#AgentServiceSandboxToolsOptions export-removed`
+- `./sandbox#AgentServiceSandboxToolsResult export-removed`
+- `./sandbox#createAgentServiceSandboxClient export-removed`
+- `./sandbox#createAgentServiceSandboxTools export-removed`
+- `./sandbox#createHostedSandboxClient export-removed`
+- `./sandbox#createHostedSandboxTools export-removed`
+- `./sandbox#HostedSandboxBackgroundCommandClient export-removed`
+- `./sandbox#HostedSandboxClient export-removed`
+- `./sandbox#HostedSandboxClientOptions export-removed`
+- `./sandbox#HostedSandboxToolsOptions export-removed`
+- `./sandbox#HostedSandboxToolsResult export-removed`
+- `./sandbox#normalizeBashToolSet export-removed`
+- `./sandbox#renameSandboxFileTools export-removed`
+- `./sandbox#resolveDefaultSandboxRuntimeEndpoint export-removed`
+- `./sandbox#unwrapSandboxWorkingDirectoryCommand export-removed`
 
 ### Fixed: Prompt starters require an explicit choice to send content
 
@@ -94,6 +146,14 @@ Approved breaks:
 - `./skill#skillRegistry no-longer-stable`
 - `./tool#toolRegistry export-removed`
 - `./tool#toolRegistry no-longer-stable`
+
+### Fixed: Show task, workflow and direct tool console output in project logs
+
+What your tasks, workflow functions and directly called tools print with `console`
+now appears in project logs. Lines carry the run ID when the call belongs to a run,
+and tool calls carry the tool name. MCP tool calls use the same capture. Worker task
+output also carries its run ID. The existing redaction, message size and project
+rate limits apply.
 
 ### Fixed: Show what an agent's tools print in project logs
 

@@ -11,6 +11,7 @@
  *
  * @module
  */
+import { runProjectAgentCode } from "#veryfront/agent/runtime/project-console.ts";
 import { isVeryfrontError, ORCHESTRATION_ERROR } from "#veryfront/errors";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { declareRemoteSchema } from "#veryfront/schemas/schema-identity.ts";
@@ -32,6 +33,8 @@ export type ProjectFunctionReply =
 export interface ProjectCallOptions {
   /** Aborted when the caller no longer needs the answer. */
   signal?: AbortSignal;
+  /** Tool attribution for a workflow tool step. */
+  toolName?: string;
 }
 
 /**
@@ -177,8 +180,12 @@ export function startProjectCall<Args extends unknown[], R>(
   options: ProjectCallOptions = {},
 ): R | PendingProjectCall<Awaited<R>> {
   const invoke = remoteInvoker(fn);
-  if (!invoke) return reflectApply(fn, receiver, args);
-  return new PendingProjectCall(awaitReply(invoke, args, options) as Promise<Awaited<R>>);
+  if (!invoke) return runProjectAgentCode(() => reflectApply(fn, receiver, args), options.toolName);
+  return new PendingProjectCall(
+    runProjectAgentCode(() => awaitReply(invoke, args, options), options.toolName) as Promise<
+      Awaited<R>
+    >,
+  );
 }
 
 /** Call a project function that is allowed to be asynchronous. Await the result. */
