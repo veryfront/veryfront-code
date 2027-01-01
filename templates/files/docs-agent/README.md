@@ -66,9 +66,11 @@ Veryfront Cloud automatically:
 - `veryfront-cloud/openai/...` and `veryfront-cloud/google/...` models use AI Gateway.
 - RAG documents, chunks, and embeddings are stored in the target project.
 
-This starter selects `veryfront-cloud/google/gemini-embedding-001` with
-`cloudModel` in `store.ts` for project-scoped Cloud inference. Local inference
-keeps the framework default. Set `model` in `store.ts` to override either choice.
+`store.ts` names no embedding model, so the starter uses the default. In Cloud
+mode that is `VERYFRONT_DEFAULT_EMBEDDING_MODEL` when it is set, otherwise
+`veryfront-cloud/google/gemini-embedding-001`. Local inference keeps the
+framework default. Set `cloudModel` in `store.ts` to choose the Cloud model, or
+`model` to choose one model for both.
 
 Keep the model used to create an existing index. Reindex documents before
 switching embedding models.

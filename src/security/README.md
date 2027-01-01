@@ -648,7 +648,12 @@ trial separates nothing.
 
 With `<project id>:enforced` every page of the project's releases renders only in
 a process of the project's own. Nothing is rendered in the server instead, nor in
-a worker inside its process. This setting leaves previews to the server.
+a worker inside its process. This setting leaves previews to the server. The builds of the
+check and of visits are kept for an hour. If a page isn't built in the time that a render has, the
+visitor gets a 503 with `Retry-After` and the build goes on for the next visit; once the same
+source failed to build, the visitor gets that error instead. Kept builds share the limits of
+all page builds (`routing/api/module-loader/page-build-store.ts`): they are dropped
+first when room is needed, and one that no visitor waits for takes no room from other projects.
 
 `WORKER_ISOLATION_SSR_PREVIEW_PROJECTS` takes the same entries for the previews
 of a project and also defaults to empty. Neither setting affects the other.

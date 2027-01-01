@@ -66,6 +66,7 @@ export const { POST, GET, DELETE } = createUploadHandler(store, {
 | `RagRefreshOptions`         | Options accepted when refreshing an existing rag document.                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/types.ts)          |
 | `RagSearchOptions`          | Options accepted by rag search.                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/types.ts)          |
 | `RagSearchResult`           | Result returned from rag search.                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/types.ts)          |
+| `RagSearchResults`          | Matches returned from a RAG store search, best first.                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/types.ts)          |
 | `RagStore`                  | Public API contract for rag store.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/types.ts)          |
 | `RagStoreBackend`           | Public API contract for rag store backend.                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/types.ts)          |
 | `RagStoreConfig`            | Configuration used by rag store.                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/types.ts)          |

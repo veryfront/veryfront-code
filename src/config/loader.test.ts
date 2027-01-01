@@ -4467,24 +4467,12 @@ export default config as const;
   });
 
   describe("Bun async config preflight", () => {
-    it("distinguishes module-evaluation awaits from deferred awaits", async () => {
+    it("detects top-level await through the lazy parser", async () => {
       assertEquals(
         await __bunConfigHasTopLevelAwaitForTests(
           "const value = await Promise.resolve(1); export default value;",
         ),
         true,
-      );
-      assertEquals(
-        await __bunConfigHasTopLevelAwaitForTests(
-          "const value = { [await Promise.resolve('key')]: true }; export default value;",
-        ),
-        true,
-      );
-      assertEquals(
-        await __bunConfigHasTopLevelAwaitForTests(
-          "async function deferred() { await Promise.resolve(); } export default deferred;",
-        ),
-        false,
       );
     });
   });

@@ -78,6 +78,16 @@ describe("hosted knowledge source binding", () => {
     }
   });
 
+  it("distinguishes browse listings and earlier answers from current search matches", () => {
+    for (const knowledge of [true, "knowledge/**"]) {
+      const { description } = frameworkTool(knowledge);
+      assertStringIncludes(description, "browse mode lists files without matching passages");
+      assertStringIncludes(description, "Never quote earlier messages as search results");
+    }
+    const custom = createSearchKnowledgeTool({ description: "Search my library." });
+    assertEquals(custom.description, "Search my library.");
+  });
+
   it("serves the framework tool from the bound source release", async () => {
     const { scope, calls } = sourceScope(true);
     const result = await runWithHostedKnowledgeSource(

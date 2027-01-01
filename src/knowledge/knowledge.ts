@@ -12,6 +12,7 @@ import type {
   RagDocumentScope,
   RagSearchOptions,
   RagSearchResult,
+  RagSearchResults,
   RagStore,
   RagStoreBackend,
 } from "#veryfront/embedding/index.ts";
@@ -144,6 +145,11 @@ export interface KnowledgeResult {
   query: string;
   matches: RagSearchResult[];
   context: string;
+  /**
+   * Documents that the search left out because another embedding model indexed
+   * them. Index them again to include them. Absent when the store reports none.
+   */
+  documentsNeedingRebuild?: number;
 }
 
 /** Input of a manifest lookup: a query, an exact target, or a cursor for the next page. */
@@ -373,7 +379,7 @@ export interface Knowledge {
     query: string,
     options?: KnowledgeRetrieveOptions,
   ): Promise<KnowledgeResult>;
-  search(query: string, options?: KnowledgeRetrieveOptions): Promise<RagSearchResult[]>;
+  search(query: string, options?: KnowledgeRetrieveOptions): Promise<RagSearchResults>;
 }
 
 function resolveProjectPath(projectDir: string | undefined, path: string): string {
@@ -1794,7 +1800,9 @@ export function createSearchKnowledgeTool(
       "page_info.next is present only when more results exist: to continue, pass it as cursor. " +
       "Never write a cursor yourself."
     : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target.";
-  const quoteRule =
+  const quoteRule = "For a query, browse mode lists files without matching passages. " +
+    "Never quote earlier messages as search results. " +
+    "If asked to use only matching passages and none are returned, say so without repeating past answers. " +
     "Copy every quote character for character from a single returned passage or document. " +
     "Never edit or add brackets inside quotation marks, even to fix grammar. " +
     "Rephrase your own sentence around the quote or quote a shorter exact span. " +
@@ -1847,7 +1855,7 @@ export function knowledge(config: KnowledgeConfig = {}): Knowledge {
   async function searchNormalized(
     normalizedQuery: string,
     options?: RagSearchOptions,
-  ): Promise<RagSearchResult[]> {
+  ): Promise<RagSearchResults> {
     if (!normalizedQuery) return [];
     assertNoCallerDocumentScopeOption(options);
     if (!knowledgeScopeSelectorGrantsAnyPath(config.scope)) return [];
@@ -1862,13 +1870,18 @@ export function knowledge(config: KnowledgeConfig = {}): Knowledge {
       filterDocument: createRagDocumentScopePredicate(config, options?.filterDocument),
       documentScope,
     });
-    return filterRagResultsByScope(results, config).slice(0, requestedTopK);
+    const matches: RagSearchResults = filterRagResultsByScope(results, config)
+      .slice(0, requestedTopK);
+    if (results.documentsNeedingRebuild !== undefined) {
+      matches.documentsNeedingRebuild = results.documentsNeedingRebuild;
+    }
+    return matches;
   }
 
   async function search(
     query: string,
     options?: KnowledgeRetrieveOptions,
-  ): Promise<RagSearchResult[]> {
+  ): Promise<RagSearchResults> {
     const normalizedQuery = normalizeKnowledgeQuery(
       query,
       options?.maxQueryChars ?? config.maxQueryChars,
@@ -1897,6 +1910,9 @@ export function knowledge(config: KnowledgeConfig = {}): Knowledge {
         query: normalizedQuery,
         matches,
         context: formatKnowledgeContext(matches),
+        ...(matches.documentsNeedingRebuild === undefined
+          ? {}
+          : { documentsNeedingRebuild: matches.documentsNeedingRebuild }),
       };
     },
     search,

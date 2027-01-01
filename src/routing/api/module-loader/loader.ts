@@ -135,6 +135,7 @@ import {
   withCompiledContent,
   withNodePositions,
 } from "./compiled-content-source.ts";
+import { PageBuildStore } from "./page-build-store.ts";
 import { tryGetRegistryScopeId } from "#veryfront/cache/cache-key-builder.ts";
 import { registerLRUCache } from "#veryfront/cache/registry.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
@@ -257,6 +258,7 @@ export async function prepareDataModule(
     background: options.background,
     giveWay: options.giveWay,
     onBuildTime: options.onBuildTime,
+    onUnfinished: options.onUnfinished,
     renderDependencies: options.dependencies,
     onNoDataFunction: () => {
       noDataFunction = true;
@@ -284,6 +286,11 @@ export interface RenderModuleOptions extends LoadModuleOptions {
   giveWay?: (signal: AbortSignal) => Promise<void>;
   /** Hears how long the build took without such waits, also when it is reused. */
   onBuildTime?: (ms: number) => void;
+  /**
+   * Hears that there is no finished build yet, but that a later request can use this one.
+   * `last` is how the source's last build failed, if it did.
+   */
+  onUnfinished?: (last: { readonly error: unknown } | undefined) => void;
 }
 
 /**
@@ -317,6 +324,7 @@ export function prepareRenderModule(
     lasting: options.lasting,
     giveWay: options.giveWay,
     onBuildTime: options.onBuildTime,
+    onUnfinished: options.onUnfinished,
     renderLayoutPaths: options.layoutPaths ?? [],
     renderContent: options.content,
     renderStylesheets: stylesheets,
@@ -389,6 +397,7 @@ interface RenderBuildOptions {
   lasting?: boolean;
   giveWay?: RenderModuleOptions["giveWay"];
   onBuildTime?: RenderModuleOptions["onBuildTime"];
+  onUnfinished?: RenderModuleOptions["onUnfinished"];
   renderLayoutPaths?: readonly string[];
   renderContent?: ReadonlyMap<string, ContentCompileInput>;
   renderStylesheets?: CSSImportReference[];
@@ -433,7 +442,7 @@ function buildGivingWay(
 function prepareWorkerModule(
   options: LoadModuleOptions,
   kind: keyof typeof PREPARED_MODULE_LABELS,
-  { background, giveWay, ...render }: RenderBuildOptions = {},
+  { background, giveWay, onUnfinished, ...render }: RenderBuildOptions = {},
   reportSizeError = false,
 ): Promise<PreparedWorkerModule> {
   return withSpan(
@@ -471,6 +480,9 @@ function prepareWorkerModule(
           workerRender: kind === "render" || kind === "component",
           acceptVariableKeys,
           waits,
+          spare: waitForOthers !== undefined,
+          onUnfinished: onUnfinished &&
+            ((last) => onUnfinished(last && { error: describePrepareFailure(last.error, label) })),
           ...render,
         }, (build, startedAt) =>
           getProjectBuildLimiter().run(
@@ -496,26 +508,41 @@ function prepareWorkerModule(
           ...(acceptVariableKeys ? { runsIn: "project-process" as const } : {}),
         });
       } catch (error: unknown) {
-        if (
-          error instanceof ProjectBuildLimitError || error instanceof PreparedHandlerSizeError ||
-          error instanceof ModuleNotBuiltError
-        ) throw error;
-        const errorMsg = redactedErrorMessage(error);
-        logger.error(
-          `Failed to prepare isolated ${label} ${
-            projectModuleLabel(modulePath, projectDir)
-          }: ${errorMsg}`,
-          { reason: errorMsg },
-        );
-        const failure = wrapApiBuildError(
-          `Failed to prepare isolated ${label}: ${errorMsg}`,
-          error,
-        );
-        throw isUnreadableSourceError(error) ? markUnreadableSource(failure) : failure;
+        const failure = describePrepareFailure(error, label);
+        if (failure !== error) {
+          const reason = redactedErrorMessage(error);
+          logger.error(
+            `Failed to prepare isolated ${label} ${
+              projectModuleLabel(modulePath, projectDir)
+            }: ${reason}`,
+            { reason },
+          );
+        }
+        throw failure;
       }
     },
     { "api.modulePath": options.modulePath, "api.projectDir": options.projectDir },
   );
+}
+
+/** Whether the source is too large for a worker. Encodes it only when its length leaves that open. */
+function exceedsWorkerLimit(source: string): boolean {
+  if (source.length * 3 <= MAX_WORKER_MODULE_SOURCE_BYTES) return false;
+  return source.length > MAX_WORKER_MODULE_SOURCE_BYTES ||
+    new TextEncoder().encode(source).byteLength > MAX_WORKER_MODULE_SOURCE_BYTES;
+}
+
+/** The error that a request for a module gets when its build fails. */
+function describePrepareFailure(error: unknown, label: string): unknown {
+  if (
+    error instanceof ProjectBuildLimitError || error instanceof PreparedHandlerSizeError ||
+    error instanceof ModuleNotBuiltError
+  ) return error;
+  const failure = wrapApiBuildError(
+    `Failed to prepare isolated ${label}: ${redactedErrorMessage(error)}`,
+    error,
+  );
+  return isUnreadableSourceError(error) ? markUnreadableSource(failure) : failure;
 }
 
 /**
@@ -3205,10 +3232,18 @@ function createBuiltModuleCache(): LRUCache<string, BuiltModule> {
   });
 }
 
+type BuiltModules = LRUCache<string, BuiltModule> | PageBuildStore<BuiltModule>;
+
 const transpiledModuleSources = createBuiltModuleCache();
 registerLRUCache("api-transpiled-module-source-cache", transpiledModuleSources);
 /** Page render modules, which are large, take no room from routes and data modules. */
-const transpiledPageSources = createBuiltModuleCache();
+const transpiledPageSources = new PageBuildStore<BuiltModule>({
+  maxEntries: TRANSPILED_SOURCE_CACHE_MAX_ENTRIES,
+  maxSizeBytes: TRANSPILED_SOURCE_CACHE_MAX_BYTES,
+  ttlMs: TRANSPILED_SOURCE_CACHE_TTL_MS,
+  lastingMs: LASTING_BUILD_MS,
+  projectOf: (key) => key.split(REUSE_KEY_SEPARATOR, 1)[0]!,
+});
 registerLRUCache("page-render-module-source-cache", transpiledPageSources);
 
 const TRANSPILED_SOURCE_FAILURE_CACHE_MAX_ENTRIES = 256;
@@ -3223,12 +3258,22 @@ const transpiledModuleSourceFailures = new LRUCache<string, { readonly error: Er
   ttlMs: TRANSPILED_SOURCE_FAILURE_CACHE_TTL_MS,
 });
 registerLRUCache("api-transpiled-module-source-failure-cache", transpiledModuleSourceFailures);
+/**
+ * How the last build of a source ended that failed. It is built again on every visit, but a
+ * visitor whose time runs out meanwhile gets this failure instead of a request to come back.
+ */
+const lastBuildFailures = new LRUCache<string, { readonly error: unknown }>({
+  maxEntries: TRANSPILED_SOURCE_FAILURE_CACHE_MAX_ENTRIES,
+  ttlMs: LASTING_BUILD_MS,
+});
+registerLRUCache("last-module-build-failure-cache", lastBuildFailures);
 
 /** @internal */
 export function __clearTranspiledModuleSourceCacheForTests(): void {
   transpiledModuleSources.clear();
   transpiledPageSources.clear();
   transpiledModuleSourceFailures.clear();
+  lastBuildFailures.clear();
   transpiledModuleSourceBuilds.clear();
   keepableBuilds.clear();
 }
@@ -3326,8 +3371,8 @@ export function clearTranspiledModuleSourcesForProject(
   for (const builds of [transpiledModuleSources, transpiledPageSources]) {
     for (const key of [...builds.keys()].filter(isTheirs)) builds.delete(key);
   }
-  for (const key of [...transpiledModuleSourceFailures.keys()].filter(isTheirs)) {
-    transpiledModuleSourceFailures.delete(key);
+  for (const failures of [transpiledModuleSourceFailures, lastBuildFailures]) {
+    for (const key of [...failures.keys()].filter(isTheirs)) failures.delete(key);
   }
   for (const key of transpiledModuleSourceBuilds.keys()) {
     if (isTheirs(key)) transpiledModuleSourceBuilds.delete(key);
@@ -3337,11 +3382,13 @@ export function clearTranspiledModuleSourcesForProject(
 async function reuseTranspiledModuleSource(
   adapter: RuntimeAdapter,
   scope: readonly string[] | undefined,
-  sources: LRUCache<string, BuiltModule>,
+  sources: BuiltModules,
   runBuild: RunModuleBuild,
   build: ModuleBuild,
-  { finishedOnly = false, lasting = false }: { finishedOnly?: boolean; lasting?: boolean } = {},
+  options: Pick<TranspiledModuleOptions, "finishedOnly" | "lasting" | "spare" | "onUnfinished"> =
+    {},
 ): Promise<BuiltModule> {
+  const { finishedOnly = false, lasting = false, spare = false, onUnfinished } = options;
   if (scope === undefined) {
     if (finishedOnly) throw new ModuleNotBuiltError(false);
     return await runBuild(build);
@@ -3357,6 +3404,7 @@ async function reuseTranspiledModuleSource(
 
     const failed = transpiledModuleSourceFailures.get(key);
     if (failed !== undefined) throw failed.error;
+    onUnfinished?.(lastBuildFailures.get(key));
 
     const building = transpiledModuleSourceBuilds.get(key);
     if (!building) {
@@ -3369,6 +3417,8 @@ async function reuseTranspiledModuleSource(
         build,
         startedAt,
         lasting,
+        spare,
+        remembersFailure: onUnfinished !== undefined,
       });
     }
     try {
@@ -3388,13 +3438,16 @@ async function startSharedBuild(options: {
   key: string;
   adapter: RuntimeAdapter;
   scope: readonly string[];
-  sources: LRUCache<string, BuiltModule>;
+  sources: BuiltModules;
   runBuild: RunModuleBuild;
   build: ModuleBuild;
   startedAt: number;
   lasting: boolean;
+  /** No visitor waits for it. */
+  spare: boolean;
+  remembersFailure: boolean;
 }): Promise<BuiltModule> {
-  const { key, adapter, scope, sources, runBuild, build, startedAt, lasting } = options;
+  const { key, adapter, scope, sources, runBuild, build, startedAt } = options;
   const keepable = { key };
   keepableBuilds.add(keepable);
   // The source may have moved on while the build read it. Keep the outcome
@@ -3416,8 +3469,19 @@ async function startSharedBuild(options: {
   const keep = async () => {
     try {
       const result = await built;
-      if (await stillCurrent()) sources.set(key, result, lasting ? LASTING_BUILD_MS : undefined);
+      if (!await stillCurrent()) return;
+      let tooLarge = exceedsWorkerLimit(result.source);
+      if (!(sources instanceof PageBuildStore)) sources.set(key, result);
+      else if (!sources.set(key, result, options) && !options.spare) tooLarge = true;
+      // Such a build fails only after this, and may be made again for every visit.
+      if (!tooLarge) lastBuildFailures.delete(key);
+      else if (options.remembersFailure) {
+        lastBuildFailures.set(key, { error: new TypeError("The built module is too large") });
+      }
     } catch (error) {
+      if (
+        options.remembersFailure && began && await stillCurrent()
+      ) lastBuildFailures.set(key, { error });
       // A build refused for lack of capacity says nothing about the source.
       // The bundler reports a refusal inside the build as an ordinary build
       // error, so any refusal while this build ran rules the failure out.
@@ -3435,9 +3499,9 @@ async function startSharedBuild(options: {
     }
   };
   transpiledModuleSourceBuilds.set(key, entry);
+  let began = false;
   const kept = keep();
 
-  let began = false;
   try {
     const result = await runBuild((analyze, takeTurn) => {
       began = true;
@@ -3474,7 +3538,10 @@ async function buildAndKeepPage(
     if (
       await currentTranspiledModuleSourceKey(adapter, scope) === key &&
       keepableBuilds.has(keepable)
-    ) transpiledPageSources.set(key, result, LASTING_BUILD_MS);
+    ) {
+      transpiledPageSources.set(key, result, { lasting: true, spare: true });
+      if (!exceedsWorkerLimit(result.source)) lastBuildFailures.delete(key);
+    }
     return result;
   } finally {
     keepableBuilds.delete(keepable);
@@ -3555,7 +3622,13 @@ function suppliedDependenciesKey(
 type TranspiledModuleOptions =
   & Omit<Parameters<typeof buildTranspiledModuleSourceUncached>[0], "analyze">
   & { background?: boolean; finishedOnly?: boolean; lasting?: boolean }
-  & { waits?: WaitTime; onBuildTime?: (ms: number) => void };
+  & {
+    waits?: WaitTime;
+    /** No visitor waits for the build. */
+    spare?: boolean;
+    onBuildTime?: (ms: number) => void;
+    onUnfinished?: RenderModuleOptions["onUnfinished"];
+  };
 
 /** What tells one build from another, or `undefined` when that cannot be told. */
 function reusedBuildScope(options: TranspiledModuleOptions, isPage: boolean): string[] | undefined {

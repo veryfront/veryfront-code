@@ -130,6 +130,17 @@ export interface RagSearchResult {
   type: string;
 }
 
+/** Matches returned from a RAG store search, best first. */
+export interface RagSearchResults extends Array<RagSearchResult> {
+  /**
+   * Documents that the search left out because another embedding model indexed
+   * them. Index them again to include them. Absent when the store reports none.
+   * This property is not part of the array's items: `map()`, `filter()` and
+   * `JSON.stringify()` leave it out.
+   */
+  documentsNeedingRebuild?: number;
+}
+
 /** Serializable V1 document scope applied by hosted semantic search before ranking. */
 export interface RagDocumentScope {
   version: 1;
@@ -168,7 +179,7 @@ export interface RagStore {
     meta?: { source?: string; type?: string; size?: number },
   ): Promise<string>;
   refreshDocument?(id: string, text: string, meta?: RagRefreshOptions): Promise<void>;
-  search(query: string, options?: RagSearchOptions): Promise<RagSearchResult[]>;
+  search(query: string, options?: RagSearchOptions): Promise<RagSearchResults>;
   listDocuments(): Promise<RagDocumentMeta[]>;
   removeDocument(id: string): Promise<void>;
   indexContentDir(): Promise<void>;
