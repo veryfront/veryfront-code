@@ -60,6 +60,7 @@ import { type MetricsAPI, setGlobalMetricsAPI } from "#veryfront/observability/t
 import { metrics as runtimeMetrics } from "#veryfront/metrics";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { observeWorkerAccess, type WorkerAccess } from "./tool-test-access.fixture.ts";
 
 function it(name: string, fn: () => void | Promise<void>): void {
   // Project workers are Deno Workers.
@@ -231,22 +232,26 @@ function createSharedServerContext(publicKeyPem: string): HandlerContext {
 }
 
 /** A source run also needs the framework's source, which a compiled worker embeds. */
-async function useWorkersThatReadTheFramework(): Promise<void> {
+async function useWorkersThatReadTheFramework(access?: WorkerAccess[]): Promise<void> {
   const candidates = ["src", "extensions", "node_modules", "npm/node_modules"]
     .map((dir) => `${REPOSITORY_ROOT}/${dir}`);
   const present = await Promise.all(candidates.map((root) => exists(root)));
   const frameworkRoots = candidates.filter((_, index) => present[index]);
   __setWorkerPoolForTests(
-    new WorkerPool({}, {
+    new WorkerPool({ allowInternalEgress: !!access }, {
       createWorker: (options) => {
         const { read } = options.permissions;
-        return new ProjectWorker({
+        const worker = new ProjectWorker({
           ...options,
           permissions: {
             ...options.permissions,
             read: [...(Array.isArray(read) ? read : []), ...frameworkRoots],
           },
         });
+        if (access) {
+          observeWorkerAccess(worker, options, access);
+        }
+        return worker;
       },
     }),
   );
@@ -389,9 +394,17 @@ describe("eval runs in the project worker", () => {
   });
 
   it("runs a tool eval through the project's tool", async () => {
+    await __resetPoolForTests();
+    const access: WorkerAccess[] = [];
+    await useWorkersThatReadTheFramework(access);
     const response = await run("tool");
     assertEquals([response.success, response.error], [true, undefined]);
     assertEquals(uploaded[0]?.records[0]?.output, { city: "Paris" });
+    // The dataset and grading code see the inputs and results as well as the tool.
+    assertEquals(access, [
+      { op: "run", network: false, internal: false, projectServices: [] },
+      { op: "call-tool", network: false, internal: false, projectServices: [] },
+    ]);
   });
 
   it("calls a judge's model from the server with the run's inference credential", async () => {

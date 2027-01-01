@@ -1113,7 +1113,10 @@ export class WorkerPool {
   private shuttingDown = false;
   private shutdownPromise: Promise<void> | null = null;
   private readonly queue: QueuedAdmission[] = [];
-  private readonly disposableEntries = new Map<string, Set<PoolEntry>>();
+  private readonly disposableEntries = new Map<
+    string,
+    { entries: Set<PoolEntry>; offline: boolean }
+  >();
   private queueSequence = 0;
   private pumping = false;
   private pumpAgain = false;
@@ -1376,6 +1379,8 @@ export class WorkerPool {
     }
 
     const projectKey = callerProjectKey ?? projectKeyOf(projectId, normalizedReadPaths);
+    const disposable = this.disposableEntries.get(callerWorkerKey(projectId));
+    if (kind === "eval" && disposable?.offline) this.ensureRoomForEvalTool(projectKey);
     if (!successorOf) this.ensureCapacityForAdmission(projectKey, kind, provisional);
 
     const runner = getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false) ? "process" : "worker";
@@ -1388,12 +1393,14 @@ export class WorkerPool {
     if (runner === "process" && this.config.runnerSpareCount > 0) {
       this.runnerSpares ??= this.createRunnerSpares(this.config.runnerSpareCount);
     }
+    // With no network permission ProjectWorker starts neither the HTTP nor the socket broker.
+    if (disposable?.offline) permissions.net = false;
     const worker = this.createWorker({
       projectId,
       permissions,
       requestTimeoutMs: this.config.requestTimeoutMs,
       routeStreamLimits: this.routeStreamLimits(),
-      allowInternalEgress: this.config.allowInternalEgress,
+      allowInternalEgress: disposable?.offline ? false : this.config.allowInternalEgress,
       isolatedSsrRendererModuleUrl: rendererModuleUrl ?? undefined,
       runner,
       ...(runner === "process" && this.runnerSpares ? { runnerSpares: this.runnerSpares } : {}),
@@ -1462,7 +1469,7 @@ export class WorkerPool {
       this.handleWorkerIdle(projectId, entry);
     });
     this.pool.set(projectId, entry);
-    this.disposableEntries.get(callerWorkerKey(projectId))?.add(entry);
+    disposable?.entries.add(entry);
 
     logger.debug("Worker created", {
       ...describeWorkerKey(projectId, projectKey),
@@ -1557,9 +1564,11 @@ export class WorkerPool {
           try {
             // A private worker cannot multiplex slow calls. Let them queue within
             // the call budget, subject to the same queue, CPU and worker limits.
-            const callBudget = isWork && this.disposableEntries.has(projectId)
-              ? request.timeoutMs
-              : undefined;
+            // An eval's deadline covers the entire dataset. Its worker keeps the pool queue limit.
+            const callBudget =
+              isWork && request.kind !== "eval" && this.disposableEntries.has(projectId)
+                ? request.timeoutMs
+                : undefined;
             const admitted = this.acquire(
               projectId,
               admittedReadPaths,
@@ -1907,11 +1916,11 @@ export class WorkerPool {
     projectId: string,
     readPaths: string[],
     request: Extract<WorkerRequest, { type: "run-work" }>,
-    options: WorkerExecuteOptions = {},
+    options: WorkerExecuteOptions & { offline?: boolean } = {},
   ): Promise<WorkerResponse> {
     const workerId = `work-ephemeral-${crypto.randomUUID()}`;
     const entries = new Set<PoolEntry>();
-    this.disposableEntries.set(workerId, entries);
+    this.disposableEntries.set(workerId, { entries, offline: options.offline === true });
     try {
       return await this.executeOnWorker(workerId, readPaths, request, {
         ...options,
@@ -2413,6 +2422,30 @@ export class WorkerPool {
       if (idleTime > this.config.idleTimeoutMs && !this.isBusy(entry)) {
         this.requestRetirement(projectId, entry, "idle_timeout");
       }
+    }
+  }
+
+  /** Each grading worker waits on a separate tool worker. Keep room for one to make progress. */
+  private ensureRoomForEvalTool(projectKey: string): void {
+    let total = 0;
+    let project = 0;
+    for (const entry of this.pool.values()) {
+      if (
+        entry.kind !== "eval" ||
+        !this.disposableEntries.get(callerWorkerKey(entry.workerKey))?.offline
+      ) continue;
+      total++;
+      if (entry.projectKey === projectKey) project++;
+    }
+    // Project work also leaves a worker for serving requests.
+    if (project >= this.config.maxWorkersPerProject - 2) {
+      throw new WorkerPoolLimitError(
+        "project_worker_limit",
+        "A tool eval needs a worker for its tool",
+      );
+    }
+    if (total >= this.config.maxPoolSize - 1) {
+      throw new WorkerPoolLimitError("pool_capacity", "Tool evals need a worker for their tools");
     }
   }
 
@@ -3244,10 +3277,10 @@ export class WorkerPool {
       const stopped = released ? workerSettled?.then(() => lingers) : lingers;
       const settled = abandoned ? lingers : stopped;
       // A disposable call keeps its admission until the private worker has stopped.
-      if (this.disposableEntries.get(callerWorkerKey(projectId))?.has(entry)) {
+      if (this.disposableEntries.get(callerWorkerKey(projectId))?.entries.has(entry)) {
         if (settled !== undefined) await this.waitForCleanup(settled);
         await this.terminateEntry(entry);
-        this.disposableEntries.get(callerWorkerKey(projectId))?.delete(entry);
+        this.disposableEntries.get(callerWorkerKey(projectId))?.entries.delete(entry);
       }
       this.completeAfter(projectId, entry, bodyEnded ?? settled);
       if (waitForStop) await stopped;
@@ -3583,7 +3616,7 @@ export class WorkerPool {
 
   private tryFinalizeRetirement(projectId: string, entry: PoolEntry): boolean {
     // Hold disposable admission until the runner's asynchronous shutdown has finished.
-    if (this.disposableEntries.get(callerWorkerKey(projectId))?.has(entry)) return false;
+    if (this.disposableEntries.get(callerWorkerKey(projectId))?.entries.has(entry)) return false;
     if (this.pool.get(projectId) !== entry) return true;
     if (!this.isTerminal(entry) && (this.isBusy(entry) || entry.lingerTimer !== undefined)) {
       return false;

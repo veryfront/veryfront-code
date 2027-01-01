@@ -2233,6 +2233,65 @@ testSuite("WorkerPool - disposable calls", () => {
     assertEquals(pool.getStats().poolSize, 0);
   });
 
+  for (
+    const [scope, projects, maxPoolSize, maxWorkersPerProject] of [
+      ["one project", ["a", "a", "a"], 6, 4],
+      ["the whole pool", ["a", "b", "c"], 3, 3],
+    ] as const
+  ) {
+    it(`leaves room for a nested tool call when concurrent evals fill ${scope}`, async () => {
+      const controlled = createControlledPool(
+        {
+          maxPoolSize,
+          maxWorkersPerProject,
+          maxQueuedRequestsPerProject: 4,
+        },
+        {},
+        { resolveCpuBudget: () => ({ cpus: 8, source: "default" }) },
+      );
+      pool = controlled.pool;
+      const start = (id: string, projectKey: string, kind: "eval" | "agent") =>
+        controlled.pool.executeDisposable(projectKey, ["/tmp"], {
+          ...makeWorkRequest(id),
+          kind,
+        }, { projectKey, offline: true });
+      const calls = projects.map((project, index) => start(String(index), project, "eval"));
+      const nested = start("nested", "a", "agent");
+      const workers = () => [...controlled.workers.values()].flat();
+      const admitted = workers().map((worker) => item(worker.requests, 0).id);
+      for (const worker of workers()) worker.complete(item(worker.requests, 0).id);
+      await item(calls, 0);
+      await settleTurns();
+      const last = item(workers(), 3);
+      last.complete(item(last.requests, 0).id);
+      await Promise.all([...calls, nested]);
+      assertEquals(admitted, ["0", "1", "nested"]);
+    });
+  }
+
+  it("keeps the pool queue deadline for a private eval with a long run deadline", async () => {
+    using time = new FakeTime();
+    const controlled = createControlledPool({
+      maxWorkerThreadsPerProject: 1,
+      maxQueuedRequestsPerProject: 1,
+      queueTimeoutMs: 500,
+    });
+    pool = controlled.pool;
+    const active = pool.executeDisposable("project", ["/tmp"], {
+      ...makeWorkRequest("active"),
+      kind: "eval",
+    }, { offline: true });
+    const expired = limitRejection(pool.executeDisposable("project", ["/tmp"], {
+      ...makeWorkRequest("eval"),
+      kind: "eval",
+    }, { offline: true }));
+    await time.tickAsync(500);
+    assertEquals(pool.getMetrics().queuedRequests, 0);
+    latestWorker(controlled.workers, item([...controlled.workers.keys()], 0)).complete("active");
+    await active;
+    assertEquals((await expired).reason, "queue_timeout");
+  });
+
   it("removes expired and cancelled disposable calls before they can start", async () => {
     using time = new FakeTime();
     const controlled = createControlledPool({

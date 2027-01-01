@@ -232,7 +232,7 @@ function createEvalHostServices(
   }
 
   return withHostAgentModelService({
-    ...createProjectApiServices(context),
+    ...(definition.targetKind === "tool" ? {} : createProjectApiServices(context)),
     [EVAL_STARTED_SERVICE]: createAgentHostService((_input, signal) => {
       signal.throwIfAborted();
       if (progress.started) throw INVALID_ARGUMENT.create({ detail: "The eval already started" });
@@ -360,6 +360,7 @@ export async function runWorkerEval(
   let output: unknown;
   try {
     output = await target.run(work, {
+      offline: definition.targetKind === "tool",
       signal: options.signal,
       timeoutMs: PROJECT_RUN_TIMEOUT_MS,
       hostServices: createEvalHostServices(definition, options, progress),

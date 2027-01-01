@@ -26,6 +26,14 @@ before. If you gave one of these checks a threshold that its own verdict used
 to override, review it: a judge that returns `pass: false` with a score of 0.9
 now passes `.gate({ min: 0.8 })`.
 
+### Changed: Isolated tool tests and evals run without network access
+
+If your server isolates agents and tools in project workers, use local fixtures
+for direct tool tests and tool evals. Move remote test data into an inline
+dataset or a project file. The test workers cannot contact external services
+or use the project sandbox or knowledge APIs. Ordinary agent calls keep their
+existing network settings.
+
 ### Breaking: Inspect OKF 0.3 diagnostics
 
 Knowledge inspection now includes OKF 0.3 lifecycle warnings and log-heading
