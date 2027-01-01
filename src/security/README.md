@@ -657,7 +657,8 @@ branch's source, so a visit after an edit asks for another check. Under `trial` 
 that failed in the worker, or whose worker a check refused to start, stays in
 the server for 10 minutes on that branch, also after edits. If the source changes
 while the worker renders, the result is thrown away and the server renders
-(`interrupted`, with the reason `source-changed`). Studio's embedded view is
+(`interrupted`, with the reason `source-changed`, or
+`source-version-unreadable` when the server could not tell). Studio's embedded view is
 tried too; its log lines say `embedded`. For previews "Render trial" logs every
 render, not only the first of each page, and names the `preview` instead of a
 release. A page not tried because edits keep coming before its check is done has

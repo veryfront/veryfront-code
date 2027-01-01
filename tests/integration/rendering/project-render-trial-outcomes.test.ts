@@ -213,6 +213,18 @@ describe("rendering/project-render-trial", () => {
       assert(startRenderTrial(page));
     });
 
+    it("names a source version that could not be read apart from an edit", async () => {
+      const page = onBranch("preview-main", 1);
+      recordCheckedPreviewPage(page, page.path, true);
+      const isCurrent = () => Promise.reject(new Error("gone"));
+      const trial = startRenderTrial({ ...page, preview: { ...page.preview, isCurrent } })!;
+      assertEquals(await trial.run(inWorker(() => "rendered")), undefined);
+      trial.renderedHere();
+      assertEquals(logged.at(-1)?.outcome, "interrupted");
+      assertEquals(logged.at(-1)?.reason, "source-version-unreadable");
+      assert(startRenderTrial(page));
+    });
+
     it("sends nothing of an outdated render whose visitor has left", async () => {
       for (const [later, state] of [[1, "accepted"], [2, "discarded"]] as const) {
         const page = onBranch("preview-main", 1, later);
@@ -299,6 +311,25 @@ describe("rendering/project-render-trial", () => {
         startRenderTrial(main);
       }
       startRenderTrial(onBranch("preview-main", 2));
+      assertEquals(logged.at(-1)?.reason, "failed-lately");
+    });
+
+    it("remembers a page that failed again as the last one", async () => {
+      using time = new FakeTime();
+      const main = onBranch("preview-main", 1);
+      const broken = fail(new ProjectRenderError({ name: "Error", message: "broken" }));
+      const at = (index: number) => ({ ...main, path: `/one/broken-${index}.tsx` });
+      const failAt = async (index: number) => {
+        recordCheckedPreviewPage(main, at(index).path, true);
+        const trial = startRenderTrial(at(index))!;
+        await trial.run(inWorker(broken));
+        trial.renderedHere();
+      };
+      for (const index of [0, 1]) await failAt(index);
+      time.tick(10 * 60_000);
+      await failAt(0);
+      for (let index = 2; index <= 1_000; index++) await failAt(index);
+      assertEquals(startRenderTrial(at(0)), undefined);
       assertEquals(logged.at(-1)?.reason, "failed-lately");
     });
 

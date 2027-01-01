@@ -46,6 +46,7 @@ import {
 } from "./isolated-page-check.ts";
 import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
 import {
+  findProjectPageFile,
   listProjectPageFiles,
   type ProjectPageFile,
 } from "../page-resolution/project-page-files.ts";
@@ -2043,19 +2044,15 @@ export class RenderPipeline {
             if (!isCanonicalNotFoundError(error)) throw error;
           }
         }
-        return await listProjectPageFiles({
-          projectDir,
-          adapter,
-          config,
-          signal,
-          giveWay: () => giveWay(signal),
-        });
+        const input = { projectDir, adapter, config, signal, giveWay: () => giveWay(signal) };
+        return onlyPath === undefined
+          ? await listProjectPageFiles(input)
+          : await findProjectPageFile(input, onlyPath);
       },
       signal,
       whileWaiting,
     );
     for (const file of files) {
-      if (onlyPath !== undefined && file.path !== onlyPath) continue;
       try {
         const problems = await runInSpareTime(
           (giveWay) =>
