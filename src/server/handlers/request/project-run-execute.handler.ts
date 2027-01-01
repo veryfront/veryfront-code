@@ -8,12 +8,9 @@ import {
   type RunStopTransport,
 } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
-import { readEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
+import { validateProjectRunObservationReceipt } from "./project-run/observation-receipts.ts";
 import { selectRunEventAppendEndpoint } from "#veryfront/runtime/embedding-model-call-context.ts";
-import {
-  type AgentRunModelCallCaptureReceipt,
-  readModelCallCaptureWireReceipt,
-} from "#veryfront/runtime/model-call-capture-receipt.ts";
+import type { AgentRunModelCallCaptureReceipt } from "#veryfront/runtime/model-call-capture-receipt.ts";
 import { requiresProjectRunSchemaCapture } from "#veryfront/agent/runtime/project-run-schema-capture.ts";
 import { getTrustedProjectEnvIdentity } from "#veryfront/server/project-env/storage.ts";
 import {
@@ -330,11 +327,9 @@ const PROJECT_RUN_OBSERVATION_MAX_QUEUED_EVENT_COUNT = 300;
 const WORKFLOW_PERSISTENCE_REQUIRED_ERROR =
   "Workflow paused but runtime workflow persistence is not configured";
 const ReflectApply = Reflect.apply;
-const ArrayIsArray = Array.isArray;
 const NumberIsSafeInteger = Number.isSafeInteger;
 const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ObjectHasOwn = Object.hasOwn;
-const ObjectFreeze = Object.freeze;
 const NativeRequest = Request;
 
 export interface ProjectRunExecuteHandlerDeps {
@@ -424,41 +419,6 @@ export interface ProjectRunExecuteHandlerDeps {
   createRuntimeOwnershipProbe?(nowMs: number): RuntimeOwnershipProbe | undefined;
   sleep(ms: number): Promise<void>;
   now(): number;
-}
-
-function storeProjectRunModelCaptureReceipts(
-  owner: { projectId: string; canonicalRunId: string },
-  endpoint: "events" | "embedding-contexts",
-  captures: unknown,
-  receipts: ReturnType<
-    typeof createPrivateMap<string, ReturnType<typeof freezeProjectModelCallCaptureReceipt>>
-  >,
-): void {
-  if (captures !== undefined) {
-    if (!ArrayIsArray(captures)) {
-      throw new DurableRunEventPersistenceError(
-        "Project run observation model-call receipt is invalid",
-      );
-    }
-    for (const capture of primordialArrayValues(captures)) {
-      const receipt = readModelCallCaptureWireReceipt(capture);
-      if (
-        receipt === undefined || (endpoint === "embedding-contexts") !== ("kind" in receipt) ||
-        (IntrinsicReflectApply(StringToLowerCase, receipt.runId, []) as string) !==
-          (IntrinsicReflectApply(StringToLowerCase, owner.canonicalRunId, []) as string) ||
-        (IntrinsicReflectApply(StringToLowerCase, receipt.projectId, []) as string) !==
-          (IntrinsicReflectApply(StringToLowerCase, owner.projectId, []) as string)
-      ) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation model-call receipt is invalid",
-        );
-      }
-      receipts.set(
-        IntrinsicReflectApply(StringToLowerCase, receipt.modelCallId, []) as string,
-        freezeProjectModelCallCaptureReceipt(receipt),
-      );
-    }
-  }
 }
 
 function getRunId(pathname: string): string | null {
@@ -1341,18 +1301,6 @@ function snapshotProjectRunObservationEvent(
   return { ...snapshot, type: snapshot.type };
 }
 
-function freezeProjectModelCallCaptureReceipt(
-  receipt: AgentRunModelCallCaptureReceipt,
-): AgentRunModelCallCaptureReceipt {
-  return IntrinsicReflectApply(ObjectFreeze, Object, [{
-    eventId: receipt.eventId,
-    projectId: receipt.projectId,
-    runId: receipt.runId,
-    modelCallId: receipt.modelCallId,
-    ...("kind" in receipt ? { kind: receipt.kind, requestSha256: receipt.requestSha256 } : {}),
-  }]) as AgentRunModelCallCaptureReceipt;
-}
-
 function createProjectRunObservationMirror(input: {
   stepName: "task" | "tool";
   projectId: string;
@@ -1503,41 +1451,13 @@ function createProjectRunObservationMirror(input: {
           return body;
         },
       });
-      if (!body || typeof body !== "object" || ArrayIsArray(body)) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation append receipt is invalid",
-        );
-      }
-      const receipt = body as Record<string, unknown>;
-      if (receipt.run_id !== input.canonicalRunId) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation append identified a different run",
-        );
-      }
-      storeProjectRunModelCaptureReceipts(
+      const receipt = validateProjectRunObservationReceipt(
         input,
         endpoint,
-        receipt.model_call_captures,
+        events,
+        body,
         modelCallCaptureReceipts,
       );
-      if (endpoint === "embedding-contexts") {
-        for (const event of primordialArrayValues(events)) {
-          const descriptor = readEmbeddingCallDescriptor(event.embedding);
-          const key = typeof event.modelCallId === "string"
-            ? IntrinsicReflectApply(StringToLowerCase, event.modelCallId, []) as string
-            : undefined;
-          const capture = key === undefined ? undefined : modelCallCaptureReceipts.get(key);
-          if (
-            !descriptor || !capture || !("kind" in capture) || capture.kind !== "embedding" ||
-            !("requestSha256" in capture) ||
-            capture.requestSha256 !== descriptor.requestSha256
-          ) {
-            throw new DurableRunEventPersistenceError(
-              "Durable model capture receipt is missing or invalid",
-            );
-          }
-        }
-      }
       if (isAbortSignalAborted(input.abortSignal)) {
         throw getProjectRunObservationAbortReason(input.abortSignal);
       }
