@@ -192,11 +192,12 @@ even if the example expects an error. If adding a timeout message would
 exceed the limit, the case reports the timeout and keeps the tool error in
 the trace.
 
-On servers with project worker isolation, direct tool tests and tool evals
-run without general network access. The tool, its input check, and the eval's
-dataset and grading code cannot fetch URLs or open network sockets. These
-workers cannot use the project sandbox or knowledge APIs. Tools that declare
-integration operations are listed but cannot run in an isolated test.
+When a server isolates agents and tools in project workers, direct tool tests
+and tool evals run without general network access. The tool, its input check,
+and the eval's dataset and grading code cannot fetch external URLs or open
+network sockets. These workers cannot use the project sandbox or knowledge
+APIs. Veryfront lists tools that declare integration operations but refuses
+to run them in isolated tests.
 
 Each hosted tool case has 25 seconds for input mapping, execution, and grading.
 If a case exceeds this limit, the runner marks it as failed and signals
