@@ -1,5 +1,6 @@
 /**
- * Warns a developer about page and layout code that has no effect.
+ * Warns a developer about page and layout code that has no effect, or that
+ * reaches the browser although it is written for the server.
  *
  * Each file is checked once per release and process. Without a release (Preview
  * and local development), a file is checked again when its source changes.
@@ -148,9 +149,43 @@ async function hasInteractivity(source: string, filePath: string): Promise<boole
   return interactive;
 }
 
+function isAsyncFunction(node: ASTNode | undefined): boolean {
+  return node?.async === true &&
+    (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" ||
+      node.type === "ArrowFunctionExpression");
+}
+
+/** Whether the default export is an async function: a component only a server can render. */
+async function isAsyncPage(source: string, filePath: string): Promise<boolean> {
+  const parser = resolve<CodeParser>("CodeParser");
+  const asyncNames = new Set<string>();
+  let exported: ASTNode | undefined;
+  parser.traverse(await parser.parse({ code: source, filePath }), {
+    FunctionDeclaration({ node }) {
+      if (isAsyncFunction(node)) asyncNames.add(elementName(node.id as ASTNode));
+    },
+    VariableDeclarator({ node }) {
+      if (isAsyncFunction(node.init as ASTNode)) asyncNames.add(elementName(node.id as ASTNode));
+    },
+    ExportDefaultDeclaration({ node }) {
+      exported = node.declaration as ASTNode;
+    },
+    ExportNamedDeclaration({ node }) {
+      if (node.source) return;
+      for (const specifier of node.specifiers as ASTNode[]) {
+        if (elementName(specifier.exported as ASTNode) === "default") {
+          exported = specifier.local as ASTNode;
+        }
+      }
+    },
+  });
+  return isAsyncFunction(exported) ||
+    (exported?.type === "Identifier" && asyncNames.has(elementName(exported)));
+}
+
 async function checkFile(
   file: AuthoredFile,
-  checks: { metadata: boolean; provider: boolean; interactivity: boolean },
+  checks: { metadata: boolean; provider: boolean; interactivity: boolean; serverCode: boolean },
   input: UnsupportedAuthoringInput,
   warn: Warn,
 ): Promise<void> {
@@ -176,7 +211,9 @@ async function checkFile(
       file.path,
       input.releaseId ? "" : fnv1aHash(source),
     );
-  if (!mayExportMetadata && !mayProvide && !mayInteract) return;
+  const mayExposeServerCode = checks.serverCode && /\basync\b/.test(source) &&
+    !hasUseClientDirective(source, file.path) && isNewSource("server-code");
+  if (!mayExportMetadata && !mayProvide && !mayInteract && !mayExposeServerCode) return;
 
   await ensureDefaultParserContracts();
   const name = relative(input.projectDir, file.path);
@@ -193,6 +230,15 @@ async function checkFile(
   if (mayInteract && await hasInteractivity(source, file.path)) {
     warn(
       `Interactivity in ${name} does not run in the browser. Add "use client" at the start of this page. To use smaller client components instead, enable experimental.rsc.`,
+      { file: name },
+    );
+  }
+
+  if (
+    mayExposeServerCode && await isAsyncPage(source, file.path) && isFirstWarning("server-code")
+  ) {
+    warn(
+      `The code of ${name} and of the files it imports can be read in the browser, because server components are off. Keep secrets and private logic out of it. Load private data in getServerData, or enable experimental.rsc to keep the page on the server.`,
       { file: name },
     );
   }
@@ -244,13 +290,15 @@ export async function warnAboutUnsupportedAuthoring(
   const isPending = (...key: string[]) => input.releaseId ? isFirst(...key) : !isKnown(...key);
   for (const file of input.files) {
     if (!/\.[jt]sx?$/.test(file.path)) continue;
+    const isBrowserAppPage = file.isPage === true && !input.serverComponents &&
+      isAppRouterPath(file.path, input.projectDir, input.appDir ?? "app");
     const checks = {
-      interactivity: file.isPage === true && !input.isLocalProject && !input.serverComponents &&
-        isAppRouterPath(file.path, input.projectDir, input.appDir ?? "app"),
+      interactivity: isBrowserAppPage && !input.isLocalProject,
+      serverCode: isBrowserAppPage && isPending("server-code", ...scope, file.path),
       metadata: isPending("metadata", ...scope, file.path),
       provider: file.staysOnServer === true && isPending("provider", ...scope, file.path),
     };
-    if (!checks.metadata && !checks.provider && !checks.interactivity) continue;
+    if (!Object.values(checks).some(Boolean)) continue;
     try {
       await checkFile(file, checks, input, warn);
     } catch (error) {

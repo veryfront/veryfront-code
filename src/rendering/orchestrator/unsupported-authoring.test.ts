@@ -215,6 +215,48 @@ export default function Plain() {
     assertEquals(messages.length, 1);
   });
 
+  it("warns that the code of an async app page reaches the browser with server components off", async () => {
+    const sources = [
+      `export default async function Page() { return <p>{await load()}</p>; }`,
+      `export default async () => <p>{await load()}</p>;`,
+      `async function Page() { return <p>{await load()}</p>; }\nexport default Page;`,
+      `const Page = async () => <p>{await load()}</p>;\nexport { Page as default };`,
+    ];
+    for (const [index, source] of sources.entries()) {
+      const path = `/project/app/${index}/page.tsx`;
+      await check({ path, source, isPage: true }, "one", "release");
+      await check({ path, source, isPage: true }, "one", "release");
+      assertEquals(messages.length, index + 1);
+      assertStringIncludes(messages[index]!, `The code of app/${index}/page.tsx`);
+      assertStringIncludes(messages[index]!, "getServerData");
+      assertStringIncludes(messages[index]!, "experimental.rsc");
+    }
+  });
+
+  it("warns about an async app page in local development too", async () => {
+    const source = `export default async function Page() { return <p>{await load()}</p>; }`;
+    await check({ path: "/project/app/page.tsx", source, isPage: true }, "one", undefined, {
+      isLocalProject: true,
+    });
+    assertEquals(messages.length, 1);
+  });
+
+  it("stays quiet about page code that stays on the server or isn't an async page", async () => {
+    const source = `export default async function Page() { return <p>{await load()}</p>; }`;
+    const path = "/project/app/page.tsx";
+    await check({ path, source, isPage: true }, "rsc", undefined, { serverComponents: true });
+    await check({ path, source }, "layout");
+    await check({ path, source: `"use client";\n${source}`, isPage: true }, "client");
+    await check({ path: "/project/pages/index.tsx", source, isPage: true }, "pages");
+    await check({
+      path,
+      source:
+        `// async\nexport async function getServerData() { return { props: {} }; }\nexport default function Page() { return <p>async</p>; }`,
+      isPage: true,
+    }, "data");
+    assertEquals(messages, []);
+  });
+
   it("warns about a generateMetadata export", async () => {
     await check({ source: `export async function generateMetadata() { return {}; }` });
     assertStringIncludes(messages[0]!, `"generateMetadata" export`);
