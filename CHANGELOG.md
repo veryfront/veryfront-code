@@ -6,13 +6,13 @@ versions are listed at
 
 ## Unreleased
 
-### Fixed: Show task, workflow and direct tool console output in project logs
+### Fixed: Prompt starters require an explicit choice to send content
 
-What your tasks, workflow functions and directly called tools print with `console`
-now appears in project logs. Lines carry the run ID when the call belongs to a run,
-and tool calls carry the tool name. MCP tool calls use the same capture. Worker task
-output also carries its run ID. The existing redaction, message size and project
-rate limits apply.
+A prompt with a null description keeps sending its `suggestion`, including
+when its id matches that text. Set `suggestionSource: "content"` to send
+non-empty static content instead. Unmarked prompts and published snapshots
+keep their starter messages. The button label comes from `mcp.title`,
+`description`, or the prompt id.
 
 ### Fixed: Pages can use packages that look up `import.meta.env`
 
@@ -26,10 +26,19 @@ Use `getEnv()` to read a server variable.
 A package that uses `import.meta` in a way that cannot be bundled still fails
 to build. The error now names the package and what it does.
 
+### Fixed: Show task, workflow and direct tool console output in project logs
+
+What your tasks, workflow functions and directly called tools print with `console`
+now appears in project logs. Lines carry the run ID when the call belongs to a run,
+and tool calls carry the tool name. MCP tool calls use the same capture. Worker task
+output also carries its run ID. The existing redaction, message size and project
+rate limits apply.
+
 ### Fixed: Show what an agent's tools print in project logs
 
 What your tools print with `console` during an agent run now appears in the
-project's logs, with the run and the tool's name. Output of the agent's own
+project's logs, with the run and the tool's name. This includes project tools
+that run in a dedicated executor. Output of the agent's own
 callbacks, such as `system`, `middleware` and `onToolResult`, appears with the
 run. The redaction, size and rate limits of captured console output apply.
 Remove any output from your tools that you do not want in the project's logs.

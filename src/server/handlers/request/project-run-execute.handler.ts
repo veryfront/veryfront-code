@@ -3,17 +3,13 @@ import { assertProjectModulesRunHere } from "#veryfront/discovery/host-evaluatio
 import {
   readRunReply,
   type RunEgressReply,
-  type RunEventAppend,
   type RunHostWrite,
   type RunStopTransport,
 } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
-import { readEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
+import { validateProjectRunObservationReceipt } from "./project-run/observation-receipts.ts";
 import { selectRunEventAppendEndpoint } from "#veryfront/runtime/embedding-model-call-context.ts";
-import {
-  type AgentRunModelCallCaptureReceipt,
-  readModelCallCaptureWireReceipt,
-} from "#veryfront/runtime/model-call-capture-receipt.ts";
+import type { AgentRunModelCallCaptureReceipt } from "#veryfront/runtime/model-call-capture-receipt.ts";
 import { requiresProjectRunSchemaCapture } from "#veryfront/agent/runtime/project-run-schema-capture.ts";
 import { getTrustedProjectEnvIdentity } from "#veryfront/server/project-env/storage.ts";
 import {
@@ -28,17 +24,10 @@ import {
 } from "./project-run/execute-request.ts";
 import { getBaseLogger, serverLogger } from "#veryfront/utils";
 import {
-  PROVIDER_REQUEST_REJECTED_CODE,
-  readProviderRequestRejectionMessage,
-} from "#veryfront/provider/runtime-loader/provider-error-diagnostic.ts";
-import {
   createCancellationStatusReader,
-  observeProjectRunCancellation,
-  readCancellationRequested,
   readRunStopObserverExpiry,
   snapshotRunEgressReply,
 } from "./project-run-cancellation-observer.ts";
-import type { JsonSchema } from "#veryfront/extensions/schema/index.ts";
 import { isInterruptedProjectCall } from "#veryfront/workflow/executor/project-callback.ts";
 import { captureWorkflowDefinition } from "#veryfront/workflow/executor/workflow-definition-snapshot.ts";
 import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
@@ -62,7 +51,6 @@ import { runWithVeryfrontCloudContextAsync } from "#veryfront/provider/veryfront
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { createTaskChildRunner } from "./task-child.ts";
 import { readProjectExecutionParent } from "./project-run-parent.ts";
-import { bindCodeToolCallEventWriter } from "#veryfront/runtime/code-tool-call-writer.ts";
 import {
   createWorkflowAgentNodeRunner,
   workflowStepEventId,
@@ -76,12 +64,7 @@ import {
   systemTaskDeadlineClock,
   type TaskDeadlineClock,
 } from "#veryfront/server/handlers/request/task-deadline-clock.ts";
-import {
-  ORCHESTRATION_ERROR,
-  RESOURCE_NOT_FOUND,
-  TIMEOUT_ERROR,
-  VeryfrontError,
-} from "#veryfront/errors";
+import { ORCHESTRATION_ERROR, VeryfrontError } from "#veryfront/errors";
 import {
   INPUT_VALIDATION_FAILED_CODE,
   OUTPUT_VALIDATION_FAILED_CODE,
@@ -105,23 +88,20 @@ import {
   primordialPromiseThen,
 } from "#veryfront/platform/compat/primordials/promise.ts";
 import {
-  primordialArrayFilter,
   primordialArrayPush,
   primordialArraySlice,
   primordialArrayValues,
 } from "#veryfront/platform/compat/primordials/array.ts";
-import { normalizeConversationRunEvents } from "#veryfront/agent/conversation/run-event-normalization.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
-import {
-  CURATED_PROVIDER_FAILURE_CODES,
-  curatedProviderFailure,
-} from "#veryfront/chat/provider-error-registry.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import {
   buildConversationRunEventBatches,
   MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES,
 } from "#veryfront/agent/conversation/run-event-limits.ts";
-import { getRequestTransportLifetime } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
+import {
+  createRunPauseAcknowledger,
+  createRunStopAcknowledger,
+} from "./project-run/run-acknowledgements.ts";
 import {
   consumeControlPlaneExecuteIngress,
   ControlPlaneRequestError,
@@ -174,52 +154,26 @@ import {
   type WorkflowClientView,
 } from "./project-run/workflow-client.ts";
 import type { ControlPlaneWorkflowBackend } from "#veryfront/workflow/backends/control-plane/index.ts";
-import {
-  CONTROL_PLANE_DECISION,
-  CONTROL_PLANE_OWNED_START,
-} from "#veryfront/workflow/dsl/validation.ts";
+import { CONTROL_PLANE_OWNED_START } from "#veryfront/workflow/dsl/validation.ts";
 import { AGENT_NOT_FOUND_CODE } from "#veryfront/workflow/runtime/workflow-run-control.ts";
 import type { WorkflowClientConfig } from "#veryfront/workflow";
 import { MAX_WORKFLOW_CHILD_RUN_DEPENDENCIES } from "#veryfront/workflow/limits.ts";
-import {
-  type ApprovalAnswerError,
-  approvalDataMismatchErrors,
-  approvalDataMismatchReason,
-  publishedApprovalResponseSchema,
-} from "#veryfront/workflow/runtime/approval-manager.ts";
 import {
   createProjectRunInferenceEmbeddingModel,
   PROJECT_RUN_INFERENCE_TOKEN_HEADER,
   runWithProjectRunInferenceCredential,
 } from "#veryfront/agent/runtime/project-run-inference-credential.ts";
 import { requireInferenceProviderCredential } from "#veryfront/provider/runtime-loader/provider-request-init.ts";
-import type { ConversationRunChunkMirror } from "#veryfront/agent/conversation/run-chunk-mirror.ts";
+import { DurableRunEventPersistenceError } from "#veryfront/agent/hosted/durable-run-event-sink.ts";
+import type { ProjectRunObservationEvent } from "./project-run/observation-events.ts";
 import {
-  createDurableRunEventSink,
-  DurableRunEventPersistenceError,
-} from "#veryfront/agent/hosted/durable-run-event-sink.ts";
-import {
-  getActiveRunEventSinks,
-  runWithMandatoryRunEventSink,
-} from "#veryfront/runtime/run-event-sink-context.ts";
-import {
-  bindRuntimeObservationWriterCapability,
-  createRuntimeObservationWriterCapability,
-  revokeRuntimeObservationWriterCapability,
-} from "#veryfront/runtime/runtime-observation-carrier.ts";
-import { withLocalChildExecution } from "#veryfront/agent/composition/local-child-execution.ts";
-import {
-  type AgUiRuntimeStreamEvent,
-  createAgUiEncoderState,
-  mapRuntimeStreamEventToAgUiEvents,
-} from "#veryfront/agent/ag-ui/encoder.ts";
-import { buildRuntimeEventRecordedEvent } from "#veryfront/agent/ag-ui/native-run-events.ts";
-import {
-  type AgentRunEventSink,
-  createTimedAgentRunEventSink,
-} from "#veryfront/runtime/model-call-context.ts";
-import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
-import { coerceWireEvent } from "#veryfront/agent/ag-ui/sse-parser.ts";
+  createKnowledgeRuntimeProgressBridge,
+  type ProjectRunObservationMirror,
+  type ProjectRunObservationMirrorInput,
+  readRuntimeOwnershipEventAuthorityCanonicalRunId,
+  shouldObserveProjectRunRuntime,
+  withProjectRunRuntimeObservations,
+} from "./project-run/runtime-observations.ts";
 import {
   createExecutionFailure,
   createInputValidationFailure,
@@ -229,30 +183,21 @@ import {
   type ProjectRunExecuteRequest,
   type ProjectRunExecuteResponse,
   stripTargetPrefix,
-  type WorkflowResumeSignal,
 } from "./project-run/contract.ts";
 import {
   childRunDependencies,
   describeWorkflowWait,
-  hasDueWait,
   isManualPause,
-  isParkedOnApproval,
-  isParkedOnNothing,
-  isStaleDecision,
-  type PendingWorkflowWaits,
   sameKeys,
   WAIT_ID_PREFIX,
   waitKeys,
   type WorkflowRunView,
-  type WorkflowWaitResumeSignal,
 } from "./project-run/workflow-wait.ts";
 import {
   cancelAcknowledgementBody,
-  createDirectRunEventAppend,
   getProjectRunObservationAbortReason,
   PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
   readRejectionCode,
-  recordGenericObservationFailureCode,
   requireProjectRunObservationParent,
   withProjectRunObservationDeadline,
 } from "./project-run/observation-request.ts";
@@ -276,18 +221,31 @@ import {
   executeEvalTaskRun,
   serializeEvalReportFile,
 } from "./project-run/eval-execution.ts";
-import { createKnowledgeProgressWriter } from "./project-run/knowledge-progress.ts";
-import {
-  createKnowledgeEventLogger,
-  type KnowledgeRuntimeProgressBridge,
-} from "./project-run/event-logger.ts";
+import { createKnowledgeEventLogger } from "./project-run/event-logger.ts";
 import { getRuntimeApiToken } from "./project-run/run-credentials.ts";
 import { createRuntimeApiClient } from "./project-run/runtime-api-client.ts";
 import { executeKnowledgeIngestRun } from "./project-run/knowledge-ingest.ts";
+import { readActiveProjectRunStepEventWriter } from "./project-run/step-event-writers.ts";
+import {
+  isTerminalWorkflowStatus,
+  readPendingWaits,
+  sleepUntilAborted,
+  waitForWorkflowResult,
+} from "./project-run/workflow-polling.ts";
+import {
+  awaitRunPauseDecision,
+  describeApprovalResponseSchemas,
+  resumeWaitingWorkflowRun,
+  wasLeftRunning,
+} from "./project-run/workflow-resume.ts";
 
 const cacheSpaces = claimCacheSpaces();
 
-export { createKnowledgeEventLogger, createRuntimeWorkflowClient };
+export {
+  createKnowledgeEventLogger,
+  createKnowledgeRuntimeProgressBridge,
+  createRuntimeWorkflowClient,
+};
 
 export {
   projectWorkflowRedisConfig,
@@ -318,16 +276,10 @@ const TaskAbortControllerSignalGetter = Object.getOwnPropertyDescriptor(
 )!.get!;
 const TaskAbort = AbortController.prototype.abort;
 const TaskAbortSignalAny = AbortSignal.any;
-const RunStopTimeout = AbortSignal.timeout;
-const RunStopAddListener = EventTarget.prototype.addEventListener;
 
-const DEFAULT_WORKFLOW_STATUS_POLL_INTERVAL_MS = 100;
-const DEFAULT_WORKFLOW_STATUS_TIMEOUT_MS = 15 * 60 * 1_000;
 // The API's request ceiling starts before runtime dispatch. Return a durable
 // continuation with five minutes left for setup, transport and client cleanup.
 const DEFAULT_WORKFLOW_RESUME_TIMEOUT_MS = 10 * 60 * 1_000;
-/** How long a durable run may read `waiting` on no record before a backend without event waits is blamed. */
-const WORKFLOW_UNPERSISTED_WAIT_GRACE_MS = 5_000;
 /**
  * How long the response waits for the workflow client to release its backend.
  * Cleanup must never hold back a run's result.
@@ -337,14 +289,6 @@ const DEFAULT_WORKFLOW_CLIENT_DESTROY_TIMEOUT_MS = 5_000;
 const WORKFLOW_RESUME_RECHECK_MS = 30_000;
 /** At most one pause acknowledgement per run in this window; a boundary inside it skips the call. */
 const WORKFLOW_PAUSE_CHECK_INTERVAL_MS = 1_000;
-const WORKFLOW_PAUSE_ACK_ATTEMPTS = 3;
-const WORKFLOW_PAUSE_ACK_RETRY_MS = 100;
-/** One pause-ack request; the run waits for the answer at its boundary. */
-const WORKFLOW_PAUSE_ACK_TIMEOUT_MS = 2_000;
-/** Backoff between unknown decision rounds while retaining the safe boundary. */
-const WORKFLOW_PAUSE_CHECK_BACKOFF_MS = 30_000;
-/** Overall decision deadline; unknown authority leaves a resumable hold. */
-const DEFAULT_WORKFLOW_PAUSE_DECISION_TIMEOUT_MS = 60_000;
 /**
  * The Idempotency-Key makes it safe to retry a dropped connection without
  * appending twice. Both the attempt count and the append deadline bound retries.
@@ -354,59 +298,12 @@ const PROJECT_RUN_OBSERVATION_APPEND_RETRY_BASE_MS = 250;
 const PROJECT_RUN_OBSERVATION_APPEND_BATCH_EVENT_COUNT = 100;
 const PROJECT_RUN_OBSERVATION_FLUSH_DELAY_MS = 50;
 const PROJECT_RUN_OBSERVATION_MAX_QUEUED_EVENT_COUNT = 300;
-const PROJECT_RUN_PUBLIC_PROVIDER_FAILURES = createPrivateMap<
-  string,
-  { code: string; message: string }
->();
-for (const code of primordialArrayValues(CURATED_PROVIDER_FAILURE_CODES)) {
-  const failure = curatedProviderFailure(code);
-  PROJECT_RUN_PUBLIC_PROVIDER_FAILURES.set(code, { code: failure.code, message: failure.message });
-}
-
-function resolveProjectRunObservationError(
-  payload: Record<string, unknown>,
-): { code?: string; message: string } {
-  if (typeof payload.code === "string") {
-    const providerFailure = PROJECT_RUN_PUBLIC_PROVIDER_FAILURES.get(payload.code);
-    if (providerFailure) return providerFailure;
-    if (payload.code === PROVIDER_REQUEST_REJECTED_CODE) {
-      // Rebuilt from the status and allowlisted fields only, never forwarded as given.
-      const message = readProviderRequestRejectionMessage(payload.message);
-      if (message) return { code: PROVIDER_REQUEST_REJECTED_CODE, message };
-    }
-    if (payload.code === "EMPTY_ASSISTANT_OUTPUT") {
-      return {
-        code: "EMPTY_ASSISTANT_OUTPUT",
-        message: "Agent run produced no assistant-visible output",
-      };
-    }
-    if (payload.code === "AGENT_OUTPUT_SCHEMA_VALIDATION_FAILED") {
-      return {
-        code: "AGENT_OUTPUT_SCHEMA_VALIDATION_FAILED",
-        message: "Agent output failed outputSchema validation",
-      };
-    }
-  }
-  recordGenericObservationFailureCode(payload.code);
-  return { message: "Provider stream failed" };
-}
-/**
- * How often a manual resume retries, 100ms apart, while the paused execution still holds the
- * run: about 35s, past the 30s workflow lock lease a parking execution that died may leave.
- */
-const WORKFLOW_MANUAL_RESUME_ATTEMPTS = 350;
-const UNPERSISTED_EVENT_WAIT_ERROR =
-  "The workflow backend cannot persist event waits, so this run cannot be resumed";
 const WORKFLOW_PERSISTENCE_REQUIRED_ERROR =
   "Workflow paused but runtime workflow persistence is not configured";
 const ReflectApply = Reflect.apply;
-const ArrayIsArray = Array.isArray;
 const NumberIsSafeInteger = Number.isSafeInteger;
 const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ObjectHasOwn = Object.hasOwn;
-const ObjectFreeze = Object.freeze;
-const ObjectValues = Object.values;
-const ArraySome = Array.prototype.some;
 const NativeRequest = Request;
 
 export interface ProjectRunExecuteHandlerDeps {
@@ -498,746 +395,8 @@ export interface ProjectRunExecuteHandlerDeps {
   now(): number;
 }
 
-function storeProjectRunModelCaptureReceipts(
-  owner: { projectId: string; canonicalRunId: string },
-  endpoint: "events" | "embedding-contexts",
-  captures: unknown,
-  receipts: ReturnType<
-    typeof createPrivateMap<string, ReturnType<typeof freezeProjectModelCallCaptureReceipt>>
-  >,
-): void {
-  if (captures !== undefined) {
-    if (!ArrayIsArray(captures)) {
-      throw new DurableRunEventPersistenceError(
-        "Project run observation model-call receipt is invalid",
-      );
-    }
-    for (const capture of primordialArrayValues(captures)) {
-      const receipt = readModelCallCaptureWireReceipt(capture);
-      if (
-        receipt === undefined || (endpoint === "embedding-contexts") !== ("kind" in receipt) ||
-        (IntrinsicReflectApply(StringToLowerCase, receipt.runId, []) as string) !==
-          (IntrinsicReflectApply(StringToLowerCase, owner.canonicalRunId, []) as string) ||
-        (IntrinsicReflectApply(StringToLowerCase, receipt.projectId, []) as string) !==
-          (IntrinsicReflectApply(StringToLowerCase, owner.projectId, []) as string)
-      ) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation model-call receipt is invalid",
-        );
-      }
-      receipts.set(
-        IntrinsicReflectApply(StringToLowerCase, receipt.modelCallId, []) as string,
-        freezeProjectModelCallCaptureReceipt(receipt),
-      );
-    }
-  }
-}
-
-function encodeProjectRunObservationCandidate(
-  type: ReturnType<typeof mapRuntimeStreamEventToAgUiEvents>[number]["event"],
-  payload: ReturnType<typeof mapRuntimeStreamEventToAgUiEvents>[number]["payload"],
-  encoder: ReturnType<typeof createAgUiEncoderState>,
-) {
-  if (type === "RunError") {
-    return {
-      ...buildRuntimeEventRecordedEvent({
-        runtime: "veryfront",
-        kind: "agent_error",
-        value: {
-          ...resolveProjectRunObservationError(payload),
-          ...(encoder.messageId ? { messageId: encoder.messageId } : {}),
-        },
-      }).durable,
-      ...(ObjectHasOwn(payload, "elapsedMs") ? { elapsedMs: payload.elapsedMs } : {}),
-      ...(ObjectHasOwn(payload, "emittedAt") ? { emittedAt: payload.emittedAt } : {}),
-    };
-  }
-  if (type === "ToolCallResult") return { type: "TOOL_CALL_RESULT", ...payload };
-  return coerceWireEvent(type, payload);
-}
-
-interface WorkflowWaitPollingState {
-  deadline: number;
-  result: WorkflowRunView | undefined;
-  previousKeys: string[] | undefined;
-  parkedOnNothingSince: number | undefined;
-}
-
-function hasUnpersistedWorkflowWait(
-  client: WorkflowClientView,
-  run: WorkflowRunView,
-  keys: string[],
-  polling: WorkflowWaitPollingState,
-  deps: ProjectRunExecuteHandlerDeps,
-): boolean {
-  if (keys.length === 0 && client.persistsEventWaits === false && !isParkedOnApproval(run)) {
-    polling.parkedOnNothingSince ??= deps.now();
-    return deps.now() - polling.parkedOnNothingSince >= WORKFLOW_UNPERSISTED_WAIT_GRACE_MS;
-  }
-  polling.parkedOnNothingSince = undefined;
-  return false;
-}
-
-function hasSettledWorkflowWait(
-  keys: string[],
-  releasedKeys: string[] | undefined,
-  previousKeys: string[] | undefined,
-): boolean {
-  return keys.length > 0 &&
-    !(releasedKeys && sameKeys(keys, releasedKeys)) &&
-    previousKeys !== undefined && sameKeys(keys, previousKeys);
-}
-
 function getRunId(pathname: string): string | null {
   return CONTROL_PLANE_RUN_EXECUTE_PATH.exec(pathname)?.[1] ?? null;
-}
-
-interface WorkflowWaitControls {
-  releasedKeys: string[] | undefined;
-  pollingStopped: AbortSignal | undefined;
-  cancelRun: (() => Promise<void>) | undefined;
-}
-
-async function inspectWaitingWorkflowRun(
-  client: WorkflowClientView,
-  runId: string,
-  run: WorkflowRunView,
-  deps: ProjectRunExecuteHandlerDeps,
-  polling: WorkflowWaitPollingState,
-  releasedKeys: string[] | undefined,
-): Promise<void> {
-  if (client.statePersistence !== "durable") {
-    polling.result = run;
-    return;
-  }
-  const parked = await readPendingWaits(client, runId, run);
-  if (isManualPause(run, parked)) {
-    polling.result = run;
-    return;
-  }
-  const keys = waitKeys(parked);
-  // A backend without event waits saves no record for a `waitForEvent()`
-  // or `delay()`, so nothing can ever resume the run: fail it instead of
-  // polling until the status timeout. An approval pause still saves its
-  // record on such a backend, so a slow write there is only awaited.
-  if (hasUnpersistedWorkflowWait(client, run, keys, polling, deps)) {
-    await client.cancel(runId);
-    polling.result = {
-      status: "failed",
-      output: run.output,
-      error: { message: UNPERSISTED_EVENT_WAIT_ERROR },
-    };
-    return;
-  }
-  const settled = hasSettledWorkflowWait(keys, releasedKeys, polling.previousKeys);
-  if (settled) {
-    polling.result = run;
-    return;
-  }
-  polling.previousKeys = keys;
-}
-
-async function pollWorkflowRun(
-  client: WorkflowClientView,
-  runId: string,
-  signal: AbortSignal,
-  deps: ProjectRunExecuteHandlerDeps,
-  polling: WorkflowWaitPollingState,
-  controls: WorkflowWaitControls,
-): Promise<void> {
-  const run = await client.getRun(runId);
-  if (!run) throw RESOURCE_NOT_FOUND.create({ detail: `Workflow run not found: ${runId}` });
-
-  // A waiting run is resumable, so an aborted request cancels it too.
-  if (isAbortSignalAborted(signal) && !isTerminalWorkflowStatus(run.status)) {
-    await (controls.cancelRun ? controls.cancelRun() : client.cancel(runId));
-    polling.result = {
-      status: "cancelled",
-      output: run.output,
-      error: { message: "Workflow run cancelled" },
-    };
-    return;
-  }
-
-  if ((controls.pollingStopped !== undefined && isAbortSignalAborted(controls.pollingStopped))) {
-    throw TIMEOUT_ERROR.create({ detail: `Workflow run timed out: ${runId}` });
-  }
-
-  if (isTerminalWorkflowStatus(run.status)) {
-    polling.result = run;
-    return;
-  }
-
-  if (run.status === "waiting") {
-    await inspectWaitingWorkflowRun(client, runId, run, deps, polling, controls.releasedKeys);
-    if (polling.result !== undefined) return;
-  } else {
-    polling.previousKeys = undefined;
-    polling.parkedOnNothingSince = undefined;
-  }
-
-  if (deps.now() >= polling.deadline) {
-    throw TIMEOUT_ERROR.create({ detail: `Workflow run timed out: ${runId}` });
-  }
-
-  await deps.sleep(DEFAULT_WORKFLOW_STATUS_POLL_INTERVAL_MS);
-}
-
-/**
- * Polls a workflow run until it settles. When the control plane aborts the
- * request (the run was cancelled), the workflow run is cancelled instead of
- * being polled to completion.
- *
- * The runtime marks a run `waiting` before it saves the approvals and event
- * waits it pauses on, so a durable `waiting` counts as a pause only once it
- * names at least one pending wait and the same waits on two consecutive polls.
- * A pause reported earlier would name no wait, or only some of several
- * parallel waits. `releasedKeys` are the waits a resume just released: the
- * run may still read `waiting` on them while the resumed execution catches up.
- */
-async function waitForWorkflowResult(
-  client: WorkflowClientView,
-  runId: string,
-  signal: AbortSignal,
-  deps: ProjectRunExecuteHandlerDeps,
-  releasedKeys?: string[],
-  pollingStopped?: AbortSignal,
-  cancelRun?: () => Promise<void>,
-): Promise<WorkflowRunView> {
-  const deadline = client.staysAttached
-    ? Number.POSITIVE_INFINITY
-    : deps.now() + DEFAULT_WORKFLOW_STATUS_TIMEOUT_MS;
-  const polling: WorkflowWaitPollingState = {
-    deadline,
-    result: undefined,
-    previousKeys: undefined,
-    parkedOnNothingSince: undefined,
-  };
-
-  const controls: WorkflowWaitControls = { releasedKeys, pollingStopped, cancelRun };
-  while (true) {
-    await pollWorkflowRun(client, runId, signal, deps, polling, controls);
-    if (polling.result !== undefined) return polling.result;
-  }
-}
-
-function isPendingWait(entry: { status?: string }): boolean {
-  return entry.status === undefined || entry.status === "pending";
-}
-
-/** The approvals and event waits (including `delay()`) a run is still parked on. */
-async function readPendingWaits(
-  client: WorkflowClientView,
-  runId: string,
-  run: WorkflowRunView,
-): Promise<PendingWorkflowWaits> {
-  const childRunWaits = (run.currentNodes ?? []).flatMap((nodeId) => {
-    const state = run.nodeStates?.[nodeId];
-    const input = state?.input as { type?: unknown; runIds?: unknown } | undefined;
-    if (
-      input?.type !== "child_run" ||
-      !Array.isArray(input.runIds) || input.runIds.length === 0 ||
-      input.runIds.some((runId) => typeof runId !== "string" || runId.length === 0) ||
-      typeof state?._waitInstanceId !== "string" || state._waitInstanceId.length === 0
-    ) return [];
-    return [{
-      nodeId,
-      runIds: input.runIds as string[],
-      waitInstanceId: state._waitInstanceId,
-    }];
-  });
-  return {
-    approvals: (run.pendingApprovals ?? []).filter(isPendingWait),
-    eventWaits: (await client.getPendingEventWaits?.(runId) ?? []).filter(isPendingWait),
-    childRunWaits,
-  };
-}
-
-/**
- * The `responseSchema` of each pending approval, keyed by node id, or undefined
- * when there is no approval or no way to read the schemas. A schema that cannot
- * be reported is withheld as `null` rather than left out: no entry tells the
- * control plane the node declares none, and it would refuse the node's answer.
- */
-async function describeApprovalResponseSchemas(
-  client: WorkflowClientView,
-  runId: string,
-  approvals: PendingWorkflowWaits["approvals"],
-): Promise<Record<string, JsonSchema | null> | undefined> {
-  const manager = client.getApprovalManager?.();
-  if (!approvals.length || !manager?.getResponseSchema) return undefined;
-  const schemas: Record<string, JsonSchema | null> = {};
-  // An own entry for every node id, `__proto__` included: assignment would call Node's inherited setter.
-  const report = (nodeId: string, schema: JsonSchema | null) =>
-    Object.defineProperty(schemas, nodeId, {
-      value: schema,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
-  for (const approval of approvals) {
-    try {
-      const schema = await manager.getResponseSchema(runId, approval.id);
-      if (!schema) continue;
-      report(approval.nodeId, null);
-      const jsonSchema = publishedApprovalResponseSchema(
-        schema,
-        (bytes) =>
-          serverLogger.warn("[project-run-execute] Approval responseSchema too large to report", {
-            runId,
-            nodeId: approval.nodeId,
-            bytes,
-          }),
-      );
-      if (!jsonSchema) continue;
-      report(approval.nodeId, jsonSchema);
-    } catch (error) {
-      report(approval.nodeId, null);
-      serverLogger.warn("[project-run-execute] Could not report an approval responseSchema", {
-        runId,
-        nodeId: approval.nodeId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-  return schemas;
-}
-
-/**
- * Deliver the event the run waits on. Resolves with whether a wait was
- * released, or a failure when delivery failed even after one retry of the same
- * buffered envelope. A `buffered` or `run-terminal` outcome released nothing,
- * so the caller reports where the run is now.
- */
-async function deliverResumeEvent(
-  client: WorkflowClientView,
-  runId: string,
-  resume: Extract<WorkflowResumeSignal, { type: "event" }>,
-): Promise<{ released: boolean } | { failure: string }> {
-  if (!client.publishEvent) return { failure: "Workflow client cannot deliver events" };
-  const outcome = await client.publishEvent(runId, resume.name, resume.payload);
-  if (outcome === "delivered") return { released: true };
-  if (outcome !== "delivery-failed") return { released: false };
-  if (await client.retryEventDelivery?.(runId, resume.name)) return { released: true };
-  return { failure: `Delivering event "${resume.name}" to the workflow run failed` };
-}
-
-/**
- * Apply one decision or deadline to the waits the run is parked on. Resolves
- * with whether anything was released, or a failure.
- *
- * A deadline release runs the workflow client's expiry pass for this run
- * only, so it releases this run's due waits and no other run's.
- */
-async function applyResumeSignal(
-  client: WorkflowClientView,
-  runId: string,
-  resume: WorkflowWaitResumeSignal,
-  parked: PendingWorkflowWaits,
-  nowMs: number,
-): Promise<{ released: boolean } | { failure: string }> {
-  if (resume.type === "child_run") {
-    if (!client.resumeChildRuns) {
-      return { failure: "Workflow client cannot release child-run waits" };
-    }
-    return { released: await client.resumeChildRuns(runId, parked.childRunWaits) };
-  }
-  if (resume.type === "event") return deliverResumeEvent(client, runId, resume);
-  if (resume.type === "deadline") {
-    if (!client.getApprovalManager || !client.getEventWaitManager) {
-      return { failure: "Workflow client cannot release due waits" };
-    }
-    const released = hasDueWait(parked, nowMs);
-    await client.getApprovalManager().checkExpiredApprovals(runId);
-    await client.getEventWaitManager().checkExpiredEventWaits(runId);
-    return { released };
-  }
-  const approval = parked.approvals.find((candidate) => candidate.nodeId === resume.node_id);
-  if (!approval) return { released: false };
-  const decide = resume.approved ? client.approve : client.reject;
-  if (!decide) return { failure: "Workflow client cannot decide approvals" };
-  try {
-    if (resume.resolved_approvers) {
-      const manager = client.getApprovalManager?.();
-      if (!manager?.[CONTROL_PLANE_DECISION]) {
-        return { failure: "Workflow client cannot decide named approvals" };
-      }
-      const { approved, approver, comment, data } = resume;
-      await manager[CONTROL_PLANE_DECISION](runId, approval.id, {
-        approved,
-        approver,
-        comment,
-        data,
-      }, resume.resolved_approvers);
-    } else {
-      await decide.call(client, runId, approval.id, resume.approver, resume.comment, resume.data);
-    }
-  } catch (error) {
-    if (isInterruptedProjectCall(error)) {
-      const run = await client.getRun(runId);
-      const pending = run ? (await readPendingWaits(client, runId, run)).approvals : [];
-      if (!pending.some(({ id }) => id === approval.id)) throw error;
-      // Nothing checked the answer, so it was not applied: the approver can send it again.
-      await recordRefusedApprovalAnswer(runId, resume.node_id, "not_checked", []);
-      return { released: false };
-    }
-    const reason = approvalDataMismatchReason(error);
-    if (reason === undefined) throw error;
-    // A bad answer does not end the run (veryfront-issue-inbox#5586): nothing was applied, so the
-    // approval stays open and the run reports the same wait for the approver to answer again.
-    await recordRefusedApprovalAnswer(
-      runId,
-      resume.node_id,
-      reason,
-      approvalDataMismatchErrors(error),
-    );
-    return { released: false };
-  }
-  return { released: true };
-}
-
-/**
- * Put a refused approval answer on the run. `reason` holds validation issue codes only, and
- * `errors` names each refused field by its declared path with a fixed message
- * (veryfront-issue-inbox#5601), so neither the event nor the log repeats the answer. Evidence, not
- * control: a lost write is logged.
- */
-async function recordRefusedApprovalAnswer(
-  runId: string,
-  nodeId: string,
-  reason: string,
-  errors: ApprovalAnswerError[],
-): Promise<void> {
-  serverLogger.warn("[project-run-execute] Approval answer refused; the approval stays open", {
-    runId,
-    nodeId,
-    reason,
-  });
-  const mandatory = getActiveRunEventSinks().mandatory;
-  const write = mandatory ? projectRunStepEventWriters.get(mandatory) : undefined;
-  if (!write) return;
-  try {
-    await write({
-      type: "RUNTIME_EVENT_RECORDED",
-      runtime: "veryfront",
-      kind: "workflow_approval_answer_refused",
-      value: { node_id: nodeId, reason, ...(errors.length > 0 ? { errors } : {}) },
-    });
-  } catch (error) {
-    serverLogger.warn("[project-run-execute] Refused approval answer was not recorded", {
-      runId,
-      error: telemetryErrorType(error),
-    });
-  }
-}
-
-/**
- * Continue a durable run the control plane re-dispatched under the same run
- * id: apply the approval or event decision (#2102), or release the waits whose
- * deadline passed (#2110), then poll to the next boundary. The decision is
- * applied through the workflow client, exactly as the runtime's own approval
- * route would, so the resumed execution is the same.
- */
-async function resumeWaitingWorkflowRun(
-  client: WorkflowClientView,
-  runId: string,
-  resume: WorkflowResumeSignal,
-  signal: AbortSignal,
-  deps: ProjectRunExecuteHandlerDeps,
-  pollingStopped: AbortSignal,
-  cancelRun: () => Promise<void>,
-  acknowledgePause?: (decisionStopped?: AbortSignal) => Promise<boolean | undefined>,
-): Promise<{ run: WorkflowRunView } | { failure: string }> {
-  if (client.statePersistence !== "durable") {
-    return { failure: "Cannot resume a workflow run without durable workflow persistence" };
-  }
-  if (resume.type === "manual") {
-    return await resumeManuallyPausedRun(
-      client,
-      runId,
-      signal,
-      deps,
-      pollingStopped,
-      cancelRun,
-      acknowledgePause,
-    );
-  }
-  const current = await client.getRun(runId);
-  if (!current) return { failure: `Workflow run not found: ${runId}` };
-
-  // A re-dispatch that repeats a decision already applied (the previous
-  // attempt died after applying it) just reports where the run is now. An
-  // older attempt the control plane told to stop may park it meanwhile; that
-  // pause continues like a manual resume, which asks the control plane first.
-  if (current.status !== "waiting") {
-    return await resumeManuallyPausedRun(
-      client,
-      runId,
-      signal,
-      deps,
-      pollingStopped,
-      cancelRun,
-      acknowledgePause,
-    );
-  }
-
-  const parked = await readPendingWaits(client, runId, current);
-  // A pause the control plane did not keep (it told a stale attempt to stop) parks the run
-  // with no wait. It continues like a manual resume, which asks the control plane first.
-  if (isManualPause(current, parked)) {
-    return await resumeManuallyPausedRun(
-      client,
-      runId,
-      signal,
-      deps,
-      pollingStopped,
-      cancelRun,
-      acknowledgePause,
-    );
-  }
-  if (await isStaleDecision(resume, parked)) {
-    return await resumeManuallyPausedRun(
-      client,
-      runId,
-      signal,
-      deps,
-      pollingStopped,
-      cancelRun,
-      acknowledgePause,
-    );
-  }
-  // A timed-out request still applies its decision: the timeout reports the
-  // run waiting and the recheck dispatch names no decision to apply again.
-  if (isAbortSignalAborted(signal)) {
-    await cancelRun();
-    return { run: { status: "cancelled", error: { message: "Workflow run cancelled" } } };
-  }
-  const applied = isParkedOnNothing(parked)
-    ? { released: true }
-    : await applyResumeSignal(client, runId, resume, parked, deps.now());
-  if ("failure" in applied) return applied;
-
-  // The decision can resume the run in the background, so the run may still
-  // read `waiting` on the boundary it was just released from while the
-  // released node completes. Poll past it; a later pause is a new boundary.
-  const releasedKeys = applied.released ? waitKeys(parked) : undefined;
-  return {
-    run: await waitForWorkflowResult(
-      client,
-      runId,
-      signal,
-      deps,
-      releasedKeys,
-      pollingStopped,
-      cancelRun,
-    ),
-  };
-}
-
-/**
- * Continue a run paused at a safe boundary under the same run id. The
- * persisted node states carry every completed node, so only the rest runs.
- * The paused execution may still be releasing the run when this dispatch
- * arrives: wait for it to settle, and retry while it still holds the run.
- *
- * The run is still at a boundary, so the attempt asks the control plane
- * before every resume. A duplicate of an earlier resume dispatch, or an
- * attempt whose run was paused again meanwhile, is told to stop and reports
- * the pause instead of releasing it.
- */
-async function awaitRunPauseDecision(
-  acknowledge: (decisionStopped?: AbortSignal) => Promise<boolean | undefined>,
-  signal: AbortSignal,
-  deps: Pick<ProjectRunExecuteHandlerDeps, "sleep" | "workflowPauseDecisionTimeoutMs">,
-  runId: string,
-  pollingStopped?: AbortSignal,
-): Promise<boolean> {
-  const deadline = new TaskAbortController();
-  const timer = TaskSetTimeout(
-    () => ReflectApply(TaskAbort, deadline, []),
-    deps.workflowPauseDecisionTimeoutMs ?? DEFAULT_WORKFLOW_PAUSE_DECISION_TIMEOUT_MS,
-  );
-  const stopped = ReflectApply(TaskAbortSignalAny, AbortSignal, [[
-    signal,
-    ReflectApply(TaskAbortControllerSignalGetter, deadline, []) as AbortSignal,
-    ...(pollingStopped ? [pollingStopped] : []),
-  ]]) as AbortSignal;
-  try {
-    let round = 1;
-    while (!isAbortSignalAborted(stopped)) {
-      const decision = await pauseAcknowledgementUntilStopped(acknowledge, stopped);
-      // A late continue cannot release a boundary already reported as held.
-      if (isAbortSignalAborted(stopped)) break;
-      if (decision !== undefined) return decision;
-      serverLogger.warn("[project-run-execute] Pause decision unknown; holding the boundary", {
-        runId,
-        round,
-      });
-      await sleepUntilAborted(
-        (ms) => deps.sleep(ms),
-        WORKFLOW_PAUSE_CHECK_BACKOFF_MS,
-        [stopped],
-      );
-      round++;
-    }
-    return true;
-  } finally {
-    TaskClearTimeout(timer);
-  }
-}
-
-/** A deadline must also end an in-flight acknowledgement that never answers. */
-async function pauseAcknowledgementUntilStopped(
-  acknowledge: (decisionStopped?: AbortSignal) => Promise<boolean | undefined>,
-  stopped: AbortSignal,
-): Promise<boolean | undefined> {
-  if (isAbortSignalAborted(stopped)) return true;
-  let finish: (decision: boolean | undefined) => void = () => {};
-  let fail: (error: unknown) => void = () => {};
-  const answer = new IntrinsicPromise<boolean | undefined>((resolve, reject) => {
-    finish = resolve;
-    fail = reject;
-  });
-  const onAbort = () => finish(true);
-  addAbortSignalListenerOnce(stopped, onAbort);
-  try {
-    void primordialPromiseThen(acknowledge(stopped), finish, fail);
-    return await answer;
-  } finally {
-    removeAbortSignalListener(stopped, onAbort);
-  }
-}
-
-/**
- * Sleep that ends early once any of the signals aborts. Project code may have
- * replaced the global Promise by the time a pause boundary waits, so the race
- * is built from host-captured Promise operations.
- */
-async function sleepUntilAborted(
-  sleep: (ms: number) => Promise<void>,
-  ms: number,
-  signals: readonly AbortSignal[],
-): Promise<void> {
-  for (const signal of signals) {
-    if (isAbortSignalAborted(signal)) return;
-  }
-  let wake: (() => void) | undefined;
-  let fail: ((error: unknown) => void) | undefined;
-  const woken = new IntrinsicPromise<void>((resolve, reject) => {
-    wake = () => resolve();
-    fail = reject;
-  });
-  const onAbort = () => wake?.();
-  for (const signal of signals) {
-    addAbortSignalListenerOnce(signal, onAbort);
-  }
-  try {
-    // Listeners are in place first: the sleep itself may observe the abort.
-    void primordialPromiseThen(sleep(ms), () => wake?.(), (error) => fail?.(error));
-    await woken;
-  } finally {
-    for (const signal of signals) removeAbortSignalListener(signal, onAbort);
-  }
-}
-
-function isRecoverableManualPauseBoundary(
-  run: WorkflowRunView,
-  parked: PendingWorkflowWaits,
-): boolean {
-  return run.status === "running" && run.currentNodes?.length === 0 &&
-    isParkedOnNothing(parked) &&
-    IntrinsicReflectApply(ArraySome, ObjectValues(run.nodeStates ?? {}), [
-        (state: NonNullable<WorkflowRunView["nodeStates"]>[string]) =>
-          state?.status === "completed" || state?.status === "skipped",
-      ]) === true;
-}
-
-/**
- * Whether a run whose progress the control plane keeps was left in the middle of a step. No other
- * execution can still be working on it: this one owns the run now. Only a manual pause may leave it
- * `running`, between two steps.
- */
-async function wasLeftRunning(
-  client: WorkflowClientView,
-  runId: string,
-  resume: WorkflowResumeSignal,
-): Promise<boolean> {
-  const run = await client.getRun(runId);
-  if (run?.status !== "running" && run?.status !== "pending") return false;
-  return resume.type !== "manual" ||
-    !isRecoverableManualPauseBoundary(run, await readPendingWaits(client, runId, run));
-}
-
-async function resumeManuallyPausedRun(
-  client: WorkflowClientView,
-  runId: string,
-  signal: AbortSignal,
-  deps: ProjectRunExecuteHandlerDeps,
-  pollingStopped: AbortSignal,
-  cancelRun: () => Promise<void>,
-  acknowledgePause?: (decisionStopped?: AbortSignal) => Promise<boolean | undefined>,
-): Promise<{ run: WorkflowRunView } | { failure: string }> {
-  const settle = () =>
-    waitForWorkflowResult(client, runId, signal, deps, undefined, pollingStopped, cancelRun);
-  let current = await client.getRun(runId);
-  if (!current) return { failure: "Workflow run was not found" };
-  let attempt = 1;
-  for (;;) {
-    if (isAbortSignalAborted(signal) || isAbortSignalAborted(pollingStopped)) {
-      return { run: await settle() };
-    }
-    const parked = await readPendingWaits(client, runId, current);
-    if (
-      isRecoverableManualPauseBoundary(current, parked) &&
-      await client.getBackend?.().isLocked?.(runId)
-    ) {
-      // A live execution can have the same durable boundary as a post-ack crash.
-      // Keep observing it until it advances, parks, or its lease expires.
-      await sleepUntilAborted(
-        (ms) => deps.sleep(ms),
-        DEFAULT_WORKFLOW_STATUS_POLL_INTERVAL_MS,
-        [signal, pollingStopped],
-      );
-      current = await client.getRun(runId);
-      if (!current) return { failure: "Workflow run was not found" };
-      continue;
-    }
-    if (!isManualPause(current, parked) && !isRecoverableManualPauseBoundary(current, parked)) {
-      current = await settle();
-      if (!isManualPause(current, await readPendingWaits(client, runId, current))) {
-        return { run: current };
-      }
-      continue;
-    }
-    if (!acknowledgePause) return { failure: "Manual resume requires a run stop capability" };
-    const stop = await awaitRunPauseDecision(
-      acknowledgePause,
-      signal,
-      deps,
-      runId,
-      pollingStopped,
-    );
-    if (isAbortSignalAborted(signal)) {
-      await cancelRun();
-      return { run: { status: "cancelled", error: { message: "Workflow run cancelled" } } };
-    }
-    if (stop) return { run: { ...current, status: "waiting", currentNodes: [] } };
-    if (!client.resume) return { failure: "Workflow client cannot resume paused runs" };
-    try {
-      await client.resume(runId);
-      break;
-    } catch (error) {
-      if (attempt++ >= WORKFLOW_MANUAL_RESUME_ATTEMPTS) throw error;
-      await deps.sleep(DEFAULT_WORKFLOW_STATUS_POLL_INTERVAL_MS);
-      current = await client.getRun(runId);
-      if (!current) return { failure: "Workflow run was not found" };
-    }
-  }
-  return { run: await settle() };
-}
-
-function isTerminalWorkflowStatus(status: string): boolean {
-  return status === "completed" || status === "failed" || status === "cancelled";
 }
 
 /** Load the run's workflow, or describe it in the project worker. */
@@ -1565,9 +724,15 @@ async function runDiscoveredWorkflow(
         request.resume,
         ReflectApply(TaskAbortControllerSignalGetter, resumeRequest, []) as AbortSignal,
         deps,
-        ReflectApply(TaskAbortControllerSignalGetter, pollingStopped, []) as AbortSignal,
-        cancelRun,
-        acknowledgePause,
+        {
+          pollingStopped: ReflectApply(
+            TaskAbortControllerSignalGetter,
+            pollingStopped,
+            [],
+          ) as AbortSignal,
+          cancelRun,
+          acknowledgePause,
+        },
       ).then(async (result) => {
         await cancellation;
         return cancellationResult ? { run: cancellationResult } : result;
@@ -1946,6 +1111,7 @@ const HeadersEntries = Headers.prototype.entries;
 const HeadersIteratorNext = Object.getPrototypeOf(new Headers().entries()).next as (
   this: IterableIterator<[string, string]>,
 ) => IteratorResult<[string, string]>;
+const StringSlice = String.prototype.slice;
 const StringToLowerCase = String.prototype.toLowerCase;
 const NativeHeaders = Headers;
 
@@ -2005,8 +1171,6 @@ function readProjectRunInferenceToken(req: Request): string | undefined {
   return requireInferenceProviderCredential(value, "Inference token header");
 }
 
-type ProjectRunObservationEvent = Record<string, unknown> & { type: string };
-
 function projectRunObservationBatchRequiresCursor(
   events: readonly Record<string, unknown>[],
 ): boolean {
@@ -2042,13 +1206,6 @@ function isProjectRunObservationAuthorityRejection(status: number): boolean {
   return status === 401 || status === 403 || status === 404 || status === 409;
 }
 
-const projectRunAdvisoryEventSinks = createPrivateWeakStore<AgentRunEventSink, AgentRunEventSink>();
-/** The advisory lane of a run's writer for events that are not agent run events. */
-const projectRunStepEventWriters = createPrivateWeakStore<
-  AgentRunEventSink,
-  (event: Record<string, unknown>) => Promise<void>
->();
-
 /**
  * Step lifecycle hooks that put a workflow's code steps on its run as STEP_STARTED
  * and STEP_FINISHED. Agent nodes are left to their own runner, which must commit the
@@ -2058,8 +1215,7 @@ const projectRunStepEventWriters = createPrivateWeakStore<
 function createWorkflowCodeStepEventHooks(
   runId: string,
 ): Pick<StepExecutorConfig, "onStepStart" | "onStepComplete" | "onStepError"> {
-  const mandatory = getActiveRunEventSinks().mandatory;
-  const write = mandatory ? projectRunStepEventWriters.get(mandatory) : undefined;
+  const write = readActiveProjectRunStepEventWriter();
   if (!write) return {};
   const record = async (
     nodeId: string,
@@ -2118,32 +1274,9 @@ function snapshotProjectRunObservationEvent(
   return { ...snapshot, type: snapshot.type };
 }
 
-function freezeProjectModelCallCaptureReceipt(
-  receipt: AgentRunModelCallCaptureReceipt,
-): AgentRunModelCallCaptureReceipt {
-  return IntrinsicReflectApply(ObjectFreeze, Object, [{
-    eventId: receipt.eventId,
-    projectId: receipt.projectId,
-    runId: receipt.runId,
-    modelCallId: receipt.modelCallId,
-    ...("kind" in receipt ? { kind: receipt.kind, requestSha256: receipt.requestSha256 } : {}),
-  }]) as AgentRunModelCallCaptureReceipt;
-}
-
-function createProjectRunObservationMirror(input: {
-  stepName: "task" | "tool";
-  projectId: string;
-  runId: string;
-  canonicalRunId: string;
-  attemptId: string;
-  send: RunEventAppend;
-  abortSignal: AbortSignal;
-  timeoutMs?: number;
-}): ConversationRunChunkMirror & {
-  appendExecutionEntry(): Promise<void>;
-  appendTaskStep(started: boolean, success?: boolean): Promise<void>;
-  appendAdvisoryEvent(event: Record<string, unknown>): Promise<void>;
-} {
+function createProjectRunObservationMirror(
+  input: ProjectRunObservationMirrorInput,
+): ProjectRunObservationMirror {
   let latestEventId = 0;
   let disabled = false;
   let advisoryLaneClosed = false;
@@ -2280,41 +1413,13 @@ function createProjectRunObservationMirror(input: {
           return body;
         },
       });
-      if (!body || typeof body !== "object" || ArrayIsArray(body)) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation append receipt is invalid",
-        );
-      }
-      const receipt = body as Record<string, unknown>;
-      if (receipt.run_id !== input.canonicalRunId) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation append identified a different run",
-        );
-      }
-      storeProjectRunModelCaptureReceipts(
+      const receipt = validateProjectRunObservationReceipt(
         input,
         endpoint,
-        receipt.model_call_captures,
+        events,
+        body,
         modelCallCaptureReceipts,
       );
-      if (endpoint === "embedding-contexts") {
-        for (const event of primordialArrayValues(events)) {
-          const descriptor = readEmbeddingCallDescriptor(event.embedding);
-          const key = typeof event.modelCallId === "string"
-            ? IntrinsicReflectApply(StringToLowerCase, event.modelCallId, []) as string
-            : undefined;
-          const capture = key === undefined ? undefined : modelCallCaptureReceipts.get(key);
-          if (
-            !descriptor || !capture || !("kind" in capture) || capture.kind !== "embedding" ||
-            !("requestSha256" in capture) ||
-            capture.requestSha256 !== descriptor.requestSha256
-          ) {
-            throw new DurableRunEventPersistenceError(
-              "Durable model capture receipt is missing or invalid",
-            );
-          }
-        }
-      }
       if (isAbortSignalAborted(input.abortSignal)) {
         throw getProjectRunObservationAbortReason(input.abortSignal);
       }
@@ -2597,212 +1702,6 @@ function createProjectRunObservationMirror(input: {
   };
 }
 
-function isPermittedProjectRunObservationEventType(type: string): boolean {
-  switch (type) {
-    case "RUN_STARTED":
-    case "RUN_FINISHED":
-    case "RUN_ERROR":
-      return false;
-    default:
-      return true;
-  }
-}
-
-function readRuntimeOwnershipEventAuthorityCanonicalRunId(
-  request: ProjectRunExecuteRequest,
-  eventToken: string | undefined,
-): string | undefined {
-  if (eventToken === undefined) return undefined;
-  try {
-    return readProjectExecutionParent(
-      eventToken,
-      request.runId,
-      request.projectId,
-    ).canonicalRunId;
-  } catch {
-    return undefined;
-  }
-}
-
-function shouldObserveProjectRunRuntime(request: ProjectRunExecuteRequest): boolean {
-  if (request.kind === "workflow") return true;
-  switch (request.target) {
-    case "task:eval":
-    case "task:release-asset-build":
-    case "task:dependency-artifact-build":
-    case "task:style-artifact-build":
-      return false;
-    default:
-      return true;
-  }
-}
-
-async function withProjectRunRuntimeObservations<T>(
-  input: {
-    request: ProjectRunExecuteRequest;
-    abortSignal: AbortSignal;
-    eventToken: string | undefined;
-    hostAppend: RunEventAppend | undefined;
-    entry?: "runtime_ownership_index_probe";
-    operation: (lifecycle?: TaskExecutionLifecycle) => Promise<T>;
-  },
-): Promise<T> {
-  const parent = requireProjectRunObservationParent(input.request, input.eventToken);
-
-  const mirror = createProjectRunObservationMirror({
-    stepName: input.request.kind === "tool" ? "tool" : "task",
-    projectId: input.request.projectId,
-    runId: input.request.runId,
-    canonicalRunId: parent.canonicalRunId,
-    attemptId: parent.attemptId,
-    send: input.hostAppend ?? createDirectRunEventAppend(parent.canonicalRunId, parent.eventToken),
-    abortSignal: input.abortSignal,
-  });
-
-  const runtimeObservationWriterCapability = createRuntimeObservationWriterCapability({
-    scope: {
-      runId: input.request.runId,
-      canonicalRunId: parent.canonicalRunId,
-      projectId: input.request.projectId,
-    },
-    assertActive: () => {
-      if (mirror.getSnapshot().disabled) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation sink is no longer active",
-        );
-      }
-    },
-  });
-  const sink = createDurableRunEventSink({
-    mirror,
-    abortSignal: input.abortSignal,
-  });
-  bindRuntimeObservationWriterCapability(sink, runtimeObservationWriterCapability);
-  // Progress-style events share the run's writer but must not take the mandatory
-  // lane down with them when one write is lost. The advisory lane is ordered on the
-  // mirror's queue only, not on the mandatory sink's persistence tail, so it suits
-  // work that emits no mandatory-sink events of its own while it reports progress.
-  projectRunAdvisoryEventSinks.set(
-    sink,
-    createTimedAgentRunEventSink((event) => mirror.appendAdvisoryEvent({ ...event })),
-  );
-  projectRunStepEventWriters.set(sink, (event) => mirror.appendAdvisoryEvent(event));
-  // Integration calls made by workflow or task code go on the advisory lane too,
-  // bounded like an agent's tool events so an oversized result cannot be refused.
-  bindCodeToolCallEventWriter(sink, async (events) => {
-    for (const event of primordialArrayValues(normalizeConversationRunEvents(events as never))) {
-      await mirror.appendAdvisoryEvent(event);
-    }
-  });
-  const createObserver = () => {
-    const encoder = createAgUiEncoderState();
-    return async (event: AgUiRuntimeStreamEvent) => {
-      try {
-        // Parent entry is recorded once by this host boundary; nested agent contexts
-        // must not create a second parent execution-start occurrence.
-        if (event.type === "data-veryfront.runtime_context") return;
-        const events: ProjectRunObservationEvent[] = [];
-        for (
-          const { event: type, payload } of primordialArrayValues(
-            mapRuntimeStreamEventToAgUiEvents(encoder, event),
-          )
-        ) {
-          // The enclosing Task/Workflow owns terminal lifecycle. Retain a nested
-          // agent's streamed failure as a native, nonterminal runtime observation.
-          const candidate = encodeProjectRunObservationCandidate(type, payload, encoder);
-          if (typeof candidate.type !== "string") {
-            throw new Error(
-              "Invalid encoded project run observation event",
-            );
-          }
-          primordialArrayPush(events, { ...candidate, type: candidate.type });
-        }
-        const normalized = normalizeConversationRunEvents(
-          primordialArrayFilter(
-            events,
-            (candidate) => isPermittedProjectRunObservationEventType(candidate.type),
-          ),
-        );
-        await mirror.appendEvents(normalized);
-      } catch (error) {
-        // Encoding and batching failures also lose mandatory evidence, even when
-        // project code catches the error before any append reaches the API.
-        mirror.dispose();
-        throw error;
-      }
-    };
-  };
-
-  try {
-    // This host boundary observes entry into the runtime, before project code runs.
-    // The API binds the accepted source occurrence to the current signed attempt.
-    if (input.entry === "runtime_ownership_index_probe") {
-      // Establish the signed attempt's cursor without claiming project execution.
-      await mirror.appendEvents([{
-        type: "RUNTIME_EVENT_RECORDED",
-        runtime: "veryfront",
-        kind: "runtime_ownership_index_probe_started",
-        value: { runId: input.request.runId },
-      }]);
-      await mirror.flush({ abortSignal: input.abortSignal, throwOnTimeoutRetry: true });
-    } else {
-      await mirror.appendExecutionEntry();
-    }
-    const executeChild: Parameters<typeof withLocalChildExecution>[0] = (invocation) =>
-      withLocalChildExecution(
-        executeChild,
-        () => invocation.execute({ onEvent: createObserver() }),
-        undefined,
-        undefined,
-        createObserver,
-      );
-    const result = await runWithMandatoryRunEventSink(
-      sink,
-      () =>
-        withLocalChildExecution(
-          executeChild,
-          () =>
-            input.operation({
-              started: async () => {
-                await mirror.flush({ abortSignal: input.abortSignal, throwOnTimeoutRetry: true });
-                await mirror.appendTaskStep(true);
-              },
-              finished: async (success) => {
-                await mirror.flush({ abortSignal: input.abortSignal, throwOnTimeoutRetry: true });
-                await mirror.appendTaskStep(false, success);
-              },
-            }),
-          undefined,
-          undefined,
-          createObserver,
-        ),
-    );
-    const snapshot = await mirror.flush({
-      abortSignal: input.abortSignal,
-      throwOnTimeoutRetry: true,
-    });
-    const failedExecution = isRecord(result) && result.success === false;
-    if (snapshot.disabled && !failedExecution) {
-      throw new DurableRunEventPersistenceError("Project run observation sink is disabled");
-    }
-    return result;
-  } catch (error) {
-    const snapshot = mirror.getSnapshot();
-    if (!snapshot.disabled || snapshot.pendingEventCount > 0 || snapshot.inFlight) {
-      await mirror.flush({
-        abortSignal: input.abortSignal,
-        throwOnTimeoutRetry: true,
-      });
-    }
-    throw error;
-  } finally {
-    revokeRuntimeObservationWriterCapability(runtimeObservationWriterCapability);
-    mirror.dispose();
-  }
-}
-
-const RunStopObserverNow = Date.now;
-
 function createDirectRunStopTransport(req: Request, runId: string): RunStopTransport | undefined {
   const rawToken = readIngressCredential(req, INGRESS_RUN_STOP_TOKEN_HEADER);
   if (rawToken === null) return undefined;
@@ -2833,242 +1732,6 @@ function createDirectRunStopTransport(req: Request, runId: string): RunStopTrans
     });
     return undefined;
   }
-}
-
-/** Independent evidence of a settled execution, never evidence from abort alone. */
-function createRunStopAcknowledger(
-  req: Request,
-  runId: string,
-  stop: RunStopTransport | undefined,
-  executionSignal?: AbortSignal,
-  afterAcknowledged?: () => Promise<void>,
-  onCancellationRequested?: () => void,
-): {
-  acknowledge: (recheckCancellation?: boolean) => Promise<void>;
-  startObserver: () => boolean;
-  disposeObserver: () => void;
-} | undefined {
-  if (!stop) return undefined;
-  const { expiresAt, readStatus, acknowledgeCancellation } = stop;
-  let observerStarted = false;
-  let observerDisposed = false;
-  let stopObservation = () => {};
-  const disposeObserver = () => {
-    observerDisposed = true;
-    stopObservation();
-  };
-  const startObserver = () => {
-    if (observerStarted || observerDisposed) return false;
-    observerStarted = true;
-    if (onCancellationRequested && expiresAt !== undefined && expiresAt > RunStopObserverNow()) {
-      stopObservation = observeProjectRunCancellation({
-        readStatus,
-        expiresAt,
-        onStopRequested: () => {
-          // Canonical cancellation survives completed HTTP transport. It is still not
-          // settlement evidence: acknowledge() must follow the actual callback stop.
-          cancellationObserved = true;
-          onCancellationRequested();
-        },
-      });
-      return true;
-    }
-    return false;
-  };
-  const lifetime = getRequestTransportLifetime(req);
-  const signal = executionSignal ?? lifetime?.signal ??
-    readRequestSignal(req);
-  let stopped = false;
-  let cancellationObserved = isAbortSignalAborted(signal);
-  let acknowledgement: Promise<void> | undefined;
-  let settlementObservation: Promise<void> | undefined;
-  const observeSettledCancellation = async () => {
-    if (cancellationObserved || expiresAt === undefined || expiresAt <= RunStopObserverNow()) {
-      return;
-    }
-    try {
-      const signal = ReflectApply(RunStopTimeout, AbortSignal, [1_000]) as AbortSignal;
-      const response = await readStatus(signal);
-      if (response.status !== 200 || !response.body) {
-        await cancelAcknowledgementBody(response);
-        return;
-      }
-      if (
-        await readCancellationRequested(response.body, signal) &&
-        expiresAt > RunStopObserverNow() && !isAbortSignalAborted(signal)
-      ) cancellationObserved = true;
-    } catch {
-      // An unavailable or refused observation cannot establish cancellation.
-    }
-  };
-  const reconcile = (): Promise<void> => {
-    if (!stopped || !cancellationObserved) return primordialPromiseResolve(undefined);
-    acknowledgement ??= sendAcknowledgement();
-    return acknowledgement;
-  };
-  const observeCancellation = () => {
-    if (!isAbortSignalAborted(signal)) return;
-    cancellationObserved = true;
-    removeAbortSignalListener(signal, observeCancellation);
-    void reconcile();
-  };
-  ReflectApply(RunStopAddListener, signal, ["abort", observeCancellation]);
-  if (isAbortSignalAborted(signal)) observeCancellation();
-  const finishResponse = () => {
-    // Completion retires observation, not pending positive settlement evidence.
-    if (isAbortSignalAborted(signal)) observeCancellation();
-    removeAbortSignalListener(signal, observeCancellation);
-  };
-  if (lifetime?.completed) {
-    void primordialPromiseThen(lifetime.completed, finishResponse, finishResponse);
-  }
-  async function sendAcknowledgement(): Promise<void> {
-    try {
-      // Execution's signal is already aborted; this request owns its deadline.
-      const response = await acknowledgeCancellation(
-        ReflectApply(RunStopTimeout, AbortSignal, [10_000]),
-      );
-      await cancelAcknowledgementBody(response);
-      if (response.status < 200 || response.status >= 300) {
-        throw new TaskError("Run stop acknowledgement rejected");
-      }
-      try {
-        await afterAcknowledged?.();
-      } catch {
-        serverLogger.warn(
-          "[project-run-execute] Runtime ownership probe failed after stop acknowledgement",
-          {
-            runId,
-          },
-        );
-      }
-    } catch {
-      // Best effort. Missing acknowledgement remains unconfirmed in the API.
-      serverLogger.warn("[project-run-execute] Could not acknowledge stopped execution", { runId });
-    }
-  }
-  return {
-    startObserver,
-    disposeObserver,
-    acknowledge: async (recheckCancellation = false) => {
-      stopped = true;
-      // A child can report cancellation before the parent's transport is aborted.
-      // Failed attempts spend up to one extra second checking for a committed stop.
-      if (recheckCancellation) {
-        settlementObservation ??= observeSettledCancellation();
-        await settlementObservation;
-      }
-      return reconcile();
-    },
-  };
-}
-
-const StringSlice = String.prototype.slice;
-
-async function rejectRunPauseAcknowledgement(
-  response: RunEgressReply,
-  status: number,
-  runId: string,
-): Promise<boolean | undefined> {
-  if (status === 401 || status === 403 || status === 404) {
-    serverLogger.warn(
-      "[project-run-execute] Pause acknowledgement was rejected; holding the boundary",
-      {
-        runId,
-        status,
-      },
-    );
-    await cancelAcknowledgementBody(response);
-    return true;
-  }
-  await cancelAcknowledgementBody(response);
-  return undefined;
-}
-
-function isRunPauseAcknowledgementBody(
-  status: number,
-  body: unknown,
-): body is Record<string, unknown> & { stop: boolean } {
-  return status === 200 && isRecord(body) && ObjectHasOwn(body, "stop") &&
-    typeof body.stop === "boolean";
-}
-
-async function readRunPauseAcknowledgement(
-  response: RunEgressReply,
-  runId: string,
-  afterPauseAcknowledged: (() => Promise<void>) | undefined,
-): Promise<boolean | undefined | "retry"> {
-  const { status } = response;
-  if (status < 500) {
-    if (response.status < 200 || response.status >= 300) {
-      return await rejectRunPauseAcknowledgement(response, status, runId);
-    }
-    const body: unknown = await readRunReply(response);
-    if (isRunPauseAcknowledgementBody(status, body)) {
-      // Only the actual successful server acknowledgement may trigger the probe.
-      // Conservative stop decisions after rejection or cancellation are not pause evidence.
-      if (body.stop) {
-        try {
-          await afterPauseAcknowledged?.();
-        } catch {
-          // Diagnostic probe failures must not change the server acknowledgement decision.
-        }
-      }
-      return body.stop;
-    }
-  }
-  await cancelAcknowledgementBody(response);
-  return "retry";
-}
-
-/**
- * Ask the control plane whether this attempt should stop at a safe boundary.
- * A `{ "stop": true }` reply means the API confirmed a requested pause for this
- * attempt, or the attempt no longer holds the run. The call is idempotent, so a
- * transport error or 5xx is retried a few times and then answers `undefined`.
- * Permanent 401/403/404 rejections hold immediately. Other unknown and malformed
- * replies never authorize continuation.
- */
-function createRunPauseAcknowledger(
-  req: Request,
-  runId: string,
-  stop: RunStopTransport | undefined,
-  sleep: (ms: number) => Promise<void>,
-  afterPauseAcknowledged?: () => Promise<void>,
-): ((decisionStopped?: AbortSignal) => Promise<boolean | undefined>) | undefined {
-  if (!stop) return undefined;
-  const { acknowledgePause } = stop;
-  // Captured before project code runs, so a replaced `Request.prototype.signal` getter cannot
-  // throw from or forge the acknowledgement.
-  const signal = readRequestSignal(req);
-  return async (decisionStopped) => {
-    const requestStopped = decisionStopped
-      ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[signal, decisionStopped]]) as AbortSignal
-      : signal;
-    for (let attempt = 1;; attempt++) {
-      if (isAbortSignalAborted(requestStopped)) return true;
-      try {
-        // A cancelled request stops waiting for the answer at once.
-        const response = await acknowledgePause(ReflectApply(TaskAbortSignalAny, AbortSignal, [[
-          requestStopped,
-          ReflectApply(RunStopTimeout, AbortSignal, [WORKFLOW_PAUSE_ACK_TIMEOUT_MS]),
-        ]]));
-        const decision = await readRunPauseAcknowledgement(response, runId, afterPauseAcknowledged);
-        if (decision !== "retry") return decision;
-      } catch {
-        // A transport failure or unreadable reply is retried like a 5xx.
-      }
-      // A cancelled request stops at this boundary; the cancellation then ends the run.
-      if (isAbortSignalAborted(requestStopped)) return true;
-      if (attempt >= WORKFLOW_PAUSE_ACK_ATTEMPTS) {
-        serverLogger.warn("[project-run-execute] Could not read the pause acknowledgement", {
-          runId,
-        });
-        return undefined;
-      }
-      await sleepUntilAborted(sleep, WORKFLOW_PAUSE_ACK_RETRY_MS, [requestStopped]);
-    }
-  };
 }
 
 export async function uploadEvalReportToProjectFiles(
@@ -3102,15 +1765,6 @@ export async function uploadEvalReportToProjectFiles(
   );
   input.signal?.throwIfAborted();
   return response.path ?? input.reportPath;
-}
-
-export function createKnowledgeRuntimeProgressBridge(): KnowledgeRuntimeProgressBridge | undefined {
-  const mandatory = getActiveRunEventSinks().mandatory;
-  if (!mandatory) return undefined;
-  // Progress is advisory: the host's advisory lane reports only failures that end
-  // the run's writer authority. A sink without that lane keeps every failure fatal.
-  const sink = projectRunAdvisoryEventSinks.get(mandatory) ?? mandatory;
-  return createKnowledgeProgressWriter(sink);
 }
 
 function resolveRuntimeOwnershipCanonicalBranchId(
@@ -3544,6 +2198,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                   embed: async (text, signal) => {
                     const probeSignal = TaskAbortSignalAny([signal, executionSignal]);
                     return await withProjectRunRuntimeObservations({
+                      createMirror: createProjectRunObservationMirror,
                       request,
                       abortSignal: probeSignal,
                       eventToken,
@@ -3680,6 +2335,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                   observeRuntime
                     ? (operation, signal) => {
                       return withProjectRunRuntimeObservations({
+                        createMirror: createProjectRunObservationMirror,
                         request,
                         abortSignal: signal,
                         eventToken,

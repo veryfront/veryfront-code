@@ -2369,7 +2369,9 @@ describe("environment URL readiness", () => {
   const apiKeyToken = "vf_d157f0000000000000000000000000000000000";
 
   const hostedTarget = {
+    projectId: "11111111-1111-4111-8111-111111111111",
     projectSlug: "my-project",
+    environmentId: "22222222-2222-4222-8222-222222222222",
     environmentName: "production",
     url: "https://my-project.production.veryfront.com",
     protected: false,
@@ -2746,6 +2748,51 @@ describe("environment URL readiness", () => {
       url: "https://my-project.production.veryfront.org/",
       cookie: `authToken=${sessionToken}`,
     }]);
+  });
+
+  describe("protected environment address", () => {
+    const project = "10dgnsxljlxoxc3rmyv4e8snl";
+    const environment = "20qxblv736i61189qvfxepzj6";
+    const otherId = "314dzessmr2n4qcrus0qf76er";
+
+    async function probe(url: string) {
+      const requests: Array<{ url: string; cookie: string | null }> = [];
+      await withMockFetch(
+        (input: string | URL | Request, init?: RequestInit) => {
+          const request = input instanceof Request ? input : new Request(input, init);
+          requests.push({ url: request.url, cookie: request.headers.get("cookie") });
+          return Promise.resolve(new Response("ready"));
+        },
+        () =>
+          waitForEnvironmentReady({
+            ...hostedTarget,
+            environmentName: "qa",
+            url,
+            protected: true,
+          }),
+      );
+      return requests;
+    }
+
+    it("authenticates the environment's own address directly", async () => {
+      for (const root of ["veryfront.com", "veryfront.org"]) {
+        const url = `https://vfe---${project}-${environment}.production.${root}/`;
+        assertEquals(await probe(url), [{ url, cookie: `authToken=${sessionToken}` }]);
+      }
+    });
+
+    it("sends no token to another project's, another environment's or a malformed address", async () => {
+      for (
+        const label of [
+          `vfe---${otherId}-${environment}`,
+          `vfe---${project}-${otherId}`,
+          `vfe---${project}-${environment.slice(1)}`,
+        ]
+      ) {
+        const url = `https://${label}.production.veryfront.com/`;
+        assertEquals(await probe(url), [{ url, cookie: null }]);
+      }
+    });
   });
 
   it("checks a protected custom domain without sending it the token", async () => {
@@ -4469,7 +4516,9 @@ describe("unroutable hosted environment names", () => {
       },
       () =>
         waitForEnvironmentReady({
+          projectId: "11111111-1111-4111-8111-111111111111",
           projectSlug: "my-project",
+          environmentId: "22222222-2222-4222-8222-222222222222",
           environmentName: "development",
           url: "https://dev.example.com",
           protected: true,
