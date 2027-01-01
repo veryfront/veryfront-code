@@ -41286,8 +41286,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "help-scout__list_threads",
       "name": "List Threads",
-      "description":
-        "Read conversation threads from newest to oldest, including chat messages and page details.",
+      "description": "List conversation threads, newest first",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -41312,7 +41311,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "help-scout__get_customer",
       "name": "Get Customer",
-      "description": "Read a customer profile and contact details by ID.",
+      "description": "Get customer profile and contact details",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -41331,7 +41330,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "help-scout__list_saved_replies",
       "name": "List Saved Replies",
-      "description": "List saved reply IDs, names and previews in a mailbox.",
+      "description": "List mailbox saved reply previews",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -41355,7 +41354,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "help-scout__get_saved_reply",
       "name": "Get Saved Reply",
-      "description": "Read the full text of a saved reply without sending it.",
+      "description": "Get full saved reply text",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -41381,7 +41380,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "help-scout__update_conversation_status",
       "name": "Update Conversation Status",
-      "description": "Set the conversation status without replying.",
+      "description": "Set conversation status without replying",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
@@ -41420,7 +41419,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "help-scout__update_conversation_subject",
       "name": "Update Conversation Subject",
-      "description": "Replace the subject without replying.",
+      "description": "Replace conversation subject without replying",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
@@ -41459,7 +41458,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "help-scout__assign_conversation",
       "name": "Assign Conversation",
-      "description": "Assign the conversation to a user or team.",
+      "description": "Assign conversation to user or team",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
@@ -41498,7 +41497,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "help-scout__unassign_conversation",
       "name": "Unassign Conversation",
-      "description": "Remove the current assignment from a conversation.",
+      "description": "Remove conversation assignment",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
@@ -41531,8 +41530,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "help-scout__create_customer",
       "name": "Create Customer",
-      "description":
-        "Create a customer with at least one email address. Use List Customers with the email to find the new ID.",
+      "description": "Create customer with email",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
@@ -41571,7 +41569,8 @@ export const connectors: IntegrationConfig[] = [
           },
           "emails": {
             "type": "array",
-            "description": "Email addresses for this new customer.",
+            "description":
+              "Supply at least one email. Use List Customers with the email to find the new ID.",
             "inputSchema": {
               "type": "array",
               "minItems": 1,
@@ -41592,8 +41591,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "help-scout__update_customer",
       "name": "Update Customer",
-      "description":
-        "Replace selected customer profile fields while retaining other fields and contact entries.",
+      "description": "Update selected customer profile fields",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
