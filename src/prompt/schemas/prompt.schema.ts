@@ -73,7 +73,12 @@ export const getPromptConfigSchema = defineSchema((v) => {
       content: v.string().optional(),
       generate: generator,
     }),
-  ]);
+  ]).refine(
+    (config) =>
+      config.suggestionSource !== "content" ||
+      (typeof config.content === "string" && config.content.trim().length > 0),
+    { message: "A content suggestion must define non-empty static content" },
+  );
 });
 
 /** Configuration used by prompt. An explicit id must contain non-whitespace text. */
