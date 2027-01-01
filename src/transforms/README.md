@@ -10,6 +10,12 @@ The transforms domain handles all code transformation operations:
 - **MDX Compilation**: Compile MDX files to React components
 - **Plugin System**: Remark/Rehype plugins for content transformation
 
+## Hosted project imports
+
+When `X.tsx` and `X.md` share a folder, `import X from "./X"` selects `X.tsx` for both server rendering and browser scripts. Use `./X.md` to explicitly import Markdown on the server. Page routing keeps its own file order.
+
+A qualified alias such as `@/X.tsx` looks in the project root first. If that lookup fails, it can load `src/X.tsx`.
+
 ## Structure
 
 ```

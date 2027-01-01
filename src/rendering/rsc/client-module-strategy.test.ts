@@ -224,6 +224,18 @@ describe("rendering/rsc/client-module-strategy", () => {
     assertEquals(resolveReleaseAssetModuleUrl(both, "/_vf_modules/components/counter.js"), null);
   });
 
+  it("uses only the named release asset for marked references", () => {
+    const modules = { "components/Button.tsx": "/_vf/assets/button.js" };
+    const resolve = (file: string) =>
+      resolveReleaseAssetModuleUrl(
+        modules,
+        `/_vf_modules/components/${file}.js?v=1&vf_source=exact#default`,
+      );
+    assertEquals(resolve("Button.tsx"), "/_vf/assets/button.js");
+    assertEquals(resolve("Button.ts"), null);
+    assertEquals(resolve("Button"), null);
+  });
+
   it("counts MJS assets when checking for ambiguous legacy addresses", () => {
     const modules = { "components/counter.mjs": "/_vf/assets/mjs.js" };
     const address = "/_vf_modules/components/counter.js";

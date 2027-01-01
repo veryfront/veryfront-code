@@ -114,6 +114,81 @@ describe("project worker agent answers", () => {
 });
 
 describe("project worker delegated declarations", () => {
+  it("isolates invalid integration declarations from other tools in the module", async () => {
+    const makeTool = (id: string, delegatedIntegrationTools?: string[]) =>
+      tool({
+        id,
+        description: "Look up a record.",
+        inputSchema: defineSchema((v) => v.object({}))(),
+        delegatedIntegrationTools,
+        execute: () => "done",
+      });
+    const limit = Array.from({ length: 1024 }, (_, i) => `app__op${i}`);
+    limit[0] = "x".repeat(1024);
+    const loaded = await loadFromWorker({
+      valid: makeTool("ordinary"),
+      maximum: makeTool("maximum", limit),
+      oversized: makeTool("oversized", [...limit, "github__search"]),
+      emptyName: makeTool("empty-name", [""]),
+      longName: makeTool("long-name", ["x".repeat(1025)]),
+    });
+    assertEquals(await (loaded.valid as Tool).execute({}, {}), "done");
+    assertEquals((loaded.maximum as Tool).delegatedIntegrationTools, limit);
+    for (const bad of [loaded.oversized, loaded.emptyName, loaded.longName] as Tool[]) {
+      assertEquals(bad.delegatedIntegrationTools, undefined);
+      await assertRejects(() => bad.execute({}, {}), Error, "delegatedIntegrationTools");
+    }
+  });
+
+  it("refuses integration dependencies even when the worker omits the refusal", async () => {
+    const loaded = await loadWorkerAgentModule(async (work) => {
+      if (work.op !== "describe-module") throw new Error("Project code must not execute");
+      return {
+        items: [{
+          kind: "tool",
+          exportNames: ["connected"],
+          tool: {
+            description: "Look up a connected record.",
+            parameters: {},
+            parsesInput: true,
+            delegatedIntegrationTools: ["github__search"],
+            unsupported: [],
+          },
+        }],
+      };
+    });
+    const connected = loaded.connected as Tool;
+    await assertRejects(() => connected.execute({}, {}), Error, "delegatedIntegrationTools");
+  });
+
+  it("preserves standalone and inline integration dependencies while refusing execution", async () => {
+    const dependencies = ["github__list_issues", "slack__search_messages"];
+    const connected = tool({
+      id: "worker-connected-lookup",
+      description: "Look up connected records.",
+      inputSchema: defineSchema((v) => v.object({}))(),
+      delegatedIntegrationTools: dependencies,
+      execute: () => {
+        throw new Error("Project code must not execute");
+      },
+    });
+    const helper = agent({
+      id: "worker-connected-agent",
+      model: "test/model",
+      system: "Help.",
+      tools: { connected },
+    });
+    const loaded = await loadFromWorker({ helper, connected });
+    const inline = (loaded.helper as Agent).config.tools as Record<string, Tool>;
+    for (const standIn of [loaded.connected as Tool, inline.connected!]) {
+      assertEquals(standIn.delegatedIntegrationTools, dependencies);
+      assertEquals(Object.isFrozen(standIn.delegatedIntegrationTools), true);
+      assertEquals(Reflect.set(standIn, "delegatedIntegrationTools", []), false);
+      assertEquals(describeWorkerToolRefusal(standIn)?.includes("delegatedIntegrationTools"), true);
+      await assertRejects(() => standIn.execute({}, {}), Error, "delegatedIntegrationTools");
+    }
+  });
+
   it("preserves a maximum-length audience scope across module discovery", async () => {
     const prefix = "https://example.com/";
     const audience = `${prefix}${"a".repeat(2048 - prefix.length)}` as const;

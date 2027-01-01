@@ -126,6 +126,18 @@ describe("source-qualified release imports", () => {
     );
   });
 
+  it("uses the exact qualified source under src only after the root and index miss", () => {
+    const address = "/_vf_modules/components/X.tsx.js";
+    const files = new Set(["src/components/X.ts"]);
+    assertEquals(resolveKnownModulePath(address, files), null);
+    files.add("src/components/X.tsx");
+    assertEquals(resolveKnownModulePath(address, files), "src/components/X.tsx");
+    files.add("components/X/index.tsx");
+    assertEquals(resolveKnownModulePath(address, files), "components/X/index.tsx");
+    files.add("components/X.tsx");
+    assertEquals(resolveKnownModulePath(address, files), "components/X.tsx");
+  });
+
   it("finds only the named file or its folder's index file", () => {
     const resolve = (files: string[]) =>
       resolveKnownModulePath("/_vf_modules/components/X.js", new Set(files));

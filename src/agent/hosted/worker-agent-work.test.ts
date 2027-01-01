@@ -50,6 +50,23 @@ describe("agent/hosted/worker-agent-work", () => {
     assertEquals(item.tool.unsupported, []);
   });
 
+  it("preserves integration dependencies as metadata without admitting execution", async () => {
+    const connected = tool({
+      id: "connected",
+      description: "Look up connected records.",
+      inputSchema: getInputSchema(),
+      delegatedIntegrationTools: ["github__list_issues", "slack__search_messages"],
+      execute: ({ query }) => `found ${query}`,
+    });
+    const [item] = await describeModule({ connected });
+    if (item?.kind !== "tool") throw new Error("expected a tool");
+    assertEquals(
+      item.tool.delegatedIntegrationTools,
+      ["github__list_issues", "slack__search_messages"],
+    );
+    assertEquals(item.tool.unsupported, ["delegatedIntegrationTools"]);
+  });
+
   it("describes an agent with its inline tools and the settings that cannot cross", async () => {
     const helper = agent({
       id: "helper",

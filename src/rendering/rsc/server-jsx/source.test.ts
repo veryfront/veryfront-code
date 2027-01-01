@@ -15,12 +15,12 @@ export * from "./fields.tsx";
 export type { Props } from "./types.ts";
 export function List() { return <ul/>; }`);
   for (const name of ["Card", "Button", "List"]) {
-    assertStringIncludes(code, `"/_vf_modules/app/client.tsx.js#${name}"`);
+    assertStringIncludes(code, `"/_vf_modules/app/client.tsx.js?vf_source=exact#${name}"`);
   }
   assertStringIncludes(code, "import * as __vfClientExport");
   assertStringIncludes(code, "registerClientStarExports");
   assertStringIncludes(code, "/** @jsxImportSource react */");
-  assertEquals(code.includes('"/_vf_modules/app/client.tsx.js#Props"'), false);
+  assertEquals(code.includes('"/_vf_modules/app/client.tsx.js?vf_source=exact#Props"'), false);
 });
 
 it("routes direct React factory calls through the server boundary runtime", async () => {
@@ -50,7 +50,7 @@ it("preserves hoistable anonymous default function declarations", async () => {
     assertStringIncludes(code, `export default ${prefix} __vfClientExport2(`);
     assertStringIncludes(
       code,
-      '__vfClientExport0(__vfClientExport2, "/_vf_modules/app/client.tsx.js#default"',
+      '__vfClientExport0(__vfClientExport2, "/_vf_modules/app/client.tsx.js?vf_source=exact#default"',
     );
   }
 });
