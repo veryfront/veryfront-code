@@ -28,10 +28,6 @@ import {
 } from "./project-run/execute-request.ts";
 import { getBaseLogger, serverLogger } from "#veryfront/utils";
 import {
-  PROVIDER_REQUEST_REJECTED_CODE,
-  readProviderRequestRejectionMessage,
-} from "#veryfront/provider/runtime-loader/provider-error-diagnostic.ts";
-import {
   createCancellationStatusReader,
   readRunStopObserverExpiry,
   snapshotRunEgressReply,
@@ -97,17 +93,12 @@ import {
   primordialPromiseThen,
 } from "#veryfront/platform/compat/primordials/promise.ts";
 import {
-  primordialArrayFilter,
   primordialArrayPush,
   primordialArraySlice,
   primordialArrayValues,
 } from "#veryfront/platform/compat/primordials/array.ts";
 import { normalizeConversationRunEvents } from "#veryfront/agent/conversation/run-event-normalization.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
-import {
-  CURATED_PROVIDER_FAILURE_CODES,
-  curatedProviderFailure,
-} from "#veryfront/chat/provider-error-registry.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import {
   buildConversationRunEventBatches,
@@ -195,17 +186,14 @@ import {
 } from "#veryfront/runtime/runtime-observation-carrier.ts";
 import { withLocalChildExecution } from "#veryfront/agent/composition/local-child-execution.ts";
 import {
-  type AgUiRuntimeStreamEvent,
-  createAgUiEncoderState,
-  mapRuntimeStreamEventToAgUiEvents,
-} from "#veryfront/agent/ag-ui/encoder.ts";
-import { buildRuntimeEventRecordedEvent } from "#veryfront/agent/ag-ui/native-run-events.ts";
+  createProjectRunObserver,
+  type ProjectRunObservationEvent,
+} from "./project-run/observation-events.ts";
 import {
   type AgentRunEventSink,
   createTimedAgentRunEventSink,
 } from "#veryfront/runtime/model-call-context.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
-import { coerceWireEvent } from "#veryfront/agent/ag-ui/sse-parser.ts";
 import {
   createExecutionFailure,
   createInputValidationFailure,
@@ -231,7 +219,6 @@ import {
   getProjectRunObservationAbortReason,
   PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
   readRejectionCode,
-  recordGenericObservationFailureCode,
   requireProjectRunObservationParent,
   withProjectRunObservationDeadline,
 } from "./project-run/observation-request.ts";
@@ -335,42 +322,6 @@ const PROJECT_RUN_OBSERVATION_APPEND_RETRY_BASE_MS = 250;
 const PROJECT_RUN_OBSERVATION_APPEND_BATCH_EVENT_COUNT = 100;
 const PROJECT_RUN_OBSERVATION_FLUSH_DELAY_MS = 50;
 const PROJECT_RUN_OBSERVATION_MAX_QUEUED_EVENT_COUNT = 300;
-const PROJECT_RUN_PUBLIC_PROVIDER_FAILURES = createPrivateMap<
-  string,
-  { code: string; message: string }
->();
-for (const code of primordialArrayValues(CURATED_PROVIDER_FAILURE_CODES)) {
-  const failure = curatedProviderFailure(code);
-  PROJECT_RUN_PUBLIC_PROVIDER_FAILURES.set(code, { code: failure.code, message: failure.message });
-}
-
-function resolveProjectRunObservationError(
-  payload: Record<string, unknown>,
-): { code?: string; message: string } {
-  if (typeof payload.code === "string") {
-    const providerFailure = PROJECT_RUN_PUBLIC_PROVIDER_FAILURES.get(payload.code);
-    if (providerFailure) return providerFailure;
-    if (payload.code === PROVIDER_REQUEST_REJECTED_CODE) {
-      // Rebuilt from the status and allowlisted fields only, never forwarded as given.
-      const message = readProviderRequestRejectionMessage(payload.message);
-      if (message) return { code: PROVIDER_REQUEST_REJECTED_CODE, message };
-    }
-    if (payload.code === "EMPTY_ASSISTANT_OUTPUT") {
-      return {
-        code: "EMPTY_ASSISTANT_OUTPUT",
-        message: "Agent run produced no assistant-visible output",
-      };
-    }
-    if (payload.code === "AGENT_OUTPUT_SCHEMA_VALIDATION_FAILED") {
-      return {
-        code: "AGENT_OUTPUT_SCHEMA_VALIDATION_FAILED",
-        message: "Agent output failed outputSchema validation",
-      };
-    }
-  }
-  recordGenericObservationFailureCode(payload.code);
-  return { message: "Provider stream failed" };
-}
 const WORKFLOW_PERSISTENCE_REQUIRED_ERROR =
   "Workflow paused but runtime workflow persistence is not configured";
 const ReflectApply = Reflect.apply;
@@ -503,29 +454,6 @@ function storeProjectRunModelCaptureReceipts(
       );
     }
   }
-}
-
-function encodeProjectRunObservationCandidate(
-  type: ReturnType<typeof mapRuntimeStreamEventToAgUiEvents>[number]["event"],
-  payload: ReturnType<typeof mapRuntimeStreamEventToAgUiEvents>[number]["payload"],
-  encoder: ReturnType<typeof createAgUiEncoderState>,
-) {
-  if (type === "RunError") {
-    return {
-      ...buildRuntimeEventRecordedEvent({
-        runtime: "veryfront",
-        kind: "agent_error",
-        value: {
-          ...resolveProjectRunObservationError(payload),
-          ...(encoder.messageId ? { messageId: encoder.messageId } : {}),
-        },
-      }).durable,
-      ...(ObjectHasOwn(payload, "elapsedMs") ? { elapsedMs: payload.elapsedMs } : {}),
-      ...(ObjectHasOwn(payload, "emittedAt") ? { emittedAt: payload.emittedAt } : {}),
-    };
-  }
-  if (type === "ToolCallResult") return { type: "TOOL_CALL_RESULT", ...payload };
-  return coerceWireEvent(type, payload);
 }
 
 function getRunId(pathname: string): string | null {
@@ -1304,8 +1232,6 @@ function readProjectRunInferenceToken(req: Request): string | undefined {
   return requireInferenceProviderCredential(value, "Inference token header");
 }
 
-type ProjectRunObservationEvent = Record<string, unknown> & { type: string };
-
 function projectRunObservationBatchRequiresCursor(
   events: readonly Record<string, unknown>[],
 ): boolean {
@@ -1890,17 +1816,6 @@ function createProjectRunObservationMirror(input: {
   };
 }
 
-function isPermittedProjectRunObservationEventType(type: string): boolean {
-  switch (type) {
-    case "RUN_STARTED":
-    case "RUN_FINISHED":
-    case "RUN_ERROR":
-      return false;
-    default:
-      return true;
-  }
-}
-
 function readRuntimeOwnershipEventAuthorityCanonicalRunId(
   request: ProjectRunExecuteRequest,
   eventToken: string | undefined,
@@ -1987,44 +1902,7 @@ async function withProjectRunRuntimeObservations<T>(
       await mirror.appendAdvisoryEvent(event);
     }
   });
-  const createObserver = () => {
-    const encoder = createAgUiEncoderState();
-    return async (event: AgUiRuntimeStreamEvent) => {
-      try {
-        // Parent entry is recorded once by this host boundary; nested agent contexts
-        // must not create a second parent execution-start occurrence.
-        if (event.type === "data-veryfront.runtime_context") return;
-        const events: ProjectRunObservationEvent[] = [];
-        for (
-          const { event: type, payload } of primordialArrayValues(
-            mapRuntimeStreamEventToAgUiEvents(encoder, event),
-          )
-        ) {
-          // The enclosing Task/Workflow owns terminal lifecycle. Retain a nested
-          // agent's streamed failure as a native, nonterminal runtime observation.
-          const candidate = encodeProjectRunObservationCandidate(type, payload, encoder);
-          if (typeof candidate.type !== "string") {
-            throw new Error(
-              "Invalid encoded project run observation event",
-            );
-          }
-          primordialArrayPush(events, { ...candidate, type: candidate.type });
-        }
-        const normalized = normalizeConversationRunEvents(
-          primordialArrayFilter(
-            events,
-            (candidate) => isPermittedProjectRunObservationEventType(candidate.type),
-          ),
-        );
-        await mirror.appendEvents(normalized);
-      } catch (error) {
-        // Encoding and batching failures also lose mandatory evidence, even when
-        // project code catches the error before any append reaches the API.
-        mirror.dispose();
-        throw error;
-      }
-    };
-  };
+  const createObserver = () => createProjectRunObserver(mirror);
 
   try {
     // This host boundary observes entry into the runtime, before project code runs.
