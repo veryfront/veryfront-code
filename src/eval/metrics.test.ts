@@ -433,7 +433,7 @@ describe("eval/metrics", () => {
 
     const found = await negated.evaluate(present);
     assertEquals([found.score, found.pass], [1, false]);
-    assertEquals(found.explanation, "Score 1 is above the maximum of 0.");
+    assertEquals(found.explanation, 'Found "Paris" in the answer, but it must be absent.');
     assertEquals((await negated.evaluate(absent)).pass, true);
     assertEquals((await negated.evaluate(absent)).explanation, undefined);
 

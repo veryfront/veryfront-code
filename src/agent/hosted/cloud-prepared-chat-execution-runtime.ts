@@ -1,3 +1,4 @@
+import { HOSTED_FORM_INPUT_TIMEOUT_MS_BY_TOOL_NAME } from "./form-input-timeout.ts";
 import {
   type ChatStreamWatchdogOptions,
   createChatStreamWatchdog,
@@ -114,8 +115,10 @@ export function createVeryfrontCloudPreparedHostedChatExecutionRuntimeOptions(
           longRunningToolPrefixes: [AGENT_DELEGATE_TOOL_PREFIX],
           // Under strict lifecycle deadlines the long-running list does not
           // lift the tool cap, so a card wait gets its own bounded cap.
-          toolRunningTimeoutMsByToolName:
-            HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME,
+          toolRunningTimeoutMsByToolName: {
+            ...HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME,
+            ...HOSTED_FORM_INPUT_TIMEOUT_MS_BY_TOOL_NAME,
+          },
           setTimeoutFn: globalThis.setTimeout,
           clearTimeoutFn: globalThis.clearTimeout,
         })),

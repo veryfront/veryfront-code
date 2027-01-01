@@ -16,17 +16,26 @@ import type {
 } from "./types.ts";
 import { formatEvalMetricLabel } from "./metric-labels.ts";
 import {
+  allowReasonExport,
   countReasonItems,
   describeThresholdMiss,
   formatReasonNumber,
   formatReasonValue,
+  isNegatedThreshold,
+  joinReasons,
   listReasonNames,
   meetsThreshold,
+  type MetricReason,
+  mustBeAbsent,
   NO_CITATIONS_REASON,
+  plainReason,
   quoteReasonText,
 } from "./metric-reasons.ts";
 import {
+  describeCalledToolFound,
   describeFailedTools,
+  describeNotCalledToolFound,
+  describeToolCallCountFound,
   evaluateCalledTool,
   evaluateNotCalledTool,
   evaluateToolCallCount,
@@ -45,9 +54,13 @@ import { compareStrings } from "#veryfront/utils/compare.ts";
 
 /**
  * An evaluator's result before its threshold applies. `missReason` becomes the explanation only
- * when the result fails and has no explanation of its own, and never reaches a report.
+ * when the result fails and has no explanation of its own. `foundReason` takes its place when the
+ * check held but its threshold requires that it does not. Neither reaches a report.
  */
-type EvaluatedMetricResult = EvalMetricResult & { missReason?: string };
+type EvaluatedMetricResult = EvalMetricResult & {
+  missReason?: MetricReason;
+  foundReason?: MetricReason;
+};
 
 type MetricEvaluator = (
   record: EvalRecord,
@@ -665,15 +678,22 @@ function retrievedSources(entries: KnowledgeEntry[]): string[] {
 
 /** Give a failed result a reason, unless it already explains itself. */
 function explainMiss(
-  { missReason, ...result }: EvaluatedMetricResult,
+  { missReason, foundReason, ...result }: EvaluatedMetricResult,
   threshold?: EvalMetricThreshold,
+  graded = false,
 ): EvalMetricResult {
   if (result.pass !== false || result.skipped || result.explanation) return result;
   const thresholdMiss = threshold && typeof result.score === "number"
     ? describeThresholdMiss(result.score, threshold)
     : undefined;
-  const explanation = [missReason, thresholdMiss].filter(Boolean).join(" ");
-  return explanation ? { ...result, explanation } : result;
+  const negated = foundReason !== undefined && thresholdMiss !== undefined &&
+    threshold !== undefined && isNegatedThreshold(threshold, graded);
+  const { explanation, plain } = joinReasons(
+    negated ? [foundReason] : [missReason, thresholdMiss && plainReason(thresholdMiss)],
+  );
+  if (!explanation) return result;
+  const explained = { ...result, explanation };
+  return plain ? allowReasonExport(explained) : explained;
 }
 
 function withSeverity(
@@ -702,10 +722,14 @@ function withSeverity(
       }
 
       // A threshold decides the verdict, so `max: 0` negates a check that scores 0 or 1.
-      return explainMiss({
-        ...next,
-        pass: meetsThreshold(next.score, normalizedThreshold),
-      }, normalizedThreshold);
+      return explainMiss(
+        {
+          ...next,
+          pass: meetsThreshold(next.score, normalizedThreshold),
+        },
+        normalizedThreshold,
+        next.pass === undefined,
+      );
     },
     gate(nextThreshold?: EvalMetricThreshold) {
       return withSeverity(base, "gate", nextThreshold ?? normalizedThreshold);
@@ -805,7 +829,8 @@ function scoreResult(
   family: EvalMetricFamily,
   severity: EvalSeverity,
   pass: boolean,
-  describeMiss: () => string,
+  describeMiss: () => MetricReason,
+  describeFound: () => MetricReason,
 ): EvaluatedMetricResult {
   return {
     name,
@@ -814,20 +839,34 @@ function scoreResult(
     score: pass ? 1 : 0,
     pass,
     // A result that passes on its own can still miss a threshold, which is a different reason.
-    ...(pass ? {} : { missReason: describeMiss() }),
+    ...(pass ? { foundReason: describeFound() } : { missReason: describeMiss() }),
   };
 }
 
-function describeExactMatchMiss(expected: string | undefined): string {
+/** Add what a check found, only when it held. A miss never builds the text. */
+function withFoundReason<T extends Pick<EvalMetricResult, "pass">>(
+  result: T,
+  describeFound: () => MetricReason,
+): T & Pick<EvaluatedMetricResult, "foundReason"> {
+  return result.pass ? { ...result, foundReason: describeFound() } : result;
+}
+
+function describeExactMatchMiss(expected: string | undefined): MetricReason {
   return expected === undefined
-    ? "The case has no reference to compare the answer with."
+    ? plainReason("The case has no reference to compare the answer with.")
     : `Expected the answer to be exactly ${quoteReasonText(expected)}.`;
 }
 
-function describeJsonMatchMiss(actual: unknown, expected: unknown): string {
+function describeExactMatchFound(expected: string | undefined): MetricReason {
+  return expected === undefined
+    ? plainReason("The answer and the reference are both missing, but they must be different.")
+    : `The answer is exactly ${quoteReasonText(expected)}, but it must be different.`;
+}
+
+function describeJsonMatchMiss(actual: unknown, expected: unknown): MetricReason {
   const expectedJson: string | undefined = stableStringify(expected);
   if (expectedJson === undefined) {
-    return "The case has no expected JSON to compare the answer with.";
+    return plainReason("The case has no expected JSON to compare the answer with.");
   }
   const reason = `Expected the answer to match the JSON ${formatReasonValue(expectedJson)}`;
   return actual === INVALID_JSON_TEXT
@@ -835,13 +874,35 @@ function describeJsonMatchMiss(actual: unknown, expected: unknown): string {
     : `${reason}, but its JSON is different.`;
 }
 
+function describeJsonMatchFound(expected: unknown): MetricReason {
+  const expectedJson: string | undefined = stableStringify(expected);
+  return expectedJson === undefined
+    ? plainReason("The answer and the expected JSON are both missing, but they must be different.")
+    : `The answer matches the JSON ${formatReasonValue(expectedJson)}, but it must be different.`;
+}
+
+/** Say that the named sources a negated check found must be absent. */
+function describeFoundSources(
+  verb: string,
+  sources: string[],
+  position = "",
+): { foundReason?: MetricReason } {
+  const names = new Set(sources);
+  if (names.size === 0) return {};
+  return {
+    foundReason: mustBeAbsent(`${verb} ${listReasonNames(sources)}${position}`, names.size),
+  };
+}
+
 function describeJudgeMiss(score: number): string {
   return `The judge did not pass the answer and scored it ${Number(score.toFixed(3))}.`;
 }
 
-/** Add a labelled list of names to a reason, unless the list is empty. */
-function withNames(reason: string, label: string, names: string[]): string {
-  return names.length === 0 ? reason : `${reason} ${label}: ${listReasonNames(names)}.`;
+/** Add a labelled list of names to a plain reason, unless the list is empty. */
+function withNames(reason: string, label: string, names: string[]): MetricReason {
+  return names.length === 0
+    ? plainReason(reason)
+    : `${reason} ${label}: ${listReasonNames(names)}.`;
 }
 
 function describePrecision(relevantCount: number, retrievedCount: number): string {
@@ -874,6 +935,7 @@ export const metrics = {
           "gate",
           pass,
           () => describeExactMatchMiss(expected),
+          () => describeExactMatchFound(expected),
         );
       });
     },
@@ -901,6 +963,7 @@ export const metrics = {
             `Expected ${quoteReasonText(text)} in the answer${
               config.caseSensitive ? ", matching case" : ""
             }.`,
+          () => mustBeAbsent(`Found ${quoteReasonText(text)} in the answer`, 1),
         );
       }, config);
     },
@@ -931,6 +994,13 @@ export const metrics = {
             `Expected the answer to match pattern ${formatReasonValue(pattern)}${
               options.flags ? ` with flags ${options.flags}` : ""
             }.`,
+          () =>
+            mustBeAbsent(
+              `Found a match for pattern ${formatReasonValue(pattern)}${
+                options.flags ? ` with flags ${options.flags}` : ""
+              } in the answer`,
+              1,
+            ),
         );
       }, config);
     },
@@ -956,6 +1026,7 @@ export const metrics = {
           "gate",
           pass,
           () => describeJsonMatchMiss(actual.value, expected),
+          () => describeJsonMatchFound(expected),
         );
       }, options as Record<string, unknown>);
     },
@@ -1044,7 +1115,9 @@ export const metrics = {
           pass: failedTools.length === 0,
           ...(failedTools.length > 0
             ? { missReason: describeFailedTools(failedTools), evidence: { failedTools } }
-            : {}),
+            : {
+              foundReason: plainReason("Found no failed tool calls, but at least one must fail."),
+            }),
         };
       });
     },
@@ -1060,7 +1133,11 @@ export const metrics = {
           name: "agent.calledTool",
           family: "agent",
           severity: "gate",
-          ...evaluateCalledTool(record, tool, matchOptions),
+          ...withFoundReason(
+            evaluateCalledTool(record, tool, matchOptions),
+            () =>
+              describeCalledToolFound(tool, matchOptions, findEvalToolCalls(record, tool).length),
+          ),
         }),
         { tool, ...matchOptions },
       );
@@ -1075,7 +1152,10 @@ export const metrics = {
           name: "agent.notCalledTool",
           family: "agent",
           severity: "gate",
-          ...evaluateNotCalledTool(record, tool),
+          ...withFoundReason(
+            evaluateNotCalledTool(record, tool),
+            () => describeNotCalledToolFound(tool),
+          ),
         }),
         { tool },
       );
@@ -1091,7 +1171,10 @@ export const metrics = {
           name: "agent.toolCallCount",
           family: "agent",
           severity: "gate",
-          ...evaluateToolCallCount(record, tool, options),
+          ...withFoundReason(
+            evaluateToolCallCount(record, tool, options),
+            () => describeToolCallCountFound(tool, options, findEvalToolCalls(record, tool).length),
+          ),
         }),
         { tool, ...options },
       );
@@ -1132,6 +1215,7 @@ export const metrics = {
             "Missing",
             missing,
           ),
+          ...describeFoundSources("Found", found, ` in the top ${k}`),
           evidence: {
             tool,
             k,
@@ -1177,6 +1261,7 @@ export const metrics = {
             "Expected",
             expected.map(expectedSourceLabel),
           ),
+          ...describeFoundSources("Retrieved", retrievedSources(relevantEntries)),
           evidence: {
             tool,
             k,
@@ -1225,7 +1310,12 @@ export const metrics = {
               ? `No expected source was retrieved. Expected: ${
                 listReasonNames(expected.map(expectedSourceLabel))
               }.`
-              : `The first expected source was at rank ${rank}.`,
+              : plainReason(`The first expected source was at rank ${rank}.`),
+            ...describeFoundSources(
+              "Found",
+              retrievedSources(entries.slice(index, index + 1)),
+              ` at rank ${rank}`,
+            ),
             evidence: {
               tool,
               k,
@@ -1279,6 +1369,7 @@ export const metrics = {
             "Unsupported",
             citationLabels(unsupportedCitations),
           ),
+          ...describeFoundSources("Cited", citationLabels(supportedCitations)),
           evidence: {
             tool,
             citations: citationLabels(citations),
@@ -1344,6 +1435,7 @@ export const metrics = {
             "Missing",
             missing,
           ),
+          ...describeFoundSources("Cited", cited),
           evidence: {
             tool,
             citations: citationLabels(citations),
@@ -1376,12 +1468,20 @@ export const metrics = {
           severity: "budget",
           score: pass ? 1 : 0,
           pass,
-          ...(pass ? {} : {
-            explanation: unmeasured ??
-              `Took ${
-                formatReasonNumber(record.durationMs, maxMs)
-              }ms, over the limit of ${maxMs}ms.`,
-          }),
+          ...(pass
+            ? {
+              foundReason: plainReason(
+                `Took ${
+                  formatReasonNumber(record.durationMs, maxMs)
+                }ms, within the limit of ${maxMs}ms, but it must be over the limit.`,
+              ),
+            }
+            : {
+              explanation: unmeasured ??
+                `Took ${
+                  formatReasonNumber(record.durationMs, maxMs)
+                }ms, over the limit of ${maxMs}ms.`,
+            }),
           evidence: { durationMs: record.durationMs, maxMs },
         };
       }, { maxMs });
@@ -1435,13 +1535,19 @@ export const metrics = {
           severity: "budget",
           score: pass ? 1 : 0,
           pass,
-          ...(pass ? {} : {
-            explanation: unmeasured ?? describeTokenMiss([
-              { kind: "input", used: inputTokens, limit: limits.maxInput },
-              { kind: "output", used: outputTokens, limit: limits.maxOutput },
-              { kind: "total", used: totalTokens, limit: limits.maxTotal },
-            ]),
-          }),
+          ...(pass
+            ? {
+              foundReason: plainReason(
+                "Token usage is within every limit, but it must be over at least one.",
+              ),
+            }
+            : {
+              explanation: unmeasured ?? describeTokenMiss([
+                { kind: "input", used: inputTokens, limit: limits.maxInput },
+                { kind: "output", used: outputTokens, limit: limits.maxOutput },
+                { kind: "total", used: totalTokens, limit: limits.maxTotal },
+              ]),
+            }),
           evidence: { usage: record.usage, limits },
         };
       }, limits);
@@ -1466,12 +1572,20 @@ export const metrics = {
           severity: "budget",
           score: pass ? 1 : 0,
           pass,
-          ...(pass ? {} : {
-            explanation: unmeasured ??
-              `Used ${
-                formatReasonNumber(costCredits ?? 0, maxCredits)
-              } credits, over the limit of ${maxCredits}.`,
-          }),
+          ...(pass
+            ? {
+              foundReason: plainReason(
+                `Used ${
+                  formatReasonNumber(costCredits, maxCredits)
+                } credits, within the limit of ${maxCredits}, but the cost must be over the limit.`,
+              ),
+            }
+            : {
+              explanation: unmeasured ??
+                `Used ${
+                  formatReasonNumber(costCredits ?? 0, maxCredits)
+                } credits, over the limit of ${maxCredits}.`,
+            }),
           evidence: {
             ...(costCredits === undefined ? {} : { costCredits }),
             maxCredits,

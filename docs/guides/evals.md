@@ -148,7 +148,10 @@ full input, output, trace, and per-record metric evidence.
 
 Each gate failure names the check in `label` and says why it failed in
 `explanation`, for example `Expected "15.21" in the answer.` Long expected
-values are shortened. `report.md` lists every failed check with its reason.
+values are shortened. When a threshold negates a check, such as
+`metrics.answer.contains({ text: "TODO" }).gate({ max: 0 })`, the reason says
+what was found: `Found "TODO" in the answer, but it must be absent.`
+`report.md` lists every failed check with its reason.
 To match a check across reports, use `name`, `family`,
 and `severity`. The wording of `label` and `explanation` can change.
 
@@ -899,12 +902,21 @@ exporters can group runs without seeing source paths, and
 destinations trusted to correlate dataset content. Use `metadataAllowlist`
 only for metadata keys the destination is allowed to receive.
 
-A built-in check's failure reason can quote expected text or source names. To
-export it, set both `includeMetricExplanations` and `includeMetricEvidence`.
-Reasons from `answer.exactMatch` and `answer.jsonMatch` can quote the case's
-reference, so they also need `includeReferences`.
+A built-in check's failure reason can quote expected text, tool names, or source
+names. To export such a reason, set both `includeMetricExplanations` and
+`includeMetricEvidence`. When it comes from `answer.exactMatch` or
+`answer.jsonMatch`, it can quote the case's reference, so it also needs
+`includeReferences`.
+
 Explanations from judges and custom metrics need only
-`includeMetricExplanations`.
+`includeMetricExplanations`. So do built-in reasons that quote nothing, such as
+`Score 1 is below the minimum of 2.`, and `Metric evaluation failed: ...`, whose
+message is also in the record's `error`. Export a report as `runEval` returns it:
+if you rebuild or reload the report first, reasons from checks that can quote
+content are withheld.
+
+The record's `error` is exported under every setting. Keep private values out of
+the errors that your metrics throw.
 
 Runtime monitoring
 remains separate: use `veryfront/extensions/observability` and the OpenTelemetry

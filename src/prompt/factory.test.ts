@@ -64,6 +64,17 @@ describe("prompt factory", () => {
       );
     });
 
+    it("keeps an explicit message when a null description accompanies an unrelated id", () => {
+      const p = prompt({
+        id: "support",
+        description: null,
+        suggestion: "Triage my ticket",
+        content: "Classify by severity.",
+      } as unknown as PromptConfig);
+      assertEquals(p.description, "support");
+      assertEquals(p.suggestion, "Triage my ticket");
+    });
+
     it("should preserve suggestion field", () => {
       const p = prompt({
         id: "suggest",
