@@ -6,7 +6,11 @@ versions are listed at
 
 ## Unreleased
 
-### Breaking: Inspect OKF 0.3 diagnostics
+## 0.1.1299 - 2027-01-01
+
+### Breaking
+
+#### Inspect OKF 0.3 diagnostics
 
 Knowledge inspection now includes OKF 0.3 lifecycle warnings and log-heading
 errors. Handle unknown diagnostic codes in exhaustive switches, and use
@@ -24,7 +28,94 @@ Affected exports
 - `./knowledge#OkfDocumentDiagnostic changed`
 - `./knowledge#OkfDocumentInspection changed`
 
-### Added: Select a release environment in a schedule file
+#### Complete OAuth connections in the same browser
+
+Complete an account connection in the browser that started it, within ten
+minutes. If you wrap the start or callback handlers in your own routes, forward
+their response headers, including `Set-Cookie`. Finish any in-progress
+connections by starting them again after upgrading. If you implement your own
+`TokenStore`, treat the transaction state key as opaque. The integration templates
+also validate the current signed-in user when the connection finishes.
+
+Start the connection on the same address as `APP_URL`. For example, a connection
+that starts on `www.example.com` can't finish on `example.com`. In local
+development, use either `127.0.0.1` or `localhost` throughout the connection.
+
+Affected exports
+
+- `./oauth#OAuthCallbackHandlerOptions changed`
+
+#### Update agent route inputs
+
+Pass route context with `agent.respond(request, { context })`. The one-argument
+form still works and ignores the body's `context` field. Keep system instructions
+on the agent. HTTP routes leave system messages out of conversation history.
+Send at least one other message with them. `useChat` keeps system messages in
+local history and leaves them out of the request.
+
+When `allowedModels` is nonempty, use a listed override for `generate()`,
+`stream()`, and HTTP requests. Omit the override to use the configured default.
+
+Knowledge search uses `context.apiUrl` only when `context.authToken` is set too.
+Otherwise it uses `VERYFRONT_API_URL`. Pass both, or neither.
+
+Affected exports
+
+- `./agent#Agent changed`
+
+#### Agent memory lasts for one request, tool call or workflow step
+
+If you set `memory` on an agent, send the full conversation with each request to
+`createAgUiHandler`, `createAgUiRuntimeHandler` or `agent.respond()`. Each request
+starts with fresh memory. The same applies to channel invocations.
+
+Each agent tool call, workflow step and loop iteration also starts fresh. Pass
+earlier output in the tool's input or the step's input or context. Supply the
+full input for each eval example, repetition and local agent trigger run.
+
+Direct calls to `agent.generate()` and `agent.stream()` keep their history
+on the instance as before.
+
+#### Skill scripts take arguments, not environment variables
+
+`veryfront__execute_skill_script` no longer has an `env` input. This affects only
+skills whose instructions tell the agent to set a variable for a script. Pass the
+value in `args` and read it as an argument in the script. A custom
+`SkillScriptExecutor` no longer gets `env` from this tool.
+
+A server in proxy mode, or one that is pinned to a single project, no longer runs
+skill scripts itself. Without a sandbox credential, the tool now returns an error.
+Set `SANDBOX_AUTH_TOKEN` or `VERYFRONT_API_TOKEN` there. `veryfront dev`,
+`veryfront start` and a self-hosted `veryfront serve` run scripts as before.
+
+#### Set the request size for large API uploads
+
+This affects only apps that you host yourself. Sites that Veryfront hosts accept
+the same requests as before.
+
+Self-hosted API routes that run in the server process now default to 1 MiB per
+body, and workflow HTTP handlers to 10 MiB. Larger bodies receive HTTP 413.
+Before upgrading, [set `maxBodySize` in bytes](docs/guides/api-routes.md#set-a-request-body-limit)
+on routes that accept larger requests, including the route that mounts
+`createWorkflowHandler`. For workflow requests over 10 MiB, set it in the options
+of `createWorkflowHandler` too.
+
+This also applies to routes that mount `createChatUploadHandler` or
+`createUploadHandler`. Match the route export to the factory's complete
+multipart budget. The chat and RAG guides and the docs-agent template include
+the required export. Factory options alone do not change the route limit.
+
+Self-hosted in-process routes now buffer the full body before invoking the handler.
+Request-body streams become available after the upload finishes.
+
+Affected exports
+
+- `.#APIRoute changed`
+- `./workflow#WorkflowHandlerOptions changed`
+
+### Added
+
+#### Select a release environment in a schedule file
 
 Set `runtimeTargetEnvironmentId` to a project environment UUID to select the
 release that runs your schedule. Existing schedule files need no changes.
@@ -33,7 +124,7 @@ Affected exports
 
 - `./schedule#ScheduleDefinition changed`
 
-### Added: Branch a workflow on an agent's answer
+#### Branch a workflow on an agent's answer
 
 Give an agent `answers`, and a workflow step that runs it gets one of them as
 `object.answer`. A later step or condition can compare it. Only workflow steps
@@ -52,7 +143,18 @@ Affected exports
 - `./agent#AgentConfig changed`
 - `./agent#Agent changed`
 
-### Changed: Choose whether streamed answers are masked
+#### Optional configuration from the RAG guide
+
+You can keep your existing configuration. See the [RAG guide](docs/guides/build-a-rag-app.md)
+for the optional settings.
+
+Affected exports
+
+- `./embedding#UploadHandlerConfig changed`
+
+### Changed
+
+#### Choose whether streamed answers are masked
 
 Streamed answers are not masked by default. This covers `stream()`, AG-UI, run
 events, `onChunk` and the saved conversation. Complete answers from `generate()`
@@ -84,33 +186,7 @@ Affected exports
 - `./agent#Agent changed`
 - `./agent#AgentConfig changed`
 
-### Fixed: Phone masking leaves plain numbers unchanged
-
-Masked answers no longer show `[PHONE]` in place of 10 digits without a leading
-`+` or separators, such as a timestamp or an ID in a URL, or in place of a decimal
-such as `555.1234567`. SSH remotes such as `git@example.com:org/repo.git` and
-`ssh://git@example.com/org/repo.git` also stay unchanged. Numbers
-such as `(555) 123-4567` and `+1 5551234567` are now masked in full. Do not
-rely on this rule to mask phone numbers written as 10 digits without formatting,
-or with a leading `+` and no separator, such as `+15551234567`.
-
-### Fixed: Masking keeps structured output valid
-
-With an `outputSchema`, masked answers stay valid JSON. Strings and object keys are
-masked, and everything else stays as the model wrote it, including large numbers.
-Keys that get the same label are numbered, such as `[EMAIL]` and `[EMAIL_2]`. An
-answer fails with an error if a number is a valid card number.
-
-### Fixed: MDX providers apply to runtime pages
-
-`MDXProvider` from `veryfront/mdx` now supplies component overrides to pages
-rendered by the server and hydrated in the browser, in both routers. Existing
-providers whose overrides had no effect now apply them. Pages without a
-provider keep the same markup. Explicit page `components` still take precedence.
-Releases built before this version apply the provider in the browser too, without
-a new deployment.
-
-### Changed: Eval reports say why a check failed
+#### Eval reports say why a check failed
 
 Labels of built-in metrics name the check instead of an outcome, such as
 `Answer contains "15.21"` in place of `Answer contained "15.21"`. If you match
@@ -134,7 +210,7 @@ Affected exports
 
 - `./eval#EvalGateFailureSummary changed`
 
-### Changed: Set eval budgets in credits
+#### Set eval budgets in credits
 
 Use `costCredits` for model comparison policies and recalculate your limits
 in credits. Legacy customer USD constraints fail as unmeasured, and USD
@@ -147,99 +223,33 @@ Eval summaries omit customer USD totals. Baseline usage budgets compare
 `cost_credits` in place of `cost_usd` and the Veryfront charge and billed
 USD metrics. The remaining provider USD metrics show internal costs.
 
-### Breaking: Complete OAuth connections in the same browser
+### Fixed
 
-Complete an account connection in the browser that started it, within ten
-minutes. If you wrap the start or callback handlers in your own routes, forward
-their response headers, including `Set-Cookie`. Finish any in-progress
-connections by starting them again after upgrading. If you implement your own
-`TokenStore`, treat the transaction state key as opaque. The integration templates
-also validate the current signed-in user when the connection finishes.
+#### Phone masking leaves plain numbers unchanged
 
-Start the connection on the same address as `APP_URL`. For example, a connection
-that starts on `www.example.com` can't finish on `example.com`. In local
-development, use either `127.0.0.1` or `localhost` throughout the connection.
+Masked answers no longer show `[PHONE]` in place of 10 digits without a leading
+`+` or separators, such as a timestamp or an ID in a URL, or in place of a decimal
+such as `555.1234567`. SSH remotes such as `git@example.com:org/repo.git` and
+`ssh://git@example.com/org/repo.git` also stay unchanged. Numbers
+such as `(555) 123-4567` and `+1 5551234567` are now masked in full. Do not
+rely on this rule to mask phone numbers written as 10 digits without formatting,
+or with a leading `+` and no separator, such as `+15551234567`.
 
-Affected exports
+#### Masking keeps structured output valid
 
-- `./oauth#OAuthCallbackHandlerOptions changed`
+With an `outputSchema`, masked answers stay valid JSON. Strings and object keys are
+masked, and everything else stays as the model wrote it, including large numbers.
+Keys that get the same label are numbered, such as `[EMAIL]` and `[EMAIL_2]`. An
+answer fails with an error if a number is a valid card number.
 
-### Breaking: Update agent route inputs
+#### MDX providers apply to runtime pages
 
-Pass route context with `agent.respond(request, { context })`. The one-argument
-form still works and ignores the body's `context` field. Keep system instructions
-on the agent. HTTP routes leave system messages out of conversation history.
-Send at least one other message with them. `useChat` keeps system messages in
-local history and leaves them out of the request.
-
-When `allowedModels` is nonempty, use a listed override for `generate()`,
-`stream()`, and HTTP requests. Omit the override to use the configured default.
-
-Knowledge search uses `context.apiUrl` only when `context.authToken` is set too.
-Otherwise it uses `VERYFRONT_API_URL`. Pass both, or neither.
-
-Affected exports
-
-- `./agent#Agent changed`
-
-### Breaking: Agent memory lasts for one request, tool call or workflow step
-
-If you set `memory` on an agent, send the full conversation with each request to
-`createAgUiHandler`, `createAgUiRuntimeHandler` or `agent.respond()`. Each request
-starts with fresh memory. The same applies to channel invocations.
-
-Each agent tool call, workflow step and loop iteration also starts fresh. Pass
-earlier output in the tool's input or the step's input or context. Supply the
-full input for each eval example, repetition and local agent trigger run.
-
-Direct calls to `agent.generate()` and `agent.stream()` keep their history
-on the instance as before.
-
-### Breaking: Skill scripts take arguments, not environment variables
-
-`veryfront__execute_skill_script` no longer has an `env` input. This affects only
-skills whose instructions tell the agent to set a variable for a script. Pass the
-value in `args` and read it as an argument in the script. A custom
-`SkillScriptExecutor` no longer gets `env` from this tool.
-
-A server in proxy mode, or one that is pinned to a single project, no longer runs
-skill scripts itself. Without a sandbox credential, the tool now returns an error.
-Set `SANDBOX_AUTH_TOKEN` or `VERYFRONT_API_TOKEN` there. `veryfront dev`,
-`veryfront start` and a self-hosted `veryfront serve` run scripts as before.
-
-### Added: Optional configuration from the RAG guide
-
-You can keep your existing configuration. See the [RAG guide](docs/guides/build-a-rag-app.md)
-for the optional settings.
-
-Affected exports
-
-- `./embedding#UploadHandlerConfig changed`
-
-### Breaking: Set the request size for large API uploads
-
-This affects only apps that you host yourself. Sites that Veryfront hosts accept
-the same requests as before.
-
-Self-hosted API routes that run in the server process now default to 1 MiB per
-body, and workflow HTTP handlers to 10 MiB. Larger bodies receive HTTP 413.
-Before upgrading, [set `maxBodySize` in bytes](docs/guides/api-routes.md#set-a-request-body-limit)
-on routes that accept larger requests, including the route that mounts
-`createWorkflowHandler`. For workflow requests over 10 MiB, set it in the options
-of `createWorkflowHandler` too.
-
-This also applies to routes that mount `createChatUploadHandler` or
-`createUploadHandler`. Match the route export to the factory's complete
-multipart budget. The chat and RAG guides and the docs-agent template include
-the required export. Factory options alone do not change the route limit.
-
-Self-hosted in-process routes now buffer the full body before invoking the handler.
-Request-body streams become available after the upload finishes.
-
-Affected exports
-
-- `.#APIRoute changed`
-- `./workflow#WorkflowHandlerOptions changed`
+`MDXProvider` from `veryfront/mdx` now supplies component overrides to pages
+rendered by the server and hydrated in the browser, in both routers. Existing
+providers whose overrides had no effect now apply them. Pages without a
+provider keep the same markup. Explicit page `components` still take precedence.
+Releases built before this version apply the provider in the browser too, without
+a new deployment.
 
 ## 0.1.1298 - 2026-12-30
 
