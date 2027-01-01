@@ -9,11 +9,12 @@ import {
 } from "#veryfront/security/sandbox/worker-console.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { deleteEnv, setEnv } from "#veryfront/testing/deno-compat.ts";
 import {
   __resetLoggerConfigForTests,
   __subscribeLogRecordEmitter,
   type LogEntry,
+  LogLevel,
+  setLogLevel,
 } from "#veryfront/utils/logger/logger.ts";
 import { createToolConsoleTransport, recordToolConsole } from "./executor-tool-console.ts";
 
@@ -89,8 +90,7 @@ describe("executor tool console", () => {
   it("keeps lines below the log level and still records them", () => {
     const lines: LogEntry[] = [];
     const unsubscribe = __subscribeLogRecordEmitter((line) => lines.push(line));
-    setEnv("LOG_LEVEL", "INFO");
-    __resetLoggerConfigForTests();
+    setLogLevel(LogLevel.INFO);
     try {
       const transport = createToolConsoleTransport();
       transport.enable();
@@ -101,7 +101,6 @@ describe("executor tool console", () => {
       assertEquals(lines.map(({ message }) => message), ["below level"]);
     } finally {
       unsubscribe();
-      deleteEnv("LOG_LEVEL");
       __resetLoggerConfigForTests();
     }
   });
