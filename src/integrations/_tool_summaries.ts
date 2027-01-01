@@ -451,6 +451,21 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "page_details", "kind": "object" }],
     "omitted": "resource URLs, errors, and provider-specific payload fields",
   },
+  "attio__list_object_attributes": {
+    "collectionKeys": ["data"],
+    "collectionName": "attributes",
+    "itemFields": [
+      { "name": "id", "kind": "object" },
+      { "name": "api_slug" },
+      { "name": "title" },
+      { "name": "type" },
+      { "name": "is_multiselect" },
+      { "name": "is_unique" },
+      { "name": "is_required" },
+      { "name": "is_archived" },
+    ],
+    "omitted": "attribute descriptions, configuration and provider-specific payload fields",
+  },
   "attio__query_records": {
     "collectionKeys": ["data", "records"],
     "collectionName": "records",
@@ -458,6 +473,14 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
       "name": "web_url",
     }, { "name": "created_at" }],
     "omitted": "full attribute value histories and provider-specific payload fields",
+  },
+  "attio__search_records": {
+    "collectionKeys": ["data"],
+    "collectionName": "records",
+    "itemFields": [{ "name": "id", "kind": "object" }, { "name": "record_text" }, {
+      "name": "object_slug",
+    }],
+    "omitted": "record images and provider-specific payload fields",
   },
   "axiom__list_datasets": {
     "collectionKeys": ["datasets"],
