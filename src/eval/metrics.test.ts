@@ -426,6 +426,33 @@ describe("eval/metrics", () => {
     );
   });
 
+  it("lets a threshold negate a check that passes or fails on its own", async () => {
+    const present = createRecord({ output: { text: "Paris is nice" } });
+    const absent = createRecord({ output: { text: "Berlin is nice" } });
+    const negated = metrics.answer.contains({ text: "Paris" }).gate({ max: 0 });
+
+    const found = await negated.evaluate(present);
+    assertEquals([found.score, found.pass], [1, false]);
+    assertEquals(found.explanation, "Score 1 is above the maximum of 0.");
+    assertEquals((await negated.evaluate(absent)).pass, true);
+    assertEquals((await negated.evaluate(absent)).explanation, undefined);
+
+    const noFailedTools = metrics.agent.noFailedTools().gate({ max: 0 });
+    const failedTool = createRecord({
+      trace: { events: [], toolCalls: [{ name: "search", status: "error" } as never] },
+    });
+    assertEquals((await noFailedTools.evaluate(failedTool)).pass, true);
+    assertEquals((await noFailedTools.evaluate(createRecord())).pass, false);
+
+    const judge = metrics.judge.rubric({
+      rubric: "Answer must identify the correct city.",
+      judge: async () => ({ score: 0.9, pass: false }),
+    });
+    assertEquals((await judge.gate({ min: 0.8 }).evaluate(createRecord())).pass, true);
+    assertEquals((await judge.gate({ max: 0.5 }).evaluate(createRecord())).pass, false);
+    assertEquals((await judge.gate().evaluate(createRecord())).pass, false);
+  });
+
   it("supports rubric-style judge metrics through an injected judge", async () => {
     const rubric = metrics.judge.rubric({
       rubric: "Answer must identify the correct city.",

@@ -258,6 +258,18 @@ describe("eval/metric-reasons", () => {
     ]);
   });
 
+  it("applies a threshold to an expectation in place of its own verdict", () => {
+    const checks: EvalMetricResult[] = [];
+    const expect = createEvalExpect(createRecord({ completed: false }), checks);
+    expect.completed().gate({ max: 0 });
+    createEvalExpect(createRecord({ completed: true }), checks).completed().gate({ max: 0 });
+
+    assertEquals(checks.map((check) => [check.pass, check.explanation]), [
+      [true, undefined],
+      [false, "Score 1 is above the maximum of 0."],
+    ]);
+  });
+
   it("shortens long expected values to one line and never copies the answer", async () => {
     const answer = "The answer goes on. ".repeat(500);
     const record = createRecord({

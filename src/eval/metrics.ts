@@ -21,6 +21,7 @@ import {
   formatReasonNumber,
   formatReasonValue,
   listReasonNames,
+  meetsThreshold,
   NO_CITATIONS_REASON,
   quoteReasonText,
 } from "./metric-reasons.ts";
@@ -700,14 +701,10 @@ function withSeverity(
         return explainMiss(next);
       }
 
-      const minPass = normalizedThreshold.min === undefined ||
-        next.score >= normalizedThreshold.min;
-      const maxPass = normalizedThreshold.max === undefined ||
-        next.score <= normalizedThreshold.max;
-      const thresholdPass = minPass && maxPass;
+      // A threshold decides the verdict, so `max: 0` negates a check that scores 0 or 1.
       return explainMiss({
         ...next,
-        pass: next.pass === undefined ? thresholdPass : next.pass && thresholdPass,
+        pass: meetsThreshold(next.score, normalizedThreshold),
       }, normalizedThreshold);
     },
     gate(nextThreshold?: EvalMetricThreshold) {
