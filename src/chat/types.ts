@@ -4,6 +4,7 @@
  * @module chat/types
  * @beta
  */
+import { withoutLegacyCharges } from "#veryfront/provider/legacy-usage.ts";
 import { joinPrivateArray, mapPrivateArray } from "#veryfront/security/private-array.ts";
 import type {
   ChatMessageMetadata,
@@ -429,59 +430,36 @@ const getMessageMetadataUsageSchema = defineSchema((v) =>
 
 /** Zod schema for get message metadata. */
 export const getMessageMetadataSchema = defineSchema((v) =>
-  v.object({
-    createdAt: v.string().optional(),
-    isStopped: v.boolean().optional(),
-    isCompleted: v.boolean().optional(),
-    completedAt: v.string().optional(),
-    agentId: v.string().optional(),
-    agentName: v.string().optional(),
-    agentAvatarUrl: v.string().url().optional(),
-    conversationId: v.string().optional(),
-    modelId: v.string().optional(),
-    runId: v.string().optional(),
-    streamingMessageId: v.string().optional(),
-    childRunAudit: getChildRunAuditSchema().optional(),
-    usage: getMessageMetadataUsageSchema().optional(),
-    billableInputTokens: v.number().int().nonnegative().optional(),
-    billableOutputTokens: v.number().int().nonnegative().optional(),
-    /**
-     * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
-     * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
-     */
-    costUsd: v.number().nonnegative().optional(),
-    /** Internal provider cost for input in USD. Report `costCredits` to customers. */
-    providerInputCostUsd: v.number().nonnegative().optional(),
-    /** Internal provider cost for output in USD. Report `costCredits` to customers. */
-    providerOutputCostUsd: v.number().nonnegative().optional(),
-    /** Total internal provider cost in USD. Report `costCredits` to customers. */
-    providerCostUsd: v.number().nonnegative().optional(),
-    /**
-     * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
-     * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
-     */
-    veryfrontInputChargeUsd: v.number().nonnegative().optional(),
-    /**
-     * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
-     * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
-     */
-    veryfrontOutputChargeUsd: v.number().nonnegative().optional(),
-    /**
-     * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
-     * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
-     */
-    veryfrontChargeUsd: v.number().nonnegative().optional(),
-    /**
-     * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
-     * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
-     */
-    veryfrontBilledUsd: v.number().nonnegative().optional(),
-    /** Customer charge reported in credits. */
-    costCredits: v.number().nonnegative().optional(),
-    costSource: v.enum(["gateway", "missing", "partial"] as const).optional(),
-    billingMode: v.enum(["direct", "deferred"] as const).optional(),
-    usageCaptureStatus: v.enum(["complete", "partial", "missing"] as const).optional(),
-  }).strict()
+  v.unknown().transform((value) => withoutLegacyCharges(value, true)).pipe(
+    v.object({
+      createdAt: v.string().optional(),
+      isStopped: v.boolean().optional(),
+      isCompleted: v.boolean().optional(),
+      completedAt: v.string().optional(),
+      agentId: v.string().optional(),
+      agentName: v.string().optional(),
+      agentAvatarUrl: v.string().url().optional(),
+      conversationId: v.string().optional(),
+      modelId: v.string().optional(),
+      runId: v.string().optional(),
+      streamingMessageId: v.string().optional(),
+      childRunAudit: getChildRunAuditSchema().optional(),
+      usage: getMessageMetadataUsageSchema().optional(),
+      billableInputTokens: v.number().int().nonnegative().optional(),
+      billableOutputTokens: v.number().int().nonnegative().optional(),
+      /** Internal provider cost for input in USD. Report `costCredits` to customers. */
+      providerInputCostUsd: v.number().nonnegative().optional(),
+      /** Internal provider cost for output in USD. Report `costCredits` to customers. */
+      providerOutputCostUsd: v.number().nonnegative().optional(),
+      /** Total internal provider cost in USD. Report `costCredits` to customers. */
+      providerCostUsd: v.number().nonnegative().optional(),
+      /** Customer charge reported in credits. */
+      costCredits: v.number().nonnegative().optional(),
+      costSource: v.enum(["gateway", "missing", "partial"] as const).optional(),
+      billingMode: v.enum(["direct", "deferred"] as const).optional(),
+      usageCaptureStatus: v.enum(["complete", "partial", "missing"] as const).optional(),
+    }).strict(),
+  )
 );
 
 /** Zod schema for get chat UI message role. */

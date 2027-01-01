@@ -333,8 +333,8 @@ Policy metrics can reference `passRate`, `failed`, `gateFailures`,
 `groundednessScore`, `inputTokens`, `outputTokens`, `totalTokens`,
 `billableInputTokens`, `billableOutputTokens`, `costCredits`, and `p95Ms`.
 
-A legacy `costUsd` constraint fails with `costUsd was not measured` and a
-`costUsd` objective cannot score the report. Change the policy key to
+Comparison policies reject `costUsd` and retired customer USD metrics in
+both constraints and objectives. Change the policy key to
 `costCredits` and recalculate thresholds in credits. Use `min`, `max`, and
 `maxRegressionPct` for constraints.
 

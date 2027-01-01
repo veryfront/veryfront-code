@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
@@ -515,10 +516,7 @@ describe("lifecycle AG-UI adapter", () => {
               outputTokens: 8,
               totalTokens: 20,
               costUsd: 0.002,
-              veryfrontChargeUsd: 0.003,
-              veryfrontInputChargeUsd: 0.001,
-              veryfrontOutputChargeUsd: 0.002,
-              veryfrontBilledUsd: 0.004,
+              ...legacyCharges,
               providerCostUsd: 0.002,
               providerInputCostUsd: 0.0005,
               providerOutputCostUsd: 0.0015,

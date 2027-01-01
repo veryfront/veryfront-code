@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -142,6 +143,17 @@ describe("agent/streaming/executor-data-schema", () => {
     };
     assertEquals(parseExecutorDataEvent(event), { ...event, data: event.object });
     assertThrows(() => parseExecutorDataEvent({ ...event, objectEncoding: "unknown" }));
+  });
+
+  it("reads legacy finish usage without forwarding customer USD fields", () => {
+    const event = { type: "finish", totalUsage: { costCredits: 1, costUsd: 0.02 } };
+    assertEquals(
+      parseExecutorDataEvent({
+        ...event,
+        totalUsage: { ...event.totalUsage, ...legacyCharges },
+      }),
+      event,
+    );
   });
 
   it("accepts the one-hour cache-write share on finish usage", () => {

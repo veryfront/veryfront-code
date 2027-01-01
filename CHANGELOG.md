@@ -6,6 +6,29 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Use credits for customer charges
+
+Agent response usage, eval records and summaries, and chat metadata no longer
+declare the deprecated input, output, total and billed USD charges. Chat
+metadata also drops `costUsd`. Read `costCredits` for the customer charge.
+
+Replace those metrics and `costUsd` in model comparison constraints and
+objectives with `costCredits`. Recalculate thresholds in credits. The CLI
+and `compareEvalModelReports` reject the old keys. Saved reports, baselines
+and messages remain readable. Eval adapters can still supply `costUsd`,
+and internal provider costs remain in USD.
+
+Affected exports
+
+- `./agent#Agent changed`
+- `./agent#AgentConfig changed`
+- `./chat#ChatMessageMetadata changed`
+- `./eval#EvalModelComparisonMetricName changed`
+- `./eval#EvalModelReportSummary changed`
+- `./eval#EvalUsage changed`
+- `./eval#EvalUsageSummary changed`
+- `src/agent/schemas/agent.schema#getAgentResponseSchema changed`
+
 ### Fixed: Pages can use packages that look up `import.meta.env`
 
 Pages and API routes that run in a project worker failed to build when a

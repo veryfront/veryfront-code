@@ -786,5 +786,85 @@
     "digests": {
       "./eval#EvalGateFailureSummary changed": "e122f8355902"
     }
+  },
+  {
+    "reason": "Agent refers to the response schema whose usage drops deprecated USD charge fields.",
+    "migration": "Read costCredits for customer charges. Provider costs remain in USD.",
+    "breaks": [
+      "./agent#Agent changed"
+    ],
+    "digests": {
+      "./agent#Agent changed": "d11191d3c574"
+    }
+  },
+  {
+    "reason": "AgentConfig refers to the response schema whose usage drops deprecated USD charge fields.",
+    "migration": "Read costCredits for customer charges. Provider costs remain in USD.",
+    "breaks": [
+      "./agent#AgentConfig changed"
+    ],
+    "digests": {
+      "./agent#AgentConfig changed": "f80835edb192"
+    }
+  },
+  {
+    "reason": "Chat metadata omits deprecated customer charges in USD and costUsd.",
+    "migration": "Read costCredits for customer charges. Provider costs remain in USD.",
+    "breaks": [
+      "./chat#ChatMessageMetadata changed"
+    ],
+    "digests": {
+      "./chat#ChatMessageMetadata changed": "bd8eeaad8a8e"
+    }
+  },
+  {
+    "reason": "Comparison policies reject unmeasured USD charge metrics and costUsd.",
+    "migration": "Use costCredits for constraints and objectives and recalculate thresholds in credits.",
+    "breaks": [
+      "./eval#EvalModelComparisonMetricName changed"
+    ],
+    "digests": {
+      "./eval#EvalModelComparisonMetricName changed": "429454a39ff8"
+    }
+  },
+  {
+    "reason": "Per-model summaries omit deprecated USD charge fields.",
+    "migration": "Read costCredits for customer charges. Provider costs remain in USD.",
+    "breaks": [
+      "./eval#EvalModelReportSummary changed"
+    ],
+    "digests": {
+      "./eval#EvalModelReportSummary changed": "d7a0ef0b3cac"
+    }
+  },
+  {
+    "reason": "Eval record usage omits deprecated USD charge fields.",
+    "migration": "Read costCredits for customer charges. Provider costs remain in USD.",
+    "breaks": [
+      "./eval#EvalUsage changed"
+    ],
+    "digests": {
+      "./eval#EvalUsage changed": "fc3184be3ece"
+    }
+  },
+  {
+    "reason": "Eval report totals omit deprecated USD charge fields.",
+    "migration": "Read costCredits for customer charges. Provider costs remain in USD.",
+    "breaks": [
+      "./eval#EvalUsageSummary changed"
+    ],
+    "digests": {
+      "./eval#EvalUsageSummary changed": "9b148bd329d3"
+    }
+  },
+  {
+    "reason": "Agent response usage omits deprecated USD charge fields.",
+    "migration": "Read costCredits for customer charges. Provider costs remain in USD.",
+    "breaks": [
+      "src/agent/schemas/agent.schema#getAgentResponseSchema changed"
+    ],
+    "digests": {
+      "src/agent/schemas/agent.schema#getAgentResponseSchema changed": "4be488255b97"
+    }
   }
 ]

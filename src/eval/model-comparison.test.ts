@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -15,14 +16,11 @@ function createReport(
     totalTokens?: number;
     billableInputTokens?: number;
     billableOutputTokens?: number;
+    legacyUsage?: Record<string, number>;
     costUsd?: number;
     providerInputCostUsd?: number;
     providerOutputCostUsd?: number;
     providerCostUsd?: number;
-    veryfrontInputChargeUsd?: number;
-    veryfrontOutputChargeUsd?: number;
-    veryfrontChargeUsd?: number;
-    veryfrontBilledUsd?: number;
     costCredits?: number;
     costSource?: "gateway" | "missing" | "partial";
     billingMode?: "direct" | "deferred";
@@ -128,10 +126,7 @@ function createReport(
         providerInputCostUsd: overrides.providerInputCostUsd,
         providerOutputCostUsd: overrides.providerOutputCostUsd,
         providerCostUsd: overrides.providerCostUsd,
-        veryfrontInputChargeUsd: overrides.veryfrontInputChargeUsd,
-        veryfrontOutputChargeUsd: overrides.veryfrontOutputChargeUsd,
-        veryfrontChargeUsd: overrides.veryfrontChargeUsd,
-        veryfrontBilledUsd: overrides.veryfrontBilledUsd,
+        ...overrides.legacyUsage,
         costCredits: overrides.costCredits,
         costSource: overrides.costSource,
         billingMode: overrides.billingMode,
@@ -362,16 +357,16 @@ describe("eval/model-comparison", () => {
     const reports = [
       createReport("baseline", {
         costUsd: 1,
-        veryfrontChargeUsd: 0.14,
-        veryfrontBilledUsd: 0.4,
+        legacyUsage: legacyCharges,
         providerCostUsd: 0.1,
         costCredits: 4,
         costSource: "gateway",
       }),
       createReport("candidate", {
         costUsd: 0.5,
-        veryfrontChargeUsd: 0.08,
-        veryfrontBilledUsd: 0.2,
+        legacyUsage: Object.fromEntries(
+          Object.entries(legacyCharges).map(([key, amount]) => [key, amount / 2]),
+        ),
         providerCostUsd: 0.05,
         costCredits: 15,
         costSource: "gateway",
@@ -398,17 +393,16 @@ describe("eval/model-comparison", () => {
   it("requires review before trading unmeasured credits for fewer tokens or lower latency", () => {
     for (
       const [baseline, candidate] of [
-        [{ veryfrontBilledUsd: 0.4 }, { veryfrontBilledUsd: 1.5 }],
         [{ providerCostUsd: 0.1 }, { providerCostUsd: 1 }],
         [{ costUsd: 1 }, { costUsd: 0.1 }],
-        [{ veryfrontChargeUsd: 1 }, { veryfrontChargeUsd: 0.1 }],
+        [{ legacyUsage: legacyCharges }, { legacyUsage: legacyCharges }],
         [{}, { providerInputCostUsd: 0 }],
         [{ providerOutputCostUsd: 1 }, {}],
         [{}, { costCredits: 1 }],
         [{ costCredits: 4 }, {}],
         [{ costCredits: 4 }, { costUsd: 0.1 }],
         [{ costCredits: 4 }, { providerCostUsd: 0.1 }],
-        [{ costCredits: 4 }, { veryfrontChargeUsd: 0.1 }],
+        [{ costCredits: 4 }, { legacyUsage: legacyCharges }],
         [{ costCredits: 4 }, { costCredits: 1, costSource: "missing" }],
         [{ costCredits: 4 }, { costCredits: -1 }],
         [{ costCredits: 4 }, { costCredits: 15, costSource: "partial" }],
@@ -428,12 +422,13 @@ describe("eval/model-comparison", () => {
     }
   });
 
-  it("checks for historical costs omitted from report totals", () => {
+  it("reads historical costs from saved records even when omitted from report totals", () => {
     const candidate = createReport("candidate", { totalTokens: 50, groundednessRecords: [1] });
-    candidate.records[0]!.usage.veryfrontBilledUsd = 1;
+    Object.assign(candidate.records[0]!.usage, legacyCharges);
+    const saved = JSON.stringify(candidate);
     const comparison = compareEvalModelReports([
       createReport("baseline", { totalTokens: 100 }),
-      candidate,
+      JSON.parse(saved),
     ], { baselineModel: "baseline" });
     assertEquals(comparison.recommendation.decision, "needs-review");
   });
@@ -458,43 +453,22 @@ describe("eval/model-comparison", () => {
     assertEquals(comparison.candidates[0]?.costImprovementPct, undefined);
   });
 
-  it("keeps historical USD policies separate from credits and provider telemetry", () => {
-    const usage = { costUsd: 1, providerCostUsd: 1, veryfrontChargeUsd: 1, costCredits: 1 };
+  it("rejects removed USD constraints and objectives with credit migration advice", () => {
+    const usage = { legacyUsage: legacyCharges, costUsd: 1, providerCostUsd: 1, costCredits: 1 };
     const reports = [createReport("baseline", usage), createReport("candidate", usage)];
-    const constrained = compareEvalModelReports(reports, {
-      baselineModel: "baseline",
-      constraints: { costUsd: { max: 2 } },
-    });
-    assertEquals(constrained.candidates[0]?.constraintFailures, ["costUsd was not measured"]);
-    const weighted = compareEvalModelReports(reports, {
-      baselineModel: "baseline",
-      objectives: { veryfrontChargeUsd: { weight: 1, direction: "minimize" } },
-    });
-    assertEquals(weighted.candidates[0]?.objectiveScore, undefined);
-    assertEquals(weighted.recommendation.decision, "needs-review");
-  });
-
-  it("leaves every deprecated charge metric unmeasured while costCredits is measured", () => {
-    const usage = {
-      veryfrontInputChargeUsd: 1,
-      veryfrontOutputChargeUsd: 1,
-      veryfrontChargeUsd: 1,
-      veryfrontBilledUsd: 1,
-      costCredits: 1,
-    };
-    const reports = [createReport("baseline", usage), createReport("candidate", usage)];
-    const chargeMetrics = [
-      "veryfrontInputChargeUsd",
-      "veryfrontOutputChargeUsd",
-      "veryfrontChargeUsd",
-      "veryfrontBilledUsd",
-    ] as const;
-    for (const metric of chargeMetrics) {
-      const comparison = compareEvalModelReports(reports, {
-        baselineModel: "baseline",
-        constraints: { [metric]: { max: 0.5 } },
-      });
-      assertEquals(comparison.candidates[0]?.constraintFailures, [`${metric} was not measured`]);
+    for (const metric of ["costUsd", ...Object.keys(legacyCharges)]) {
+      for (
+        const policy of [
+          { constraints: { [metric]: { max: 2 } } },
+          { objectives: { [metric]: { weight: 1, direction: "minimize" } } },
+        ]
+      ) {
+        assertThrows(
+          () => compareEvalModelReports(reports, { baselineModel: "baseline", ...policy }),
+          Error,
+          "costCredits",
+        );
+      }
     }
     const credits = compareEvalModelReports(reports, {
       baselineModel: "baseline",
@@ -532,15 +506,13 @@ describe("eval/model-comparison", () => {
       [
         createReport("anthropic/claude-sonnet-4-6", {
           totalTokens: 10_000,
-          veryfrontChargeUsd: 0.4,
-          veryfrontBilledUsd: 0.4,
+          legacyUsage: legacyCharges,
           costCredits: 4,
           costSource: "gateway",
         }),
         createReport("moonshotai/kimi-k2.6", {
           totalTokens: 6_000,
-          veryfrontChargeUsd: 1.6,
-          veryfrontBilledUsd: 1.6,
+          legacyUsage: legacyCharges,
           costCredits: 16,
           costSource: "gateway",
         }),
@@ -795,10 +767,7 @@ describe("eval/model-comparison", () => {
           providerInputCostUsd: 0.3,
           providerOutputCostUsd: 0.1,
           providerCostUsd: 0.4,
-          veryfrontInputChargeUsd: 0.75,
-          veryfrontOutputChargeUsd: 0.25,
-          veryfrontChargeUsd: 1,
-          veryfrontBilledUsd: 1,
+          legacyUsage: legacyCharges,
           costCredits: 10,
           costSource: "gateway",
           billingMode: "deferred",
@@ -813,10 +782,7 @@ describe("eval/model-comparison", () => {
           providerInputCostUsd: 0.12,
           providerOutputCostUsd: 0.08,
           providerCostUsd: 0.2,
-          veryfrontInputChargeUsd: 0.3,
-          veryfrontOutputChargeUsd: 0.2,
-          veryfrontChargeUsd: 0.5,
-          veryfrontBilledUsd: 0.5,
+          legacyUsage: legacyCharges,
           costCredits: 5,
           costSource: "gateway",
           billingMode: "deferred",

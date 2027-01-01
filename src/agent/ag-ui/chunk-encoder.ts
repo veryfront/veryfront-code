@@ -1,3 +1,4 @@
+import { removeLegacyCharges } from "#veryfront/provider/legacy-usage.ts";
 import { type AgUiEncoderStateOptions } from "./encoder.ts";
 import type {
   AgUiEncodedEvent,
@@ -35,10 +36,7 @@ export interface CreateAgUiChunkEncoderOptions<TChunk> {
 /** @internal Only remove customer charges from encoder-owned metadata. */
 export function removeCustomerUsd(metadata: AgUiRunFinishedMetadata): void {
   delete metadata.costUsd;
-  delete metadata.veryfrontInputChargeUsd;
-  delete metadata.veryfrontOutputChargeUsd;
-  delete metadata.veryfrontChargeUsd;
-  delete metadata.veryfrontBilledUsd;
+  removeLegacyCharges(metadata);
 }
 
 function removeCustomerUsdFromFinishEvents(frames: AgUiEncodedEvent[]): void {

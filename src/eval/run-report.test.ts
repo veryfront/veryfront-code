@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { DiscoveredEval } from "./discovery.ts";
@@ -169,8 +170,7 @@ function createModelReport(
         totalTokens: model === "openai/gpt-5.2" ? 100 : 70,
         costCredits: 3,
         costUsd: 0.5,
-        veryfrontChargeUsd: 0.5,
-        veryfrontBilledUsd: 0.5,
+        ...legacyCharges,
         providerInputCostUsd: 0.04,
         providerOutputCostUsd: 0.06,
         providerCostUsd: model === "openai/gpt-5.2" ? 0.1 : undefined,
@@ -361,10 +361,7 @@ describe("runEvalReport single mode", () => {
           providerInputCostUsd: 0.04,
           providerOutputCostUsd: 0.06,
           providerCostUsd: 0.10,
-          veryfrontInputChargeUsd: 0.20,
-          veryfrontOutputChargeUsd: 0.30,
-          veryfrontChargeUsd: 0.50,
-          veryfrontBilledUsd: 0.50,
+          ...legacyCharges,
         },
       },
     });

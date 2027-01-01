@@ -1,3 +1,4 @@
+import { hasLegacyCharge, removeLegacyCharges } from "#veryfront/provider/legacy-usage.ts";
 import { createEvalCheckContext } from "./expect.ts";
 import { isEvalDefinition } from "./factory.ts";
 import { formatEvalMetricLabel } from "./metric-labels.ts";
@@ -51,12 +52,6 @@ import {
 } from "./validation.ts";
 
 const UNMAPPED_TOOL_INPUT = Symbol("unmapped-tool-input");
-const LEGACY_USAGE_CHARGE_KEYS = [
-  "veryfrontInputChargeUsd",
-  "veryfrontOutputChargeUsd",
-  "veryfrontChargeUsd",
-  "veryfrontBilledUsd",
-] as const satisfies readonly (keyof EvalUsage)[];
 const USAGE_NUMERIC_KEYS = [
   "inputTokens",
   "outputTokens",
@@ -123,7 +118,7 @@ export function resolveEvalUsageCostSource(usage: EvalUsage): EvalUsage["costSou
   ) return usage.costSource;
 
   // A legacy charge can be the only indication that model comparison needs measured credits.
-  return LEGACY_USAGE_CHARGE_KEYS.some((key) => usage[key] !== undefined) ? "missing" : undefined;
+  return hasLegacyCharge(usage) ? "missing" : undefined;
 }
 
 function normalizeUsage(usage?: EvalUsage): EvalUsage {
@@ -134,7 +129,7 @@ function normalizeUsage(usage?: EvalUsage): EvalUsage {
   const normalized = { ...usage } as EvalUsage;
   const costSource = resolveEvalUsageCostSource(normalized);
   if (costSource !== undefined) normalized.costSource = costSource;
-  for (const key of LEGACY_USAGE_CHARGE_KEYS) delete normalized[key];
+  removeLegacyCharges(normalized);
   for (const key of USAGE_NUMERIC_KEYS) {
     const value = normalized[key];
     if (value !== undefined) {

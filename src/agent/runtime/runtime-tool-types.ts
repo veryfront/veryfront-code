@@ -42,14 +42,6 @@ export interface RuntimeGenerateUsage {
   providerOutputCostUsd?: number;
   /** Total internal provider cost in USD. Use `costCredits` for customer charges. */
   providerCostUsd?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
-  veryfrontInputChargeUsd?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
-  veryfrontOutputChargeUsd?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
-  veryfrontChargeUsd?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
-  veryfrontBilledUsd?: number;
   /** Customer charge in credits. */
   costCredits?: number;
   costSource?: "gateway" | "missing" | "partial";
@@ -175,14 +167,6 @@ export type RuntimeStreamPart =
       providerOutputCostUsd?: number;
       /** Total internal provider cost in USD. Use `costCredits` for customer charges. */
       providerCostUsd?: number;
-      /** @deprecated Use `costCredits` for customer charges. */
-      veryfrontInputChargeUsd?: number;
-      /** @deprecated Use `costCredits` for customer charges. */
-      veryfrontOutputChargeUsd?: number;
-      /** @deprecated Use `costCredits` for customer charges. */
-      veryfrontChargeUsd?: number;
-      /** @deprecated Use `costCredits` for customer charges. */
-      veryfrontBilledUsd?: number;
       /** Customer charge in credits. */
       costCredits?: number;
       costSource?: "gateway" | "missing" | "partial";

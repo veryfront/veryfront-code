@@ -143,14 +143,6 @@ export function accumulateUsage(
     providerOutputCostUsd?: number;
     /** Total internal provider cost in USD. */
     providerCostUsd?: number;
-    /** @deprecated Use `costCredits` for customer charges. */
-    veryfrontInputChargeUsd?: number;
-    /** @deprecated Use `costCredits` for customer charges. */
-    veryfrontOutputChargeUsd?: number;
-    /** @deprecated Use `costCredits` for customer charges. */
-    veryfrontChargeUsd?: number;
-    /** @deprecated Use `costCredits` for customer charges. */
-    veryfrontBilledUsd?: number;
     costCredits?: number;
     costSource?: "gateway" | "missing" | "partial";
     billingMode?: "direct" | "deferred";
@@ -175,14 +167,6 @@ export function accumulateUsage(
     providerOutputCostUsd?: number;
     /** Total internal provider cost in USD. */
     providerCostUsd?: number;
-    /** @deprecated Use `costCredits` for customer charges. */
-    veryfrontInputChargeUsd?: number;
-    /** @deprecated Use `costCredits` for customer charges. */
-    veryfrontOutputChargeUsd?: number;
-    /** @deprecated Use `costCredits` for customer charges. */
-    veryfrontChargeUsd?: number;
-    /** @deprecated Use `costCredits` for customer charges. */
-    veryfrontBilledUsd?: number;
     costCredits?: number;
     costSource?: "gateway" | "missing" | "partial";
     billingMode?: "direct" | "deferred";

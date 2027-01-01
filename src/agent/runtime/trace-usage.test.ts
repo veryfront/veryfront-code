@@ -1,3 +1,4 @@
+import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -67,10 +68,7 @@ describe("runtime trace usage attributes", () => {
   it("emits credits and internal provider costs without customer USD attributes", () => {
     const usage = {
       costUsd: 0.006,
-      veryfrontInputChargeUsd: 0.002,
-      veryfrontOutputChargeUsd: 0.003,
-      veryfrontChargeUsd: 0.005,
-      veryfrontBilledUsd: 0.006,
+      ...legacyCharges,
       providerInputCostUsd: 0.001,
       providerOutputCostUsd: 0.002,
       providerCostUsd: 0.003,
