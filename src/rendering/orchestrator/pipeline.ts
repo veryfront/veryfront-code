@@ -1689,7 +1689,9 @@ export class RenderPipeline {
             clientBoundaries,
             studioEmbed: mergedOptions.studioEmbed,
             environment: mergedOptions.environment,
+            dependencyPinningCacheKey: mergedOptions.dependencyPinningCacheKey,
             dependencyPinningDependencies: mergedOptions.dependencyPinningDependencies,
+            dependencyPinningConfiguredVersions: mergedOptions.dependencyPinningConfiguredVersions,
           },
         }),
       );

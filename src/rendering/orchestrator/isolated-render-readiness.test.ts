@@ -13,7 +13,7 @@ import {
   noteIsolatedRenderReadiness,
 } from "./isolated-render-readiness.ts";
 
-const REACT_18 = `React 18.3.1 (it renders with React ${REACT_DEFAULT_VERSION})`;
+const REACT_18 = "React 18.3.1 (it renders with stable versions of React 19)";
 
 type Logged = { message: string; context: Record<string, unknown> | undefined };
 

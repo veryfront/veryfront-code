@@ -18,7 +18,7 @@ import type { IsolatedPageRenderContext } from "#veryfront/security/sandbox/work
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import type { DependencyPinningSnapshot } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import { throwIfAborted } from "#veryfront/utils/abort.ts";
-import { unsupportedDependencySnapshot } from "./isolated-dependencies.ts";
+import { loadProjectReact, unsupportedDependencySnapshot } from "./isolated-dependencies.ts";
 import {
   ensureIsolatedSsrRendererProvider,
   isolatedRenderUnsupported,
@@ -72,6 +72,7 @@ export function renderIsolatedComponent(input: IsolatedComponentRenderInput): Pr
     if (unsupported !== undefined) throw isolatedRenderUnsupported(unsupported);
     throwIfAborted(signal);
     await budget.within(ensureIsolatedSsrRendererProvider());
+    const renderer = await loadProjectReact(input.dependencySnapshot, budget.within);
 
     let module: Awaited<ReturnType<typeof prepareComponentModule>>;
     try {
@@ -83,6 +84,7 @@ export function renderIsolatedComponent(input: IsolatedComponentRenderInput): Pr
           adapter: input.adapter,
           config: input.config,
           dependencies: input.dependencySnapshot.dependencies,
+          reactVersion: renderer?.version,
         }),
       );
     } catch (buildError) {
@@ -111,6 +113,7 @@ export function renderIsolatedComponent(input: IsolatedComponentRenderInput): Pr
       },
       render: contextWithoutProviders(input.nonce),
       signal,
+      renderer,
     });
     return html;
   }, { "render.isolated": true });

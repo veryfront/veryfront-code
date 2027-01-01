@@ -47,7 +47,7 @@ import {
   createPinnedDataPackagesPlugin,
   createWorkerRenderPlugin,
   refuseUnexportedFrameworkImport,
-  selectRenderPackageSource,
+  renderPackageSourceSelector,
 } from "./worker-render-plugin.ts";
 import {
   isSeparator,
@@ -276,6 +276,8 @@ export interface PreparedDataModule extends PreparedWorkerModule {
 export interface RenderModuleOptions extends LoadModuleOptions {
   /** The render's captured package map; `package.json` as it is now without one. */
   dependencies?: Readonly<Record<string, string>>;
+  /** The React the worker renders with, when it is not the built-in renderer's. */
+  reactVersion?: string;
   /** No request needs the build: it takes none of the turns that those have. */
   background?: boolean;
   /** Take only a finished build, and reject with a `ModuleNotBuiltError` without one. */
@@ -330,6 +332,7 @@ export function prepareRenderModule(
     renderStylesheets: stylesheets,
     renderSources: options.sources,
     renderDependencies: options.dependencies,
+    renderReactVersion: options.reactVersion,
     renderClientBoundaries: options.clientBoundaries,
     renderNodePositions: options.nodePositions,
   })
@@ -347,6 +350,7 @@ export function prepareComponentModule(
     renderLayoutPaths: [],
     expectedSource: options.expectedSource,
     renderDependencies: options.dependencies,
+    renderReactVersion: options.reactVersion,
   });
 }
 
@@ -405,6 +409,7 @@ interface RenderBuildOptions {
   renderStylesheets?: CSSImportReference[];
   renderSources?: Map<string, string>;
   renderDependencies?: Readonly<Record<string, string>>;
+  renderReactVersion?: string;
   renderClientBoundaries?: boolean;
   renderNodePositions?: boolean;
   onNoDataFunction?: () => void;
@@ -2746,6 +2751,7 @@ function buildTranspiledModuleSourceUncached(options: {
   renderSources?: Map<string, string>;
   /** The package map to build with instead of the project's `package.json`. */
   renderDependencies?: Readonly<Record<string, string>>;
+  renderReactVersion?: string;
   renderClientBoundaries?: boolean;
   renderNodePositions?: boolean;
   /**
@@ -2768,6 +2774,7 @@ function buildTranspiledModuleSourceUncached(options: {
     workerRender = false,
     renderStylesheets = [],
     renderDependencies,
+    renderReactVersion,
     takeTurn = (work) => work(),
   } = options;
   const acceptVariableKeys = options.acceptVariableKeys === true;
@@ -3133,7 +3140,7 @@ function buildTranspiledModuleSourceUncached(options: {
             lockfile: createLockfileManager(projectDir),
             ...(workerRender
               ? {
-                selectSource: selectRenderPackageSource,
+                selectSource: renderPackageSourceSelector(renderReactVersion),
                 renderTargets: { react: SERVER_ESM_TARGET, other: ESM_SH_REMOTE_TARGET },
               }
               : {}),
@@ -3661,6 +3668,7 @@ function reusedBuildScope(options: TranspiledModuleOptions, isPage: boolean): st
       : "plain-render",
     options.renderNodePositions === true ? "node-positions" : "no-positions",
     suppliedDependenciesKey(options.renderDependencies),
+    options.renderReactVersion ?? "built-in-react",
     options.acceptVariableKeys === true ? "variable-keys" : "checked-keys",
     frameKeyParts((options.renderLayoutPaths ?? []).map((path) => pathHelper.resolve(path))),
     contentKey,

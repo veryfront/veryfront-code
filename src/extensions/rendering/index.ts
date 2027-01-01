@@ -13,3 +13,5 @@ export {
   snapshotIsolatedSsrRendererProvider,
   validateIsolatedSsrRendererModuleUrl,
 } from "./isolated-ssr-renderer.ts";
+
+export { createReactSsrRendererFactory, type ReactSsrModules } from "./react-ssr-renderer.ts";
