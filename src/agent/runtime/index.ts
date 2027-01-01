@@ -308,6 +308,17 @@ import {
   type RuntimeToolFilterConfig,
 } from "./runtime-tool-config.ts";
 import {
+  assertToolResultReaderNameAvailable,
+  canExposeToolResultReader,
+  createActiveToolResultContext,
+  getRequiredRuntimeToolNames,
+  getToolResultReaderReservedSlots,
+  shouldBlockToolResultReadName,
+  shouldHandleToolResultRead,
+  toolResultReaderUnavailableError,
+  withToolResultReaderTool,
+} from "./tool-result-reader-exposure.ts";
+import {
   collectGeneratedParallelInvokeAgentToolCalls,
   collectStreamedParallelInvokeAgentToolCalls,
   generatedSameTurnSkillDelegationOrder,
@@ -525,7 +536,7 @@ import {
   readToolSearchArg,
 } from "./framework-tool-search.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
-import { createToolResultContext, type ToolResultContext } from "./tool-result-context.ts";
+import type { ToolResultContext } from "./tool-result-context.ts";
 import {
   type PermanentToolFailureRecord,
   permanentToolFailureRecordFor,
@@ -547,11 +558,7 @@ import {
   type VeryfrontCloudSurfaceId,
 } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import { createAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
-import {
-  createToolResultReadDefinition,
-  GET_TOOL_RESULT_TOOL_NAME,
-  readToolResultContext,
-} from "./tool-result-context-tools.ts";
+import { GET_TOOL_RESULT_TOOL_NAME, readToolResultContext } from "./tool-result-context-tools.ts";
 
 const ArrayIsArray = Array.isArray;
 const IntrinsicWeakMap = WeakMap;
@@ -661,87 +668,6 @@ function resolveStepToolSchemaOptions(
     : { toolSchemaModel: target.model, wireSurface: target.wireSurface };
 }
 
-function hasToolResultContextEnabled(
-  config: Pick<AgentConfig, "toolResultContext">,
-): boolean {
-  return config.toolResultContext === true ||
-    (typeof config.toolResultContext === "object" && config.toolResultContext !== null);
-}
-
-function createActiveToolResultContext(input: {
-  config: Pick<AgentConfig, "tools" | "toolResultContext">;
-  hasToolReplacements?: boolean;
-  supportsToolCalling?: boolean;
-}): ToolResultContext | undefined {
-  if (
-    input.config.tools === false || input.supportsToolCalling === false ||
-    input.hasToolReplacements ||
-    !hasToolResultContextEnabled(input.config)
-  ) {
-    return undefined;
-  }
-  return createToolResultContext({
-    limits: typeof input.config.toolResultContext === "object" &&
-        input.config.toolResultContext !== null
-      ? input.config.toolResultContext
-      : undefined,
-  });
-}
-
-function toolResultReaderHasNameConflict(plan: ToolExposurePlan): boolean {
-  return intrinsicArraySome(plan.authorized, (tool) => tool.name === GET_TOOL_RESULT_TOOL_NAME) ||
-    intrinsicArraySome(plan.visible, (tool) => tool.name === GET_TOOL_RESULT_TOOL_NAME) ||
-    intrinsicArraySome(plan.deferred, (tool) => tool.name === GET_TOOL_RESULT_TOOL_NAME);
-}
-
-function canExposeToolResultReader(input: {
-  plan: ToolExposurePlan;
-  context: ToolResultContext | undefined;
-}): boolean {
-  return input.context !== undefined &&
-    (input.context.size > 0 || input.plan.proxy === true) &&
-    !toolResultReaderHasNameConflict(input.plan);
-}
-
-function assertToolResultReaderNameAvailable(input: {
-  plan: ToolExposurePlan;
-  context: ToolResultContext | undefined;
-}): void {
-  if (input.context === undefined || !toolResultReaderHasNameConflict(input.plan)) {
-    return;
-  }
-  throw new Error(toolResultReaderUnavailableError());
-}
-
-function withToolResultReaderTool(
-  tools: readonly ToolDefinition[],
-  exposeReader: boolean,
-): ToolDefinition[] {
-  const visible = mapPrivateArray(tools, (tool) => tool);
-  if (exposeReader) pushPrivateArray(visible, createToolResultReadDefinition());
-  return visible;
-}
-
-// Reserve the reader's slot whenever references can be created: a result
-// produced later in the step still makes the reader required at conversion.
-function getToolResultReaderReservedSlots(context: ToolResultContext | undefined): number {
-  return context === undefined ? 0 : 1;
-}
-
-function getRequiredToolResultReaderNames(exposeReader: boolean): readonly string[] | undefined {
-  return exposeReader ? [GET_TOOL_RESULT_TOOL_NAME] : undefined;
-}
-
-/** Names provider schema capping must keep: the result reader and authored startup tools. */
-function getRequiredRuntimeToolNames(
-  exposeReader: boolean,
-  bootstrapToolNames: readonly string[],
-): readonly string[] | undefined {
-  const reader = getRequiredToolResultReaderNames(exposeReader);
-  if (bootstrapToolNames.length === 0) return reader;
-  return reader === undefined ? bootstrapToolNames : [...reader, ...bootstrapToolNames];
-}
-
 type RuntimeStepRequestInput = {
   messages: Message[];
   plan: ToolExposurePlan;
@@ -816,30 +742,6 @@ function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
       requireInternetReachableAttachments: !isLocalModelRuntime(input.languageModel),
     }),
   };
-}
-
-function shouldHandleToolResultRead(input: {
-  toolName: string;
-  plan: ToolExposurePlan;
-  context: ToolResultContext | undefined;
-}): boolean {
-  return input.toolName === GET_TOOL_RESULT_TOOL_NAME &&
-    input.context !== undefined &&
-    input.context.size > 0 &&
-    !toolResultReaderHasNameConflict(input.plan);
-}
-
-function shouldBlockToolResultReadName(input: {
-  toolName: string;
-  context: ToolResultContext | undefined;
-}): boolean {
-  return input.toolName === GET_TOOL_RESULT_TOOL_NAME &&
-    input.context !== undefined &&
-    input.context.size > 0;
-}
-
-function toolResultReaderUnavailableError(): string {
-  return `Tool "${GET_TOOL_RESULT_TOOL_NAME}" is reserved for framework tool-result references but cannot be used because another tool with that name is in scope`;
 }
 
 function toolNotVisibleError(toolName: string): string {
