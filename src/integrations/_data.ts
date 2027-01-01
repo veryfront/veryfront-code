@@ -62575,7 +62575,7 @@ export const connectors: IntegrationConfig[] = [
               { "name": "create_time" },
               { "name": "update_time" },
             ],
-            "outputFields": [{ "name": "links", "kind": "object-array" }],
+            "outputFields": [{ "name": "links", "kind": "object" }],
             "omitted": "disputed transactions, messages and evidence",
           },
         },
@@ -62642,7 +62642,7 @@ export const connectors: IntegrationConfig[] = [
             }, { "name": "create_time" }],
             "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }, {
               "name": "links",
-              "kind": "object-array",
+              "kind": "object",
             }],
             "omitted": "billing cycles and payment preferences",
           },
@@ -62772,7 +62772,7 @@ export const connectors: IntegrationConfig[] = [
             }, { "name": "create_time" }],
             "outputFields": [{ "name": "total_items" }, { "name": "total_pages" }, {
               "name": "links",
-              "kind": "object-array",
+              "kind": "object",
             }],
             "omitted": "product links",
           },
@@ -62887,7 +62887,7 @@ export const connectors: IntegrationConfig[] = [
             "itemFields": [{ "name": "id" }, { "name": "event_type" }, { "name": "summary" }, {
               "name": "resource_type",
             }, { "name": "create_time" }],
-            "outputFields": [{ "name": "count" }, { "name": "links", "kind": "object-array" }],
+            "outputFields": [{ "name": "count" }, { "name": "links", "kind": "object" }],
             "omitted": "event resources",
           },
         },
@@ -62960,7 +62960,7 @@ export const connectors: IntegrationConfig[] = [
             "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "default_template" }, {
               "name": "standard_template",
             }],
-            "outputFields": [{ "name": "links", "kind": "object-array" }],
+            "outputFields": [{ "name": "links", "kind": "object" }],
             "omitted": "template details and settings",
           },
         },

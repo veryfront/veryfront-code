@@ -270,7 +270,7 @@
             "outputFields": [
               {
                 "name": "links",
-                "kind": "object-array"
+                "kind": "object"
               }
             ]
           }
@@ -368,7 +368,7 @@
               },
               {
                 "name": "links",
-                "kind": "object-array"
+                "kind": "object"
               }
             ]
           }
@@ -558,7 +558,7 @@
               },
               {
                 "name": "links",
-                "kind": "object-array"
+                "kind": "object"
               }
             ]
           }
@@ -708,7 +708,7 @@
               },
               {
                 "name": "links",
-                "kind": "object-array"
+                "kind": "object"
               }
             ]
           }
@@ -817,7 +817,7 @@
             "outputFields": [
               {
                 "name": "links",
-                "kind": "object-array"
+                "kind": "object"
               }
             ]
           }

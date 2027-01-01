@@ -1079,10 +1079,10 @@ function compactHistoricalField(
     return compactHistoricalArray(fieldValue, compactNamedArrayValue);
   }
 
-  if (field.kind === "object") return compactHistoricalObject(fieldValue);
-
-  if (field.kind === "object-array") {
-    return compactHistoricalArray(fieldValue, compactHistoricalObject);
+  if (field.kind === "object") {
+    return Array.isArray(fieldValue)
+      ? compactHistoricalArray(fieldValue, compactHistoricalObject)
+      : compactHistoricalObject(fieldValue);
   }
 
   if (typeof fieldValue === "string") {

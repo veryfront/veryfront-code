@@ -193,16 +193,7 @@ export const IntegrationEndpointResponseEnrichmentSchema = lazySchema(
 export const getIntegrationEndpointHistoricalSummaryFieldSchema = defineSchema((v) =>
   v.object({
     name: v.string(),
-    kind: v
-      .enum([
-        "scalar",
-        "string-array",
-        "named-array",
-        "contact",
-        "contact-array",
-        "object",
-        "object-array",
-      ])
+    kind: v.enum(["scalar", "string-array", "named-array", "contact", "contact-array", "object"])
       .optional(),
     path: v.array(v.string()).optional(),
     maxLength: v.number().optional(),
