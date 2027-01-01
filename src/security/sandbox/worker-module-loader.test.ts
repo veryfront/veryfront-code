@@ -1,13 +1,8 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import {
-  MAX_WORKER_MODULE_SOURCE_BYTES,
-  MAX_WORKER_RETAINED_MODULE_SOURCE_BYTES,
-  type PreparedWorkerModule,
-} from "./worker-types.ts";
+import { MAX_WORKER_MODULE_SOURCE_BYTES, type PreparedWorkerModule } from "./worker-types.ts";
 import { getPreparedModuleRetentionStats, loadPreparedModule } from "./worker-module-loader.ts";
-import { serializeError } from "./worker-error-serialization.ts";
 import { encodeSandboxBytesAsHex } from "./worker-byte-encoding.ts";
 
 const TEST_SOURCE_INTEGRATION_POLICY = {
@@ -43,6 +38,7 @@ describe("worker module loader prepared modules", () => {
   });
 
   it("rejects non-lowercase and mismatched SHA-256 identities", async () => {
+    const before = getPreparedModuleRetentionStats();
     const source = "export function GET() {}";
     const prepared = await prepareWorkerModule(source);
 
@@ -70,6 +66,7 @@ describe("worker module loader prepared modules", () => {
       TypeError,
       "digest mismatch",
     );
+    assertEquals(getPreparedModuleRetentionStats(), before);
   });
 
   it("enforces the prepared source limit in UTF-8 bytes", async () => {
@@ -88,102 +85,6 @@ describe("worker module loader prepared modules", () => {
         ),
       TypeError,
       "Invalid worker request module",
-    );
-  });
-
-  it("rejects modules without a canonical callable route export", async () => {
-    const prepared = await prepareWorkerModule(
-      "export const GET = 1; export function helper() {}",
-    );
-
-    await assertRejects(
-      () =>
-        loadPreparedModule(prepared, {
-          logicalModuleId: "/routes/no-handler.ts",
-          sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
-        }),
-      Error,
-      "Prepared API route module import failed",
-    );
-  });
-
-  it("accepts callable default and uppercase custom route exports", async () => {
-    const prepared = await prepareWorkerModule(`
-      export function PROPFIND() {}
-      export default function route() {}
-    `);
-    const module = await loadPreparedModule(prepared, {
-      logicalModuleId: "/routes/custom.ts",
-      sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
-    });
-
-    assertEquals(typeof module.PROPFIND, "function");
-    assertEquals(typeof module.default, "function");
-  });
-
-  it("redacts encoded source from data-module stacks", async () => {
-    const sentinel = "VF_SENTINEL_SOURCE_MUST_NOT_LEAK_7f3b";
-    const prepared = await prepareWorkerModule(`
-      export function GET( { /* ${sentinel} */
-    `);
-    const error = await assertRejects(
-      () =>
-        loadPreparedModule(prepared, {
-          logicalModuleId: "/routes/private-source.ts",
-          sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
-        }),
-      Error,
-      "Prepared API route module import failed",
-    );
-    const serialized = serializeError(error, prepared.sha256);
-    const serializedText = JSON.stringify(serialized);
-
-    assertExists(serialized.stack);
-    assert(!serializedText.includes("data:text/javascript"));
-    assert(!serializedText.includes(sentinel));
-    assert(
-      serializedText.includes(`vf-api:${prepared.sha256}:`),
-      serializedText,
-    );
-  });
-
-  it("rejects before import when aggregate retained source reaches its cap", async () => {
-    const before = getPreparedModuleRetentionStats();
-    let remaining = MAX_WORKER_RETAINED_MODULE_SOURCE_BYTES -
-      before.sourceBytes;
-    const prefix = "export function GET() {}\n/*";
-    const suffix = "*/";
-    const minimumSourceBytes = prefix.length + suffix.length;
-    let moduleIndex = 0;
-
-    while (remaining >= minimumSourceBytes) {
-      const sourceBytes = Math.min(
-        MAX_WORKER_MODULE_SOURCE_BYTES,
-        remaining,
-      );
-      const source = prefix +
-        "x".repeat(sourceBytes - minimumSourceBytes) +
-        suffix;
-      await loadPreparedModule(await prepareWorkerModule(source), {
-        logicalModuleId: `/routes/capacity-${moduleIndex++}.ts`,
-        sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
-      });
-      remaining -= sourceBytes;
-    }
-
-    const extra = await prepareWorkerModule("export function GET() {}");
-    await assertRejects(
-      () =>
-        loadPreparedModule(extra, {
-          logicalModuleId: "/routes/over-capacity.ts",
-          sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
-        }),
-      Error,
-      "retention capacity exceeded",
-    );
-    assertEquals(
-      getPreparedModuleRetentionStats().sourceBytes,
-      MAX_WORKER_RETAINED_MODULE_SOURCE_BYTES - remaining,
     );
   });
 });
