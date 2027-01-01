@@ -2,7 +2,7 @@
   "name": "paypal",
   "displayName": "PayPal",
   "icon": "paypal.svg",
-  "description": "Read PayPal transactions, balances, invoices, and orders",
+  "description": "Read PayPal transactions, balances, invoices, orders, disputes, subscriptions and webhooks",
   "auth": {
     "type": "oauth2",
     "grantType": "client_credentials",
@@ -38,6 +38,7 @@
       "name": "List Transactions",
       "description": "List transactions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api-m.paypal.com/v1/reporting/transactions",
@@ -94,6 +95,7 @@
       "name": "List Balances",
       "description": "List balances",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api-m.paypal.com/v1/reporting/balances",
@@ -111,6 +113,7 @@
       "name": "List Invoices",
       "description": "List invoices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api-m.paypal.com/v2/invoicing/invoices",
@@ -154,6 +157,7 @@
       "name": "Get Invoice",
       "description": "Get invoice",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api-m.paypal.com/v2/invoicing/invoices/{invoiceId}",
@@ -172,6 +176,7 @@
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api-m.paypal.com/v2/checkout/orders/{orderId}",
@@ -180,6 +185,666 @@
             "type": "string",
             "in": "path",
             "description": "Order ID",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__list_disputes",
+      "name": "List Disputes",
+      "description": "List disputes, newest first",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/customer/disputes",
+        "params": {
+          "dispute_state": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by state, comma-separated: REQUIRED_ACTION, REQUIRED_OTHER_PARTY_ACTION, UNDER_PAYPAL_REVIEW, RESOLVED, OPEN_INQUIRIES or APPEALABLE"
+          },
+          "disputed_transaction_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Only disputes on this PayPal transaction ID"
+          },
+          "start_time": {
+            "type": "string",
+            "in": "query",
+            "description": "Only disputes created at or after this ISO 8601 time; cannot be combined with update time filters"
+          },
+          "update_time_after": {
+            "type": "string",
+            "in": "query",
+            "description": "Only disputes updated after this ISO 8601 time"
+          },
+          "update_time_before": {
+            "type": "string",
+            "in": "query",
+            "description": "Only disputes updated before this ISO 8601 time (within 180 days of update_time_after)"
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Disputes per page (1-50, default 10)"
+          },
+          "next_page_token": {
+            "type": "string",
+            "in": "query",
+            "description": "Token from the rel=next link of the previous page"
+          }
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": [
+              "items"
+            ],
+            "collectionName": "disputes",
+            "itemFields": [
+              {
+                "name": "dispute_id"
+              },
+              {
+                "name": "reason"
+              },
+              {
+                "name": "status"
+              },
+              {
+                "name": "dispute_amount",
+                "kind": "object"
+              },
+              {
+                "name": "create_time"
+              },
+              {
+                "name": "update_time"
+              }
+            ],
+            "omitted": "disputed transactions, messages and evidence",
+            "outputFields": [
+              {
+                "name": "links",
+                "kind": "object"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__get_dispute",
+      "name": "Get Dispute",
+      "description": "Get dispute with messages and offers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/customer/disputes/{disputeId}",
+        "params": {
+          "disputeId": {
+            "type": "string",
+            "in": "path",
+            "description": "Dispute ID, e.g. PP-D-12345",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__list_plans",
+      "name": "List Subscription Plans",
+      "description": "List subscription billing plans",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/billing/plans",
+        "params": {
+          "product_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Only plans for this catalog product ID"
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Plans per page (1-20, default 10)"
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based)"
+          },
+          "total_required": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include total_items and total_pages in the response"
+          }
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": [
+              "plans"
+            ],
+            "collectionName": "plans",
+            "itemFields": [
+              {
+                "name": "id"
+              },
+              {
+                "name": "product_id"
+              },
+              {
+                "name": "name"
+              },
+              {
+                "name": "status"
+              },
+              {
+                "name": "create_time"
+              }
+            ],
+            "omitted": "billing cycles and payment preferences",
+            "outputFields": [
+              {
+                "name": "total_items"
+              },
+              {
+                "name": "total_pages"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__get_plan",
+      "name": "Get Subscription Plan",
+      "description": "Get plan with billing cycles",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/billing/plans/{planId}",
+        "params": {
+          "planId": {
+            "type": "string",
+            "in": "path",
+            "description": "Plan ID, e.g. P-5ML4271244454362WXNWU5NQ",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__get_subscription",
+      "name": "Get Subscription",
+      "description": "Get subscription status and billing",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/billing/subscriptions/{subscriptionId}",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Subscription ID, e.g. I-BW452GLLEP1G",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__list_subscription_transactions",
+      "name": "List Subscription Transactions",
+      "description": "List subscription payments in window",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/billing/subscriptions/{subscriptionId}/transactions",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Subscription ID, e.g. I-BW452GLLEP1G",
+            "required": true
+          },
+          "start_time": {
+            "type": "string",
+            "in": "query",
+            "description": "Window start, ISO 8601, e.g. 2026-12-01T00:00:00Z",
+            "required": true
+          },
+          "end_time": {
+            "type": "string",
+            "in": "query",
+            "description": "Window end, ISO 8601, e.g. 2026-12-31T00:00:00Z",
+            "required": true
+          }
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": [
+              "transactions"
+            ],
+            "collectionName": "transactions",
+            "itemFields": [
+              {
+                "name": "id"
+              },
+              {
+                "name": "status"
+              },
+              {
+                "name": "amount_with_breakdown",
+                "kind": "object"
+              },
+              {
+                "name": "time"
+              }
+            ],
+            "omitted": "payer name and email",
+            "outputFields": [
+              {
+                "name": "total_items"
+              },
+              {
+                "name": "total_pages"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__list_products",
+      "name": "List Catalog Products",
+      "description": "List subscription catalog products",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/catalogs/products",
+        "params": {
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Products per page (1-20, default 10)"
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based)"
+          },
+          "total_required": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include total_items and total_pages in the response"
+          }
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": [
+              "products"
+            ],
+            "collectionName": "products",
+            "itemFields": [
+              {
+                "name": "id"
+              },
+              {
+                "name": "name"
+              },
+              {
+                "name": "description",
+                "maxLength": 200
+              },
+              {
+                "name": "create_time"
+              }
+            ],
+            "omitted": "links",
+            "outputFields": [
+              {
+                "name": "total_items"
+              },
+              {
+                "name": "total_pages"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__get_product",
+      "name": "Get Catalog Product",
+      "description": "Get catalog product",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/catalogs/products/{productId}",
+        "params": {
+          "productId": {
+            "type": "string",
+            "in": "path",
+            "description": "Product ID, e.g. PROD-XXCD1234QWER65782",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__list_webhooks",
+      "name": "List Webhooks",
+      "description": "List webhook subscriptions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/notifications/webhooks",
+        "params": {
+          "anchor_type": {
+            "type": "string",
+            "in": "query",
+            "description": "APPLICATION (default) for this app's webhooks or ACCOUNT for the account's"
+          }
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": [
+              "webhooks"
+            ],
+            "collectionName": "webhooks",
+            "itemFields": [
+              {
+                "name": "id"
+              },
+              {
+                "name": "url"
+              },
+              {
+                "name": "event_types",
+                "kind": "object"
+              }
+            ],
+            "omitted": "links"
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__get_webhook",
+      "name": "Get Webhook",
+      "description": "Get webhook subscription",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/notifications/webhooks/{webhookId}",
+        "params": {
+          "webhookId": {
+            "type": "string",
+            "in": "path",
+            "description": "Webhook ID",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__list_webhook_events",
+      "name": "List Webhook Events",
+      "description": "List webhook event notifications",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/notifications/webhooks-events",
+        "params": {
+          "start_time": {
+            "type": "string",
+            "in": "query",
+            "description": "Only events created at or after this ISO 8601 time"
+          },
+          "end_time": {
+            "type": "string",
+            "in": "query",
+            "description": "Only events created before this ISO 8601 time"
+          },
+          "event_type": {
+            "type": "string",
+            "in": "query",
+            "description": "Only events of this type, e.g. PAYMENT.CAPTURE.COMPLETED"
+          },
+          "transaction_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Only events for this transaction ID"
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Events per page (default 10)"
+          }
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": [
+              "events"
+            ],
+            "collectionName": "events",
+            "itemFields": [
+              {
+                "name": "id"
+              },
+              {
+                "name": "event_type"
+              },
+              {
+                "name": "summary"
+              },
+              {
+                "name": "resource_type"
+              },
+              {
+                "name": "create_time"
+              }
+            ],
+            "omitted": "event resources",
+            "outputFields": [
+              {
+                "name": "count"
+              },
+              {
+                "name": "links",
+                "kind": "object"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__get_webhook_event",
+      "name": "Get Webhook Event",
+      "description": "Get webhook event notification",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/notifications/webhooks-events/{eventId}",
+        "params": {
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "Webhook event ID, e.g. WH-XXXX",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__list_webhook_event_types",
+      "name": "List Webhook Event Types",
+      "description": "List supported webhook event types",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v1/notifications/webhooks-event-types",
+        "params": {},
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": [
+              "event_types"
+            ],
+            "collectionName": "event types",
+            "itemFields": [
+              {
+                "name": "name"
+              },
+              {
+                "name": "description",
+                "maxLength": 200
+              },
+              {
+                "name": "status"
+              }
+            ],
+            "omitted": "resource versions"
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__list_invoice_templates",
+      "name": "List Invoice Templates",
+      "description": "List invoice templates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v2/invoicing/templates",
+        "params": {
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description": "all (default) for full templates or none for names and IDs only"
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based)"
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Templates per page (1-100, default 20)"
+          }
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": [
+              "templates"
+            ],
+            "collectionName": "templates",
+            "itemFields": [
+              {
+                "name": "id"
+              },
+              {
+                "name": "name"
+              },
+              {
+                "name": "default_template"
+              },
+              {
+                "name": "standard_template"
+              }
+            ],
+            "omitted": "template details and settings"
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__get_invoice_template",
+      "name": "Get Invoice Template",
+      "description": "Get invoice template",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v2/invoicing/templates/{templateId}",
+        "params": {
+          "templateId": {
+            "type": "string",
+            "in": "path",
+            "description": "Template ID, e.g. TEMP-XXXX",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__get_capture",
+      "name": "Get Captured Payment",
+      "description": "Get captured payment",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v2/payments/captures/{captureId}",
+        "params": {
+          "captureId": {
+            "type": "string",
+            "in": "path",
+            "description": "Capture ID",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__get_refund",
+      "name": "Get Refund",
+      "description": "Get refund",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v2/payments/refunds/{refundId}",
+        "params": {
+          "refundId": {
+            "type": "string",
+            "in": "path",
+            "description": "Refund ID",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "paypal__get_authorization",
+      "name": "Get Authorized Payment",
+      "description": "Get authorized payment",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api-m.paypal.com/v2/payments/authorizations/{authorizationId}",
+        "params": {
+          "authorizationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Authorization ID",
             "required": true
           }
         }
