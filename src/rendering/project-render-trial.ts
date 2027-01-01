@@ -108,6 +108,8 @@ interface ReleaseRecord {
 }
 
 const releases = new LRUCache<string, ReleaseRecord>({ maxEntries: 200 });
+/** Versions of previews. Edits make many, which must not push out a release. */
+const previewVersions = new LRUCache<string, ReleaseRecord>({ maxEntries: 200 });
 /** Of each preview, whatever its version. */
 const previews = new LRUCache<string, PageRecord>({ maxEntries: 200 });
 /** The last failed try of each project, by slug. */
@@ -167,9 +169,10 @@ function previewPages({ projectId }: TrialRelease, { source }: PreviewVersion): 
 
 function recordOf(release: TrialRelease): ReleaseRecord {
   const key = releaseKey(release);
-  const known = releases.get(key);
-  if (known) return known;
   const { preview } = release;
+  const records = preview ? previewVersions : releases;
+  const known = records.get(key);
+  if (known) return known;
   const record: ReleaseRecord = {
     ready: preview && new Set(),
     checked: preview && new Set(),
@@ -177,7 +180,7 @@ function recordOf(release: TrialRelease): ReleaseRecord {
     builtAt: new Map(),
     unbuilt: new Map(),
   };
-  releases.set(key, record);
+  records.set(key, record);
   return record;
 }
 
@@ -563,6 +566,7 @@ export function __setRenderTrialSinkForTests(next: TrialSink | undefined): void 
 /** Test seam: forget every release. */
 export function __resetRenderTrialsForTests(): void {
   releases.clear();
+  previewVersions.clear();
   previews.clear();
   failures.clear();
 }

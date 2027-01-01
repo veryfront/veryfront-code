@@ -148,11 +148,11 @@ describe("rendering/project-render-trial", () => {
         { ...main, path: "/one/pages/other.tsx" },
       ];
       for (const other of others) assertEquals(startRenderTrial(other), undefined);
-      assertEquals(logged.map(({ outcome, reason }) => `${outcome} ${reason}`), [
-        "not-built not-checked",
-        "not-built not-checked",
-        "not-tried no-source-version",
-        "not-built not-checked",
+      assertEquals(logged.map(({ outcome, reason }) => [outcome, reason]), [
+        ["not-built", "not-checked"],
+        ["not-built", "not-checked"],
+        ["not-tried", "no-source-version"],
+        ["not-built", "not-checked"],
       ]);
       // The stage of previews says nothing about releases, and the other way round.
       deleteEnv(PREVIEW_RENDER_STAGES_ENV);
@@ -167,7 +167,12 @@ describe("rendering/project-render-trial", () => {
       const other = onBranch("preview-other", 1);
       for (const page of [main, edited, other]) recordCheckedPreviewPage(page, page.path, true);
       const trial = startRenderTrial(main)!;
-      assertEquals(await trial.run(inWorker(fail(new ProjectRenderError("broken")))), undefined);
+      assertEquals(
+        await trial.run(
+          inWorker(fail(new ProjectRenderError({ name: "Error", message: "broken" }))),
+        ),
+        undefined,
+      );
       trial.renderedHere();
       time.tick(10 * 60_000 - 1);
       for (const page of [main, edited]) assertEquals(startRenderTrial(page), undefined);
@@ -177,12 +182,19 @@ describe("rendering/project-render-trial", () => {
       for (const page of [main, edited]) assert(startRenderTrial(page));
     });
 
+    it("forgets no release because of edits", () => {
+      for (let version = 0; version < 300; version++) {
+        startRenderTrial(onBranch("preview-main", version));
+      }
+      assert(startRenderTrial(PAGE));
+    });
+
     it("throws away any result of a source that changed", async () => {
       const page = onBranch("preview-main", 1, 2);
       recordCheckedPreviewPage(page, page.path, true);
       const results = [
         () => "rendered",
-        fail(new ProjectRenderError("half an edit")),
+        fail(new ProjectRenderError({ name: "Error", message: "half an edit" })),
         fail(redirect("/old")),
       ];
       for (const result of results) {
