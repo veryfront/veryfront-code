@@ -3785,14 +3785,20 @@ describe("browser modules", () => {
       ["ui/a.ts", script('"/_vf_modules/./@/ui/a.js"')],
       ["ui/a.ts", script('"/_vf_modules/ui/a.JS"')],
       ["ui/a.ts", script('"/_vf_modules/_vf_modules/@/ui/a.js"')],
+      ["src/hooks/a.ts", script('"/_vf_modules/hooks/a.js"')],
+      ["lib/hooks/a.ts", script('"/_vf_modules/hooks/a.js"')],
+      ["ui/a.json", script('"/_vf_modules/ui/a.js"')],
+      ["lib/a.ts", script("{`/_vf_modules/@/lib/${n}.js`}")],
+      ["ui/a.ts", `// "_vf_modules/"\n${script('"/_vf_modules/ui/a.js"')}`],
     ];
     for (const [target, source, root] of cases) {
       const files: Record<string, string> = {
         "pages/index.tsx": source,
         "pages/other.tsx": `import "../${target}"; export default () => null;`,
         "lib/root.ts": `export const ROOT = "/_vf_modules${root ?? "/none"}";`,
-        [target]: `export {};`,
-        "other/b.ts": `export {};`,
+        "src/hooks/a.ts": `export {};`,
+        "lib/hooks/a.ts": `export {};`,
+        [target]: target.endsWith(".json") ? "{}" : `export {};`,
       };
       const { addressed, paths } = await collect(files);
       const isAnyFile = root === "/@";

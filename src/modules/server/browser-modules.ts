@@ -417,6 +417,8 @@ function decodeMdxImport(specifier: string): string {
 }
 
 const MODULE_ROOT = "/_vf_modules/";
+/** A line that holds only a comment, or a part of one. */
+const COMMENT_LINE = /^[ \t]*(?:\/\/|\/?\*).*$/gm;
 /** The start of an address without a leading slash, as in `<script src="_vf_modules/a.js">`. */
 const RELATIVE_ADDRESS = /(["'`=(])(?:\.{1,2}\/)*(?=_vf_modules\/)/g;
 
@@ -1394,6 +1396,9 @@ class BrowserModuleCollector {
   readonly #addressPatterns = new Set<string>();
   /** Patterns in files that could not be read. */
   readonly #markedPatterns = new Set<string>();
+  readonly #lookupFolders = new Map<string, readonly string[]>();
+  /** A standalone server looks files up in another order than a hosted release. */
+  readonly #lookupOrders: readonly ProjectFiles[];
   readonly #computedStarts = new Set<string>();
   readonly #protected = new Map<string, boolean>();
   #queue: Array<
@@ -1433,6 +1438,11 @@ class BrowserModuleCollector {
     this.#input = input;
     this.#paths = input.sources.paths;
     this.#project = readProjectFiles(this.#paths, this.#input.hostedRelease);
+    this.#lookupOrders = [this.#project, {
+      ...this.#project,
+      hostedRelease: !this.#project.hostedRelease,
+      found: { browser: new Map(), server: new Map() },
+    }];
     this.#sortedPaths = [...this.#paths].sort(compareCodeUnits);
   }
 
@@ -1974,7 +1984,9 @@ class BrowserModuleCollector {
     if (source === null) return;
     // These only keep their address, and list nothing.
     if (this.#input.withPageFiles && source.search(RELATIVE_ADDRESS) >= 0) {
-      this.#markNamed(findModuleAddresses(source.replaceAll(RELATIVE_ADDRESS, "$1/")));
+      const code = !/\.mdx?$/.test(path) ? source.replace(COMMENT_LINE, "") : source;
+      const absolute = code.replaceAll(RELATIVE_ADDRESS, "$1/");
+      if (absolute !== code) this.#markNamed(findModuleAddresses(absolute));
     }
     if (/\.mdx?$/.test(path)) this.#addAddresses(findFrontmatterScripts(source, path));
     if (path.endsWith(".md")) return;
@@ -2188,7 +2200,7 @@ class BrowserModuleCollector {
 
   #reportUnread(source: string, path: string, error: unknown): void {
     // The text still shows the addresses that it names.
-    this.#markNamed(findModuleAddresses(source));
+    if (this.#input.withPageFiles) this.#markNamed(findModuleAddresses(source));
     if (error instanceof UncheckedFileError) {
       this.#provisional = true;
       this.#markOpen(path);
@@ -2200,7 +2212,10 @@ class BrowserModuleCollector {
     if (!this.#input.withPageFiles) return;
     for (const named of new Set(addresses)) {
       const { address } = plainAddress(named);
-      this.#markFiles(resolveAddress(address, this.#project, "browser").files, accepts);
+      for (const project of this.#lookupOrders) {
+        this.#markFiles(resolveAddress(address, project, "browser").files, accepts);
+      }
+      this.#markFiles(this.#findJson(address), accepts);
       // Other code can add a file to a folder that is stored without its last slash.
       if (!LAST_EXTENSION.test(address)) this.#markPattern(`${address}/${UNREAD_REST}`, accepts);
     }
@@ -2218,11 +2233,29 @@ class BrowserModuleCollector {
       return;
     }
     const kind = accepts ? "\0passed" : "";
-    for (const folder of listModuleSourceStems(split.folder, this.#input.hostedRelease)) {
-      if (findByStart(this.#sortedPaths, folder).length === 0) continue;
+    for (const folder of this.#listLookupFolders(split.folder)) {
       const targets = this.#matchOnce({ ...split, folder }, this.#markedPatterns, kind);
-      this.#markFiles(targets, accepts);
+      // Below the project folder itself, the lookup only finds its own files.
+      const found = folder === "" ? targets.filter((path) => !path.includes("/")) : targets;
+      this.#markFiles(found, accepts);
     }
+  }
+
+  /** The folders with files in which the module server looks for a file of this folder. */
+  #listLookupFolders(folder: string): readonly string[] {
+    const known = this.#lookupFolders.get(folder);
+    if (known) return known;
+    const folders = listModuleSourceStems(folder)
+      .filter((next) => findByStart(this.#sortedPaths, next).length > 0);
+    this.#lookupFolders.set(folder, folders);
+    return folders;
+  }
+
+  /** The module server also finds `lib/a.json` for `lib/a`. */
+  #findJson(address: string): string[] {
+    const stem = address.slice(MODULE_ROOT.length).replace(/\.js$/, "");
+    return listModuleSourceStems(stem).map((next) => `${next}.json`)
+      .filter((path) => this.#project.paths.has(path));
   }
 
   #markFiles(files: readonly string[], accepts?: PathFilter): void {
