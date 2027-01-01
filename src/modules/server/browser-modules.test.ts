@@ -2552,6 +2552,26 @@ describe("browser modules", () => {
     }
   });
 
+  it("finds the file that the module server sends for an address", async () => {
+    const empty = "export {};";
+    const { findFile } = await collect({
+      "lib/value.ts": empty,
+      "lib/value.js": empty,
+      "lib/only.js": empty,
+      "pages/index.tsx": "export default () => null;",
+    });
+    for (
+      const [address, file] of [
+        ["lib/value.js", "lib/value.ts"],
+        ["lib/value.js.js", "lib/value.js"],
+        ["lib/value.ts", "lib/value.ts"],
+        ["lib/value", "lib/value.ts"],
+        ["lib/only.js", "lib/only.js"],
+        ["lib/missing.js", undefined],
+      ]
+    ) assertEquals(findFile(`/_vf_modules/${address}`), file, address);
+  });
+
   it("links server code to what its computed imports can load", async () => {
     const island = `"use client"; export default () => null;`;
     const page = (name: string) =>

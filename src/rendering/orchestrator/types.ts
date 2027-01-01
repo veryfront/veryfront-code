@@ -6,7 +6,7 @@ import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { RenderResult } from "#veryfront/types";
 import type { BuildVersion } from "#veryfront/utils/version.ts";
-import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
+import type { PageFileManifest } from "#veryfront/release-assets/client-module-map.ts";
 import type { DependencyPinningSourceInput } from "#veryfront/transforms/esm/package-registry.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 
@@ -92,7 +92,7 @@ export interface RenderOptions {
   /** Release ID for production renders (drives release asset manifest consumption) */
   releaseId?: string;
   /** Request-scoped ready release asset manifest, shared by cache keys and HTML generation. */
-  releaseAssetManifest?: ReleaseAssetManifest | null;
+  releaseAssetManifest?: PageFileManifest | null;
   /** Skip cache check in pipeline (cache already checked by Renderer) */
   skipCacheCheck?: boolean;
   /** Skip cache persistence (used for prefetch/aux renders like CSS generation) */
@@ -180,4 +180,6 @@ export interface PageDataResponse {
    * key leaves out. Absent means that it may depend on them. Not sent to the browser.
    */
   ignoresLeftOutParams?: boolean;
+  /** True when a file could not be read, so a later visit can list others. Not sent. */
+  hasPartialFileList?: boolean;
 }

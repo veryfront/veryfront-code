@@ -59,6 +59,10 @@ export interface StoredSite {
   hostExecution?: boolean;
   /** Whether the server runs without the proxy in front of it. */
   standalone?: boolean;
+  /** The folder of the project's own build. */
+  outDir?: string;
+  /** Files that can't be read while they are in this set. */
+  unreadable?: ReadonlySet<string>;
 }
 
 export type SiteRequest = (
@@ -95,6 +99,8 @@ async function serveStoredSite(
     normalizeUrl,
     hostExecution = true,
     standalone = false,
+    outDir,
+    unreadable = new Set(),
   }: StoredSite,
   run: RunSite,
 ): Promise<void> {
@@ -118,13 +124,15 @@ async function serveStoredSite(
     Promise.resolve(
       Object.entries(files).map(([path, content]) => ({
         path,
-        content,
+        content: unreadable.has(path) ? undefined : content,
         size: content.length,
         updated_at: "2026-01-01T00:00:00Z",
       })),
     );
   const read = (path: string) =>
-    files[path] === undefined
+    unreadable.has(path)
+      ? Promise.reject(new Error("The storage did not answer"))
+      : files[path] === undefined
       ? Promise.reject(new Error(`404 Not Found: ${path}`))
       : Promise.resolve(files[path]);
   const readBytes = async (path: string) => new TextEncoder().encode(await read(path));
@@ -172,7 +180,14 @@ async function serveStoredSite(
     projectId,
     adapter: { ...await runtime.get(), fs: wrapFSAdapter(adapter) },
     securityConfig: null,
-    config: { router, app, directories, experimental: { rsc }, middleware: { normalizeUrl } },
+    config: {
+      router,
+      app,
+      directories,
+      build: outDir ? { outDir } : undefined,
+      experimental: { rsc },
+      middleware: { normalizeUrl },
+    },
     isLocalProject: false,
     isProxyMode: standalone ? false : undefined,
     allowHostProjectCodeExecution: hostExecution,

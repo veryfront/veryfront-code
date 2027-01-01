@@ -20,7 +20,8 @@ export function getPageFileListVariant(
   manifest?: PageFileManifest | null,
 ): string {
   if (!isPageFileListsEnabled(projectId)) return "";
-  return manifest?.links ? "pf" : "pf0";
+  if (!manifest?.links) return "pf0";
+  return manifest.isPartial ? "pf1" : "pf";
 }
 
 /** Whether pages of this project list only their own files. Read on every call. */

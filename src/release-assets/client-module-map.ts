@@ -6,12 +6,16 @@ import { normalizeLogicalPath } from "./route-path.ts";
 export interface ModuleLinks {
   server: ReadonlyMap<string, readonly string[]>;
   browser: ReadonlyMap<string, readonly string[]>;
-  /** Server files with an import that can name any file. */
+  /** Files with imports that can name any file, or whose imports are not known. */
   open: ReadonlySet<string>;
 }
 
 /** A manifest whose pages list only their own files. */
-export type PageFileManifest = ReleaseAssetManifest & { links?: ModuleLinks };
+export type PageFileManifest = ReleaseAssetManifest & {
+  links?: ModuleLinks;
+  /** True when a file could not be read just now, so `links` is not complete. */
+  isPartial?: boolean;
+};
 
 export interface BuildReleaseAssetModulesOptions {
   /** The page with its layouts and wrappers, for a page that lists only its own files. */
@@ -24,7 +28,7 @@ export interface BuildReleaseAssetModulesOptions {
 
 /**
  * What the browser loads for a page: below server code, only the client files it reaches.
- * Null when server code can load a file that is not known here.
+ * Null when a file of the page can load others that are not known here.
  */
 function listOwnFiles(links: ModuleLinks, files: readonly string[]): Set<string> | null {
   const pageFiles = files.map(normalizeLogicalPath);

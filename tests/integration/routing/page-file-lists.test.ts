@@ -10,7 +10,15 @@ import {
   getPageFileListVariant,
   PAGE_FILE_LISTS_ENV,
 } from "#veryfront/release-assets/page-file-lists-setting.ts";
-import { registerManifestFetcherForRelease } from "#veryfront/release-assets/manifest-cache.ts";
+import {
+  registerManifestFetcherForRelease,
+  type ReleaseAssetManifestFetchResult,
+} from "#veryfront/release-assets/manifest-cache.ts";
+import {
+  __registerLogRecordEmitter,
+  __resetLogRecordEmitterForTests,
+} from "#veryfront/utils/logger/logger.ts";
+import { RESOURCE_NOT_FOUND } from "#veryfront/errors";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import { buildRenderCachePrefix } from "#veryfront/cache/keys/builders/render.ts";
 import type { PageFileManifest } from "#veryfront/release-assets/client-module-map.ts";
@@ -113,7 +121,7 @@ async function findBroken(request: SiteRequest, address: string): Promise<string
     if (response.status !== 200) broken.push(`${response.status} ${url}`);
     for (const [, specifier] of code.matchAll(/(?:from|import|import\()\s*["']([^"']+)["']/g)) {
       const found = new URL(specifier!, `http://localhost${url}`);
-      if (found.host !== "localhost" || !/^\/_v/.test(found.pathname)) continue;
+      if (found.host !== "localhost" || !found.pathname.startsWith("/_v")) continue;
       if (!found.pathname.startsWith("/_vf_modules/_")) seen.add(found.pathname + found.search);
     }
   }
@@ -132,7 +140,12 @@ async function withSite(
   files: Record<string, string>,
   visit: (site: Visit) => Promise<void>,
   setting = "*",
-  options: { standalone?: boolean; app?: string } = {},
+  options: {
+    standalone?: boolean;
+    app?: string;
+    outDir?: string;
+    unreadable?: ReadonlySet<string>;
+  } = {},
 ): Promise<void> {
   const router = mode === "pages" ? "pages" : "app";
   const rsc = mode !== "app without RSC";
@@ -154,6 +167,8 @@ async function withSite(
         allHandlers: true,
         directories,
         standalone: options.standalone,
+        outDir: options.outDir,
+        unreadable: options.unreadable,
       },
       async (request) =>
         await visit({
@@ -349,7 +364,7 @@ describe("files that a published page lists", () => {
   it("sends no listed file while the release's list can't be read", async () => {
     for (const mode of ["pages", "app"] as const) {
       await withSite(mode, makeFiles(mode), async ({ request, releaseId }) => {
-        registerManifestFetcherForRelease(releaseId, () => Promise.resolve(null));
+        registerManifestFetcherForRelease(releaseId, () => Promise.reject(new Error("no answer")));
         const addresses = ["/_vf_modules/components/Other.js", "/_veryfront/pages/other.js"];
         if (mode === "app") {
           addresses.push(
@@ -370,6 +385,104 @@ describe("files that a published page lists", () => {
         assertEquals((await request("/other")).status, 200);
       });
     }
+  });
+
+  it("opens client pages as before when the release has no list", async () => {
+    const missing = RESOURCE_NOT_FOUND.create({ detail: "missing", status: 404 });
+    const fetchers: Array<() => Promise<ReleaseAssetManifestFetchResult | null>> = [
+      () => Promise.resolve(null),
+      () => Promise.resolve({ state: "building", manifest_version: 1, manifest: null }),
+      () => Promise.reject(missing),
+    ];
+    for (const fetcher of fetchers) {
+      await withSite("app", makeFiles("app"), async ({ request, releaseId }) => {
+        registerManifestFetcherForRelease(releaseId, fetcher);
+        for (
+          const address of [
+            "/client",
+            "/_veryfront/rsc/module?rel=app/client/page.tsx",
+            "/_veryfront/rsc/manifest",
+          ]
+        ) {
+          const response = await request(address);
+          assertEquals(response.status, 200, address);
+          await response.body?.cancel();
+        }
+      });
+    }
+  });
+
+  it("keeps other addresses closed while a file can't be read", async () => {
+    const unreadable = new Set(["components/Other.tsx"]);
+    const other = "/_vf_modules/components/Frame.js";
+    const now = Date.now;
+    const reported: unknown[] = [];
+    __registerLogRecordEmitter((entry) => {
+      if (entry.message === "Page file list is not whole") reported.push(entry.context);
+    });
+    try {
+      await withSite("pages", makeFiles("pages"), async (healthy) => {
+        await withSite(
+          "pages",
+          makeFiles("pages"),
+          async ({ request, modules, projectId, releaseId }) => {
+            const first = await request(other);
+            assertEquals([first.status, first.headers.get("cache-control")], [503, "no-store"]);
+            await first.body?.cancel();
+            const html = await (await request("/")).text();
+            assertStringIncludes(html, "TEXT_home");
+            assert(names(listOf(html))?.includes("components/Shared.tsx"));
+            assert(!html.includes(modules["components/Other.tsx"]!.contentHash));
+            // Another release does not notice.
+            assertEquals((await healthy.request(other)).status, 404);
+            assertEquals((await healthy.request("/other")).status, 200);
+
+            unreadable.clear();
+            Date.now = () => now() + 3_000;
+            assertEquals((await request(other)).status, 404);
+            assertEquals(names(listOf(await (await request("/other")).text())), [
+              "components/Frame.tsx",
+              "components/Other.tsx",
+              "lib/value.ts",
+              "pages/layout.tsx",
+              "pages/other.tsx",
+            ]);
+            // Once for the release, without the file.
+            assertEquals(reported, [
+              {
+                projectId,
+                releaseId,
+                reason: "read",
+                addresses: "closed",
+              },
+            ]);
+          },
+          "*",
+          { unreadable },
+        );
+      });
+    } finally {
+      Date.now = now;
+      __resetLogRecordEmitterForTests();
+    }
+  });
+
+  it("keeps addresses closed when a file never compiles", async () => {
+    const files = {
+      ...makeFiles("pages"),
+      "components/Bad.tsx": "export default function Bad( {",
+      "pages/bad.tsx": OTHER("../").replace("Other.tsx", "Bad.tsx"),
+    };
+    await withSite("pages", files, async ({ request, modules }) => {
+      for (const name of ["Frame", "Other", "Bad"]) {
+        const response = await request(`/_vf_modules/components/${name}.js`);
+        assertEquals(response.status, 404, name);
+        await response.body?.cancel();
+      }
+      const html = await (await request("/")).text();
+      assert(names(listOf(html))?.includes("components/Shared.tsx"));
+      assert(!html.includes(modules["components/Other.tsx"]!.contentHash));
+    });
   });
 
   it("lists files again as soon as their addresses close", async () => {
@@ -446,10 +559,18 @@ describe("files that a published page lists", () => {
       ...makeFiles("pages"),
       "dist/_veryfront/hydration-runtime.0123abcd.js": "export {};",
     };
-    await withSite("pages", files, async ({ request }) => {
-      const lists = names(listOf(await (await request("/")).text()));
-      assert(lists?.includes("components/Other.tsx"), String(lists));
-    });
+    for (const outDir of [undefined, "dist/", "./dist/."]) {
+      await withSite(
+        "pages",
+        files,
+        async ({ request }) => {
+          const lists = names(listOf(await (await request("/")).text()));
+          assert(lists?.includes("components/Other.tsx"), String(lists));
+        },
+        "*",
+        { outDir },
+      );
+    }
   });
 
   it("lists a page's own files in its page data", async () => {

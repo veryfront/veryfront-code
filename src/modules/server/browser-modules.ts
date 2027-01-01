@@ -1432,7 +1432,11 @@ class BrowserModuleCollector {
         ? new Set([...this.#browser].filter(isOpenFolder))
         : this.#addressed,
       links: this.#links,
-      findFile: (address) => resolveAddress(address, this.#project, "browser").files[0],
+      findFile: (address) => {
+        const { files } = resolveAddress(address, this.#project, "browser");
+        // The module server reads `a.js` as `a`, and finds `a.ts` before `a.js`.
+        return address.endsWith(".js") ? files.at(-1) : files[0];
+      },
       bundleable: server ? this.#listBundleable(server) : this.#browser,
       complete: this.#complete,
       provisional: this.#provisional,
@@ -1833,6 +1837,7 @@ class BrowserModuleCollector {
 
   #reportFailure(message: string, path: string, error: unknown): void {
     this.#complete = false;
+    this.#links.open.add(path);
     logger.warn(message, { path, error: error instanceof Error ? error.message : String(error) });
   }
 
@@ -2106,8 +2111,10 @@ class BrowserModuleCollector {
   }
 
   #reportUnread(path: string, error: unknown): void {
-    if (error instanceof UncheckedFileError) this.#provisional = true;
-    else this.#reportFailure("Imports could not be read", path, error);
+    if (error instanceof UncheckedFileError) {
+      this.#provisional = true;
+      this.#links.open.add(path);
+    } else this.#reportFailure("Imports could not be read", path, error);
   }
 }
 

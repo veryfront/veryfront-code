@@ -2,9 +2,13 @@
 
 import type { VeryfrontConfig } from "#veryfront/config";
 import { registerLRUCache } from "#veryfront/cache";
-import { join } from "#veryfront/compat/path/index.ts";
+import { join, resolve } from "#veryfront/compat/path/index.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
-import { getReadyManifestForRenderAsync } from "#veryfront/release-assets/manifest-cache.ts";
+import {
+  getReadyManifestForRenderAsync,
+  isManifestUnread,
+} from "#veryfront/release-assets/manifest-cache.ts";
+import { pathBelowRoot } from "#veryfront/release-assets/route-path.ts";
 import type { PageFileManifest } from "#veryfront/release-assets/client-module-map.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import { isPageFileListsEnabled } from "#veryfront/release-assets/page-file-lists-setting.ts";
@@ -271,9 +275,10 @@ async function limitManifestToBrowserModules(
   scope: BrowserModuleScope,
 ): Promise<ReleaseAssetManifest> {
   const collected = hasTrustedBuilder(manifest) ? await getBrowserModules(scope) : null;
-  if (
-    !collected?.complete || collected.provisional || hasOutdatedMdx(manifest, collected)
-  ) return withoutModules(manifest);
+  if (!collected || hasOutdatedMdx(manifest, collected)) return withoutModules(manifest);
+  // Pages that list only their own files can do so for all files that could be read.
+  const isPartial = !collected.complete || collected.provisional;
+  if (isPartial && !canListOwnFiles(collected, scope)) return withoutModules(manifest);
 
   let limited = manifests.get(manifest)?.get(collected);
   if (!limited) {
@@ -294,12 +299,16 @@ async function limitManifestToBrowserModules(
 }
 
 /** True when the release brings a browser runtime of its own, which may need the full list. */
-function hasOwnRuntime(sourcePaths: ReadonlySet<string>, config?: VeryfrontConfig): boolean {
-  const folder = `${config?.build?.outDir ?? "dist"}/_veryfront/`.replace(/^(?:\.?\/)+/, "");
-  return [...sourcePaths].some((path) =>
-    path.startsWith(folder) &&
-    isVersionedProdHydrationModulePath(`/_veryfront/${path.slice(folder.length)}`)
-  );
+function hasOwnRuntime(
+  sourcePaths: ReadonlySet<string>,
+  { projectDir, config }: Pick<BrowserModuleScope, "projectDir" | "config">,
+): boolean {
+  const folder = resolve(projectDir, config?.build?.outDir || "dist", "_veryfront");
+  return [...sourcePaths].some((path) => {
+    if (!path.includes("_veryfront/")) return false;
+    const file = pathBelowRoot(resolve(projectDir, path), folder);
+    return file !== null && isVersionedProdHydrationModulePath(`/_veryfront/${file}`);
+  });
 }
 
 function hasRootMiddleware(sourcePaths: ReadonlySet<string>, config?: VeryfrontConfig): boolean {
@@ -307,12 +316,38 @@ function hasRootMiddleware(sourcePaths: ReadonlySet<string>, config?: VeryfrontC
     Boolean(config?.middleware?.custom?.length);
 }
 
+function canListOwnFiles(collected: ProjectBrowserModules, scope: BrowserModuleScope): boolean {
+  return isPageFileListsEnabled(scope.projectId) &&
+    hasRootMiddleware(collected.sourcePaths, scope.config) &&
+    !hasOwnRuntime(collected.sourcePaths, scope);
+}
+
 /** Whether pages of a release can list only their own files. Unknown counts as true. */
 export async function needsOwnFileLists(scope: BrowserModuleScope): Promise<boolean> {
   const collected = await getBrowserModules(scope);
-  return !collected ||
-    (hasRootMiddleware(collected.sourcePaths, scope.config) &&
-      !hasOwnRuntime(collected.sourcePaths, scope.config));
+  return !collected || canListOwnFiles(collected, scope);
+}
+
+type ListProblem = "manifest" | "files" | "read" | "unchecked" | "release" | "runtime";
+const reportedProblems = new LRUCache<string, true>({ maxEntries: MAX_CACHED_PROJECTS });
+registerLRUCache("page-file-list-problems", reportedProblems);
+
+/**
+ * Say once per release and reason that its list is not whole. `read` and `unchecked` name
+ * files that are tried again, `manifest` and `files` a whole list. With `release` and
+ * `runtime`, pages load files by their addresses for as long as the release is used: it has
+ * no usable list, or a browser runtime of its own.
+ */
+function reportListProblem(scope: BrowserModuleScope, reason: ListProblem): void {
+  const key = JSON.stringify([scope.projectId, scope.releaseId, reason]);
+  if (reportedProblems.get(key)) return;
+  reportedProblems.set(key, true);
+  logger.warn("Page file list is not whole", {
+    projectId: scope.projectId,
+    releaseId: scope.releaseId,
+    reason,
+    addresses: reason === "release" || reason === "runtime" ? "open" : "closed",
+  });
 }
 
 const ownFileManifests = new WeakMap<ReleaseAssetManifest, PageFileManifest>();
@@ -323,13 +358,25 @@ async function withOwnFileLists(
   scope: BrowserModuleScope,
 ): Promise<PageFileManifest> {
   if (!isPageFileListsEnabled(scope.projectId)) return manifest;
+  const collected = await getBrowserModules(scope);
+  if (!collected) {
+    reportListProblem(scope, "files");
+    return withoutModules(manifest);
+  }
+  if (!hasRootMiddleware(collected.sourcePaths, scope.config)) return manifest;
+  if (hasOwnRuntime(collected.sourcePaths, scope)) {
+    reportListProblem(scope, "runtime");
+    return manifest;
+  }
   // Pages that list nothing load every file by its address.
-  if (Object.keys(manifest.modules).length === 0) return manifest;
+  if (Object.keys(manifest.modules).length === 0) {
+    reportListProblem(scope, "release");
+    return manifest;
+  }
+  if (!collected.complete) reportListProblem(scope, "read");
+  if (collected.provisional) reportListProblem(scope, "unchecked");
   const known = ownFileManifests.get(manifest);
   if (known) return known;
-  const collected = await getBrowserModules(scope);
-  if (!collected) return withoutModules(manifest);
-  if (!await needsOwnFileLists(scope)) return manifest;
   logger.info("Pages of this release list only their own files", {
     projectId: scope.projectId,
     releaseId: scope.releaseId,
@@ -337,7 +384,11 @@ async function withOwnFileLists(
     namedByAddress: Object.keys(manifest.modules)
       .filter((path) => collected.addressed.has(path)).length,
   });
-  const own = { ...manifest, links: collected.links };
+  const own = {
+    ...manifest,
+    links: collected.links,
+    isPartial: !collected.complete || collected.provisional,
+  };
   ownFileManifests.set(manifest, own);
   return own;
 }
@@ -360,9 +411,18 @@ export async function getReleaseManifestForPage(
     // The module server also tries again early. Both have to know the same list.
     refreshCachedNull: isPageFileListsEnabled(scope.projectId),
   });
-  if (!manifest) return null;
   const { adapter, projectDir, projectId, studioEmbed, ...rest } = scope;
-  if (!adapter || !projectDir || !projectId) return studioEmbed ? null : withoutModules(manifest);
+  const isScoped = adapter && projectDir && projectId;
+  if (!manifest) {
+    if (isScoped && releaseId && isPageFileListsEnabled(projectId)) {
+      const release = { ...rest, adapter, projectDir, projectId, releaseId };
+      if (await needsOwnFileLists(release)) {
+        reportListProblem(release, isManifestUnread(releaseId) ? "manifest" : "release");
+      }
+    }
+    return null;
+  }
+  if (!isScoped) return studioEmbed ? null : withoutModules(manifest);
   const files = { ...rest, adapter, projectDir, projectId, releaseId };
   const limited = await limitManifestToBrowserModules(manifest, files);
   const own = await withOwnFileLists(limited, files);

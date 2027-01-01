@@ -19,6 +19,7 @@
  * @module release-assets/manifest-cache
  */
 
+import { isVeryfrontError } from "#veryfront/errors/http-error.ts";
 import { serverLogger } from "#veryfront/utils/logger/index.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { registerLRUCache } from "#veryfront/cache";
@@ -56,6 +57,8 @@ interface CacheEntry {
   expiresAt: number;
   /** Absolute timestamp after which ready entries should refresh in the background. */
   refreshAfter?: number;
+  /** True when the manifest could not be read, which says nothing about the release. */
+  isUnread?: boolean;
 }
 
 const manifestCache = new LRUCache<string, CacheEntry>({ maxEntries: MAX_CACHED_MANIFESTS });
@@ -377,9 +380,12 @@ export async function getReadyManifestForBrowserModuleAdmission(
   return await getReadyManifestAsync(releaseId, options);
 }
 
-/** True when a server that can load this release's manifest has registered for it. */
-export function hasManifestFetcher(releaseId: string): boolean {
-  return fetcherRegistry.get(releaseId) !== undefined;
+/** True when the last read of a manifest failed, and not when the release has none. */
+export function isManifestUnread(releaseId: string): boolean {
+  const active = fetcherRegistry.get(releaseId);
+  if (!active) return false;
+  const entry = manifestCache.get(cacheKey(releaseId));
+  return entry?.ownerToken !== active.token || entry.isUnread === true;
 }
 
 function scheduleFetch(releaseId: string): void {
@@ -494,7 +500,8 @@ function fetchManifest(releaseId: string): Promise<ReleaseAssetManifest | null> 
         error: error instanceof Error ? error.message : String(error),
       });
       markManifestDecision("fetch_failed");
-      cacheNonReadyManifest(releaseId, active.token);
+      const isMissing = isVeryfrontError(error) && error.status === 404;
+      cacheNonReadyManifest(releaseId, active.token, !isMissing);
       return null;
     } finally {
       const current = inFlight.get(releaseId);
@@ -582,7 +589,11 @@ function normalizeManifestState(state: string): string {
     "unknown";
 }
 
-function cacheNonReadyManifest(releaseId: string, ownerToken: symbol): void {
+function cacheNonReadyManifest(
+  releaseId: string,
+  ownerToken: symbol,
+  isUnread = false,
+): void {
   const now = Date.now();
   manifestCache.set(cacheKey(releaseId), {
     releaseId,
@@ -590,6 +601,7 @@ function cacheNonReadyManifest(releaseId: string, ownerToken: symbol): void {
     manifest: null,
     expiresAt: now + NON_READY_TTL_MS,
     refreshAfter: now + NON_READY_REVALIDATE_MS,
+    isUnread,
   });
 }
 

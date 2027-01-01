@@ -544,7 +544,7 @@ async function resolveUncachedPageData(
   markRequestProfilePhase("page_data.resolve", performance.now() - startedAt);
 
   const bodyStart = performance.now();
-  const { serverData, ignoresLeftOutParams, ...clientPageData } = pageData;
+  const { serverData, ignoresLeftOutParams, hasPartialFileList, ...clientPageData } = pageData;
   const body = JSON.stringify(clientPageData);
   const etag = computeEtag(body);
   markRequestProfilePhase("page_data.serialize", performance.now() - bodyStart);
@@ -554,7 +554,7 @@ async function resolveUncachedPageData(
     etag,
     expiresAt: Date.now() + cachePolicy.ttlMs,
     staleUntil: Date.now() + cachePolicy.ttlMs + cachePolicy.staleMs,
-    cacheable: serverData !== true &&
+    cacheable: serverData !== true && hasPartialFileList !== true &&
       !(cachePolicy.needsFileList && pageData.releaseAssetModules === undefined),
     ignoresLeftOutParams: ignoresLeftOutParams === true,
   };

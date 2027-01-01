@@ -2419,6 +2419,7 @@ export class RenderPipeline {
         pageFiles: [pagePath, appPath, errorPath, ...layouts.map(({ path }) => path)]
           .filter((path) => path !== undefined),
       }),
+      ...(options?.releaseAssetManifest?.isPartial ? { hasPartialFileList: true } : {}),
       headings,
       css,
       cssAction,
