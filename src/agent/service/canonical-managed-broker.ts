@@ -22,7 +22,7 @@ import {
   parseRuntimePreparationData,
 } from "../hosted/executor-runtime-prepare-schema.ts";
 import { BrokerIngressError, type BrokerRuntimeAgentIngress } from "./broker-ingress.ts";
-import { createManagedBrokerHandler } from "./managed-broker-handler.ts";
+import { createCanonicalAdmissionManagedBrokerHandler } from "./managed-broker-handler.ts";
 import {
   type ManagedBrokerRunScope,
   resolveManagedBrokerRunScope,
@@ -32,7 +32,7 @@ type Start = Omit<
   ManagedExecutorStartInput,
   "state" | "persistence" | "bindSessionOwnedWork"
 >;
-type HandlerOptions<T> = Parameters<typeof createManagedBrokerHandler<T>>[0];
+type HandlerOptions<T> = Parameters<typeof createCanonicalAdmissionManagedBrokerHandler<T>>[0];
 
 /**
  * Signed canonical admission with API-owned lifecycle, append cursors and persistence.
@@ -87,7 +87,7 @@ export function createCanonicalManagedBrokerHandler<T>(
   const runtimeObservations = options.runtimeObservations === true;
   const accountAgentPublications = options.accountAgentPublications === true;
   const resolveIngressOptions = options.resolveIngressOptions;
-  return createManagedBrokerHandler({
+  return createCanonicalAdmissionManagedBrokerHandler({
     broker: options.broker,
     responseMode: options.responseMode,
     maxActiveRuns: options.maxActiveRuns,
@@ -293,7 +293,7 @@ export function createCanonicalManagedBrokerHandler<T>(
                 ...start.installation.grant,
                 execution: {
                   ...execution,
-                  userId: run.requestedByUserId,
+                  userId: run.requestedByUserId ?? undefined,
                   projectSlug: run.project.projectSlug,
                 },
               },

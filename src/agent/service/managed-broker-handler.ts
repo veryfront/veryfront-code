@@ -82,8 +82,7 @@ export interface ManagedExecutorStarter {
   ): Promise<ManagedExecutorRuntime>;
 }
 
-/** Handles signed run invocations with configured detached or request-owned SSE responses. */
-export function createManagedBrokerHandler<TAuthorization>(options: {
+type ManagedBrokerHandlerOptions<TAuthorization> = {
   broker: ManagedExecutorStarter;
   /** Trusted inference destination; omitted legacy callers retain host-environment routing. */
   inferenceApiBaseUrl?: string;
@@ -97,7 +96,10 @@ export function createManagedBrokerHandler<TAuthorization>(options: {
   resolveIngressOptions(input: {
     request: Request;
     runId: string;
-  }): Omit<BrokerRuntimeAgentIngressOptions<TAuthorization>, "expectedRunId">;
+  }): Omit<
+    BrokerRuntimeAgentIngressOptions<TAuthorization>,
+    "expectedRunId" | "allowRequesterFreeRuns"
+  >;
   prepare(input: {
     ingress: BrokerRuntimeAgentIngress<TAuthorization>;
     signal: AbortSignal;
@@ -106,7 +108,29 @@ export function createManagedBrokerHandler<TAuthorization>(options: {
   approvalApiBaseUrl?: string;
   approvalFetch?: typeof fetch;
   onExecutionError?: (error: unknown, runId: string) => void;
-}) {
+};
+
+/** Handles signed run invocations with configured detached or request-owned SSE responses. */
+export function createManagedBrokerHandler<TAuthorization>(
+  options: ManagedBrokerHandlerOptions<TAuthorization>,
+) {
+  return createBrokerHandler(options, undefined);
+}
+
+/**
+ * The canonical broker claims its admission cursor before execution, so only it
+ * may accept invocations that carry no personal requester.
+ */
+export function createCanonicalAdmissionManagedBrokerHandler<TAuthorization>(
+  options: ManagedBrokerHandlerOptions<TAuthorization>,
+) {
+  return createBrokerHandler(options, true);
+}
+
+function createBrokerHandler<TAuthorization>(
+  options: ManagedBrokerHandlerOptions<TAuthorization>,
+  allowRequesterFreeRuns: true | undefined,
+) {
   const inferenceApiBaseUrl = options.inferenceApiBaseUrl;
   return createManagedBrokerIngressHandler({
     ...options,
@@ -126,6 +150,7 @@ export function createManagedBrokerHandler<TAuthorization>(options: {
       }
       const ingress = await parseBrokerRuntimeAgentIngress(request, {
         ...options.resolveIngressOptions({ request, runId }),
+        allowRequesterFreeRuns,
         expectedRunId: runId,
         signal,
       });

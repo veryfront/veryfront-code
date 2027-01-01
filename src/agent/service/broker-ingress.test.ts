@@ -3,6 +3,7 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createControlPlaneSignature } from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
 import { BrokerIngressError, parseBrokerRuntimeAgentIngress } from "./broker-ingress.ts";
+import { createManagedBrokerHandler } from "./managed-broker-handler.ts";
 
 import {
   invocation,
@@ -14,6 +15,72 @@ import {
 } from "./broker-ingress.test-helpers.ts";
 
 describe("managed broker ingress", () => {
+  it("refuses requester-free dispatch by default and with a personal credential", async () => {
+    const body = invocation({
+      run: {
+        ...invocation().run,
+        requestedByUserId: null,
+        eventCursor: {
+          canonicalRunId: "30000000-3000-4000-8000-300000000001",
+          latestEventId: 0,
+          latestExternalEventSequence: 0,
+        },
+      },
+      allowDelegation: false,
+    });
+    const ordinary = await signedRequest(body);
+    await assertIngressError(
+      () => parseBrokerRuntimeAgentIngress(ordinary.request, options(ordinary.publicKeyPem)),
+      403,
+      "BROKER_INGRESS_SCOPE_DENIED",
+    );
+    const personal = await signedRequest(body);
+    personal.request.headers.set("x-veryfront-delegated-user-token", "personal-credential");
+    await assertIngressError(
+      () =>
+        parseBrokerRuntimeAgentIngress(personal.request, {
+          ...options(personal.publicKeyPem),
+          allowRequesterFreeRuns: true,
+        }),
+      403,
+      "BROKER_INGRESS_SCOPE_DENIED",
+    );
+  });
+
+  it("keeps requester-free dispatch closed on the generic managed broker handler", async () => {
+    const signed = await signedRequest(invocation({
+      run: {
+        ...invocation().run,
+        requestedByUserId: null,
+        eventCursor: {
+          canonicalRunId: "30000000-3000-4000-8000-300000000001",
+          latestEventId: 0,
+          latestExternalEventSequence: 0,
+        },
+      },
+      allowDelegation: false,
+    }));
+    let prepared = 0;
+    const managed = createManagedBrokerHandler({
+      responseMode: "sse",
+      broker: { start: () => Promise.reject(new Error("must not start")) },
+      // A caller outside the type system cannot opt this handler in.
+      resolveIngressOptions: () =>
+        ({ ...options(signed.publicKeyPem), allowRequesterFreeRuns: true }) as never,
+      prepare: () => {
+        prepared++;
+        return Promise.reject(new Error("must not prepare"));
+      },
+    });
+    try {
+      const response = await managed.handle(signed.request);
+      assertEquals(response.status, 403);
+      assertEquals(prepared, 0);
+    } finally {
+      await managed.close();
+    }
+  });
+
   it("retains terminal authority only for the broker and trusted scope verifier", async () => {
     const signed = await signedRequest();
     signed.request.headers.set("x-veryfront-run-terminal-token", "terminal-only-token");

@@ -61,6 +61,7 @@ export async function fixture(input: {
   binding?: false | Record<string, unknown>;
   /** Dispatch the source project's own agent instead of a publication. */
   sameProject?: boolean;
+  requesterFree?: boolean;
   /** Sign a binding even on a same-project run. */
   forceBinding?: boolean;
   status?: string;
@@ -101,6 +102,7 @@ export async function fixture(input: {
   const body: Record<string, unknown> = invocation({
     run: {
       ...base.run,
+      ...(input.requesterFree ? { requestedByUserId: null } : {}),
       ...(input.deadline === undefined ? {} : { effectiveDeadlineAt: input.deadline }),
       ...(input.cursor === false ? {} : {
         eventCursor: {
@@ -115,6 +117,7 @@ export async function fixture(input: {
       },
     },
     ...(input.sameProject ? {} : { sourceProject }),
+    ...(input.requesterFree ? { allowDelegation: false } : {}),
     agentEntrypoint: { path: "agents/selected.ts" },
     ...(input.forwardedProps ? { forwardedProps: input.forwardedProps } : {}),
     ...(input.resume

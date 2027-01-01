@@ -52,6 +52,47 @@ async function fixture(
 }
 
 describe("canonical API tools", () => {
+  it("keeps requester-free tool calls bound to the project and run without a person", async () => {
+    const base = invocation();
+    const signed = await signedRequest(invocation({
+      run: {
+        ...base.run,
+        requestedByUserId: null,
+        eventCursor: {
+          canonicalRunId: "30000000-3000-4000-8000-300000000001",
+          latestEventId: 0,
+          latestExternalEventSequence: 0,
+        },
+      },
+      allowDelegation: false,
+      tools: [{ name: "review_claim", parameters: { type: "object" } }],
+    }));
+    const ingress = await parseBrokerRuntimeAgentIngress(signed.request, {
+      ...options(signed.publicKeyPem),
+      allowRequesterFreeRuns: true,
+    });
+    let calls = 0;
+    const capability = createCanonicalApiToolSource({
+      ingress,
+      signal: new AbortController().signal,
+      waitForToolResult: async () => {
+        calls++;
+        return { result: "ok", isError: false };
+      },
+    });
+    assertEquals(capability.context.userId, undefined);
+    const context = { ...capability.context, toolCallId: "tool-1" };
+    await assertRejects(() =>
+      capability.source.executeTool("review_claim", {}, {
+        ...context,
+        userId: "person",
+      })
+    );
+    assertEquals(calls, 0);
+    assertEquals(await capability.source.executeTool("review_claim", {}, context), "ok");
+    assertEquals(calls, 1);
+  });
+
   it("binds the consuming identity and keeps credentials out of its catalog", async () => {
     const f = await fixture();
     assertEquals(f.capability.context.projectId, projectId);

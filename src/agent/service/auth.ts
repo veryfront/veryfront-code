@@ -306,7 +306,14 @@ export type HostedServiceJwtError = {
 
 /** Result returned from hosted service jwt. */
 export type HostedServiceJwtResult =
-  | { success: true; userId: string; email: string; token: string }
+  | {
+    success: true;
+    userId: string;
+    email: string;
+    token: string;
+    /** The bearer names a service account as its own actor, not a person. */
+    serviceAccount?: true;
+  }
   | { success: false; error: HostedServiceJwtError };
 
 /** Error shape for hosted service project access. */
@@ -747,6 +754,7 @@ function decodeHostedServiceJwtWithoutVerify(
       userId,
       email: typeof payload.email === "string" ? payload.email : "",
       token,
+      ...(namesServiceAccountActor(payload, userId) ? { serviceAccount: true } : {}),
     };
   } catch {
     return {
@@ -754,6 +762,10 @@ function decodeHostedServiceJwtWithoutVerify(
       error: makeUnauthenticatedError("Invalid token"),
     };
   }
+}
+
+function namesServiceAccountActor(payload: Record<string, unknown>, userId: string): boolean {
+  return payload.actorType === "service_account" && payload.serviceAccountId === userId;
 }
 
 function isValidWriterDigest(value: unknown): value is string | undefined {
@@ -1011,6 +1023,7 @@ export function createHostedServiceAuth(
           userId,
           email: typeof payload.email === "string" ? payload.email : "",
           token,
+          ...(namesServiceAccountActor(payload, userId) ? { serviceAccount: true } : {}),
         };
       } catch (error) {
         logRefusal("JWT refused", { reason: classifyJwtVerificationError(error) });

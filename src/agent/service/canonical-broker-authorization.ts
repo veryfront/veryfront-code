@@ -25,6 +25,10 @@ export function createCanonicalBrokerAuthorizer(auth: CanonicalBrokerAuth) {
     if (!bearer || !input.terminalAuthToken) return undefined;
     const principal = await verifyJwt(bearer);
     if (principal.success !== true) return undefined;
+    // A run without a requester must not borrow a person's authority.
+    if (input.run.requestedByUserId === null && principal.serviceAccount !== true) {
+      return undefined;
+    }
     const scope = {
       projectId: input.run.project.projectId,
       runId: input.run.runId,
