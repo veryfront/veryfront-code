@@ -62,8 +62,11 @@ import { privateJsonParse, privateJsonStringify } from "#veryfront/security/priv
 
 import type { RemoteToolSource, Tool, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
 import { executeTool, isToolVisibleTo } from "#veryfront/tool";
-import { toolRegistry } from "#veryfront/tool/registry.ts";
-import { assertLocalToolId, toolToProviderDefinition } from "#veryfront/tool/registry.ts";
+import {
+  assertLocalToolId,
+  toolRegistry,
+  toolToProviderDefinition,
+} from "#veryfront/tool/registry.ts";
 import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
 import { readSensitiveArguments } from "#veryfront/tool/sensitive-arguments.ts";
 import type { ToolDisplay } from "#veryfront/tool/display.ts";
