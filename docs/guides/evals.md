@@ -439,6 +439,14 @@ metrics.answer.regex({ pattern: "Paris|paris" }).gate();
 metrics.answer.jsonMatch({ expected: { city: "Paris" } }).gate();
 ```
 
+Pass `min`, `max`, or both to `.gate()`, `.soft()`, or `.budget()` to decide
+the result by score. The bounds are inclusive and replace the check's own
+verdict, including a judge's verdict. The same rule applies to `ctx.expect`.
+Omit the argument to keep the default verdict. An empty object is invalid.
+
+For example, `metrics.answer.contains({ text: "Paris" }).gate({ max: 0 })`
+passes only when the answer omits "Paris".
+
 `jsonMatch` compares JSON values, so object key order and insignificant whitespace do not affect the result. Agent text outputs and their string references are parsed only when the entire string is valid JSON; Markdown fences and surrounding prose are not accepted. Direct tool outputs are already values and are compared without reparsing.
 
 Use agent and operational metrics for tool and budget quality:

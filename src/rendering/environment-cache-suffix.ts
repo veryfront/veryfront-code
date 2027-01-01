@@ -13,8 +13,9 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 
 /** Whether pages of the project can come from its worker, if not all of them. */
 function triesPages(target?: { projectId?: string; environment?: string }): boolean {
-  return target?.environment === "production" &&
-    getProjectRenderStage(target.projectId) === "trial";
+  const environment = target?.environment;
+  return (environment === "production" || environment === "preview") &&
+    getProjectRenderStage(target?.projectId, environment) === "trial";
 }
 
 // Makes the name useless for guessing a value. Each server process has its own,

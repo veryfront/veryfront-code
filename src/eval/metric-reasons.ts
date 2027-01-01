@@ -105,6 +105,14 @@ export function formatReasonNumber(value: number, limit: number): string {
   return String(sameSide ? rounded : value);
 }
 
+/** Whether a score lies inside a threshold's range. */
+export function meetsThreshold(
+  score: number,
+  { min, max }: EvalMetricThreshold,
+): boolean {
+  return (min === undefined || score >= min) && (max === undefined || score <= max);
+}
+
 /** Say which end of a threshold a score missed, or `undefined` when it is inside the range. */
 export function describeThresholdMiss(
   score: number,

@@ -296,9 +296,10 @@ describe("rendering/isolated-page-check", () => {
     await visit();
   }
 
-  // Asks twice before it lists the pages and before the page, then before each
-  // Markdown file it compiles: the layout, and the page for server and browser.
-  for (const [page, turnsBefore] of [["pages/data.tsx", 5], ["pages/note.mdx", 7]] as const) {
+  // Asks twice before it lists the pages and before the page, and once for each
+  // of the two route folders. Then before each Markdown file it compiles: the
+  // layout, and the page for server and browser.
+  for (const [page, turnsBefore] of [["pages/data.tsx", 7], ["pages/note.mdx", 9]] as const) {
     it(`works on ${page} only while no visitor waits`, async () => {
       const { "lib/label.ts": label = "", "components/Card.tsx": card = "" } = FILES;
       const files = {

@@ -271,6 +271,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/rendering/isolated-page-render.test.ts",
   "tests/integration/rendering/overlapping-page-renders.test.ts",
   "tests/integration/rendering/preview-render-stage.test.ts",
+  "tests/integration/rendering/preview-render-trial.test.ts",
   "tests/integration/rendering/project-render-stage-target.test.ts",
   "tests/integration/rendering/project-render-trial-outcomes.test.ts",
   "tests/integration/rendering/project-render-trial.test.ts",

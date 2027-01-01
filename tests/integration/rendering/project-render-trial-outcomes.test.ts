@@ -4,6 +4,8 @@ import {
 } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { ProjectIsolationManager } from "#veryfront/server/runtime-handler/project-isolation.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { spy } from "#std/testing/mock";
 import { FakeTime } from "#std/testing/time";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
@@ -32,12 +34,22 @@ import {
   isolatedRenderUnsupported,
   ProjectRenderError,
 } from "#veryfront/rendering/isolated-worker-render.ts";
-import { PROJECT_RENDER_STAGES_ENV } from "#veryfront/rendering/project-render-stage.ts";
+import {
+  PREVIEW_RENDER_STAGES_ENV,
+  PROJECT_RENDER_STAGES_ENV,
+} from "#veryfront/rendering/project-render-stage.ts";
+import { PreviewPageChecks } from "#veryfront/rendering/preview-page-checks.ts";
+import { environmentCacheSuffix } from "#veryfront/rendering/environment-cache-suffix.ts";
+import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import { Renderer } from "#veryfront/rendering/renderer.ts";
+import { ReleaseCheckQueue } from "#veryfront/rendering/release-check-queue.ts";
 import {
   __resetRenderTrialsForTests,
   __setRenderTrialSinkForTests,
   parseRenderTrialTimeout,
   recentRenderTrialFailure,
+  recordCheckedPreviewPage,
+  recordEditedPreviewPage,
   recordReadyPages,
   RENDER_TRIAL_TIMEOUT_ENV,
   startRenderTrial,
@@ -115,6 +127,359 @@ describe("rendering/project-render-trial", () => {
     const { outcome, reason } = logged.at(-1)!;
     return { outcome, reason, again: startRenderTrial(PAGE) !== undefined };
   }
+
+  describe("of a preview", () => {
+    beforeEach(() => setEnv(PREVIEW_RENDER_STAGES_ENV, "one:trial"));
+    afterEach(() => deleteEnv(PREVIEW_RENDER_STAGES_ENV));
+
+    /** The page on a branch whose source has `version`, and then `later`. */
+    function onBranch(source: string, version: number | undefined, later = version) {
+      return {
+        ...PAGE,
+        releaseId: undefined,
+        environment: "preview",
+        preview: { source, version, isCurrent: () => Promise.resolve(later === version) },
+      };
+    }
+
+    it("keeps each branch and version apart", () => {
+      const main = onBranch("preview-main", 1);
+      recordCheckedPreviewPage(main, main.path, true);
+      assert(startRenderTrial(main));
+      const others = [
+        onBranch("preview-other", 1),
+        onBranch("preview-main", 2),
+        onBranch("preview-main", undefined),
+        { ...main, path: "/one/pages/other.tsx" },
+      ];
+      for (const other of others) assertEquals(startRenderTrial(other), undefined);
+      assertEquals(logged.map(({ outcome, reason }) => [outcome, reason]), [
+        ["not-built", "not-checked"],
+        ["not-built", "not-checked"],
+        ["not-tried", "no-source-version"],
+        ["not-built", "not-checked"],
+      ]);
+      // The stage of previews says nothing about releases, and the other way round.
+      deleteEnv(PREVIEW_RENDER_STAGES_ENV);
+      assertEquals(startRenderTrial(main), undefined);
+      assert(startRenderTrial(PAGE));
+    });
+
+    it("leaves a failed page to the server for ten minutes, on its branch", async () => {
+      using time = new FakeTime();
+      const main = onBranch("preview-main", 1);
+      const edited = onBranch("preview-main", 2);
+      const other = onBranch("preview-other", 1);
+      for (const page of [main, edited, other]) recordCheckedPreviewPage(page, page.path, true);
+      const trial = startRenderTrial(main)!;
+      assertEquals(
+        await trial.run(
+          inWorker(fail(new ProjectRenderError({ name: "Error", message: "broken" }))),
+        ),
+        undefined,
+      );
+      trial.renderedHere();
+      time.tick(10 * 60_000 - 1);
+      for (const page of [main, edited]) assertEquals(startRenderTrial(page), undefined);
+      assertEquals(logged.at(-1)?.reason, "failed-lately");
+      assert(startRenderTrial(other));
+      time.tick(1);
+      for (const page of [main, edited]) assert(startRenderTrial(page));
+    });
+
+    it("forgets no release because of edits", () => {
+      for (let version = 0; version < 300; version++) {
+        startRenderTrial(onBranch("preview-main", version));
+      }
+      assert(startRenderTrial(PAGE));
+    });
+
+    it("throws away any result of a source that changed", async () => {
+      const page = onBranch("preview-main", 1, 2);
+      recordCheckedPreviewPage(page, page.path, true);
+      const results = [
+        () => "rendered",
+        fail(new ProjectRenderError({ name: "Error", message: "half an edit" })),
+        fail(redirect("/old")),
+      ];
+      for (const result of results) {
+        const trial = startRenderTrial(page)!;
+        assertEquals(await trial.run(inWorker(result)), undefined);
+        trial.renderedHere();
+        assertEquals(logged.at(-1)?.outcome, "interrupted");
+        assertEquals(logged.at(-1)?.reason, "source-changed");
+      }
+      // None of them keeps the page in the server.
+      assert(startRenderTrial(page));
+    });
+
+    it("sends nothing of an outdated render whose visitor has left", async () => {
+      for (const [later, state] of [[1, "accepted"], [2, "discarded"]] as const) {
+        const page = onBranch("preview-main", 1, later);
+        recordCheckedPreviewPage(page, page.path, true);
+        const visitor = new AbortController();
+        let given: TrialRenderOptions | undefined;
+        const running = startRenderTrial(page)!.run((options) => {
+          given = options;
+          return new Promise<never>(() => {});
+        }, visitor.signal);
+        visitor.abort(new Error("left"));
+        await assertRejects(() => running, Error, "left");
+        assertEquals(given?.provisional.state, state);
+      }
+      assertEquals(logged, []);
+    });
+
+    it("logs every visit, and those that edits keep from being checked apart", async () => {
+      const page = { ...onBranch("preview-main", 1), embedded: true };
+      startRenderTrial(page);
+      recordEditedPreviewPage(page, page.path);
+      for (const _visit of [1, 2]) startRenderTrial(page);
+      recordCheckedPreviewPage(page, page.path, true);
+      for (const _visit of [1, 2]) await startRenderTrial(page)!.run(inWorker(() => "rendered"));
+      const visit = {
+        projectId: "one",
+        preview: "preview-main",
+        page: "pages/index.tsx",
+        embedded: true,
+      };
+      const edited = { ...visit, outcome: "not-built", reason: "edited-before-check" };
+      const rendered = { ...visit, outcome: "rendered", pages: { rendered: 1 } };
+      assertEquals(logged, [
+        { ...visit, outcome: "not-built", reason: "not-checked" },
+        edited,
+        edited,
+        rendered,
+        rendered,
+      ]);
+    });
+
+    it("clears only a release's own pages when a release is cleared", async () => {
+      deleteEnv(PROJECT_RENDER_STAGES_ENV);
+      const renderer = new Renderer();
+      const cleared: string[] = [];
+      const note = (what: string) => () => {
+        cleared.push(what);
+        return Promise.resolve();
+      };
+      Object.assign(Reflect.get(renderer, "cache"), {
+        clearForProject: note("project"),
+        clearForContext: note("release"),
+      });
+      for (const environment of ["production", "preview"]) {
+        const ctx = { projectId: "one", environment } as Parameters<Renderer["clearCache"]>[0];
+        await renderer.clearCache(ctx);
+      }
+      assertEquals(cleared, ["release", "project"]);
+    });
+
+    it("keeps stored pages of different project environments apart", async () => {
+      const suffix = (environment: string, value: string) =>
+        runWithProjectEnv(
+          { LABEL: value },
+          () => environmentCacheSuffix({ projectId: "one", environment }),
+        );
+      const names = [await suffix("preview", "a"), await suffix("preview", "b")];
+      assertEquals(new Set(names).size, 2);
+      assert(names.every((name) => name.startsWith(":env-")));
+      setEnv(PREVIEW_RENDER_STAGES_ENV, "one:check");
+      assertEquals(await suffix("preview", "a"), "");
+    });
+
+    it("remembers a failed page of a preview with visitors", async () => {
+      const main = onBranch("preview-main", 1);
+      recordCheckedPreviewPage(main, main.path, true);
+      const trial = startRenderTrial(main)!;
+      await trial.run(
+        inWorker(fail(new ProjectRenderError({ name: "Error", message: "broken" }))),
+      );
+      trial.renderedHere();
+      for (let branch = 0; branch < 250; branch++) {
+        startRenderTrial(onBranch(`preview-${branch}`, 1));
+        startRenderTrial(main);
+      }
+      startRenderTrial(onBranch("preview-main", 2));
+      assertEquals(logged.at(-1)?.reason, "failed-lately");
+    });
+
+    it("remembers a limited number of pages, the last ones", async () => {
+      const main = onBranch("preview-main", 1);
+      const broken = fail(new ProjectRenderError({ name: "Error", message: "broken" }));
+      const at = (kind: string, index: number) => ({ ...main, path: `/one/${kind}-${index}.tsx` });
+      for (let index = 0; index <= 1_000; index++) {
+        recordEditedPreviewPage(main, at("edited", index).path);
+        for (const [kind, result] of [["fine", () => "rendered"], ["broken", broken]] as const) {
+          const page = at(kind, index);
+          recordCheckedPreviewPage(main, page.path, true);
+          const trial = startRenderTrial(page)!;
+          await trial.run(inWorker(result));
+          trial.renderedHere();
+        }
+      }
+      assertEquals(logged.at(-2)?.pages, { rendered: 1_000 });
+      const reasons = [0, 1_000].map((index) => {
+        startRenderTrial(at("edited", index));
+        return logged.at(-1)?.reason;
+      });
+      assertEquals(reasons, ["not-checked", "edited-before-check"]);
+      assert(startRenderTrial(at("broken", 0)));
+      assertEquals(startRenderTrial(at("broken", 1_000)), undefined);
+    });
+
+    describe("background checks", () => {
+      /** The versions that the source has now, one for each person who reads it. */
+      let current: number[] = [];
+      let read: (version: number) => Promise<boolean>;
+      let events: string[] = [];
+      let checks: PreviewPageChecks;
+
+      beforeEach(() => {
+        current = [1];
+        read = (version) => Promise.resolve(current.includes(version));
+        events = [];
+        checks = new PreviewPageChecks(
+          new ReleaseCheckQueue({
+            timeoutMs: 60_000,
+            lateMs: 60_000,
+            maxPending: 20,
+            maxRunning: 1,
+          }),
+        );
+      });
+
+      /** Visit a page whose check ends with `ended`. */
+      function visit(version: number, path = "index", ended: Promise<unknown> = Promise.resolve()) {
+        checks.add({ projectId: "one", source: "preview-main", version, path }, {
+          isCurrent: () => read(version),
+          run: () => {
+            events.push(`run ${path} ${version}`);
+            return ended;
+          },
+          onChecked: () => {
+            events.push(`checked ${path} ${version}`);
+            return true;
+          },
+          onEdited: () => events.push(`edited ${path}`),
+          onError: () => events.push(`error ${path}`),
+          onLate: () => events.push("late"),
+        });
+      }
+
+      /** Let time pass and everything that it starts go on. */
+      async function pass(time: FakeTime, ms: number) {
+        await time.tickAsync(ms);
+        for (let turn = 0; turn < 20; turn++) await time.runMicrotasks();
+      }
+
+      it("start once the preview was not edited for five seconds", async () => {
+        using time = new FakeTime();
+        visit(1);
+        await pass(time, 4_000);
+        current = [2];
+        visit(2);
+        visit(2);
+        await pass(time, 4_999);
+        assertEquals(events, ["edited index"]);
+        await pass(time, 1);
+        assertEquals(events, ["edited index", "run index 2", "checked index 2"]);
+        // An edit without a visit after it.
+        visit(2, "other");
+        current = [3];
+        await pass(time, 5_000);
+        assertEquals(events.slice(3), ["edited other"]);
+      });
+
+      it("count an edit while they wait for their turn or run", async () => {
+        using time = new FakeTime();
+        const slow = Promise.withResolvers<void>();
+        visit(1, "slow", slow.promise);
+        visit(1);
+        await pass(time, 5_000);
+        assertEquals(events, ["run slow 1"]);
+        current = [2];
+        visit(2);
+        await pass(time, 0);
+        assertEquals(events, ["run slow 1", "edited index"]);
+        slow.resolve();
+        await pass(time, 5_000);
+        assertEquals(events.slice(2), ["edited slow", "run index 2", "checked index 2"]);
+      });
+
+      it("take no edit from people who read one source under their own versions", async () => {
+        using time = new FakeTime();
+        current = [1, 2, 3];
+        // The adapter tells each visitor their own version.
+        const visitor = new AsyncLocalStorage<number>();
+        read = (version) => Promise.resolve(visitor.getStore() === version);
+        for (let second = 0; second < 5; second++) {
+          for (const version of current) visitor.run(version, visit, version);
+          await pass(time, 1_000);
+        }
+        assertEquals(events.toSorted(), [
+          "checked index 1",
+          "checked index 2",
+          "checked index 3",
+          "run index 1",
+          "run index 2",
+          "run index 3",
+        ]);
+      });
+
+      it("start again when the version could not be read", async () => {
+        using time = new FakeTime();
+        const failures = [
+          () => Promise.reject(new Error("gone")),
+          () => new Promise<never>(() => {}),
+        ];
+        for (const failure of failures) {
+          // Before its turn, and after the page was checked.
+          for (const failsAfter of [0, 1]) {
+            events = [];
+            let reads = 0;
+            const path = `page-${failures.indexOf(failure)}-${failsAfter}`;
+            read = () => reads++ === failsAfter ? failure() : Promise.resolve(true);
+            for (const _visit of [1, 2]) {
+              visit(1, path);
+              await pass(time, 5_000);
+              await pass(time, 1_000);
+            }
+            assertEquals(events.at(-1), `checked ${path} 1`);
+            assertEquals(events.filter((event) => !event.startsWith("run")).length, 1);
+          }
+        }
+      });
+
+      it("ask once at a time whether an edit came, however many visits wait for it", async () => {
+        using time = new FakeTime();
+        for (let index = 0; index < 200; index++) visit(1, `page-${index}`);
+        let reads = 0;
+        read = () => {
+          reads++;
+          return new Promise(() => {});
+        };
+        // There is no room for another check.
+        for (const _visit of [1, 2, 3]) visit(2, "page-0");
+        await pass(time, 0);
+        assertEquals(reads, 1);
+        await pass(time, 1_000);
+        visit(2, "page-0");
+        await pass(time, 0);
+        assertEquals(reads, 2);
+      });
+
+      it("keep one timer for each page", async () => {
+        using time = new FakeTime();
+        using timers = spy(globalThis, "setTimeout");
+        using ended = spy(globalThis, "clearTimeout");
+        for (let version = 1; version <= 50; version++) {
+          current = [version];
+          visit(version);
+          await pass(time, 0);
+        }
+        assertEquals(timers.calls.length - ended.calls.length, 1);
+      });
+    });
+  });
 
   it("tries only a page of a production release whose check found it ready", () => {
     assert(startRenderTrial(PAGE));

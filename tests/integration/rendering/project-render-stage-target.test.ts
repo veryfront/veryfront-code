@@ -86,7 +86,6 @@ describe("where the pages of a project with a render stage render", () => {
     const log = (serverRunsProjectCode = false) => {
       const entries: unknown[] = [];
       const unsubscribe = __subscribeLogRecordEmitter(({ level, message, context }) => {
-        if (message.startsWith(PREVIEW_RENDER_STAGES_ENV)) entries.push([level, context]);
         if (message === "Project render stage") {
           const { projectId, releases, previews, separated } = context ?? {};
           entries.push([level, projectId, releases, previews, separated]);
@@ -99,7 +98,6 @@ describe("where the pages of a project with a render stage render", () => {
       }
       return entries;
     };
-    const noEffect = ["warn", { projectIds: ["tried"] }];
     const stages = "both:enforced,releases:enforced,tried:enforced";
     await set(stages, "WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_PROCESS");
     Deno.env.set(PREVIEW_RENDER_STAGES_ENV, "both:enforced,tried:trial,previews:enforced");
@@ -108,7 +106,6 @@ describe("where the pages of a project with a render stage render", () => {
       ["info", "releases", "process", "server", false],
       ["info", "tried", "process", "server", false],
       ["info", "previews", "server", "process", false],
-      noEffect,
     ]);
     await set(stages, "WORKER_ISOLATION_ENABLED");
     assertEquals(log(), [
@@ -116,7 +113,6 @@ describe("where the pages of a project with a render stage render", () => {
       ["error", "releases", "refused", "server", false],
       ["error", "tried", "refused", "server", false],
       ["error", "previews", "server", "refused", false],
-      noEffect,
     ]);
 
     // Pages in a process are not enough while the server may run the project's other code.

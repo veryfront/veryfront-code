@@ -6,6 +6,18 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: A threshold on an eval check decides pass or fail
+
+`.gate()`, `.soft()` and `.budget()` with a `min` or `max` now decide the result
+by the check's score alone. Before, a check that set its own `pass` (`contains`,
+`regex`, `exactMatch`, `jsonMatch`, `agent.*`, the judge metrics, and
+`ctx.expect` checks, which ignored thresholds) also had to pass on its own, so
+`metrics.answer.contains({ text: "x" }).gate({ max: 0 })` could never pass.
+That call now passes when "x" is absent. A check with no threshold behaves as
+before. If you gave one of these checks a threshold that its own verdict used
+to override, review it: a judge that returns `pass: false` with a score of 0.9
+now passes `.gate({ min: 0.8 })`.
+
 ### Breaking: Inspect OKF 0.3 diagnostics
 
 Knowledge inspection now includes OKF 0.3 lifecycle warnings and log-heading

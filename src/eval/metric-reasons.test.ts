@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   datasets,
@@ -324,6 +324,14 @@ describe("eval/metric-reasons", () => {
     });
   }
 
+  it("lets a matching threshold override each built-in metric's failing verdict", async () => {
+    for (const { metric } of failingMetrics) {
+      const max = metric.family === "knowledge" ? 0.5 : 0;
+      const result = await metric.gate({ max }).evaluate(createRecord());
+      assertEquals(result.pass, true, metric.name);
+    }
+  });
+
   it("gives a passing result no reason", async () => {
     const record = createRecord({ output: { text: "15.21" } });
     assertEquals((await metrics.answer.exactMatch().evaluate(record)).explanation, undefined);
@@ -402,6 +410,9 @@ describe("eval/metric-reasons", () => {
     ) {
       const result = await metric.gate({ min: 0.8 }).evaluate(createRecord());
       assertEquals(result.explanation, "Off by 79p.");
+      const overridden = await metric.soft({ max: 0.1 }).evaluate(createRecord());
+      assertEquals(overridden.pass, true);
+      assertEquals(overridden.explanation, "Off by 79p.");
     }
   });
 
@@ -442,6 +453,27 @@ describe("eval/metric-reasons", () => {
       [false, 'Expected a call to tool "calculator", but it was not called.'],
       [false, 'Expected no calls to tool "search", got 2.'],
       [false, 'Expected exactly 1 call to tool "search", got 2.'],
+    ]);
+  });
+
+  it("rejects invalid expectation thresholds before recording a verdict", () => {
+    const checks: EvalMetricResult[] = [];
+    const check = createEvalExpect(createRecord(), checks).outputContains("Paris");
+    assertThrows(() => check.gate({}), Error, "requires min or max");
+    assertThrows(() => check.soft({ min: Number.NaN }), Error, "finite");
+    assertThrows(() => check.budget({ min: 1, max: 0 }), Error, "min cannot exceed max");
+    assertEquals(checks, []);
+  });
+
+  it("applies a threshold to an expectation in place of its own verdict", () => {
+    const checks: EvalMetricResult[] = [];
+    const expect = createEvalExpect(createRecord({ completed: false }), checks);
+    expect.completed().gate({ max: 0 });
+    createEvalExpect(createRecord({ completed: true }), checks).completed().gate({ max: 0 });
+
+    assertEquals(checks.map((check) => [check.pass, check.explanation]), [
+      [true, undefined],
+      [false, "Score 1 is above the maximum of 0."],
     ]);
   });
 

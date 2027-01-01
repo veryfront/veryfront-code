@@ -153,6 +153,10 @@ export function freezeObject<T>(value: T): T {
   return ReflectApply(ObjectFreeze, Object, [value]) as T;
 }
 
+export function ownKeys(value: object): PropertyKey[] {
+  return ReflectApply(ReflectOwnKeys, Reflect, [value]) as PropertyKey[];
+}
+
 export function getOwnPropertyDescriptor(
   value: object,
   key: PropertyKey,

@@ -111,7 +111,9 @@ interface ListedStages {
 /** Where the pages of a listed project render, for the log. */
 function describeStages({ stage, previewStage }: ListedStages, serverRunsProjectCode: boolean) {
   const others = isSSRIsolationEnabled() ? "worker" : "server";
-  const needsProcess = stage === "trial" || stage === "enforced" || previewStage === "enforced";
+  const needsProcess = [stage, previewStage].some((listed) =>
+    listed === "trial" || listed === "enforced"
+  );
   const missing = needsProcess ? findProjectProcessGap() : undefined;
   const enforced = missing === undefined ? "process" : "refused";
   const releases = stage === "enforced" ? enforced : others;
@@ -162,13 +164,6 @@ export function logProjectRenderStages(serverRunsProjectCode: boolean): void {
       previewStage,
       ...described,
     });
-  }
-  const withoutEffect = [...previews].filter(([, stage]) => stage !== "enforced");
-  if (withoutEffect.length > 0) {
-    rendererLogger.warn(
-      `${PREVIEW_RENDER_STAGES_ENV} lists projects with a stage that has no effect on previews yet`,
-      { projectIds: withoutEffect.map(([projectId]) => projectId) },
-    );
   }
 }
 
