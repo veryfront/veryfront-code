@@ -15,6 +15,8 @@ type BasicMemoryType = "conversation" | "buffer";
 /** @internal Open the memory view used for transactional input validation. */
 export async function beginMemoryTransaction<M extends MinimalMessage>(
   memory: Memory<M>,
+  runAdapter: (fn: () => Promise<MemoryTransaction<M>>) => Promise<MemoryTransaction<M>> = (fn) =>
+    fn(),
 ): Promise<MemoryTransaction<M>> {
   if (typeof memory.beginTransaction !== "function") {
     throw CONFIG_INVALID.create({
@@ -22,7 +24,7 @@ export async function beginMemoryTransaction<M extends MinimalMessage>(
         "Your custom memory backend must implement beginTransaction() for transactional input validation. Use conversation, buffer, or summary memory, or provide an atomic transaction adapter.",
     });
   }
-  const transaction = await memory.beginTransaction();
+  const transaction = await runAdapter(() => memory.beginTransaction!());
   if (
     !transaction || typeof transaction !== "object" ||
     ["add", "getMessages", "commit", "rollback"].some(

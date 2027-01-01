@@ -16882,6 +16882,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Groups",
       "description": "List groups",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://rest.cleverreach.com/v3/groups",
@@ -16899,6 +16900,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Group Receivers",
       "description": "List group receivers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://rest.cleverreach.com/v3/groups/{groupId}/receivers",
@@ -16945,6 +16947,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Add Receiver",
       "description": "Add receiver",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://rest.cleverreach.com/v3/groups/{groupId}/receivers",
@@ -16993,6 +16996,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Mailings",
       "description": "List mailings",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://rest.cleverreach.com/v3/mailings",
@@ -17037,6 +17041,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Mailing Draft",
       "description": "Create mailing draft",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://rest.cleverreach.com/v3/mailings",
@@ -17084,6 +17089,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Mailing",
       "description": "Get mailing",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://rest.cleverreach.com/v3/mailings/{mailingId}",
@@ -17101,6 +17107,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Deactivate Receiver",
       "description": "Deactivate receiver",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://rest.cleverreach.com/v3/groups/{groupId}/receivers/{receiverId}/deactivate",
@@ -17124,6 +17131,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Group Stats",
       "description": "Get group stats",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://rest.cleverreach.com/v3/groups/{groupId}/stats",
@@ -17133,6 +17141,317 @@ export const connectors: IntegrationConfig[] = [
             "in": "path",
             "description": "Group (list) ID",
             "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "cleverreach__get_receiver",
+      "name": "Get Receiver",
+      "description": "Get group receiver",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://rest.cleverreach.com/v3/groups/{groupId}/receivers/{receiverId}",
+        "params": {
+          "groupId": {
+            "type": "string",
+            "in": "path",
+            "description": "Recipient group ID from List Groups",
+            "required": true,
+          },
+          "receiverId": {
+            "type": "string",
+            "in": "path",
+            "description": "Receiver ID or email address in this group",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "cleverreach__update_receiver",
+      "name": "Update Receiver",
+      "description": "Update receiver metadata",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://rest.cleverreach.com/v3/groups/{groupId}/receivers/{receiverId}",
+        "params": {
+          "groupId": {
+            "type": "string",
+            "in": "path",
+            "description": "Recipient group ID from List Groups",
+            "required": true,
+          },
+          "receiverId": {
+            "type": "string",
+            "in": "path",
+            "description": "Receiver ID or email address in this group",
+            "required": true,
+          },
+        },
+        "body": {
+          "changes": {
+            "type": "object",
+            "description": "Receiver fields to update",
+            "inputSchema": {
+              "type": "object",
+              "description": "Receiver fields to update",
+              "properties": {
+                "source": { "type": "string", "description": "Origin of the receiver" },
+                "attributes": {
+                  "type": "object",
+                  "description": "Group attribute values keyed by attribute name",
+                  "additionalProperties": { "type": "string" },
+                },
+                "global_attributes": {
+                  "type": "object",
+                  "description": "Account-wide attribute values keyed by attribute name",
+                  "additionalProperties": { "type": "string" },
+                },
+                "tags": {
+                  "type": "array",
+                  "description": "Receiver tags",
+                  "items": { "type": "string" },
+                },
+              },
+              "additionalProperties": false,
+              "minProperties": 1,
+            },
+            "required": true,
+          },
+        },
+        "bodyMode": "passthrough",
+      },
+    }, {
+      "id": "cleverreach__upsert_receivers",
+      "name": "Upsert Receivers",
+      "description": "Upsert group receivers by email",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://rest.cleverreach.com/v3/groups/{groupId}/receivers/upsert",
+        "params": {
+          "groupId": {
+            "type": "string",
+            "in": "path",
+            "description": "Recipient group ID from List Groups",
+            "required": true,
+          },
+        },
+        "body": {
+          "receivers": {
+            "type": "array",
+            "description":
+              "Receivers with registration times. Omit activation settings to preserve existing preferences.",
+            "inputSchema": {
+              "type": "array",
+              "description":
+                "Receivers with registration times. Omit activation settings to preserve existing preferences.",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "description": "Receiver registration and metadata",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "description": "Receiver email address",
+                    "pattern": "^[^@\\s]+@[^@\\s]+$",
+                  },
+                  "registered": {
+                    "type": "integer",
+                    "description":
+                      "Unix registration time in seconds. Use the current time for a new receiver.",
+                    "minimum": 1,
+                  },
+                  "source": { "type": "string", "description": "Origin of the receiver" },
+                  "attributes": {
+                    "type": "object",
+                    "description": "Group attribute values keyed by attribute name",
+                    "additionalProperties": { "type": "string" },
+                  },
+                  "global_attributes": {
+                    "type": "object",
+                    "description": "Account-wide attribute values keyed by attribute name",
+                    "additionalProperties": { "type": "string" },
+                  },
+                  "tags": {
+                    "type": "array",
+                    "description": "Receiver tags",
+                    "items": { "type": "string" },
+                  },
+                },
+                "additionalProperties": false,
+                "required": ["email", "registered"],
+              },
+            },
+            "required": true,
+          },
+        },
+        "bodyMode": "passthrough",
+      },
+    }, {
+      "id": "cleverreach__update_mailing",
+      "name": "Update Mailing Draft",
+      "description": "Edit mailing draft",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://rest.cleverreach.com/v3/mailings/{mailingId}",
+        "params": {
+          "mailingId": {
+            "type": "string",
+            "in": "path",
+            "description": "Draft ID from List Mailings or Create Mailing Draft",
+            "required": true,
+          },
+        },
+        "body": {
+          "changes": {
+            "type": "object",
+            "description": "Mailing fields to update",
+            "inputSchema": {
+              "type": "object",
+              "description": "Mailing fields to update",
+              "properties": {
+                "name": { "type": "string", "description": "Internal mailing name" },
+                "subject": { "type": "string", "description": "Email subject" },
+                "sender_name": { "type": "string", "description": "Sender display name" },
+                "sender_email": { "type": "string", "description": "Sender email address" },
+                "content": {
+                  "type": "object",
+                  "description": "Replacement content matching the specified format",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "description": "Content format",
+                      "enum": ["html", "text", "html/text"],
+                    },
+                    "html": { "type": "string", "description": "HTML body" },
+                    "text": { "type": "string", "description": "Plain text body" },
+                  },
+                  "additionalProperties": false,
+                  "required": ["type"],
+                  "oneOf": [{
+                    "properties": { "type": { "const": "html" }, "html": {} },
+                    "required": ["html"],
+                  }, {
+                    "properties": { "type": { "const": "text" }, "text": {} },
+                    "required": ["text"],
+                  }, {
+                    "properties": { "type": { "const": "html/text" }, "html": {}, "text": {} },
+                    "required": ["html", "text"],
+                  }],
+                },
+                "tags": {
+                  "type": "array",
+                  "description": "Mailing tags",
+                  "items": { "type": "string" },
+                },
+              },
+              "additionalProperties": false,
+              "minProperties": 1,
+            },
+            "required": true,
+          },
+        },
+        "bodyMode": "passthrough",
+      },
+    }, {
+      "id": "cleverreach__list_reports",
+      "name": "List Reports",
+      "description": "List mailing reports",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://rest.cleverreach.com/v3/reports",
+        "params": {
+          "pagesize": {
+            "type": "number",
+            "in": "query",
+            "description": "Reports per page (default 50)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (maximum 10000)" },
+          "channel_id": { "type": "string", "in": "query", "description": "Filter by channel ID" },
+          "start": {
+            "type": "number",
+            "in": "query",
+            "description": "Start time in Unix seconds, requires end",
+          },
+          "end": {
+            "type": "number",
+            "in": "query",
+            "description": "End time in Unix seconds, requires start",
+          },
+          "group_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by recipient group ID",
+          },
+          "mode": {
+            "type": "string",
+            "in": "query",
+            "description": "Report detail level, full (default) or basic",
+            "pattern": "^(full|basic)$",
+          },
+        },
+      },
+    }, {
+      "id": "cleverreach__get_report",
+      "name": "Get Report",
+      "description": "Get mailing report",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://rest.cleverreach.com/v3/reports/{reportId}",
+        "params": {
+          "reportId": {
+            "type": "string",
+            "in": "path",
+            "description": "Report ID or mailing ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "cleverreach__get_report_stats",
+      "name": "Get Report Stats",
+      "description": "Get mailing report statistics",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://rest.cleverreach.com/v3/reports/{reportId}/stats/{mode}",
+        "params": {
+          "reportId": {
+            "type": "string",
+            "in": "path",
+            "description": "Report ID or mailing ID",
+            "required": true,
+          },
+          "mode": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Statistics mode, one of full, clients, mediaclients, countries, quality, firsthours, traffic, daily, links, conversion, custom",
+            "required": true,
+            "pattern":
+              "^(full|clients|mediaclients|countries|quality|firsthours|traffic|daily|links|conversion|custom)$",
+          },
+          "start": {
+            "type": "string",
+            "in": "query",
+            "description": "Start time in Unix seconds for daily statistics",
+          },
+          "end": {
+            "type": "string",
+            "in": "query",
+            "description": "End time in Unix seconds for daily statistics",
           },
         },
       },
