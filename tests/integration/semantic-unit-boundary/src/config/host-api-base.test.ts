@@ -59,6 +59,9 @@ describe("host API base", () => {
         assertEquals(seen, [{
           url: "https://api.veryfront.com/runs/run_pause_test/pause-checkpoint",
           authorization: "Bearer synthetic-stop-token",
+        }, {
+          url: "https://api.veryfront.com/runs/run_pause_test/pause-checkpoint?boundary=true",
+          authorization: "Bearer synthetic-stop-token",
         }]);
       });
     } finally {
