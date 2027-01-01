@@ -6,6 +6,37 @@ import { schedule } from "./factory.ts";
 import { isScheduleDefinition } from "./types.ts";
 
 describe("schedule/factory", () => {
+  it("keeps the release environment on the definition and out of the run input", () => {
+    const runtimeTargetEnvironmentId = "ABCDEF00-0000-4000-8000-000000000001";
+    const definition = schedule({
+      id: "daily-report",
+      cron: "0 9 * * *",
+      runtimeTargetEnvironmentId,
+      target: { kind: "task", id: "report" },
+    });
+
+    assertEquals(definition.runtimeTargetEnvironmentId, runtimeTargetEnvironmentId.toLowerCase());
+    assertEquals(definition.input, undefined);
+    assertEquals(isScheduleDefinition(definition), true);
+  });
+
+  it("rejects malformed release environment IDs in configs and definitions", () => {
+    const base = {
+      id: "daily-report",
+      schedule: "0 9 * * *",
+      target: { kind: "task" as const, id: "report" },
+    };
+    for (const runtimeTargetEnvironmentId of ["", "production", "invalid-uuid", null, 42]) {
+      const config = { ...base, runtimeTargetEnvironmentId };
+      assertThrows(
+        () => schedule(config as Parameters<typeof schedule>[0]),
+        VeryfrontError,
+        "runtimeTargetEnvironmentId",
+      );
+      assertEquals(isScheduleDefinition(config), false);
+    }
+  });
+
   it("normalizes cron into schedule", () => {
     const definition = schedule({
       id: "daily-triage",

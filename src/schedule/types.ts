@@ -66,6 +66,8 @@ export interface ScheduleDefinition {
   schedule: string;
   /** Supported IANA timezone name; platform default when omitted. */
   timezone?: string;
+  /** UUID of the environment whose deployed release runs this schedule on Veryfront. */
+  runtimeTargetEnvironmentId?: string;
   /** The schedule invokes this task, workflow, or agent on each occurrence. */
   target: ResolvedTriggerTarget;
   /** The schedule sends this prompt to an agent target. Other target kinds do not support this field. */

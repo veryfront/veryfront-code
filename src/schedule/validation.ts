@@ -38,7 +38,10 @@ const regExpExec = RegExp.prototype.exec;
 const StringConstructor = String;
 const stringCharCodeAt = String.prototype.charCodeAt;
 const stringSlice = String.prototype.slice;
+const stringToLowerCase = String.prototype.toLowerCase;
 const stringTrim = String.prototype.trim;
+const ENVIRONMENT_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const INTEGRATION_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
 const REQUIREMENT_KIND_PATTERN = /^[a-z][a-z0-9_-]*$/;
 const MAX_INTEGRATION_REQUIREMENTS = 20;
@@ -63,6 +66,7 @@ const CONFIG_KEYS = [
   "schedule",
   "cron",
   "timezone",
+  "runtimeTargetEnvironmentId",
   "target",
   "agentMessage",
   "input",
@@ -345,6 +349,14 @@ function normalizeCron(
     invalid("Schedule schedule must use canonical five-field POSIX cron syntax.");
   }
   return normalized;
+}
+
+function normalizeEnvironmentId(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !matches(ENVIRONMENT_ID_PATTERN, value)) {
+    invalid("Schedule runtimeTargetEnvironmentId must be an environment UUID.");
+  }
+  return reflectApply(stringToLowerCase, value, []);
 }
 
 function normalizeTimezone(
@@ -751,6 +763,7 @@ function normalizeScheduleUnsafe(value: unknown, mode: ValidationMode): Schedule
     mode,
   );
   const timezone = normalizeTimezone(config.timezone, mode);
+  const runtimeTargetEnvironmentId = normalizeEnvironmentId(config.runtimeTargetEnvironmentId);
   const target = normalizeTarget(config.target);
   const agentMessage = normalizeAgentMessage(config.agentMessage, target);
   const input = normalizeInput(config.input);
@@ -815,6 +828,7 @@ function normalizeScheduleUnsafe(value: unknown, mode: ValidationMode): Schedule
     ...(description === undefined ? {} : { description }),
     schedule,
     ...(timezone === undefined ? {} : { timezone }),
+    ...(runtimeTargetEnvironmentId === undefined ? {} : { runtimeTargetEnvironmentId }),
     target,
     ...(agentMessage === undefined ? {} : { agentMessage }),
     ...(input === undefined ? {} : { input }),
