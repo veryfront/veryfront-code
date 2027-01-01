@@ -82,7 +82,10 @@ import {
 } from "./cloud-prepared-chat-execution-runtime.ts";
 import { DEFAULT_CHAT_STREAM_IDLE_TIMEOUT_MS } from "#veryfront/chat/stream-watchdog.ts";
 import { resolveHostedModelRuntimeOptions } from "./hosted-model-stream-timeouts.ts";
-import { prepareVeryfrontCloudHostedChatExecution } from "./cloud-chat-execution-preparation.ts";
+import {
+  type HostedModelCatalogWaitBudget,
+  prepareVeryfrontCloudHostedChatExecution,
+} from "./cloud-chat-execution-preparation.ts";
 import {
   getDefaultAgentId,
   getProjectAgentRuntime,
@@ -287,6 +290,7 @@ export async function createAgentRuntime(
   runtimeOptions?: AgentRuntimeInternalOptions,
   terminalRequest?: ParsedHostedChatRequest,
   preload?: ReturnType<typeof preloadHostedCatalog>,
+  catalogWait?: HostedModelCatalogWaitBudget,
 ): Promise<HostedChatRuntimeCreationResult> {
   const config = context.infrastructure.getConfig();
   // Validate host model budgets before any cleanup-owning resource is created.
@@ -492,6 +496,7 @@ export async function createAgentRuntime(
           delegatedUserApi
             ? { ...hostedRuntimeOptions, shouldEndTurn: () => turnEndRequested }
             : hostedRuntimeOptions,
+          catalogWait,
         ),
     );
   } catch (error) {
@@ -703,7 +708,7 @@ export async function prepareChatExecutionWithinProjectRuntime(
       agentConfig,
       preparationSignal,
     ),
-    createRuntime: (creationOptions) =>
+    createRuntime: (creationOptions, catalogWait) =>
       context.trace("chat.createRuntime", () => {
         const options = { ...creationOptions, userId: req.userId };
         inheritHostedAgentPauseCapability(options, creationOptions);
@@ -714,6 +719,7 @@ export async function prepareChatExecutionWithinProjectRuntime(
           resolveModelRuntime ? { resolveModelRuntime } : undefined,
           req,
           preload,
+          catalogWait,
         );
       }),
   }).then(async (result) => {
