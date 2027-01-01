@@ -3746,6 +3746,62 @@ describe("agent/hosted/delegated-user-tools account admin tools", () => {
     assertEquals(statusReads(unchanged.calls).length, 0);
   });
 
+  it("reads decimal budget limits and preserves exact decimal result amounts", async () => {
+    const current = { ...budget(BUDGET_ID, 500.125), monthly_limit_credits: "500.1250000000" };
+    const updated = {
+      ...budget(BUDGET_ID, 750),
+      monthly_limit_credits: "750.0000000000",
+      status: {
+        used: "10.1234567890",
+        remaining: "739.8765432110",
+        resets_at: "2027-01-01T00:00:00.000Z",
+      },
+    };
+    const { calls, tools } = approvalApi(
+      [() => approvalStatus("executed", { http_status: 200, body: updated })],
+      {
+        read: (call) =>
+          call.url.pathname === BUDGETS_PATH
+            ? Response.json({ data: [current], page_info: { next: null } })
+            : read(call),
+      },
+    );
+    const result = await execute(tools, "user_account_budget_update", BUDGET_INPUT) as Record<
+      string,
+      unknown
+    >;
+    assertEquals(JSON.parse(changes(calls)[0]!.body!), {
+      monthly_limit_credits: 750,
+      expected_monthly_limit_credits: 500.125,
+    });
+    assertEquals(result.budget, {
+      id: BUDGET_ID,
+      monthly_limit_credits: updated.monthly_limit_credits,
+      scope: updated.scope,
+      status: updated.status,
+    });
+  });
+
+  it("refuses an invalid decimal budget limit before sending a change", async () => {
+    for (const limit of ["", "Infinity", "5e2", "500 credits"]) {
+      const { calls, tools } = approvalApi([], {
+        read: (call) =>
+          call.url.pathname === BUDGETS_PATH
+            ? Response.json({
+              data: [{ ...budget(BUDGET_ID, 500), monthly_limit_credits: limit }],
+              page_info: { next: null },
+            })
+            : read(call),
+      });
+      await rejection(
+        () => execute(tools, "user_account_budget_update", BUDGET_INPUT),
+        Error,
+        "The budget's current limit could not be read",
+      );
+      assertEquals(changes(calls).length, 0);
+    }
+  });
+
   it("finds the budget's current limit on a later page of the budgets read", async () => {
     const paged = (call: WriteCall) => {
       if (call.method !== "GET" || call.url.pathname !== BUDGETS_PATH) return read(call);
