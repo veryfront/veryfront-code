@@ -450,13 +450,6 @@ export interface CreateExternalAgentWorkerInput {
   metadata?: Record<string, unknown>;
 }
 
-/**
- * Previous name of {@link CreateExternalAgentWorkerInput}.
- *
- * @deprecated Use {@link CreateExternalAgentWorkerInput}.
- */
-export type RegisterExternalAgentWorkerInput = CreateExternalAgentWorkerInput;
-
 /** Input payload for claim external agent worker run. */
 export interface ClaimExternalAgentWorkerRunInput {
   workerId: string;
@@ -482,13 +475,6 @@ export interface UpdateExternalAgentWorkerRunSessionInput {
   status?: "active" | "completed" | "failed" | "cancelled";
   metadata?: Record<string, unknown>;
 }
-
-/**
- * Previous name of {@link UpdateExternalAgentWorkerRunSessionInput}.
- *
- * @deprecated Use {@link UpdateExternalAgentWorkerRunSessionInput}.
- */
-export type RecordExternalAgentWorkerSessionInput = UpdateExternalAgentWorkerRunSessionInput;
 
 /** Result of delete external agent worker: the API acknowledgement. */
 export interface ExternalAgentWorkerDeletion {
@@ -519,15 +505,11 @@ export interface ExternalAgentWorkerClient {
    * `createAgentWorker` (`POST /agent-workers/projects/{project_reference}/workers`).
    */
   createWorker(input: CreateExternalAgentWorkerInput): Promise<ExternalAgentWorker>;
-  /** @deprecated Use {@link ExternalAgentWorkerClient.createWorker}. */
-  registerWorker(input: CreateExternalAgentWorkerInput): Promise<ExternalAgentWorker>;
   /**
    * Report that a worker is alive. Calls the Veryfront API operation
    * `heartbeatAgentWorker` (`POST /agent-workers/workers/{worker_id}/heartbeat`).
    */
   heartbeat(workerId: string): Promise<ExternalAgentWorker>;
-  /** @deprecated Use {@link ExternalAgentWorkerClient.heartbeat}. */
-  heartbeatWorker(workerId: string): Promise<ExternalAgentWorker>;
   /**
    * Claim the next queued run for a worker. Calls the Veryfront API operation
    * `claimAgentWorkerRun` (`POST /agent-workers/workers/{worker_id}/claim`).
@@ -577,10 +559,6 @@ export interface ExternalAgentWorkerClient {
   renewExactRunLeaseWithOutcome(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
     WorkerLeaseResult<ExternalAgentWorkerExactRun>
   >;
-  /** @deprecated Use {@link ExternalAgentWorkerClient.renewRunLease}. */
-  renewLease(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
-    ExternalAgentWorkerRun | null
-  >;
   /**
    * Update the worker session for a claimed run. Calls the Veryfront API operation
    * `updateAgentWorkerRunSession`
@@ -591,10 +569,6 @@ export interface ExternalAgentWorkerClient {
    * Older API errors without this code retain the `NETWORK_ERROR` behavior.
    */
   updateRunSession(input: UpdateExternalAgentWorkerRunSessionInput): Promise<
-    ExternalAgentWorkerSession
-  >;
-  /** @deprecated Use {@link ExternalAgentWorkerClient.updateRunSession}. */
-  recordSession(input: UpdateExternalAgentWorkerRunSessionInput): Promise<
     ExternalAgentWorkerSession
   >;
   /**
@@ -708,10 +682,6 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     return response.worker;
   }
 
-  registerWorker(input: CreateExternalAgentWorkerInput): Promise<ExternalAgentWorker> {
-    return this.createWorker(input);
-  }
-
   async heartbeat(workerId: string): Promise<ExternalAgentWorker> {
     const response = await this.#request(
       `/agent-workers/workers/${encodeURIComponent(workerId)}/heartbeat`,
@@ -724,10 +694,6 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       { workerId },
     );
     return response.worker;
-  }
-
-  heartbeatWorker(workerId: string): Promise<ExternalAgentWorker> {
-    return this.heartbeat(workerId);
   }
 
   async deleteWorker(workerId: string): Promise<ExternalAgentWorkerDeletion> {
@@ -940,12 +906,6 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     return response.run;
   }
 
-  renewLease(
-    input: RenewExternalAgentWorkerRunLeaseInput,
-  ): Promise<ExternalAgentWorkerRun | null> {
-    return this.renewRunLease(input);
-  }
-
   renewRunLease(
     input: RenewExternalAgentWorkerRunLeaseInput,
   ): Promise<ExternalAgentWorkerRun | null> {
@@ -1072,12 +1032,6 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       }
     }
     return { outcome, run: outcome === "lease_lost" ? null : response.run };
-  }
-
-  recordSession(
-    input: UpdateExternalAgentWorkerRunSessionInput,
-  ): Promise<ExternalAgentWorkerSession> {
-    return this.updateRunSession(input);
   }
 
   async updateRunSession(

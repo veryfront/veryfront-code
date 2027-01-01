@@ -80,9 +80,7 @@ export type { ForkPart, ForkRuntimeStep, ForkRuntimeStreamLogger } from "./fork-
 export {
   buildRecoveredStepParts,
   createForkRuntimeStreamMappingState,
-  createFrameworkStreamState,
   mapAgUiRuntimeEventToForkParts,
-  mapFrameworkEventToForkParts,
 } from "./fork-runtime-part-mapper.ts";
 export {
   applyPartToStreamedStepState,
@@ -92,7 +90,6 @@ export {
 export type {
   ForkRecoveredPartsState,
   ForkRuntimeStreamMappingState,
-  FrameworkStreamState,
   RecoveredToolObservation,
 } from "./fork-runtime-part-mapper.ts";
 export type { StreamedStepState } from "./fork-runtime-step-state.ts";
@@ -373,11 +370,6 @@ export type RunAgentRuntimeForkStepInput = {
   finalAnswerStep?: boolean;
 };
 
-/** Input payload for run framework fork step. */
-export type RunFrameworkForkStepInput = Omit<RunAgentRuntimeForkStepInput, "runtimeTools"> & {
-  frameworkTools: Record<string, Tool | boolean>;
-};
-
 function getForkRuntimeAuthorizationToolNames(
   toolNames: readonly string[],
   runtimeTools: Record<string, Tool | boolean>,
@@ -552,35 +544,6 @@ export async function runAgentRuntimeForkStep(input: RunAgentRuntimeForkStepInpu
     stream,
     responsePromise,
   };
-}
-
-/** Handles run framework fork step.
- * @deprecated Use runAgentRuntimeForkStep with runtimeTools.
- */
-export function runFrameworkForkStep(input: RunFrameworkForkStepInput): Promise<{
-  stream: ReadableStream<Uint8Array>;
-  responsePromise: Promise<AgentResponse>;
-}> {
-  return runAgentRuntimeForkStep(inheritForkExecutionAuthority({
-    ...(input.resolveModelRuntime ? { resolveModelRuntime: input.resolveModelRuntime } : {}),
-    apiUrl: input.apiUrl,
-    authToken: input.authToken,
-    projectId: input.projectId,
-    model: input.model,
-    messages: input.messages,
-    system: input.system,
-    ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
-    forkToolNames: input.forkToolNames,
-    ...(input.providerToolNames ? { providerToolNames: input.providerToolNames } : {}),
-    runtimeTools: input.frameworkTools,
-    ...(input.bootstrapSkill === undefined ? {} : { bootstrapSkill: input.bootstrapSkill }),
-    ...(input.sourceIntegrationPolicy
-      ? { sourceIntegrationPolicy: input.sourceIntegrationPolicy }
-      : {}),
-    ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
-    ...(input.reasoning ? { reasoning: input.reasoning } : {}),
-    ...(input.permanentToolFailures ? { permanentToolFailures: input.permanentToolFailures } : {}),
-  }, input));
 }
 
 /** Public API contract for fork runtime continuation prompt resolver. */

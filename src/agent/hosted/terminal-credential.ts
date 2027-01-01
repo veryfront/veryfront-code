@@ -1,3 +1,8 @@
+import { getHostBootEnv } from "#veryfront/platform/compat/process/env.ts";
+import {
+  hasVerifiedHostedPlatformDependencyWriter,
+  type HostedServiceRunEventAppendTokenResult,
+} from "../service/auth.ts";
 import { type ProjectChildSelection, runProjectChild } from "./project-child-run.ts";
 import { registerHostedToolRunAuthorization } from "./tool-run-authorization.ts";
 import { hostedRunProjectId } from "./hosted-project-id.ts";
@@ -54,7 +59,7 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import type {
   BoundConversationAgentRunFinalizer,
   ConversationRunProjection,
-  createConversationAgentRun,
+  CreateConversationAgentRunInput,
 } from "../conversation/durable.ts";
 import { terminalRoute, terminalRoutingRunId } from "../conversation/terminal-route.ts";
 import {
@@ -118,6 +123,7 @@ const credentials = createPrivateWeakStore<
     projectId: string;
     runId: string;
     agentId?: string;
+    projectChildParent: boolean;
     authToken?: string;
     helperToken?: string;
     inheritedToken?: string;
@@ -150,6 +156,7 @@ export function registerHostedTerminalCredential(
   eventToken?: string,
   verifyRunEventAppendToken?: ParseHostedChatRequestOptions["verifyRunEventAppendToken"],
   verifyRunTerminalToken?: ParseHostedChatRequestOptions["verifyRunTerminalToken"],
+  chatWriter?: HostedServiceRunEventAppendTokenResult,
 ): void {
   const projectId = hostedRunProjectId(request);
   if (!token || token.length > 16384 || !projectId || !request.durableRootRun?.runId) {
@@ -161,6 +168,17 @@ export function registerHostedTerminalCredential(
     token,
     projectId,
     agentId: request.agentId,
+    // Direct chat has no agent in its envelope. Use the private writer scope for
+    // child routing only, keeping the parsed request and other capabilities unchanged.
+    projectChildParent: chatWriter === undefined
+      ? request.agentId === "veryfront"
+      : request.projectId === projectId &&
+        getHostBootEnv("VERYFRONT_HOSTED_PROJECT_CHILD_ROUTING") === "true" &&
+        hasVerifiedHostedPlatformDependencyWriter(chatWriter, {
+          projectId,
+          runId: request.durableRootRun.runId,
+          agentId: "veryfront",
+        }),
     runId: request.durableRootRun.runId,
     authToken: request.authToken,
     ...(eventToken ? { eventToken } : {}),
@@ -434,7 +452,7 @@ export function hostedTerminalToolSourceFactory(
 }
 
 type HostedInheritedRunAdmitter<Result> = (toolCallId: string, prompt: string) => (
-  input: Omit<Parameters<typeof createConversationAgentRun>[0], "conversationId"> & {
+  input: Omit<CreateConversationAgentRunInput, "conversationId"> & {
     conversationId?: string;
     acceptedTaskInputReceipt?: HostedAcceptedTaskInputReceipt;
     projectChild?: ProjectChildSelection;
@@ -477,7 +495,7 @@ export function hostedInheritedRunAdmitter(
       inheritedInvocationIdentity(parentId, toolCallId),
     )}`;
     if (
-      input.projectChild && parent.agentId === "veryfront" && childProjectId === parent.projectId &&
+      input.projectChild && parent.projectChildParent && childProjectId === parent.projectId &&
       !acceptedReference && !input.conversationId && input.runtimeTargetKind !== "environment"
     ) {
       if (input.runtimeTargetKind === "preview_branch" && !input.branchId) {
@@ -860,6 +878,7 @@ export async function acceptInheritedRunAdmission(
   credentials.set(run, {
     token,
     agentId: binding.agentId,
+    projectChildParent: binding.agentId === "veryfront",
     verifyRunEventAppendToken: binding.verifyRunEventAppendToken,
     verifyRunTerminalToken: binding.verifyRunTerminalToken,
     ...(verification && typeof verification === "object" && verification.verified === true &&

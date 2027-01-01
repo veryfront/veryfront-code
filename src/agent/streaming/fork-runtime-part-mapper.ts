@@ -49,11 +49,6 @@ export type ForkRuntimeStreamMappingState = {
   logger?: ForkRuntimeStreamLogger;
 };
 
-/** State for framework stream.
- * @deprecated Use ForkRuntimeStreamMappingState.
- */
-export type FrameworkStreamState = ForkRuntimeStreamMappingState;
-
 function warnForkRuntimeStream(
   logger: ForkRuntimeStreamLogger | undefined,
   message: string,
@@ -399,23 +394,4 @@ export function mapAgUiRuntimeEventToForkParts(
     default:
       return [];
   }
-}
-
-/** State for create framework stream.
- * @deprecated Use createForkRuntimeStreamMappingState.
- */
-export function createFrameworkStreamState(
-  input: { logger?: ForkRuntimeStreamLogger } = {},
-): ForkRuntimeStreamMappingState {
-  return createForkRuntimeStreamMappingState(input);
-}
-
-/** Handles map framework event to fork parts.
- * @deprecated Use mapAgUiRuntimeEventToForkParts.
- */
-export function mapFrameworkEventToForkParts(
-  event: AgUiRuntimeStreamEvent,
-  state: ForkRuntimeStreamMappingState,
-): ForkPart[] {
-  return mapAgUiRuntimeEventToForkParts(event, state);
 }

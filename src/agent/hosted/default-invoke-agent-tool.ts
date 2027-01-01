@@ -36,8 +36,8 @@ import { withPlatformHostToolAliases } from "../platform-host-tools.ts";
 import type {
   AgentServiceSandboxToolsOptions,
   AgentServiceSandboxToolsResult,
-} from "#veryfront/sandbox";
-import { createAgentServiceSandboxTools } from "#veryfront/sandbox";
+} from "#veryfront/sandbox/agent-service-tools.ts";
+import { createAgentServiceSandboxTools } from "#veryfront/sandbox/agent-service-tools.ts";
 import {
   createRemoteMCPToolSource,
   createToolsFromRemoteDefinitions,

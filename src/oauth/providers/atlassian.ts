@@ -17,7 +17,7 @@ const atlassianBase = {
 } satisfies Omit<OAuthServiceConfig, "serviceId" | "apiBaseUrl" | "defaultScopes">;
 
 /** Configuration used by jira. */
-export const jiraConfig: OAuthServiceConfig = {
+export const atlassianJiraConfig: OAuthServiceConfig = {
   ...atlassianBase,
   additionalAuthParams: { ...atlassianBase.additionalAuthParams },
   serviceId: "jira",
@@ -32,7 +32,7 @@ export const jiraConfig: OAuthServiceConfig = {
 };
 
 /** Configuration used by confluence. */
-export const confluenceConfig: OAuthServiceConfig = {
+export const atlassianConfluenceConfig: OAuthServiceConfig = {
   ...atlassianBase,
   additionalAuthParams: { ...atlassianBase.additionalAuthParams },
   serviceId: "confluence",
@@ -52,7 +52,7 @@ export const confluenceConfig: OAuthServiceConfig = {
 };
 
 /** Configuration used by bitbucket. */
-export const bitbucketConfig: OAuthServiceConfig = {
+export const atlassianBitbucketConfig: OAuthServiceConfig = {
   ...atlassianBase,
   serviceId: "bitbucket",
   displayName: "Bitbucket",
@@ -73,7 +73,7 @@ export const bitbucketConfig: OAuthServiceConfig = {
 };
 
 export const atlassianServices = {
-  jira: jiraConfig,
-  confluence: confluenceConfig,
-  bitbucket: bitbucketConfig,
+  jira: atlassianJiraConfig,
+  confluence: atlassianConfluenceConfig,
+  bitbucket: atlassianBitbucketConfig,
 } as const;

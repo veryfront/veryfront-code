@@ -314,7 +314,11 @@ describe("eval runs in the project worker", () => {
 
   async function run(
     id: string,
-    { config, ...request }: { config?: Record<string, unknown>; input?: unknown } = {},
+    { config, ...request }: {
+      config?: Record<string, unknown>;
+      input?: unknown;
+      evalTarget?: { kind: "tool" | "agent"; id: string };
+    } = {},
     overrides: Partial<ProjectRunExecuteHandlerDeps> = {},
   ): Promise<RunResponse> {
     const body = JSON.stringify({
@@ -366,8 +370,19 @@ describe("eval runs in the project worker", () => {
     return await result.response.json() as RunResponse;
   }
 
+  it("refuses an agent definition for an admitted tool without invoking a model", async () => {
+    const response = await run("capital", { evalTarget: { kind: "tool", id: "guide" } });
+    assertEquals(asked, []);
+    assertEquals(uploaded, []);
+    assertEquals(response.success, false);
+    assertStringIncludes(response.error ?? "", "Eval target changed");
+  });
+
   it("grades an agent's answers for a dataset file of the project", async () => {
-    const response = await run("capital", { config: { repetitions: 2 } });
+    const response = await run("capital", {
+      config: { repetitions: 2 },
+      evalTarget: { kind: "agent", id: "guide" },
+    });
     assertEquals([response.success, response.error], [true, undefined]);
     assertEquals(asked, ["France", "France", "Spain", "Spain"]);
     assertEquals([response.result.records, response.result.passed], [4, 4]);

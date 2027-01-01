@@ -9,7 +9,7 @@ import { inheritHostedChildInferenceAuthority } from "./inference-credential.ts"
  * Hosted child tool assembly — MCP server resolution, delegation binding,
  * invoke-agent tool, and project steering/skill accessors for the cloud agent service.
  */
-import { createAgentServiceSandboxTools } from "#veryfront/sandbox";
+import { createAgentServiceSandboxTools } from "#veryfront/sandbox/agent-service-tools.ts";
 import {
   createToolsFromRemoteDefinitions,
   type HostToolSet,

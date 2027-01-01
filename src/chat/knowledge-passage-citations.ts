@@ -6,9 +6,9 @@
  * cites it, puts a `[n]` marker at the end of the sentence the passage backs, and
  * emits one `source-document` per cited passage. Passages the answer does not quote
  * are not sources. No part names the document's path: the source id is opaque and
- * the title comes from the document's frontmatter.
+ * the title comes from the document's frontmatter or file name.
  */
-import { knowledgeCitationTitle } from "./knowledge-source-document.ts";
+import { knowledgeCitationTitle, knowledgeFilenameTitle } from "./knowledge-source-document.ts";
 import type { ChatStreamEvent } from "./protocol.ts";
 import { lookup as lookupMediaType } from "#veryfront/platform/compat/media-types.ts";
 import { fnv1aHash } from "#veryfront/utils/hash-utils.ts";
@@ -153,8 +153,8 @@ function indexGrams(values: readonly string[]): Map<string, number[]> {
   return index;
 }
 
-function frontmatterTitle(frontmatter: unknown): string | null {
-  if (!Array.isArray(frontmatter)) return null;
+function passageTitle(path: string, frontmatter: unknown): string | null {
+  if (!Array.isArray(frontmatter)) return knowledgeFilenameTitle(path);
   const field = (key: string): string | undefined => {
     for (const item of frontmatter) {
       if (!isRecord(item) || item.key !== key || typeof item.value !== "string") continue;
@@ -164,7 +164,10 @@ function frontmatterTitle(frontmatter: unknown): string | null {
     return undefined;
   };
   const title = field("title");
-  return title ? knowledgeCitationTitle(title, field("source"), field("source_upload_id")) : null;
+  const uploadId = field("source_upload_id");
+  return title
+    ? knowledgeCitationTitle(title, field("source"), uploadId)
+    : knowledgeFilenameTitle(path, uploadId);
 }
 
 function isPage(value: unknown): value is number {
@@ -181,7 +184,7 @@ function readItemPassages(item: unknown): SearchPassage[] {
   if (!isRecord(item) || typeof item.path !== "string" || !Array.isArray(item.passages)) {
     return [];
   }
-  const title = frontmatterTitle(item.frontmatter);
+  const title = passageTitle(item.path, item.frontmatter);
   if (!title) return [];
   const path = item.path;
   const mediaType = lookupMediaType(path) ?? "text/plain";

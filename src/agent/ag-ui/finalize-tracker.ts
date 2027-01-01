@@ -69,6 +69,8 @@ export function createAgUiFinalizeTracker<TChunk>(
       if (typeof nextMetadata.billableOutputTokens === "number") {
         metadata.billableOutputTokens = nextMetadata.billableOutputTokens;
       }
+      // Input, output and total USD amounts track internal provider costs.
+      // Veryfront reports customer charges in costCredits.
       if (typeof nextMetadata.providerCostUsd === "number") {
         metadata.providerCostUsd = nextMetadata.providerCostUsd;
       }

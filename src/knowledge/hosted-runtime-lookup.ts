@@ -28,10 +28,10 @@ import { privateJsonParse, privateJsonStringify } from "#veryfront/security/priv
 import { PermanentToolError } from "#veryfront/tool/permanent-tool-error.ts";
 import { logger } from "#veryfront/utils/logger/index.ts";
 import type {
-  ProjectKnowledgeLookupInput,
-  ProjectKnowledgeLookupOutput,
-  ProjectKnowledgeScopeSelector,
-} from "./index.ts";
+  KnowledgeLookupInput,
+  KnowledgeLookupOutput,
+  KnowledgeScopeSelector,
+} from "./knowledge.ts";
 
 ensureBuiltinSchemaValidator();
 const resolveWorkerHelper = claimWorkerHelperReader("hostedKnowledge");
@@ -265,17 +265,17 @@ const callerSelectorSchema = defineSchema((z) => {
 
 /** Snapshot host-resolved selectors without retaining authored mutable objects. */
 export function snapshotHostedKnowledgeSelector(
-  scope: ProjectKnowledgeScopeSelector | undefined,
-): ProjectKnowledgeScopeSelector {
+  scope: KnowledgeScopeSelector | undefined,
+): KnowledgeScopeSelector {
   // API bounds belong to native grant activation, not legacy local/shared tool creation.
-  const snapshot = privateJsonParse(privateJsonStringify(scope)) as ProjectKnowledgeScopeSelector;
+  const snapshot = privateJsonParse(privateJsonStringify(scope)) as KnowledgeScopeSelector;
   selectorFreeze(snapshot);
   return snapshot;
 }
 const selectorSort = Array.prototype.sort;
 const selectorFreeze = Object.freeze;
 const selectorKeys = Object.keys;
-function selectorIdentity(scope: ProjectKnowledgeScopeSelector): string {
+function selectorIdentity(scope: KnowledgeScopeSelector): string {
   if (typeof scope === "boolean" || typeof scope === "string") return privateJsonStringify(scope);
   if (arrayIsArray(scope)) {
     const values: string[] = [];
@@ -296,7 +296,7 @@ function selectorIdentity(scope: ProjectKnowledgeScopeSelector): string {
 /** Only the genuine single-use host grant reaches this binding in the private ALS. */
 export function bindHostedKnowledgeSelector(
   lookup: HostedKnowledgeLookup,
-  scope: ProjectKnowledgeScopeSelector | undefined,
+  scope: KnowledgeScopeSelector | undefined,
 ): HostedKnowledgeLookup {
   const parsed = callerSelectorSchema().safeParse(snapshotHostedKnowledgeSelector(scope));
   if (!parsed.success) throw new Error("Invalid host-resolved knowledge selector");
@@ -311,10 +311,10 @@ export function bindHostedKnowledgeSelector(
 }
 
 export type HostedKnowledgeLookup = (
-  input: ProjectKnowledgeLookupInput,
-  scope: ProjectKnowledgeScopeSelector | undefined,
+  input: KnowledgeLookupInput,
+  scope: KnowledgeScopeSelector | undefined,
   signal?: AbortSignal,
-) => Promise<ProjectKnowledgeLookupOutput>;
+) => Promise<KnowledgeLookupOutput>;
 
 /** Verify the original compact JWT without exposing it to authored hooks. */
 async function verifiedTokenPayload(token: string, binding: typeof RUN_BINDING) {

@@ -4,13 +4,11 @@ import { buildModelCallContextRequest } from "#veryfront/runtime/model-call-cont
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type {
+  ModelRuntimeToolDefinition,
   RuntimeAssistantContentPart,
   RuntimePromptMessage,
 } from "veryfront/internal/provider/shared";
-import {
-  buildGoogleGenerateContentRequest,
-  type RuntimeToolDefinition,
-} from "./google-request-builder.ts";
+import { buildGoogleGenerateContentRequest } from "./google-request-builder.ts";
 import {
   createGoogleProviderMetadata,
   readGoogleRawAssistantReplay,
@@ -543,7 +541,7 @@ describe("ext-llm-google/google-request-builder", () => {
       role: "user",
       content: [{ type: "text", text: "Search and calculate." }],
     }];
-    const buildWithTools = (tools: RuntimeToolDefinition[]) =>
+    const buildWithTools = (tools: ModelRuntimeToolDefinition[]) =>
       buildGoogleGenerateContentRequest(
         "google",
         { prompt, tools },
@@ -586,7 +584,7 @@ describe("ext-llm-google/google-request-builder", () => {
     );
 
     const malformedCases: Array<{
-      tools: RuntimeToolDefinition[];
+      tools: ModelRuntimeToolDefinition[];
       issue: string;
     }> = [
       {

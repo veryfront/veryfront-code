@@ -474,6 +474,9 @@ if (typeof root.defineConfig !== "function") {
 }
 
 const agent = await import("veryfront/internal/agent");
+if ("createConversationRecord" in agent) {
+  throw new Error("unexpected createConversationRecord export in veryfront/internal/agent");
+}
 const metadata = agent.parseRuntimeSkillMetadata(
   "---\\nname: public-api\\ndescription: Public API\\n---\\nBody",
 );
@@ -491,7 +494,7 @@ for (const specifier of REMOVED_ENTRY_POINTS) {
 for (const [specifier, name] of [
   ["veryfront", "sanitizeData"],
   ["veryfront/index.client", "sanitizeData"],
-  ["veryfront/agent", "createConversationRecord"],
+  ["veryfront/agent", "bootstrapConversationAgentRun"],
   ["veryfront/integrations", "executeRemoteIntegrationTool"],
   ["veryfront/security", "validatePathSync"],
   ["veryfront/task", "deriveTaskId"],

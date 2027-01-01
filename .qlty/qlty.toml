@@ -115,6 +115,13 @@ match.rules = ["radarlint-js:typescript:S6324", "oxc:eslint(no-control-regex)"]
 match.file_patterns = ["src/config/loader-cause-summary.ts"]
 set.ignored = true
 
+# Worker project env snapshots reject NUL in keys and values, which a process
+# environment cannot carry.
+[[triage]]
+match.rules = ["oxc:eslint(no-control-regex)"]
+match.file_patterns = ["src/security/sandbox/worker-request-fields.ts"]
+set.ignored = true
+
 # Tests nest describe/it callbacks, poison built-in prototypes on purpose to
 # prove hardening, and sort plain string lists. These three rules account for
 # most findings in test files and none of them is a defect there.

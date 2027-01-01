@@ -614,6 +614,7 @@ async function withVerifiedRunEventAppendToken(
     token,
     verifyRunEventAppendToken,
     verifyRunTerminalToken,
+    trustServerEnvelope ? undefined : verification,
   );
   registerHostedAgentPauseCredential(
     verifiedRequest,
