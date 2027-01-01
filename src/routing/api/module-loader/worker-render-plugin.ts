@@ -232,17 +232,18 @@ async function readPackageManifest(
 }
 
 /**
- * Whether an installed package reaches React through its dependencies. The
- * build leaves such a package external, so in the worker it would load its
- * own React rather than the renderer's, and its hooks would fail. A package
- * that cannot be read, or a dependency tree too large to walk, counts as
- * using React: the render is refused rather than failing later.
+ * What an installed package reaches through its dependencies that a render
+ * cannot give it. The build leaves such a package external, so in the worker
+ * it would load its own React rather than the renderer's, and its hooks would
+ * fail; or it would load framework modules, which a page gets only from its
+ * own build. A package that cannot be read, or a dependency tree too large to
+ * walk, counts as using React: the render is refused rather than failing later.
  */
-async function packageUsesReact(
+async function unsupportedUseOf(
   sourceSnapshot: Pick<ProjectSourceSnapshot, "read">,
   projectDir: string,
   name: string,
-): Promise<boolean> {
+): Promise<"React" | "the framework" | undefined> {
   const nodeModules = pathHelper.join(projectDir, "node_modules");
   const pending: PendingPackage[] = [
     { candidates: [pathHelper.join(nodeModules, name)], required: true },
@@ -252,14 +253,15 @@ async function packageUsesReact(
     const next = pending.shift()!;
     const found = await readFirstManifest(sourceSnapshot, next.candidates);
     if (!found) {
-      if (next.required) return true;
+      if (next.required) return "React";
       continue;
     }
     if (seen.has(found.directory)) continue;
     seen.add(found.directory);
-    if (seen.size > MAX_PACKAGES_WALKED) return true;
+    if (seen.size > MAX_PACKAGES_WALKED) return "React";
     const dependencies = manifestDependencies(found.manifest);
-    if (dependencies.some((dependency) => REACT_PACKAGES.has(dependency.name))) return true;
+    if (dependencies.some((dependency) => REACT_PACKAGES.has(dependency.name))) return "React";
+    if (dependencies.some((dependency) => dependency.name === "veryfront")) return "the framework";
     for (const dependency of dependencies) {
       pending.push({
         // Nested under its dependent first (a version it pinned), else hoisted.
@@ -271,7 +273,7 @@ async function packageUsesReact(
       });
     }
   }
-  return false;
+  return undefined;
 }
 
 /** Whether a declaration names a source other than the package's own registry versions. */
@@ -327,9 +329,8 @@ async function userPackageRefusal(
       ? undefined
       : `the package "${name}" at "${declared}", which is not installed,`;
   }
-  if (await packageUsesReact(sourceSnapshot, projectDir, name)) {
-    return `the package "${name}", which uses React,`;
-  }
+  const use = await unsupportedUseOf(sourceSnapshot, projectDir, name);
+  if (use !== undefined) return `the package "${name}", which uses ${use},`;
   return pinned
     ? await installedVersionRefusal(sourceSnapshot, projectDir, name, declared)
     : undefined;

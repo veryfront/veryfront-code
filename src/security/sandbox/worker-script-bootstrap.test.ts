@@ -36,6 +36,7 @@ describe("worker-script bootstrap source", () => {
     for (
       const path of [
         "agent/hosted/worker-model-bridge.ts",
+        "agent/index.ts",
         "agent/runtime/host-model-resolver.ts",
         "agent/runtime/model-resolution.ts",
         "agent/runtime/model-transport.ts",
@@ -50,7 +51,7 @@ describe("worker-script bootstrap source", () => {
         fromFileUrl(new URL(`../../${path}`, import.meta.url)),
       );
       assertEquals(
-        /^import (?!type ).*$/m.exec(source)?.[0],
+        /^(?:import|export) (?!type ).*$/m.exec(source)?.[0],
         'import "#veryfront/agent/runtime/agent-code-required.ts";',
         path,
       );

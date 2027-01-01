@@ -104,6 +104,7 @@
  * ```
  */
 
+import "#veryfront/agent/runtime/agent-code-required.ts";
 export type {
   AgentRunEmbeddingCallContextEvent,
   AgentRunEvent,

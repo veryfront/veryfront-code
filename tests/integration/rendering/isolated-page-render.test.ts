@@ -427,6 +427,7 @@ export default function Page() {
             "example-ui": "1.0.0",
             "example-util": "1.0.0",
             "example-widgets": "1.0.0",
+            "example-tools": "1.0.0",
           },
         }),
         "node_modules/example-ui/package.json": JSON.stringify({
@@ -452,6 +453,21 @@ export function useCount() { return useState(1)[0]; }
         "pages/widgets.tsx": `import { useCount } from "example-widgets";
 export default function Widgets() {
   return <p>{useCount()}</p>;
+}
+`,
+        // Would load framework modules that a page gets only from its own build.
+        "node_modules/example-tools/package.json": JSON.stringify({
+          name: "example-tools",
+          version: "1.0.0",
+          type: "module",
+          main: "index.js",
+          peerDependencies: { veryfront: "*" },
+        }),
+        "node_modules/example-tools/index.js": `export { tool } from "veryfront/tool";
+`,
+        "pages/tools.tsx": `import { tool } from "example-tools";
+export default function Tools() {
+  return <p>{typeof tool}</p>;
 }
 `,
         "node_modules/example-util/package.json": JSON.stringify({
@@ -492,6 +508,11 @@ export default function Plain() {
       assertStringIncludes(
         String((transitive as Error).message),
         '"example-widgets", which uses React',
+      );
+      const tools = await assertRejects(() => prepare("tools.tsx"));
+      assertStringIncludes(
+        String((tools as Error).message),
+        '"example-tools", which uses the framework',
       );
       const plain = await prepare("plain.tsx");
       assertStringIncludes(plain.module.source, "example-util");
