@@ -3789,6 +3789,7 @@ describe("browser modules", () => {
       ["lib/hooks/a.ts", script('"/_vf_modules/hooks/a.js"')],
       ["ui/a.json", script('"/_vf_modules/ui/a.js"')],
       ["lib/a.ts", script("{`/_vf_modules/@/lib/${n}.js`}")],
+      ["ui/a.ts", `/* note */ ${script('"_vf_modules/ui/a.js"')}`],
       ["ui/a.ts", `// "_vf_modules/"\n${script('"/_vf_modules/ui/a.js"')}`],
     ];
     for (const [target, source, root] of cases) {

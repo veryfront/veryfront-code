@@ -114,6 +114,8 @@ const SCRIPT_TEXT_IMPORT = new RegExp(
 );
 /** How many different addresses that code completes are matched exactly. */
 const MAX_ADDRESS_PATTERNS = 200;
+/** The same for folders in which the module server looks next. */
+const MAX_NEXT_FOLDER_PATTERNS = 50;
 /** Longer import paths name no project file. */
 const MAX_SPECIFIER_LENGTH = 2_000;
 /** A script element in HTML text, up to its end tag. */
@@ -418,7 +420,7 @@ function decodeMdxImport(specifier: string): string {
 
 const MODULE_ROOT = "/_vf_modules/";
 /** A line that holds only a comment, or a part of one. */
-const COMMENT_LINE = /^[ \t]*(?:\/\/|\/?\*).*$/gm;
+const COMMENT_LINE = /^[ \t]*(?:\/\/.*|\/?\*(?:(?!\*\/).)*(?:\*\/[ \t]*)?)$/gm;
 /** The start of an address without a leading slash, as in `<script src="_vf_modules/a.js">`. */
 const RELATIVE_ADDRESS = /(["'`=(])(?:\.{1,2}\/)*(?=_vf_modules\/)/g;
 
@@ -1396,6 +1398,7 @@ class BrowserModuleCollector {
   readonly #addressPatterns = new Set<string>();
   /** Patterns in files that could not be read. */
   readonly #markedPatterns = new Set<string>();
+  readonly #rootPaths: readonly string[];
   readonly #lookupFolders = new Map<string, readonly string[]>();
   /** A standalone server looks files up in another order than a hosted release. */
   readonly #lookupOrders: readonly ProjectFiles[];
@@ -1444,6 +1447,7 @@ class BrowserModuleCollector {
       found: { browser: new Map(), server: new Map() },
     }];
     this.#sortedPaths = [...this.#paths].sort(compareCodeUnits);
+    this.#rootPaths = this.#sortedPaths.filter((path) => !path.includes("/"));
   }
 
   async collect(): Promise<BrowserModules> {
@@ -2141,13 +2145,19 @@ class BrowserModuleCollector {
   }
 
   /** The files that a pattern can name, or none when `seen` has the pattern. */
-  #matchOnce(pattern: AddressPattern, seen: Set<string>, kind: string): readonly string[] {
+  #matchOnce(
+    pattern: AddressPattern,
+    seen: Set<string>,
+    kind: string,
+    limit = MAX_ADDRESS_PATTERNS,
+  ): readonly string[] {
     // Matching is slow, so a project with very many patterns gets whole folders.
-    const split = seen.size >= MAX_ADDRESS_PATTERNS ? { ...pattern, name: UNREAD_REST } : pattern;
+    const split = seen.size >= limit ? { ...pattern, name: UNREAD_REST } : pattern;
     const key = split.folder + split.name + kind;
     if (seen.has(key)) return [];
     seen.add(key);
-    return resolveAddressPattern(split, this.#sortedPaths);
+    // For the project folder itself, the lookup only finds its own files.
+    return resolveAddressPattern(split, split.folder === "" ? this.#rootPaths : this.#sortedPaths);
   }
 
   #listAddressed(): ReadonlySet<string> {
@@ -2234,10 +2244,16 @@ class BrowserModuleCollector {
     }
     const kind = accepts ? "\0passed" : "";
     for (const folder of this.#listLookupFolders(split.folder)) {
-      const targets = this.#matchOnce({ ...split, folder }, this.#markedPatterns, kind);
-      // Below the project folder itself, the lookup only finds its own files.
-      const found = folder === "" ? targets.filter((path) => !path.includes("/")) : targets;
-      this.#markFiles(found, accepts);
+      // The files of a pattern that was matched to list them are noted already.
+      const isNoted = [split.name, UNREAD_REST].some((name) =>
+        this.#addressPatterns.has(folder + name + kind)
+      );
+      if (isNoted) continue;
+      const pattern = { ...split, folder };
+      this.#markFiles(
+        this.#matchOnce(pattern, this.#markedPatterns, kind, MAX_NEXT_FOLDER_PATTERNS),
+        accepts,
+      );
     }
   }
 
