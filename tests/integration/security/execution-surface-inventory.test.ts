@@ -190,6 +190,10 @@ const GUARDED_SURFACES: Record<
     surface: "Eval discovery of a project run",
     guards: 2,
   },
+  "src/server/handlers/request/tool-test-operations.ts": {
+    surface: "Integration operations in direct tool tests and tool evals",
+    guards: 1,
+  },
   "src/server/handlers/request/project-run/project-process.ts": {
     surface: "Task and eval runs in a project worker",
     guards: 1,
