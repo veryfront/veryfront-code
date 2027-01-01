@@ -160,7 +160,7 @@ export default async function Page() { return <Counter initial={await Promise.re
           const worker = mainOf(await render(projectDir, slug, true));
           assertStringIncludes(
             host,
-            `data-client-ref="/_vf_modules/components/counter.${extension}.js#Counter"`,
+            `data-client-ref="/_vf_modules/components/counter.${extension}.js?vf_source=exact#Counter"`,
           );
           assertStringIncludes(host, 'data-rsc-props="{&quot;initial&quot;:3}"');
           assertStringIncludes(host, "<button>3</button>");
@@ -279,7 +279,10 @@ export default function Fallback() { return <button>Retry</button>; }`,
         });
         if (outcome.kind !== "app-router-error-boundary") throw new Error(outcome.kind);
         const html = mainOf(outcome.html);
-        assertStringIncludes(html, 'data-client-ref="/_vf_modules/app/error.tsx.js#default"');
+        assertStringIncludes(
+          html,
+          'data-client-ref="/_vf_modules/app/error.tsx.js?vf_source=exact#default"',
+        );
         assertStringIncludes(html, "<button>Retry</button>");
         assertEquals(html.includes("internal detail"), false);
       }

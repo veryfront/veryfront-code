@@ -120,7 +120,7 @@ describe("installed HTTP application RSC surfaces", () => {
     assertStringIncludes(payload.html, "Installed RSC page");
     const references = Object.values(payload.clientRefs) as string[];
     assertEquals(references.length, 1);
-    assertEquals(references[0], "/_vf_modules/app/Button.client.tsx.js#default");
+    assertEquals(references[0], "/_vf_modules/app/Button.client.tsx.js?vf_source=exact#default");
     assertStringIncludes(payload.html, "data-client-ref=");
     assertEquals(payload.html.includes("Installed client button"), false);
   });

@@ -124,14 +124,25 @@ The standalone CLI includes the parser.
 
 Create Markdown files under `knowledge/`.
 
-Knowledge files target [Open Knowledge Format v0.2](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md),
-pinned to revision `ad30107c31c06aec8a7d5636e0d1058118604e6f`.
-Agent configuration stays in TypeScript; OKF document metadata uses the standard's
-frontmatter format. Concept documents require a non-empty `type`; `index.md` and
-`log.md` are reserved bundle files.
-The current manifest reader accepts existing Markdown files without enforcing
-every OKF requirement. Validate document metadata during ingestion before
-treating an existing catalog as OKF compliant.
+Knowledge files target [Open Knowledge Format v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md).
+Agent configuration stays in TypeScript. Veryfront requires a non-empty
+`type` in the YAML frontmatter of each concept. The root `index.md` can
+declare `okf_version`, `title`, `description`, `license` and extension keys.
+Keep frontmatter out of nested indexes and every `log.md`.
+
+Run `veryfront knowledge ingest --path ./bundle --all --okf-bundle --json`
+to preserve the original bytes and paths. The CLI rejects documents with
+`severity: error` for either `rule: okf` or `rule: veryfront`. Warnings allow
+import. For example, an unknown `status` produces a warning and the concept
+is not current. An unreadable `stale_after` counts as stale.
+
+Use `inspectOkfDocument` from `veryfront/knowledge` to check a file before
+import. Its `trust` tier counts verifications at or after `generated.at`.
+Date-only values start at midnight UTC. Paths such as `superseded_by`
+resolve from the file's directory. A leading slash starts at the bundle
+root. Pass `availablePaths` and the root index's `bundleVersion` to check
+legacy paths. Only bundles declaring 0.2 or earlier or omitting the version
+fall back to the bundle root when a relative target is missing.
 
 Write YAML frontmatter as a mapping:
 

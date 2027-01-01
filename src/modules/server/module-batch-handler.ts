@@ -1,3 +1,4 @@
+import { parseModuleAddress } from "#veryfront/modules/loader-shared/exact-source.ts";
 import {
   captureLocalReactPeers,
   type LocalReactPeerSnapshot,
@@ -117,8 +118,14 @@ async function findBatchProjectSource(
   projectDir: string,
   secureFs: ReturnType<typeof createSecureFs>,
 ): Promise<string | null> {
-  const basePath = modulePath.replace(/\.js$/, "");
-  const { exactPath, groups } = listModuleSourceCandidates(basePath, modulePath);
+  const { path, exact } = parseModuleAddress(modulePath);
+  const basePath = path.replace(/\.js$/, "");
+  const { exactPath, groups } = listModuleSourceCandidates(
+    basePath,
+    path,
+    false,
+    exact,
+  );
   for (const group of exactPath === null ? groups : [[exactPath], ...groups]) {
     const path = await findFirstExistingFile(secureFs, group.map((file) => join(projectDir, file)));
     if (path) return path;
@@ -531,7 +538,10 @@ async function loadModuleSource(
     };
   }
 
-  if (!basePath.startsWith("lib/")) {
+  if (
+    parseModuleAddress(modulePath).exact ||
+    !basePath.startsWith("lib/")
+  ) {
     rememberSourceMiss(missCacheKey);
     return null;
   }
@@ -635,7 +645,7 @@ async function readBatchTargetSource(
     return { path: sourcePath, source: await secureFs.readFile(sourcePath) };
   }
 
-  if (!basePath.startsWith("lib/")) return null;
+  if (parseModuleAddress(modulePath).exact || !basePath.startsWith("lib/")) return null;
 
   const frameworkLookupDirs = getFrameworkSourceLookupDirs();
   const platformFs = createFileSystem();

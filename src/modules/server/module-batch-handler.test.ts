@@ -1199,3 +1199,23 @@ describe(
     });
   },
 );
+
+it("batch exact references never fall back and do not poison authored lookups", async () => {
+  const adapter = createMockAdapter();
+  adapter.fs.files.set("/project/components/only.tsx", 'export const marker = "sibling-marker";');
+  const options = { projectDir: "/project", adapter, projectSlug: "batch-exact", dev: true };
+  for (
+    const [path, status] of [
+      ["components/only.ts.js", 200],
+      ["components/only.ts.js?vf_source=exact", 404],
+      ["components/only.ts.js", 200],
+      ["components/only.tsx.js?vf_source=exact", 200],
+    ] as const
+  ) {
+    const url = new URL("http://localhost/_vf_modules/_batch");
+    url.searchParams.set("paths", path);
+    const response = await handleModuleBatch(new Request(url), options);
+    assertEquals(response.status, status, path);
+    await response.text();
+  }
+});

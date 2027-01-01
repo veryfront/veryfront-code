@@ -734,5 +734,35 @@
     "digests": {
       "./agent#Agent changed": "1c4c7838f98d"
     }
+  },
+  {
+    "reason": "OKF 0.3 inspection adds optional context and returns lifecycle diagnostics with an expanded code union.",
+    "migration": "Existing calls remain valid. Handle new diagnostic codes in exhaustive consumers and use severity or envelopeConforms to reject errors.",
+    "breaks": [
+      "./knowledge#inspectOkfDocument changed"
+    ],
+    "digests": {
+      "./knowledge#inspectOkfDocument changed": "e9c2773cce14"
+    }
+  },
+  {
+    "reason": "OKF 0.3 requires additional diagnostic codes and explicit severity and rule fields.",
+    "migration": "Handle new codes in exhaustive switches. Include severity and rule in typed fixtures; reject only severity error.",
+    "breaks": [
+      "./knowledge#OkfDocumentDiagnostic changed"
+    ],
+    "digests": {
+      "./knowledge#OkfDocumentDiagnostic changed": "e0f18a069846"
+    }
+  },
+  {
+    "reason": "OKF 0.3 inspection exposes companion paths and optional trust, lifecycle and sources, and carries the expanded diagnostic union.",
+    "migration": "Include companionPaths in typed fixtures, using [] without assets. Handle new diagnostic codes and distinguish warnings from errors.",
+    "breaks": [
+      "./knowledge#OkfDocumentInspection changed"
+    ],
+    "digests": {
+      "./knowledge#OkfDocumentInspection changed": "7ba00f9f07df"
+    }
   }
 ]
