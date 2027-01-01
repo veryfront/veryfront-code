@@ -53,6 +53,8 @@ import {
 import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import { discoverAll, type DiscoveryResult } from "#veryfront/discovery";
 import { discoverEvals } from "#veryfront/eval/discovery.ts";
+import type { Logger } from "#veryfront/utils/logger/logger.ts";
+import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 
 function it(name: string, fn: () => void | Promise<void>): void {
   // Project workers are Deno Workers.
@@ -198,6 +200,28 @@ const PROJECT_FILES: Record<string, string> = {
         : await attempt(() => searchProjectKnowledge({ query: input.query }));
     }`,
   ),
+  "tools/prints.ts": toolSource(
+    "prints",
+    `async ({ query }) => {
+      console.log(query + " start");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      console.error(query + " end");
+    }`,
+  ),
+  "agents/printer.ts": `
+    import { agent } from "veryfront/agent";
+    export default agent({
+      id: "printer",
+      model: "isolated-tools/scripted",
+      system: () => {
+        console.log("prompt");
+        return "Test agent.";
+      },
+      tools: { prints: true },
+      skills: false,
+      maxSteps: 4,
+    });
+  `,
   "tasks/nightly.ts": `globalThis.__vfProjectCodeRan = true; export default {};`,
 };
 
@@ -302,6 +326,7 @@ describe("agent tools in the project worker", () => {
       "equipped",
       "hooked",
       "located",
+      "printer",
       "writer",
     ]);
     // Environments of one release share what discovery found, so none of them shapes it.
@@ -310,6 +335,7 @@ describe("agent tools in the project worker", () => {
       "decides",
       "lookup",
       "pay",
+      "prints",
       "project",
       "publish",
       "transfer",
@@ -335,6 +361,61 @@ describe("agent tools in the project worker", () => {
     assertEquals(result.token, null);
     assert(!(result.context as string[]).includes("authToken"));
     assertEquals((globalThis as Record<string, unknown>).__vfProjectCodeRan, undefined);
+  });
+
+  it("names the run and the tool on what the project's code prints", async () => {
+    const { agents } = await discover(createSharedServerContext());
+    const lines: unknown[][] = [];
+    const logger = (fields: Record<string, unknown>): Logger => {
+      const write = (message: string) => {
+        if (fields.event_kind !== "route_console") return;
+        lines.push([message, fields.project_id, fields.run_id, fields.tool_name]);
+      };
+      return {
+        debug: write,
+        info: write,
+        warn: write,
+        error: write,
+        time: (_label, fn) => fn(),
+        child: (added) => logger({ ...fields, ...added }),
+        component: () => logger(fields),
+      };
+    };
+    const start = (runId: string) =>
+      runWithRequestContext(
+        {
+          logger: logger({ project_id: PROJECT_ID }),
+          requestId: runId,
+          projectId: PROJECT_ID,
+        },
+        () =>
+          inRun(async () => {
+            const stream = await agents.get("printer")!.stream({
+              input: runId,
+              context: { runId },
+            });
+            await stream.toDataStreamResponse().text();
+          }),
+      );
+    registerModelProvider("isolated-tools", () =>
+      scriptedModel([
+        ({ prompt }) => {
+          const runId = JSON.stringify(prompt).includes("run-a") ? "run-a" : "run-b";
+          return { toolCalls: [{ id: "call-1", name: "prints", input: { query: runId } }] };
+        },
+        { text: "done" },
+      ], { modelId: "isolated-tools/scripted" }));
+    await Promise.all([start("run-a"), start("run-b")]);
+
+    const byRun = (runId: string) => lines.filter((line) => line[2] === runId);
+    for (const runId of ["run-a", "run-b"]) {
+      assertEquals(byRun(runId), [
+        ["prompt", PROJECT_ID, runId, undefined],
+        [`${runId} start`, PROJECT_ID, runId, "prints"],
+        [`${runId} end`, PROJECT_ID, runId, "prints"],
+      ]);
+    }
+    assertEquals(lines.length, 6);
   });
 
   it("keeps the run credential out of the tool process", async () => {

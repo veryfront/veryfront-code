@@ -6,6 +6,10 @@ import { captureHostedKnowledgeRevocation } from "#veryfront/knowledge/verified-
 import { getServerResolvedProjectToolNames } from "#veryfront/agent/runtime/server-resolved-project-tools.ts";
 import { readRunStepCounts } from "#veryfront/agent/runtime/run-step-budget.ts";
 import {
+  runProjectAgentCode,
+  runWithConsoleRun,
+} from "#veryfront/agent/runtime/project-console.ts";
+import {
   assertDetachedExecutionCurrent,
   bindDetachedExecutionCancellation,
   bindDetachedExecutionPause,
@@ -1911,7 +1915,10 @@ export async function createRuntimeAgentStreamResponse(
       forwardedProps: input.forwardedProps,
     };
     const authoredSystemPromise = Promise.resolve(
-      resolveAgentSystem(agent.config.system, undefined),
+      runWithConsoleRun(
+        input.runId,
+        () => runProjectAgentCode(() => resolveAgentSystem(agent.config.system, undefined)),
+      ),
     );
     const effectiveAgentSystem = getEffectiveAgentSystem(agent);
     // The base system renders one environment context, and a later block for

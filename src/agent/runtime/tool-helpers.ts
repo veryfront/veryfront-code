@@ -128,6 +128,7 @@ import {
   uncoveredByWrapperApproval,
 } from "./account-rules-policy.ts";
 import { isFrameworkChildRunTool } from "./agent-delegation.ts";
+import { runProjectAgentCode } from "./project-console.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import {
   getRuntimeDefaultExposedMcpSelection,
@@ -199,6 +200,13 @@ function runConfirmed(
   return starting ? chainPrivatePromise(starting, run) : run();
 }
 
+/** Runs code of a tool, with what a project's own tool prints written to the project's logs. */
+function runToolCode<T>(tool: Tool, toolName: string, fn: () => T): T {
+  const isPlatformCode = hasTrustedHostToolProvenance(tool) || isFrameworkChildRunTool(tool) ||
+    getRemoteToolProvenance(tool) !== undefined;
+  return isPlatformCode ? fn() : runProjectAgentCode(fn, toolName);
+}
+
 async function executeLocalWrapper(
   toolName: string,
   localTool: Tool,
@@ -219,7 +227,8 @@ async function executeLocalWrapper(
     // handed over below and does not parse again, so a schema's transforms run once; any other tool gets the input as
     // called.
     const contract = readSelfParsingExecute(localTool.execute);
-    if (contract?.parse) parsed = { value: contract.parse(args) };
+    const parse = contract?.parse;
+    if (parse) parsed = { value: runToolCode(localTool, toolName, () => parse(args)) };
     else captureHostInputParser(localTool.inputSchema)?.(toolName, args);
     let own = intrinsicHasOwn(localTool, "approval") ? localTool.approval : undefined;
     // A tool whose source asks for its own approval (a project tool run in the project's process) asks through this
@@ -234,8 +243,13 @@ async function executeLocalWrapper(
     }
     // A tool with an approval function decides first, so the rule combines with the approvers it chose for this call
     // and one request covers both. Its decision is handed to the tool with the parse, so the function runs once.
-    if (parsed && contract?.resolveApproval) {
-      const resolved = await contract.resolveApproval(toolName, args, context);
+    const resolveApproval = contract?.resolveApproval;
+    if (parsed && resolveApproval) {
+      const resolved = await runToolCode(
+        localTool,
+        toolName,
+        () => resolveApproval(toolName, args, context),
+      );
       if (resolved.kind === "refuse") return resolved.refusal;
       parsed.resolved = resolved;
       own = resolved.kind === "ask" ? resolved.policy : undefined;
@@ -362,7 +376,11 @@ async function executeLocalWrapper(
           // A `tool()` confirms its own start, after the approval it may still ask for.
           const confirmsItself = isConfirmingExecute(localTool.execute);
           const execute = () =>
-            intrinsicReflectApply(localTool.execute, receiver, [input, executionContext]);
+            runToolCode(
+              localTool,
+              toolName,
+              () => intrinsicReflectApply(localTool.execute, receiver, [input, executionContext]),
+            );
           const dispatch = () => dispatchWithTerminalRunControl(context, execute);
           const run = confirmsItself
             ? dispatch

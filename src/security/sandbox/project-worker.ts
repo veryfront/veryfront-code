@@ -16,6 +16,7 @@ import {
 import { validateDataResult } from "#veryfront/data/data-result-validation.ts";
 import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import type { Logger } from "#veryfront/utils/logger/logger.ts";
+import { getConsoleCaptureFields } from "#veryfront/routing/api/route-console.ts";
 import {
   getProjectNoticeLevel,
   parseProjectNotice,
@@ -26,10 +27,10 @@ import {
   getLoggedLevel,
   getWorkerConsoleLevelMask,
   isWorkerConsoleLevelEnabled,
+  projectConsoleBudget,
   WORKER_CONSOLE_LIMIT_MESSAGE,
   WORKER_CONSOLE_MESSAGE_LIMIT,
   WORKER_CONSOLE_UNLOGGED_LIMIT,
-  WorkerConsoleBudget,
   type WorkerConsoleLevel,
 } from "./worker-console.ts";
 import { serverLogger } from "#veryfront/utils";
@@ -80,7 +81,6 @@ import {
   MAX_WORKER_SSR_OUTPUT_CHUNKS,
 } from "./worker-types.ts";
 
-const consoleBudget = new WorkerConsoleBudget();
 const MAX_RECENT_CONSOLES = 1_000;
 const logger = serverLogger.component("project-worker");
 const textEncoder = new TextEncoder();
@@ -1007,6 +1007,7 @@ export class ProjectWorker {
                 ...(traceparent
                   ? { trace_id: traceparent.split("-")[1], span_id: traceparent.split("-")[2] }
                   : {}),
+                ...getConsoleCaptureFields(),
                 event_kind: "route_console",
                 user_visible: "true",
               })
@@ -1586,14 +1587,16 @@ export class ProjectWorker {
       if (notice === null) return;
       const isLogged = isWorkerConsoleLevelEnabled(level);
       // Other workers of the project share this budget.
-      const accepted = consoleBudget.take(
+      const accepted = projectConsoleBudget.take(
         project,
         undefined,
         isLogged ? undefined : WORKER_CONSOLE_UNLOGGED_LIMIT,
       );
       if (!accepted && !isLogged) return;
       if (limited || !accepted) {
-        if (consoleBudget.warnOnce(project)) requestLogger.warn(WORKER_CONSOLE_LIMIT_MESSAGE);
+        if (projectConsoleBudget.warnOnce(project)) {
+          requestLogger.warn(WORKER_CONSOLE_LIMIT_MESSAGE);
+        }
         return;
       }
       if (notice) {

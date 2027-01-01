@@ -112,6 +112,9 @@ export class WorkerConsoleBudget {
   }
 }
 
+/** The budget of each project's lines in this process, whichever code printed them. */
+export const projectConsoleBudget = new WorkerConsoleBudget();
+
 type PrintedLine = { level: WorkerConsoleLevel; args: unknown[] };
 
 const counts = new Map<string, number>();
