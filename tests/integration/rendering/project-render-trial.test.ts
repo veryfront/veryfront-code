@@ -682,10 +682,9 @@ ${page("a")}`,
 
     it("answers with the error once the same source was too large", async () => {
       const names = Array.from({ length: 9 }, (_, index) => `text${index}`);
+      const imports = names.map((name) => `import { ${name} } from "../lib/${name}.ts";\n`);
       const files = {
-        "pages/a.tsx": `${
-          names.map((name) => `import { ${name} } from "../lib/${name}.ts";`).join("\n")
-        }\n${page("a", `[${names.join()}].length;`)}`,
+        "pages/a.tsx": imports.join("") + page("a", `[${names.join()}].length;`),
         ...Object.fromEntries(names.map((name) => [
           `lib/${name}.ts`,
           `export const ${name} = "${"x".repeat(3_900_000)}";\n`,

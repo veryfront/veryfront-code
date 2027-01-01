@@ -3538,7 +3538,10 @@ async function buildAndKeepPage(
     if (
       await currentTranspiledModuleSourceKey(adapter, scope) === key &&
       keepableBuilds.has(keepable)
-    ) transpiledPageSources.set(key, result, { lasting: true, spare: true });
+    ) {
+      transpiledPageSources.set(key, result, { lasting: true, spare: true });
+      if (!exceedsWorkerLimit(result.source)) lastBuildFailures.delete(key);
+    }
     return result;
   } finally {
     keepableBuilds.delete(keepable);
