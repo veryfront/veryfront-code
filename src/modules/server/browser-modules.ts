@@ -433,48 +433,26 @@ function decodeMdxImport(specifier: string): string {
 }
 
 const MODULE_ROOT = "/_vf_modules/";
-/** What stands before a module address, with any folders that lead to it. */
-const ADDRESS_START = /(["'`=(])((?:\.{0,2}\/)*)(?=_vf_modules\/)/g;
-const ADDRESS_TEXT: Record<string, RegExp> = {
-  '"': /[^\s"$\\<>?#]*/y,
-  "'": /[^\s'$\\<>?#]*/y,
-  "`": /[^\s`$\\<>?#]*/y,
-};
-const TEXT_UP_TO_ANY_QUOTE = /[^\s"'`$\\<>?#]*/y;
-/** Ends where another address starts, so that a text with many of them is read once. */
-const UNQUOTED_ADDRESS_TEXT = /_vf_modules\/(?:(?!_vf_modules\/)[^\s"'`$\\<>?#)])*/y;
-/** The same up to any quote, for a name with such a character in it. Long texts stay cheap. */
-const MAX_UNQUOTED_LENGTH = 300;
-const SHORT_TEXT_UP_TO_ANY_QUOTE = new RegExp(
-  `[^\\s"'\`$\\\\<>?#]{0,${MAX_UNQUOTED_LENGTH}}`,
-  "y",
-);
+/** The start of an address without a leading slash, as in `<script src="_vf_modules/a.js">`. */
+const RELATIVE_ADDRESS = /(["'`=(])(?:\.{1,2}\/)*(?=_vf_modules\/)/g;
+/** An address in quotes, up to the same quote. Another one can be part of a file name. */
+const QUOTED_ADDRESS =
+  /"(\/_vf_modules\/[^\s"$\\<>?#]*)|'(\/_vf_modules\/[^\s'$\\<>?#]*)|`(\/_vf_modules\/[^\s`$\\<>?#]*)/g;
 
 /**
- * Find the addresses that `findModuleAddresses` does not read whole: those without a leading
- * slash, as in `<script src="_vf_modules/a.js">`, and those with a quote in a file name.
+ * Find the addresses that `findModuleAddresses` does not read in the text as it is: those
+ * without a leading slash, and those with a quote in a file name.
  */
 function findOtherAddresses(text: string): Addresses {
   if (!text.includes("_vf_modules/")) return NO_ADDRESSES;
-  const found: [address: string, end: number][] = [];
-  for (const { 0: start, 1: quote, 2: folders, index } of text.matchAll(ADDRESS_START)) {
-    const from = index + start.length;
-    const read = (pattern: RegExp) => {
-      pattern.lastIndex = from;
-      return pattern.exec(text)?.[0] ?? "";
-    };
-    // Another quote can belong to the name or end the text, as in `'<a href="_vf_modules/' + name`.
-    const quoted = ADDRESS_TEXT[quote!];
-    const upToAnyQuote = read(quoted ? TEXT_UP_TO_ANY_QUOTE : UNQUOTED_ADDRESS_TEXT);
-    const whole = read(quoted ?? SHORT_TEXT_UP_TO_ANY_QUOTE);
-    const addresses = folders === "/" ? [] : [upToAnyQuote];
-    const isCut = !quoted && whole.length === MAX_UNQUOTED_LENGTH;
-    if (!isCut && whole !== upToAnyQuote) addresses.push(whole);
-    // The rest isn't read, so it can be any file.
-    if (isCut && whole.length > upToAnyQuote.length) found.push([MODULE_ROOT, text.length]);
-    for (const address of addresses) found.push([`/${address}`, from + address.length]);
+  const absolute = text.replaceAll(RELATIVE_ADDRESS, "$1/");
+  const named: [address: string, end: number][] = [];
+  for (const match of absolute.matchAll(QUOTED_ADDRESS)) {
+    const address = match[1] ?? match[2] ?? match[3]!;
+    if (/["'`]/.test(address)) named.push([address, match.index + match[0].length]);
   }
-  return sortAddresses(text, found);
+  const quoted = sortAddresses(absolute, named);
+  return absolute === text ? quoted : joinAddresses(findModuleAddresses(absolute), quoted);
 }
 
 /** Write an address as the module server reads it, which leaves out `@/` and a repeated root. */

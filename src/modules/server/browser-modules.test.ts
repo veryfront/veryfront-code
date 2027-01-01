@@ -3813,7 +3813,7 @@ describe("browser modules", () => {
       ["ui/a.ts", `export const list = "_vf_modules/ui/a.js" + "," + "_vf_modules/ui/b.js";`],
       ["ui/a.ts", "enum E { V = 'ui/a.js' } " + script("{`_vf_modules/${E.V}`}"), "/@"],
       ["ui/a.ts", script('{("_vf_modules/") + "ui/a.js"}'), "/@"],
-      ["ui/a.ts", script('{"_vf_modules/" /* root */ + "ui/a.js"}')],
+      ["ui/a.ts", script('{"_vf_modules/" /* root */ + "ui/a.js"}'), "/@"],
       ["ui/a.ts", script('{`_vf_modules/${"ui/a.js"}`}'), "/@"],
       ["ui/café.ts", script('{`_vf_modules/${"ui/café.js"}`}'), "/@"],
       [
@@ -3824,9 +3824,13 @@ describe("browser modules", () => {
       [
         `ui/a)/${"deep/".repeat(70)}a.ts`,
         `export const tag = "<script src=_vf_modules/ui/a)/${"deep/".repeat(70)}a.js></script>";`,
-        "/@",
       ],
       ["ui/a.ts", `const site = /"/; /* "_vf_modules/" */ ${script('"_vf_modules/ui/a.js"')}`],
+      [
+        "ui/a.ts",
+        `const root = "_vf_modules/" + "b/"; export const load = () => fetch(root.replace("b/", "ui/") + "a.js");`,
+        "/@",
+      ],
       ["ui/café.ts", script('"_vf_modules/ui/café.js"')],
       ["ui/a.ts", `export const list = "b," + "_vf_modules/ui/a.js";`],
       ["ui/a.ts", `export const list = "b\\n" + "_vf_modules/ui/a.js";`],
