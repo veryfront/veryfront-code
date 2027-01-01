@@ -3792,6 +3792,16 @@ describe("browser modules", () => {
       ["ui/a.ts", `/* note */ ${script('"_vf_modules/ui/a.js"')}`],
       ["ui/a.ts", `/*\n */ ${script('"_vf_modules/ui/a.js"')}`],
       ["ui/a.ts", `const site = "https://a.test"; ${script('"_vf_modules/ui/a.js"')}`],
+      [
+        "ui/a.ts",
+        `export const tag = (n) => '<script type="module" src="_vf_modules/ui/' + n + '.js"></script>';`,
+      ],
+      [
+        "ui/a.ts",
+        `export const tag = (n) => "<script type='module' src='../_vf_modules/ui/" + n + ".js'></script>";`,
+      ],
+      ["ui/a.ts", 'export const tag = (n) => `<script src="_vf_modules/ui/${n}.js"></script>`;'],
+      ["ui/a.ts", `export const tag = '<script src="_vf_modules/ui/a.js"></script>';`],
       ["ui/it's.ts", script('"/_vf_modules/ui/it\'s.js"')],
       ["ui/it's.ts", script("{`/_vf_modules/ui/it's${n}.js`}")],
       ["ui/a.ts", `const a = 1; // "_vf_modules/"\n${script('"/_vf_modules/ui/a.js"')}`],

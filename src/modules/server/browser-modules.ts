@@ -440,6 +440,7 @@ const ADDRESS_TEXT: Record<string, RegExp> = {
   "'": /[^\s'$\\<>?#]*/y,
   "`": /[^\s`$\\<>?#]*/y,
 };
+const TEXT_UP_TO_ANY_QUOTE = /[^\s"'`$\\<>?#]*/y;
 const UNQUOTED_ADDRESS_TEXT = /[^\s"'`$\\<>?#)]*/y;
 
 /**
@@ -450,11 +451,18 @@ function findOtherAddresses(text: string): Addresses {
   if (!text.includes("_vf_modules/")) return NO_ADDRESSES;
   const found: [address: string, end: number][] = [];
   for (const { 0: start, 1: quote, 2: folders, index } of text.matchAll(ADDRESS_START)) {
-    const pattern = ADDRESS_TEXT[quote!] ?? UNQUOTED_ADDRESS_TEXT;
-    pattern.lastIndex = index + start.length;
-    const address = pattern.exec(text)?.[0] ?? "";
-    if (folders === "/" && !/["'`]/.test(address)) continue;
-    found.push([`/${address}`, index + start.length + address.length]);
+    const from = index + start.length;
+    const read = (pattern: RegExp) => {
+      pattern.lastIndex = from;
+      return pattern.exec(text)?.[0] ?? "";
+    };
+    // Another quote can belong to the name or end the text, as in `'<a href="_vf_modules/' + name`.
+    const quoted = ADDRESS_TEXT[quote!];
+    const upToAnyQuote = read(quoted ? TEXT_UP_TO_ANY_QUOTE : UNQUOTED_ADDRESS_TEXT);
+    const whole = quoted ? read(quoted) : upToAnyQuote;
+    const addresses = folders === "/" ? [] : [upToAnyQuote];
+    if (whole !== upToAnyQuote) addresses.push(whole);
+    for (const address of addresses) found.push([`/${address}`, from + address.length]);
   }
   return sortAddresses(text, found);
 }
