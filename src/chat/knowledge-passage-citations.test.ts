@@ -478,7 +478,51 @@ describe("chat/knowledge-passage-citations", () => {
     );
   });
 
-  it("reads only successful search_knowledge results with a frontmatter title", () => {
+  for (
+    const [scenario, frontmatter, expected] of [
+      ["empty frontmatter", [], "Cancellation policy"],
+      ["no frontmatter", undefined, "Cancellation policy"],
+      ["a blank title", [{ key: "title", value: "  " }], "Cancellation policy"],
+      [
+        "an explicit title",
+        [{ key: "title", value: "Refunds & cancellations" }],
+        "Refunds & cancellations",
+      ],
+    ] as const
+  ) {
+    it(`cites a quote as "${expected}" with ${scenario}`, () => {
+      const text = "Customers can cancel their booking within fourteen calendar days.";
+      const item = {
+        path: "knowledge/policies/cancellation-policy.md",
+        frontmatter,
+        passages: [{ text }],
+      };
+      const events = run([searchOutput({ data: [item] }), ...answer(text)]);
+      assertEquals(textOf(events), `${text}[1]`);
+      assertEquals(sourcesOf(events).map((source) => source.title), [expected]);
+    });
+  }
+
+  it("keeps storage prefixes and upload IDs out of file name citations", () => {
+    const names = [
+      "1797525008760-ef935a_API_setup.md",
+      "source-private-upload.md",
+      "source_" + UPLOAD_ID + ".md",
+      "internal%2Fpolicy.md",
+    ];
+    const data = names.map((name) => ({
+      path: "knowledge/" + name,
+      frontmatter: [{ key: "source_upload_id", value: "private-upload" }],
+      passages: [{ text: PULPIT_WINDOW }],
+    }));
+    const passages = readSearchKnowledgePassages({
+      toolName: "search_knowledge",
+      output: { data },
+    });
+    assertEquals(passages.map((passage) => passage.title), ["API setup"]);
+  });
+
+  it("reads only search_knowledge results with a public name", () => {
     assertEquals(
       readSearchKnowledgePassages({ toolName: "get_file", output: SEARCH_RESULT }),
       [],
