@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertStringIncludes, assertThrows } from "#veryfront/testing/assert.ts";
 import { VeryfrontError } from "#veryfront/errors";
+import { isProjectSourceDiagnostic } from "#veryfront/transforms/shared/source-diagnostics.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { crossProjectStrategy } from "./cross-project-strategy.ts";
 import type { ImportSpecifierInfo, RewriteContext } from "../types.ts";
@@ -70,6 +71,16 @@ describe("transforms/import-rewriter/strategies/cross-project-strategy", () => {
   });
 
   describe("rewrite", () => {
+    it("keeps a package's unsupported import reportable", () => {
+      const error = assertThrows(() =>
+        crossProjectStrategy.rewrite(
+          makeInfo("my-project/@/Button"),
+          makeCtx({ filePath: "/project/node_modules/ui/Button.tsx" }),
+        )
+      );
+      assertEquals(isProjectSourceDiagnostic(error), false);
+    });
+
     for (const target of ["browser", "ssr"] as const) {
       for (const specifier of ["my-project@1.0.0/@/components/Button", "my-project/@/Button"]) {
         it(`refuses ${specifier} for the ${target} target`, () => {
@@ -78,6 +89,7 @@ describe("transforms/import-rewriter/strategies/cross-project-strategy", () => {
             VeryfrontError,
           ) as VeryfrontError;
           assertEquals(error.slug, "invalid-import");
+          assertEquals(isProjectSourceDiagnostic(error), true);
           assertStringIncludes(error.message, `Cross-project import "${specifier}"`);
           assertEquals(error.message.includes("/project"), false);
           assertEquals(error.message.includes("page.tsx"), false);

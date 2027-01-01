@@ -11,6 +11,7 @@ import type { VeryfrontApiClient } from "#veryfront/platform/adapters/veryfront-
 import { register, unregister } from "#veryfront/extensions/contracts.ts";
 import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
 import { importParserInternals, parseLocalImports } from "./import-parser.ts";
+import { isProjectSourceDiagnostic } from "../shared/source-diagnostics.ts";
 import { rewriteBodyImports } from "../mdx/compiler/import-rewriter.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 
@@ -237,6 +238,27 @@ describe("transforms/esm/import-parser", () => {
     } as unknown as RuntimeAdapter;
     return { adapter, searches };
   }
+
+  it("distinguishes a hosted index failure from absent files in the same page", async () => {
+    const { adapter } = hostedIndex("/app", ["app/alias/page.tsx"]);
+    const resolveFile = adapter.fs.resolveFile!;
+    adapter.fs.resolveFile = (path, options) =>
+      path === "Unavailable.tsx"
+        ? Promise.reject(new Error("Index unavailable"))
+        : resolveFile(path, options);
+    const { missing } = await parseLocalImports(
+      'import "@/X.tsx"; import "@/Unavailable.tsx"; import "./Missing.tsx";',
+      "app/alias/page.tsx",
+      "/app",
+      adapter,
+    );
+    assertEquals(missing.map((entry) => entry.specifier), [
+      "@/X.tsx",
+      "@/Unavailable.tsx",
+      "./Missing.tsx",
+    ]);
+    assertEquals(missing.map(isProjectSourceDiagnostic), [true, false, true]);
+  });
 
   it("selects TSX beside plain Markdown for an extensionless hosted import", async () => {
     const { adapter } = hostedIndex("/app", ["pages/X.md", "pages/X.tsx", "pages/Only.md"]);

@@ -28,6 +28,7 @@ import { parseMaskedImports } from "./lexer.ts";
 import { ESBUILD_SUPPORTED_FEATURES, getLoaderFromPath } from "./transform-utils.ts";
 import {
   isEsbuildSourceDiagnostic,
+  recordProjectImportDiagnostic,
   recordProjectSourceDiagnostic,
 } from "../shared/source-diagnostics.ts";
 import { hasJsonTypeImportAttribute, upgradeImportAssertions } from "./import-attributes.ts";
@@ -342,6 +343,18 @@ export async function parseLocalImports(
   let nonLiteralDynamicImports = 0;
   const containment = createContainmentContext(projectDir, adapter);
 
+  function reportMissing(
+    specifier: string,
+    reason: string,
+    confirmed = containment.lookup === "absent",
+  ): void {
+    const missing = { specifier, fromFile: filePath, reason };
+    if (confirmed && !isFrameworkSourcePath(filePath)) {
+      recordProjectImportDiagnostic(missing, filePath, projectDir);
+    }
+    arrayPush(missingImports, missing);
+  }
+
   for (let importIndex = 0; importIndex < imports.length; importIndex++) {
     const imp = imports[importIndex]!;
     const specifier = imp.n === undefined ? undefined : unmask(imp.n);
@@ -351,6 +364,7 @@ export async function parseLocalImports(
     }
 
     const hasJsonTypeAttribute = hasJsonTypeImportAttribute(masked, imp);
+    containment.lookup = "unconfirmed";
     // The content compile above runs with the "server" target, which rewrites a
     // relative specifier to an absolute `file://` URL before the lexer ever
     // sees it. Without this branch those dependencies match none of the shapes
@@ -392,13 +406,12 @@ export async function parseLocalImports(
         continue;
       }
 
-      arrayPush(missingImports, {
-        specifier: authoredSpecifier,
-        fromFile: filePath,
-        reason: `File not found: tried extensions ${
+      reportMissing(
+        authoredSpecifier,
+        `File not found: tried extensions ${
           arrayJoin(fallbackExtensions(targetPath ?? authoredSpecifier), ", ")
         }`,
-      });
+      );
       continue;
     }
 
@@ -425,13 +438,12 @@ export async function parseLocalImports(
         continue;
       }
 
-      arrayPush(missingImports, {
+      reportMissing(
         specifier,
-        fromFile: filePath,
-        reason: `File not found: tried extensions ${
+        `File not found: tried extensions ${
           arrayJoin(fallbackExtensions(splitSpecifierSuffix(specifier).path), ", ")
         }`,
-      });
+      );
       continue;
     }
 
@@ -464,20 +476,12 @@ export async function parseLocalImports(
         continue;
       }
 
-      arrayPush(missingImports, {
-        specifier,
-        fromFile: filePath,
-        reason: `Alias path not found: @/${aliasPath}`,
-      });
+      reportMissing(specifier, `Alias path not found: @/${aliasPath}`);
       continue;
     }
 
     if (isCrossProjectImport(specifier)) {
-      arrayPush(missingImports, {
-        specifier,
-        fromFile: filePath,
-        reason: describeUnsupportedCrossProjectImport(specifier),
-      });
+      reportMissing(specifier, describeUnsupportedCrossProjectImport(specifier), true);
       continue;
     }
 
@@ -529,6 +533,8 @@ export const importParserInternals = Object.freeze({
  * imports do not repeat `realPath(projectDir)` per dependency per render.
  */
 interface ContainmentContext {
+  /** Evidence for the current specifier, across all of its fallback probes. */
+  lookup: "unconfirmed" | "absent" | "failed";
   readonly projectDir: string;
   readonly adapter?: RuntimeAdapter;
   readonly symlinkFree: boolean;
@@ -564,6 +570,7 @@ function createContainmentContext(
   }
   let canonicalRoot: Promise<string> | undefined;
   return {
+    lookup: "unconfirmed",
     projectDir: normalizedProjectDir,
     adapter,
     symlinkFree,
@@ -613,7 +620,7 @@ async function resolveContainedFilePath(
 ): Promise<ContainedImportPath | null> {
   if (!isPathWithinProject(targetPath, containment.projectDir)) return null;
 
-  const resolved = await resolveExistingFilePath(targetPath, containment.adapter);
+  const resolved = await resolveExistingFilePath(targetPath, containment);
   if (!resolved) return null;
   return await toContainedImportPath(resolved, containment, targetPath);
 }
@@ -632,6 +639,8 @@ async function toContainedImportPath(
   containment: ContainmentContext,
   requestedPath = resolved,
 ): Promise<ContainedImportPath | null> {
+  // An existing file rejected during containment is not a confirmed absence.
+  containment.lookup = "failed";
   if (containment.symlinkFree) {
     // Hosted adapters return paths in their project-relative namespace. Check
     // that namespace against the already-approved project root, but preserve
@@ -705,13 +714,21 @@ function fileUrlToPath(specifier: string): string | null {
   }
 }
 
-async function checkFileExists(path: string, adapter?: RuntimeAdapter): Promise<boolean> {
+// A probe failure still permits fallback resolution, but a storage fault
+// must not turn into evidence that the author referenced a missing file.
+function recordProbeError(containment: ContainmentContext, error: unknown): void {
+  if (containment.lookup === "failed") return;
+  containment.lookup = isCanonicalNotFoundError(error) ? "absent" : "failed";
+}
+
+async function checkFileExists(path: string, containment: ContainmentContext): Promise<boolean> {
+  const adapter = containment.adapter;
   try {
     const fs = adapter?.fs.stat ? adapter.fs : createFileSystem();
     const stat = await fs.stat(path);
     return stat.isFile;
-  } catch (_) {
-    /* expected: file may not exist */
+  } catch (error) {
+    recordProbeError(containment, error);
     return false;
   }
 }
@@ -739,7 +756,7 @@ async function resolveLocalImportPath(
 
   const absolutePath = await resolveExistingFilePath(
     resolveRelative(dirname(fromFile), importPath),
-    containment.adapter,
+    containment,
   );
   return absolutePath ? { specifier, absolutePath } : null;
 }
@@ -750,13 +767,14 @@ async function resolveLocalImportPath(
 async function resolveIndexedImport(
   path: string,
   adapter: RuntimeAdapter,
+  containment: ContainmentContext,
 ): Promise<string | null> {
   const resolved = await adapter.fs.resolveFile?.(path) ?? null;
   if (!resolved || !stringEndsWith(resolved, ".md") || regExpTest(HAS_EXTENSION_RE, path)) {
     return resolved;
   }
   const component = stringSlice(resolved, 0, -3) + ".tsx";
-  return typeof adapter.fs.stat === "function" && await checkFileExists(component, adapter)
+  return typeof adapter.fs.stat === "function" && await checkFileExists(component, containment)
     ? component
     : resolved;
 }
@@ -769,28 +787,28 @@ async function resolveIndexedImport(
  */
 async function resolveExistingFilePath(
   basePath: string,
-  adapter?: RuntimeAdapter,
+  containment: ContainmentContext,
 ): Promise<string | null> {
+  const adapter = containment.adapter;
   // An authored extension already identifies the first candidate. Hosted
   // adapters can answer its stat from the snapshot without searching every
   // extension and directory prefix through the API.
   const hasExtension = regExpTest(HAS_EXTENSION_RE, basePath);
-  if (hasExtension && await checkFileExists(basePath, adapter)) return basePath;
+  if (hasExtension && await checkFileExists(basePath, containment)) return basePath;
 
   const sourceSpecifier = regExpTest(SOURCE_SPECIFIER_EXTENSION_RE, basePath);
   if (adapter?.fs.resolveFile) {
     try {
       // The adapter uses the absolute prefix to distinguish a project
       // directory from an identically named folder inside the project.
-      const resolved = await resolveIndexedImport(basePath, adapter);
+      const resolved = await resolveIndexedImport(basePath, adapter, containment);
       // Hosted indexes also rank Markdown for extensionless imports.
       // An explicit source suffix must keep the source-only fallback.
       if (resolved && (!sourceSpecifier || regExpTest(JAVASCRIPT_SOURCE_EXTENSION_RE, resolved))) {
         return resolved;
       }
-    } catch (_) {
-      /* expected: resolveFile may not be supported */
-      // Fall through to traditional resolution
+    } catch (error) {
+      recordProbeError(containment, error);
     }
   }
 
@@ -805,12 +823,12 @@ async function resolveExistingFilePath(
 
   for (let extensionIndex = 0; extensionIndex < extensions.length; extensionIndex++) {
     const candidate = probeBasePath + extensions[extensionIndex]!;
-    if (await checkFileExists(candidate, adapter)) return candidate;
+    if (await checkFileExists(candidate, containment)) return candidate;
   }
 
   for (let extensionIndex = 0; extensionIndex < extensions.length; extensionIndex++) {
     const candidate = `${probeBasePath}/index${extensions[extensionIndex]!}`;
-    if (await checkFileExists(candidate, adapter)) return candidate;
+    if (await checkFileExists(candidate, containment)) return candidate;
   }
 
   return null;
@@ -828,7 +846,7 @@ async function resolveAliasImportPath(
   const adapter = containment.adapter;
   if (adapter?.fs.resolveFile) {
     try {
-      let resolved = await resolveIndexedImport(normalizedPath, adapter);
+      let resolved = await resolveIndexedImport(normalizedPath, adapter, containment);
       // A qualified alias can name a source under src/. Accept only that
       // exact file, since the index can also return a different extension.
       if (
@@ -854,9 +872,8 @@ async function resolveAliasImportPath(
           containment.symlinkFree ? resolve(containment.projectDir, resolved) : resolved,
         );
       }
-    } catch (_) {
-      /* expected: resolveFile may not be supported */
-      // Fall through to manual resolution
+    } catch (error) {
+      recordProbeError(containment, error);
     }
   }
 
@@ -888,29 +905,21 @@ async function resolveAliasImportPath(
     );
   }
 
-  const resolved = await findFirstExistingFile(candidates, createFileSystem());
+  const resolved = await findFirstExistingFile(candidates, containment);
   if (!resolved) return null;
   return await toContainedImportPath(resolved, containment);
 }
 
 async function findFirstExistingFile(
   paths: string[],
-  fs: ReturnType<typeof createFileSystem>,
+  containment: ContainmentContext,
 ): Promise<string | null> {
   const pending: Array<Promise<string | null>> = [];
   for (let pathIndex = 0; pathIndex < paths.length; pathIndex++) {
     const path = paths[pathIndex]!;
     arrayPush(
       pending,
-      (async () => {
-        try {
-          const stat = await fs.stat(path);
-          return stat.isFile ? path : null;
-        } catch (_) {
-          /* expected: file may not exist */
-          return null;
-        }
-      })(),
+      checkFileExists(path, containment).then((exists) => exists ? path : null),
     );
   }
   const results = await promiseAll(pending);

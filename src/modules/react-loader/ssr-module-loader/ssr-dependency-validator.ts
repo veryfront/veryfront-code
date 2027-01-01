@@ -486,8 +486,10 @@ export class SSRDependencyValidator {
    */
   throwMissingDependencies(filePath: string): never {
     const missingLines: string[] = [];
+    let projectDiagnostics = this.projectSourceDiagnosticCount;
     for (let index = 0; index < this.missingDependencies.length; index++) {
       const missing = this.missingDependencies[index]!;
+      if (isProjectSourceDiagnostic(missing)) projectDiagnostics++;
       pushArrayValue(
         missingLines,
         `  - ${missing.specifier} (from ${sliceString(missing.fromFile, -40)}): ${missing.reason}`,
@@ -514,10 +516,7 @@ export class SSRDependencyValidator {
     );
     // Mixed batches must remain reportable if even one dependency failed for
     // a reason other than a confirmed project source diagnostic.
-    if (
-      this.projectSourceDiagnosticCount > 0 &&
-      this.projectSourceDiagnosticCount === this.missingDependencies.length
-    ) {
+    if (projectDiagnostics > 0 && projectDiagnostics === this.missingDependencies.length) {
       markProjectComponentDiagnostic(error);
     }
     throw error;

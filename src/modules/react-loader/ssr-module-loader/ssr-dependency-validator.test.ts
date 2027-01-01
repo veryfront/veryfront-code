@@ -4,10 +4,12 @@ import {
   assertExists,
   assertRejects,
   assertStrictEquals,
+  assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "#veryfront/compat/path";
 import { BUILD_FAILED, VeryfrontError } from "#veryfront/errors";
+import { isProjectComponentDiagnostic } from "#veryfront/errors/tenant-classification.ts";
 import { createDependencyHashCache } from "#veryfront/cache/dependency-graph.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
@@ -867,5 +869,7 @@ describe("SSRDependencyValidator", () => {
       reason: 'Cross-project import "acme-ui@1.2.3/@/components/Button.tsx" is not supported. ' +
         "Copy the module into this project or install it as a package.",
     }]);
+    const error = assertThrows(() => validator.throwMissingDependencies("/project/page.tsx"));
+    assertEquals(isProjectComponentDiagnostic(error), true);
   });
 });

@@ -65,7 +65,7 @@ export function isTenantSourceBuildError(error: unknown): boolean {
     ReflectApply(SetPrototypeHas, TENANT_BUILD_ERROR_SLUGS, [snapshot.slug]) === true;
 }
 
-// Component syntax diagnostics already reach the project through the render
+// Component source diagnostics already reach the project through the render
 // error. Keep this verdict separate from the broader tenant-build warnings.
 const projectComponentDiagnostics = new WeakSet<Error>();
 const WeakSetPrototypeAdd = WeakSet.prototype.add;
