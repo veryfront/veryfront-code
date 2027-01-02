@@ -4,7 +4,8 @@
  * Discovery receives stand-ins instead of the project's own objects. A
  * stand-in is an ordinary agent, tool, resource or prompt built from the
  * worker's description. The server runs the agent loop, approvals and
- * persistence. Tool calls, resource reads and prompt functions run in the worker.
+ * persistence. Tool calls, resource reads, prompt functions and agent
+ * hooks run in the worker.
  *
  * A description is project data. It is parsed, and only settings listed here
  * take effect. An agent or tool that needs anything else is still listed, but
@@ -44,6 +45,7 @@ import { createAgentHostService } from "./worker-agent-host-service.ts";
 import { limitWorkerMcpListing } from "#veryfront/agent/runtime/listing-limits.ts";
 import { getWorkerAgentMcpServersSchema } from "./worker-agent-mcp-servers.ts";
 import { createWorkerAgentSandbox, getWorkerAgentSandboxSchema } from "./worker-agent-sandbox.ts";
+import { createWorkerAgentHooks, readWorkerHookState } from "./worker-agent-hooks.ts";
 import { createProjectApiServices } from "./worker-agent-project-services.ts";
 import {
   AGENT_TOOL_DATA_EVENT_SERVICE,
@@ -158,6 +160,7 @@ function readUnsupported(value: Agent | Tool): readonly string[] {
 function toToolContext(context: ToolExecutionContext | undefined): WorkerAgentToolContext {
   if (!context) return {};
   const skill = captureExecutorProjectCallContext(context);
+  const state = readWorkerHookState(context);
   // Named one by one: the context also holds the run's credentials.
   return {
     agentId: context.agentId,
@@ -172,6 +175,7 @@ function toToolContext(context: ToolExecutionContext | undefined): WorkerAgentTo
     environmentName: context.environmentName,
     progressToken: context.progressToken,
     ...(skill ? { skill } : {}),
+    ...(state ? { state } : {}),
   };
 }
 
@@ -420,6 +424,15 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
     config.system = () =>
       Promise.reject(createRefusal(String(config.id ?? exportName), unsupported));
   }
+  Object.assign(
+    config,
+    createWorkerAgentHooks(description.hooks ?? [], {
+      exportName,
+      run,
+      toContext: toToolContext,
+      createHostServices: (context) => createToolHostServices(context, false),
+    }),
+  );
   if (description.outputSchema !== undefined) {
     // Listings show it. A schema without a JSON form stays one that cannot be shown.
     config.outputSchema = description.outputSchema ?? (() => undefined);

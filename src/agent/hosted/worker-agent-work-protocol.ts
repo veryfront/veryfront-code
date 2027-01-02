@@ -5,7 +5,7 @@
  * The server runs the agent loop, model calls, approvals and persistence. The
  * worker evaluates one project module per request: it describes the agents,
  * tools, resources and prompts the module exports, runs a tool call, reads a resource,
- * renders a prompt or resolves a system prompt function.
+ * renders a prompt, resolves a system prompt function or calls a hook of an agent.
  *
  * @module agent/hosted/worker-agent-work-protocol
  */
@@ -71,6 +71,14 @@ export const getWorkerPlatformCallSchema = defineSchema((v) =>
 const getNameSchema = defineSchema((v) => v.string().min(1).max(1024));
 export const getWorkerToolNamesSchema = defineSchema((v) => v.array(getNameSchema()).max(1024));
 
+/** Hooks of an agent that run in the project worker. */
+const WORKER_AGENT_HOOKS = ["onToolResult", "resolveRuntimeState"] as const;
+export type WorkerAgentHookName = typeof WORKER_AGENT_HOOKS[number];
+
+export function isWorkerAgentHookName(name: string): name is WorkerAgentHookName {
+  return name === "onToolResult" || name === "resolveRuntimeState";
+}
+
 /**
  * What a tool learns about its call. It names the run and never carries a
  * credential of it.
@@ -90,6 +98,8 @@ export const getWorkerAgentToolContextSchema = defineSchema((v) => {
     environmentName: text().nullable().optional(),
     progressToken: v.union([text(), v.number()]).optional(),
     skill: getExecutorProjectCallContextSchema().optional(),
+    /** Fields that the agent's own `resolveRuntimeState` added to the context of the run. */
+    state: v.record(v.string(), getJsonValueSchema()).optional(),
   }).strict();
 });
 export type WorkerAgentToolContext = InferSchema<
@@ -100,6 +110,14 @@ export const getWorkerAgentWorkInputSchema = defineSchema((v) =>
   v.discriminatedUnion("op", [
     v.object({ op: v.literal("describe-module") }).strict(),
     v.object({ op: v.literal("resolve-system"), exportName: getNameSchema() }).strict(),
+    v.object({
+      op: v.literal("call-hook"),
+      exportName: getNameSchema(),
+      hook: v.enum(WORKER_AGENT_HOOKS),
+      /** What the hook receives, without the context. The server builds it. */
+      request: v.record(v.string(), v.unknown()),
+      context: getWorkerAgentToolContextSchema().optional(),
+    }).strict(),
     v.object({
       op: v.literal("read-resource"),
       exportName: getNameSchema(),
@@ -155,6 +173,22 @@ export const getWorkerSystemPromptSchema = defineSchema((v) =>
   v.union([v.string(), v.array(v.object({ content: v.string() }).passthrough())])
 );
 
+/** What `resolveRuntimeState` returned. A field that is absent keeps the state of the run. */
+export const getWorkerRuntimeStateSchema = defineSchema((v) =>
+  v.object({
+    system: v.string().optional(),
+    structuredSystem: v.array(
+      v.object({
+        role: v.literal("system"),
+        content: v.string(),
+        providerOptions: v.record(v.string(), getJsonValueSchema()).optional(),
+      }).strict(),
+    ).optional(),
+    context: v.record(v.string(), getJsonValueSchema()).optional(),
+  }).strict()
+);
+export type WorkerRuntimeState = InferSchema<ReturnType<typeof getWorkerRuntimeStateSchema>>;
+
 const getToolDescriptionSchema = defineSchema((v) => {
   const record = () => v.record(v.string(), getJsonValueSchema());
   return v.object({
@@ -205,6 +239,8 @@ export const getWorkerAgentModuleDescriptionSchema = defineSchema((v) => {
         /** JSON Schema of the declared `outputSchema`, or null when it has no such form. */
         outputSchema: v.union([v.boolean(), v.record(v.string(), getJsonValueSchema())])
           .nullable().optional(),
+        /** The hooks the agent declares; `call-hook` runs one. */
+        hooks: v.array(v.enum(WORKER_AGENT_HOOKS)).max(WORKER_AGENT_HOOKS.length).optional(),
         unsupported: v.array(getNameSchema()).max(1024),
       }).strict(),
       v.object({

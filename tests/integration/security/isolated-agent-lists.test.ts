@@ -118,7 +118,7 @@ const PROJECT_FILES: Record<string, string> = {
   // Not a prompt, although it has the function of one.
   "agents/hidden.ts": agentSource("hidden", `listed: false,`) +
     "\nexport const doc = { getContent: () => 1, suggestion: 2, mcp: 3 };",
-  "agents/hooked.ts": agentSource("hooked", `onToolResult: () => undefined,`),
+  "agents/hooked.ts": agentSource("hooked", `resolveModelTransport: () => ({}),`),
   "prompts/welcome.ts": `
     import { prompt } from "veryfront/prompt";
     ${LOADED}
@@ -609,7 +609,9 @@ describe("a project described by its own worker", () => {
       );
     const answered = await send("support");
     assertStringIncludes(JSON.stringify(answered.responseParts), "Hi Alice");
-    for (const [id, setting] of [["hooked", "onToolResult"], ["reporter", "outputSchema"]]) {
+    for (
+      const [id, setting] of [["hooked", "resolveModelTransport"], ["reporter", "outputSchema"]]
+    ) {
       const refused = await send(id!);
       assertStringIncludes(JSON.stringify(refused.responseParts), setting!);
       assertEquals(refused.error, { code: "internal_error", retryable: false });

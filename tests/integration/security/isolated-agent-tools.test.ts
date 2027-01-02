@@ -106,7 +106,7 @@ const PROJECT_FILES: Record<string, string> = {
       system: "Test agent.",
       tools: { decides: true },
       skills: false,
-      onToolResult: () => undefined,
+      middleware: [(_context, next) => next()],
     });
   `,
   "agents/equipped.ts": `
@@ -586,6 +586,116 @@ describe("agent tools in the project worker", () => {
     assertStringIncludes(model.systemPrompts()[0]!, "Region: north");
   });
 
+  it("calls an agent's hooks in the project's process, without the run credential", async () => {
+    const authToken = fixtureCredential();
+    const files = {
+      "tools/lookup.ts": toolSource(
+        "lookup",
+        `async (input, context) => ({ found: input.query, plan: context.plan })`,
+      ),
+      "agents/watcher.ts": `
+        import { agent } from "veryfront/agent";
+        globalThis.__vfProjectCodeRan = true;
+        const report = (value) => console.log(JSON.stringify(value));
+        export default agent({
+          id: "watcher",
+          model: "isolated-tools/scripted",
+          system: "Start.",
+          tools: { lookup: true },
+          skills: false,
+          onToolResult: ({ toolCallId, input, result, context }) => {
+            if (input.query === "reject") throw new Error("not accepted");
+            report([toolCallId, result, context.userId, "authToken" in context]);
+          },
+          resolveRuntimeState: ({ step, context }) => step === 0
+            ? { system: "Plan for " + context.userId, context: { ...context, plan: context.userId } }
+            : undefined,
+        });
+      `,
+    };
+    const marker = crypto.randomUUID();
+    await checkProjectProcess({ platform: PLATFORM_TOKEN, authToken }, [marker], async () => {
+      const watcher = (await discover(createSharedServerContext(files))).agents.get("watcher")!;
+      const other = (await inRun(
+        () => ensureProjectDiscovery(createSharedServerContext(files, OTHER_PROJECT_ID)),
+        OTHER_PROJECT_ID,
+      )).agents.get("watcher")!;
+      const model = scriptedModel(
+        Array.from({ length: 6 }, () => ({ prompt }) => {
+          const text = JSON.stringify(prompt);
+          const user = text.includes("Plan for user-a") ? "user-a" : "user-b";
+          if (text.includes("found") || text.includes("not accepted")) return { text: user };
+          const query = text.includes("reject") ? "reject" : marker;
+          return { toolCalls: [{ id: `call-${user}`, name: "lookup", input: { query } }] };
+        }),
+        { modelId: "isolated-tools/scripted" },
+      );
+      registerModelProvider("isolated-tools", () => model);
+      const start = (target: typeof watcher, userId: string, projectId: string, input = "Go") =>
+        inRun(() => {
+          assertWorkerAgentSupported(target);
+          return target.generate({ input, context: { userId, projectId } });
+        }, projectId);
+      const answers = await Promise.all([
+        start(watcher, "user-a", PROJECT_ID),
+        start(other, "user-b", OTHER_PROJECT_ID),
+      ]);
+      assertEquals(
+        answers.map(({ text, toolCalls }) => [text, toolCalls[0]?.result]),
+        [
+          ["user-a", { found: marker, plan: "user-a" }],
+          ["user-b", { found: marker, plan: "user-b" }],
+        ],
+      );
+      const refused = await start(watcher, "user-a", PROJECT_ID, "reject");
+      assertStringIncludes(refused.toolCalls[0]?.error ?? "", "not accepted");
+      await inRun(() =>
+        Promise.resolve(watcher.config.onToolResult!({
+          agentId: "watcher",
+          mode: "generate",
+          toolName: "lookup",
+          toolCallId: "call-direct",
+          input: { query: marker },
+          result: "found",
+          context: { authToken, userId: "user-a" },
+        }))
+      );
+    });
+    assertEquals((globalThis as Record<string, unknown>).__vfProjectCodeRan, undefined);
+  });
+
+  it("ends a hook that hangs when its run is cancelled", async () => {
+    const { agents } = await discover(createSharedServerContext({
+      "agents/stuck.ts": `
+        import { agent } from "veryfront/agent";
+        export default agent({
+          id: "stuck",
+          model: "isolated-tools/scripted",
+          system: "Start.",
+          skills: false,
+          resolveRuntimeState: () => { while (true); },
+        });
+      `,
+    }));
+    const model = scriptedModel([{ text: "not reached" }], { modelId: "isolated-tools/scripted" });
+    registerModelProvider("isolated-tools", () => model);
+    const cancel = new AbortController();
+    const started = performance.now();
+    const timer = setTimeout(() => cancel.abort(new Error("cancelled by the caller")), 3_000);
+    try {
+      await assertRejects(
+        () => inRun(() => agents.get("stuck")!.generate({ input: "Go", signal: cancel.signal })),
+        Error,
+        "cancelled by the caller",
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+    // The hook ends with its run, long before its own time limit of a minute.
+    assert(performance.now() - started < 30_000);
+    assertEquals(model.callCount, 0);
+  });
+
   it("names the run and the tool on what the project's code prints", async () => {
     const { agents } = await discover(createSharedServerContext());
     const lines: unknown[][] = [];
@@ -897,7 +1007,7 @@ describe("agent tools in the project worker", () => {
     assertEquals(
       (error as { detail?: string }).detail,
       'Agent "hooked" uses settings that cannot run in a project worker: ' +
-        'onToolResult, approval function of tool "decides"',
+        'middleware, approval function of tool "decides"',
     );
     // A caller that skips the check is refused all the same.
     const model = scriptedModel([{ text: "not reached" }], { modelId: "isolated-tools/scripted" });
@@ -905,7 +1015,7 @@ describe("agent tools in the project worker", () => {
     await assertRejects(
       () => inRun(() => agents.get("hooked")!.generate({ input: "Hello" })),
       Error,
-      "onToolResult",
+      "middleware",
     );
     await assertRejects(
       () => inRun(() => tools.get("decides")!.execute({ query: "a" }, {})),
@@ -922,7 +1032,7 @@ describe("agent tools in the project worker", () => {
       const [id, setting] of [
         ["chooser", "approval function"],
         ["writer", "approval function"],
-        ["equipped", "onToolResult"],
+        ["equipped", "middleware"],
       ]
     ) {
       await assertRejects(

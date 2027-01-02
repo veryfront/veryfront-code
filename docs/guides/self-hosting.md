@@ -104,9 +104,9 @@ to `WORKER_STREAM_CANCEL_GRACE_MS` to finish cleanup before the worker stops.
 
 An agent run fails with an error that names the setting when the agent,
 one of its tools or an agent it delegates to
-uses something the worker cannot provide yet: agent hooks and middleware, a
-function in `mcpServers`, a sandbox endpoint, `outputSchema`, a tool `approval`
-function or delegated integration tools.
+uses something the worker cannot provide yet: `middleware`,
+`resolveModelTransport`, a function in `mcpServers`, a sandbox endpoint,
+`outputSchema`, a tool `approval` function or delegated integration tools.
 
 `mcpServers` works with fixed values: the URL, headers, bearer token and
 `toolPolicy` of up to 32 servers. The host connects to them, so the rules for
@@ -130,6 +130,18 @@ effect, and nothing is looked up.
 `memory`, `edge`, `projectContext` and `environmentContext` work when their
 values are valid plain data. The run fails with the same error for any other
 value, such as an unknown `memory` type.
+
+`onToolResult` and `resolveRuntimeState` work. Each call of a hook starts a fresh
+worker, and may take up to 60 seconds. What a hook returns must have a JSON form
+and stay within the size limits of other results.
+
+A hook receives the request without credentials. Its `context` holds the fields a
+tool receives, not other fields a caller added. Fields that `resolveRuntimeState`
+adds to `context` reach the later hooks and tools of the run. It cannot change the
+fields the server sets, such as `userId` or `projectId`. Return new state instead
+of changing the messages, the tool result or a value in `context` in place: such a
+change fails the hook. A tool gets a copy of the added fields, so its changes to
+them do not reach the run.
 
 If an agent names an unknown tool, check the server log for the available tool
 names. Visitors receive a general configuration error in the AG-UI stream.

@@ -117,6 +117,7 @@ export type RuntimeStepStateResolver = (
   step: number,
   systemPrompt: AgentSystem,
   providerOptionKey: string | undefined,
+  signal?: AbortSignal,
 ) => Promise<AgentRuntimeStepState>;
 
 export interface PrepareAgentRuntimeStepInput {
@@ -326,6 +327,7 @@ export async function prepareAgentRuntimeStep(
   const hasTrustedBranch = input.toolContextBase !== undefined &&
     ObjectHasOwn(input.toolContextBase, "branch");
   const trustedBranch = input.toolContextBase?.branch;
+  const runSignal = readSignal(input.toolContextBase);
   const runtimeState = await withSpan("chat.resolveStepState", () =>
     input.resolveRuntimeState(
       input.messages,
@@ -338,6 +340,7 @@ export async function prepareAgentRuntimeStep(
           input.effectiveModel ?? input.config.model,
           input.modelRuntime,
         ),
+      runSignal,
     ));
   const toolContext: ToolExecutionContext = inheritTerminalRunControl(
     runtimeState.context,
@@ -353,7 +356,6 @@ export async function prepareAgentRuntimeStep(
   if (hasTrustedBranch) {
     toolContext.branch = trustedBranch;
   }
-  const runSignal = readSignal(input.toolContextBase);
   if (runSignal !== undefined) {
     toolContext.signal = runSignal;
     toolContext.abortSignal = runSignal;

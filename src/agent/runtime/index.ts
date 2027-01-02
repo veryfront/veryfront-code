@@ -379,6 +379,7 @@ import {
   withAgentRunRuntimeContext,
   withAgentRunRuntimeContextMetadata,
 } from "./run-runtime-context.ts";
+import { withRuntimeStateSignal } from "./runtime-state-signal.ts";
 
 // Re-export from submodules
 export { cloneRuntimeStateMutableData } from "./runtime-state-clone.ts";
@@ -1658,28 +1659,32 @@ export class AgentRuntime {
     step: number,
     systemPrompt: AgentSystem,
     providerOptionKey: string | undefined,
+    signal?: AbortSignal,
   ): Promise<RuntimeStepState> {
     const structuredSystem = ArrayIsArray(systemPrompt) ? systemPrompt : undefined;
     const resolve = this.config.resolveRuntimeState;
     const refreshed: ResolvedRuntimeState | undefined =
       await (resolve && runProjectAgentCode(() =>
-        resolve.call(this.config, {
-          agentId: this.id,
-          mode,
-          step,
-          system: typeof systemPrompt === "string"
-            ? systemPrompt
-            : flattenSystemInstructions(systemPrompt),
-          ...(structuredSystem === undefined ? {} : {
-            structuredSystem: cloneRuntimeStateMutableData(
-              structuredSystem,
-              canIdentifyProxyWithoutHooks,
-              providerOptionKey,
-            ),
-          }),
-          messages: mapPrivateArray(messages, (message) => message),
-          context,
-        })
+        resolve.call(
+          this.config,
+          withRuntimeStateSignal({
+            agentId: this.id,
+            mode,
+            step,
+            system: typeof systemPrompt === "string"
+              ? systemPrompt
+              : flattenSystemInstructions(systemPrompt),
+            ...(structuredSystem === undefined ? {} : {
+              structuredSystem: cloneRuntimeStateMutableData(
+                structuredSystem,
+                canIdentifyProxyWithoutHooks,
+                providerOptionKey,
+              ),
+            }),
+            messages: mapPrivateArray(messages, (message) => message),
+            context,
+          }, signal),
+        )
       ));
 
     return {
