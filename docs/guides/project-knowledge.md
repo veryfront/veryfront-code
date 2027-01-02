@@ -91,6 +91,11 @@ In `browse` mode, `count` is zero even when the page lists files.
 The framework tool tells the model to distinguish these listings from matching
 passages. If you ask for answers based only on matches, the tool instructs the
 model to report missing matches without quoting earlier messages.
+For follow-up questions, the tool tells the model to use chat history to
+understand the request and to describe current results using only evidence
+returned during this turn. It asks the model to leave out earlier results
+unless you ask to recall or compare them. When you request a citation, the tool
+asks the model to quote a supporting sentence if one is available.
 Search arguments, raw hits and error details stay on the server.
 When the answer quotes a passage,
 the `DocumentCited` event carries the document title, passage and available page
