@@ -5,8 +5,8 @@
  * caches them under collision-free release/version tuple identities. Ready manifests are
  * cached for a bounded TTL (15 min) so superseded manifests are eventually
  * replaced; non-ready / missing results are cached for a short TTL so the
- * common "no manifest" case stays cheap. A failed read leaves the next
- * caller free to fetch again.
+ * common "no manifest" case stays cheap. Module requests can retry a
+ * transient failure immediately. Repeated failures have a short cooldown.
  *
  * Most callers use the non-blocking read so fallback stays cheap. HTML shell
  * generation uses the awaited read so import maps, preload hints, CSS, and
@@ -43,6 +43,7 @@ const MAX_CACHED_MANIFESTS = 500;
 const NON_READY_TTL_MS = 30_000;
 /** Minimum delay before an awaited consumer can retry a cached non-ready result. */
 const NON_READY_REVALIDATE_MS = 5_000;
+const FAILURE_COOLDOWN_MS = 1_000;
 /** TTL for ready manifests — long but finite so superseded entries are picked up (15 min). */
 const READY_TTL_MS = 15 * 60 * 1000;
 /** Background revalidation interval for ready manifests (1 min). */
@@ -57,8 +58,10 @@ interface CacheEntry {
   manifest: ReleaseAssetManifest | null;
   /** Absolute expiry timestamp. */
   expiresAt: number;
-  /** Absolute timestamp after which ready entries should refresh in the background. */
+  /** Earliest background refresh for a ready entry or early retry for a null entry. */
   refreshAfter?: number;
+  /** The fetch failed without establishing whether the release has a manifest. */
+  isUnread?: boolean;
 }
 
 const manifestCache = new LRUCache<string, CacheEntry>({ maxEntries: MAX_CACHED_MANIFESTS });
@@ -76,9 +79,9 @@ interface InFlightFetch {
 /** Controls revalidation behavior for awaited manifest reads. */
 export interface ReadyManifestReadOptions {
   /**
-   * Retry a cached non-ready result after a short throttle instead of waiting
-   * for the full null TTL. Used by module responses that cannot be cached
-   * safely until dependency imports can be rewritten through the manifest.
+   * By default only failed reads are retried early. Set true to also retry
+   * confirmed misses after five seconds, or false to wait the full null TTL
+   * when a page can render without its manifest.
    */
   refreshCachedNull?: boolean;
 }
@@ -345,7 +348,8 @@ async function getReadyManifestAsync(
       plain.ownerToken === activeFetcher.token &&
       plain.expiresAt > now
     ) {
-      if (options.refreshCachedNull && (plain.refreshAfter ?? plain.expiresAt) <= now) {
+      const retryEarly = options.refreshCachedNull ?? plain.isUnread;
+      if (retryEarly && (plain.refreshAfter ?? plain.expiresAt) <= now) {
         markManifestDecision("cached_null_refresh");
         // Continue below so owner changes share the original wait deadline.
       } else {
@@ -400,7 +404,7 @@ export function isManifestUnread(releaseId: string): boolean {
   const active = fetcherRegistry.get(releaseId);
   if (!active) return false;
   const entry = manifestCache.get(cacheKey(releaseId));
-  return entry?.ownerToken !== active.token;
+  return entry?.ownerToken !== active.token || entry.isUnread === true;
 }
 
 function scheduleFetch(releaseId: string): void {
@@ -461,6 +465,7 @@ function fetchManifest(releaseId: string): Promise<ReleaseAssetManifest | null> 
 
       if (manifest) {
         markManifestDecision("fetch_ready");
+        manifestCache.delete(cacheKey(releaseId));
         const key = cacheKey(releaseId, manifest.manifestVersion);
         manifestCache.set(key, {
           releaseId,
@@ -516,8 +521,11 @@ function fetchManifest(releaseId: string): Promise<ReleaseAssetManifest | null> 
       if (status === 404 || invalid) {
         cacheNonReadyManifest(releaseId, active.token);
       } else {
-        // A failed refresh also invalidates the previous negative answer.
-        manifestCache.delete(cacheKey(releaseId));
+        const previous = manifestCache.get(cacheKey(releaseId));
+        const repeated = previous?.ownerToken === active.token && previous.isUnread &&
+          previous.expiresAt > Date.now();
+        const delay = repeated || status === 401 || status === 403 ? FAILURE_COOLDOWN_MS : 0;
+        cacheNonReadyManifest(releaseId, active.token, delay);
       }
       if (status !== 404) {
         const message = error instanceof Error ? error.message : "Unknown error";
@@ -617,6 +625,7 @@ function normalizeManifestState(state: string): string {
 function cacheNonReadyManifest(
   releaseId: string,
   ownerToken: symbol,
+  failureDelayMs?: number,
 ): void {
   const now = Date.now();
   manifestCache.set(cacheKey(releaseId), {
@@ -624,7 +633,8 @@ function cacheNonReadyManifest(
     ownerToken,
     manifest: null,
     expiresAt: now + NON_READY_TTL_MS,
-    refreshAfter: now + NON_READY_REVALIDATE_MS,
+    refreshAfter: now + (failureDelayMs ?? NON_READY_REVALIDATE_MS),
+    isUnread: failureDelayMs !== undefined,
   });
 }
 

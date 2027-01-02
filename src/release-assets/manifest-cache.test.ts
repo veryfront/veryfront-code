@@ -472,6 +472,37 @@ describe("release asset manifest fetcher ownership", () => {
     assertEquals(reads, 3);
   });
 
+  it("bounds fetches and warnings during an outage without treating failures as misses", async () => {
+    using time = new FakeTime();
+    for (const status of [503, 401, 403]) {
+      const releaseId = `outage-${status}`;
+      const failure = API_CLIENT_ERROR.create({ status });
+      let reads = 0;
+      let healthy = false;
+      registerManifestFetcherForRelease(releaseId, async () => {
+        reads++;
+        if (!healthy) throw failure;
+        return readyManifestResponse(releaseId, 1);
+      });
+      const read = () =>
+        getReadyManifestForBrowserModuleAdmission(releaseId, { refreshCachedNull: true });
+      const records = await captureManifestLogs(async () => {
+        for (let i = 0; i < 50; i++) assertEquals(await read(), null);
+      });
+      const attempts = status === 503 ? 2 : 1;
+      assertEquals(reads, attempts);
+      assertEquals(records.filter((entry) => entry.level === "warn").length, attempts);
+      assertEquals(isManifestUnread(releaseId), true);
+      healthy = true;
+      await time.tickAsync(999);
+      assertEquals(await read(), null);
+      assertEquals(reads, attempts);
+      await time.tickAsync(1);
+      assertEquals((await read())?.manifestVersion, 1);
+      assertEquals(reads, attempts + 1);
+    }
+  });
+
   it("logs the API failure without its response body and keeps a 404 cached", async () => {
     const releaseId = "release-api";
     const unavailable = API_CLIENT_ERROR.create({
