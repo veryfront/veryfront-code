@@ -376,6 +376,13 @@ Affected exports
 
 Public API checks reject partial stability lists.
 
+### Fixed
+
+#### Server and proxy spans group build files by directory
+
+Files under `/_vf/css/` and `/_vf/assets/` now share one span name per directory.
+The exact path remains on `http.target`.
+
 ## 0.1.1302 - 2027-01-02
 
 ### Breaking

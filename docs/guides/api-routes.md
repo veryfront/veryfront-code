@@ -320,7 +320,8 @@ On a server that runs API routes in an isolated worker, `beforeStream` runs in
 the worker and the agent runs in the host process:
 
 - Return plain data with text, tool, image or file message parts.
-- Return changed messages or context. Changes made in place do not reach the agent.
+- You can edit `messages` and `context` in place. If you return
+  `replaceMessages`, the agent uses that list instead of the edited messages.
 - On a server that many projects share, only `userId` of a returned `context`
   reaches the run.
 - `onComplete` and `runtimeRestrictions` are not supported for an agent
@@ -345,6 +346,33 @@ curl -i -X POST http://localhost:3000/api/echo \
 A working handler returns the expected status code and a JSON or streamed
 body. A `404` means the file path does not match the URL; a `405` means the
 HTTP method handler is not exported.
+
+## Use an npm package in an API route
+
+If your route runs in the server process, install your npm packages in the
+project's `node_modules` and import them by name. In this mode, Veryfront
+links only `react` and `react-dom` from the dependency store.
+
+If your route runs in an isolated worker, Veryfront links packages into the
+route at build time. Choose one of these import forms.
+
+- A bare name like `remark-gfm` uses the installed package in `node_modules`.
+  If the package is missing, Veryfront links it from the dependency store
+  using the version or range in `package.json`, if declared.
+- A versioned name like `remark-gfm@4.0.1` selects that version directly.
+- The `npm:` prefix works with or without a version, as in `npm:remark-gfm`
+  or `npm:remark-gfm@4.0.1`.
+- If your project allows `esm.sh`, you can import
+  `https://esm.sh/remark-gfm@4.0.1` directly or through an import map.
+
+Veryfront rejects a stored package that imports a restricted built-in module
+such as `node:vm`. Bundled packages count toward the worker's
+[4 MiB limit on prepared code per route](#reduce-an-oversized-route).
+
+If Veryfront cannot build a missing package, see
+[`dependency-unavailable`](./errors.md#dependency-unavailable). If a stored
+package fails its hash check, see
+[`dependency-integrity-mismatch`](./errors.md#dependency-integrity-mismatch).
 
 ## Use Zod in a local API route
 

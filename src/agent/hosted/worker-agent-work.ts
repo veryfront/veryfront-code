@@ -139,7 +139,7 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
     // Keep an invalid declaration out of the module description without losing the refusal.
     const names = getWorkerToolNamesSchema().safeParse(declared);
     if (names.success) delegatedIntegrationTools = names.data;
-    if (!names.success || names.data.length > 0) unsupported.push("delegatedIntegrationTools");
+    else unsupported.push("delegatedIntegrationTools");
   }
   // The answer travels as JSON, which leaves out what is undefined.
   return {

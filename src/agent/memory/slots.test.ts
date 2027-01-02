@@ -4,7 +4,10 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   createEphemeralAgent,
   InMemorySlotProvider,
+  type MemorySlot,
+  type MemorySlotProvider,
   type MemorySlotsConfig,
+  type MemorySlotScope,
 } from "#veryfront/agent/public.ts";
 import type { ModelRuntime } from "#veryfront/provider";
 
@@ -69,6 +72,59 @@ describe("memory slots", () => {
     await provider.delete(scope, "format");
     await next.generate({ input: "Try again" });
     assertEquals(prompts[2]!.includes("bullets"), false);
+  });
+
+  it("lists before inference and writes captured values through a custom provider", async () => {
+    const prompts: string[] = [];
+    const calls: unknown[] = [];
+    class RecordingProvider implements MemorySlotProvider {
+      slot?: MemorySlot;
+
+      list(received: MemorySlotScope) {
+        calls.push(["list", received, prompts.length]);
+        return Promise.resolve(this.slot ? [this.slot] : []);
+      }
+
+      write(received: MemorySlotScope, slot: MemorySlot) {
+        calls.push(["write", received, slot]);
+        this.slot = slot;
+        return Promise.resolve();
+      }
+
+      read() {
+        calls.push("read");
+        return Promise.resolve(this.slot?.value);
+      }
+
+      delete() {
+        calls.push("delete");
+        delete this.slot;
+        return Promise.resolve();
+      }
+    }
+
+    const provider = new RecordingProvider();
+    const team = { ...scope, label: "Design team" };
+    const preference = { name: "format", value: "bullets" };
+    const slots: MemorySlotsConfig = {
+      provider,
+      scope: team,
+      capture({ input, output }) {
+        calls.push(["capture", output]);
+        return input === "Set the format" ? preference : undefined;
+      },
+    };
+    await conversation(slots, prompts).generate({ input: "Set the format" });
+    await conversation(slots, prompts).generate({ input: "Format the report" });
+
+    assertEquals(calls, [
+      ["list", scope, 0],
+      ["capture", "Saved."],
+      ["write", scope, preference],
+      ["list", scope, 1],
+      ["capture", "Saved."],
+    ]);
+    assertStringIncludes(prompts[1]!, "bullets");
   });
 
   it("preserves scope keys exposed by getters across conversations", async () => {

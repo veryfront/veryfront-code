@@ -85,10 +85,9 @@ not supported there. An isolated route that uses them answers `501`.
 
 The `context` value and the result of `beforeStream` must be plain data, or the
 route answers `500`. `beforeStream` can return text, tool, image and file message
-parts, up to 10 MiB in total. Return changed messages or context: changes made
-in place do not reach the agent. `beforeStream` runs before the host looks up
-the agent and checks the requested model, so it also runs for a request that the
-host then refuses.
+parts. The 10 MiB limit includes messages edited in place. The host checks
+the agent and requested model before the worker calls the `context` function
+or `beforeStream`. It checks the request again before starting the agent.
 
 A server that many projects share runs such an agent only with
 `WORKER_ISOLATION_AGENTS=1` and in a process of the project's own, as described
@@ -112,7 +111,42 @@ An agent run fails with an error that names the setting when the agent,
 one of its tools or an agent it delegates to
 uses something the worker cannot provide yet: `middleware`,
 `resolveModelTransport`, a function in `mcpServers`, a sandbox endpoint, a tool
-`approval` function or delegated integration tools.
+`approval` function or an invalid `delegatedIntegrationTools` list.
+
+Tools can call the integration tools they name in `delegatedIntegrationTools`
+with `runRemoteIntegrationTool`, and list them with
+`getRemoteIntegrationToolDiscovery`. The host sends each call as the run that
+made the tool call. It uses the host's record of the run, project and agent,
+and ignores ids that the tool passes in the call's context. The integration API
+decides whether the run may use the tool and whether the call is approved, as
+it does without project workers. The host sends each call once.
+
+Unless its `retryIf` allows it, a workflow step that runs a tool is not retried
+when:
+
+- a call of that tool was sent, may have run, and failed with an error that the
+  tool does not handle;
+- the tool's process stops after the tool sent a call that the integration API
+  did not refuse; or
+- the step times out during a call.
+
+An agent step that times out can be retried, and the agent can then send the
+call again, as without project workers.
+
+Two things differ from code that runs without project workers:
+
+- A tool can only call the names in its own `delegatedIntegrationTools`. Any
+  other name is refused, with an error that names the tool and this setting.
+- Only the code of a tool that an agent calls, or that a workflow step names by
+  its id, such as `tool: "report"`, can use integration tools this way. A tool
+  object in a step runs with the workflow's code. In tasks, workflow code,
+  evals, tool tests, hooks, prompts and resources, a call fails with an error
+  that says so, `getRemoteIntegrationToolDiscovery` returns the status
+  `unavailable`, and `getRemoteIntegrationToolDefinitions` returns an empty
+  list.
+
+A call whose context has an `authToken` of the project's own does not go through
+the host.
 
 `mcpServers` works with fixed values: the URL, headers, bearer token and
 `toolPolicy` of up to 32 servers. The host connects to them, so the rules for
@@ -220,8 +254,10 @@ has middleware. The middleware behaves as it does elsewhere, with these limits:
 - If the worker stops or runs out of time, the server answers `503`.
 
 `WORKER_MAX_PER_PROJECT` and `WORKER_MAX_POOL_SIZE` count middleware workers
-apart from all others, so a server can hold up to twice as many processes. API
-routes behind the middleware also need `WORKER_ISOLATION_API=1`.
+separately from API workers. API routes behind middleware also need
+`WORKER_ISOLATION_API=1`. When all regular slots are busy,
+the pool can start one extra process to describe agent modules for waiting routes.
+All projects share this slot. Agent runs and tool calls use the regular limits.
 
 The project worker also runs the project's tasks. A module's tasks are listed
 without the project's environment variables, so which tasks it exports cannot

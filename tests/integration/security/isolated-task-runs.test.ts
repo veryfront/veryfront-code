@@ -55,6 +55,20 @@ const REPOSITORY_ROOT = fromFileUrl(new URL("../../../", import.meta.url)).repla
 const MARK = "globalThis.__vfProjectCodeRan = true;";
 const PROJECT_FILES: Record<string, string> = {
   "lib/helper.ts": `export const helper = () => "the project";`,
+  "tasks/integrations.ts": `
+    import {
+      getRemoteIntegrationToolDefinitions,
+      getRemoteIntegrationToolDiscovery,
+      runRemoteIntegrationTool,
+    } from "veryfront/integrations";
+    export default {
+      name: "Integrations",
+      run: async () => ({
+        found: await getRemoteIntegrationToolDiscovery(),
+        tools: await getRemoteIntegrationToolDefinitions(),
+        call: await runRemoteIntegrationTool("github__list_issues", {}).catch((error) => error.detail),
+      }),
+    };`,
   "tasks/reports/daily.ts": `
     import { defineSchema } from "veryfront/schemas";
     import { helper } from "../../lib/helper.ts";
@@ -295,6 +309,17 @@ describe("task runs in the project worker", () => {
       assertEquals(line.fields.project_id, PROJECT_ID);
       assertEquals(line.fields.run_id, line.message);
     }
+  });
+
+  it("offers a task no integration tools and says so when it calls one", async () => {
+    const response = await run("integrations");
+    assertEquals(response.error, undefined);
+    assertEquals(response.result, {
+      found: { status: "unavailable", reason: "request_failed" },
+      tools: [],
+      call: "Integration tools are only available to the code of a tool that an agent " +
+        "calls, or that a workflow step names by its id",
+    });
   });
 
   it("refuses input its schema rejects before the task starts", async () => {

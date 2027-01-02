@@ -54,7 +54,7 @@ describe("agent/hosted/worker-agent-work", () => {
     assertEquals(item.tool.unsupported, []);
   });
 
-  it("preserves integration dependencies as metadata without admitting execution", async () => {
+  it("preserves integration dependencies as metadata", async () => {
     const connected = tool({
       id: "connected",
       description: "Look up connected records.",
@@ -68,7 +68,7 @@ describe("agent/hosted/worker-agent-work", () => {
       item.tool.delegatedIntegrationTools,
       ["github__list_issues", "slack__search_messages"],
     );
-    assertEquals(item.tool.unsupported, ["delegatedIntegrationTools"]);
+    assertEquals(item.tool.unsupported, []);
   });
 
   it("describes an agent with its inline tools and the settings that cannot cross", async () => {

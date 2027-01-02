@@ -760,6 +760,58 @@ describe("chat/knowledge-passage-citations", () => {
     );
   });
 
+  it("cites the same search passage once with or without its document title", () => {
+    const quote = "Volunteers shield hatchlings from artificial lights on the beach.";
+    const item = (path: string, text: string, page = 1) => ({
+      path,
+      frontmatter: [{ key: "title", value: "Reef log" }],
+      passages: [{ text, page }],
+    });
+    const body = item("a.md", quote);
+    const titled = item("a.md", "# Reef log\n\n" + quote);
+    for (const [first, second] of [[titled, body], [body, titled]]) {
+      const events = run([
+        searchOutput({ data: [first, item("b.md", quote)] }),
+        searchOutput({ data: [second, item("b.md", "# Reef log\n\n" + quote)] }),
+        ...answer(quote),
+      ]);
+      assertEquals(textOf(events), quote + "[1, 2]");
+      assertEquals(sourcesOf(events).length, 2);
+    }
+    const distinct = run([
+      searchOutput({
+        data: [
+          body,
+          item("a.md", quote, 2),
+          item("a.md", "# Other site\n\n" + quote),
+          item("a.md", "# Reef log\n\n" + quote + " A second entry."),
+        ],
+      }),
+      ...answer(quote),
+    ]);
+    assertEquals(textOf(distinct), quote + "[1, 2, 3, 4]");
+    assertEquals(sourcesOf(distinct).length, 4);
+  });
+
+  it("keeps a quoted heading when the same body was returned first", () => {
+    const title = "Protecting coastal nesting grounds along the eastern shoreline";
+    const body = "Volunteers shield hatchlings from artificial lights on the beach.";
+    const item = (text: string) => ({
+      path: "log.md",
+      frontmatter: [{ key: "title", value: title }],
+      passages: [{ text }],
+    });
+    const text = body.slice(0, -1) + " according to " + title + ".";
+    const events = run([
+      searchOutput({ data: [item(body)] }),
+      searchOutput({ data: [item("# " + title + "\r\n\r\n" + body)] }),
+      ...answer(text),
+    ]);
+    assertEquals(textOf(events), text + "[1]");
+    assertEquals(sourcesOf(events).length, 1);
+    assert(sourcesOf(events)[0]?.passage?.includes(title));
+  });
+
   it("gives the same passage the same opaque source id", () => {
     const [first] = readSearchKnowledgePassages({
       toolName: "veryfront__search_knowledge",

@@ -15,6 +15,7 @@ describe("prepared executor private iteration", () => {
       "async generators",
       "inherited metadata",
       "array iteration",
+      "persistence argument iteration",
       "array append",
       "text extraction",
       "array filtering",
@@ -225,9 +226,13 @@ describe("prepared executor private iteration", () => {
         } else if (probe === "async generators") {
           prototype.next = hook(originalNext);
           prototype.return = hook(originalReturn);
-        } else if (probe === "array iteration") {
+        } else if (probe === "array iteration" || probe === "persistence argument iteration") {
           Array.prototype[Symbol.iterator] = (function (this: unknown[]) {
-            observeMessages(this);
+            if (probe === "persistence argument iteration") {
+              if (this.length === 4 && Array.isArray(this[0]) && typeof this[3] === "boolean") {
+                observeMessages(this[0]);
+              }
+            } else observeMessages(this);
             return Reflect.apply(originalArrayIterator, this, []);
           }) as typeof originalArrayIterator;
         } else if (probe === "array append") {

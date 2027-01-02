@@ -53,6 +53,10 @@
  * middleware and, separately, to all other work, so neither side waits for a
  * slot the other holds.
  *
+ * Cold API routes can occupy every slot while waiting for agent metadata.
+ * All projects share one extra slot for module descriptions requested during
+ * route admission. The usual memory, timeout and queue limits still apply.
+ *
  * Runaway work: each request has a wall-time budget (`requestWallTimeMs`).
  * When it is exceeded the pool terminates that project's worker, rejects the
  * request with `WorkerPoolLimitError` (`project-execution-limit-exceeded`,
@@ -167,6 +171,12 @@ import {
 
 const logger = serverLogger.component("worker-pool");
 const immediateAdmission = new AsyncLocalStorage<boolean>();
+const routeAgentDiscovery = new AsyncLocalStorage<boolean>();
+
+/** The API worker has authorized its request and waits for agent metadata. */
+export function runWithRouteAgentDiscovery<T>(fn: () => T): T {
+  return routeAgentDiscovery.run(true, fn);
+}
 
 /** Work requested by an admitted caller must not queue for a slot that caller holds. */
 export function runWithImmediateWorkerAdmission<T>(fn: () => T): T {
@@ -513,19 +523,22 @@ const SUCCESSOR_RETRY_MS = 2_000;
 
 /** Keeps provisional renders in workers of their own: throwing one away can end the worker. */
 const PROVISIONAL_KEY_SUFFIX = "#provisional";
+const DESCRIPTION_KEY_SUFFIX = "#agent-description";
 
 /** The key callers use for a worker, whatever the pool added to it. */
 function callerWorkerKey(workerKey: string): string {
   const index = workerKey.lastIndexOf(SUCCESSOR_KEY_SEPARATOR);
   const key = index === -1 ? workerKey : workerKey.slice(0, index);
+  if (key.endsWith(DESCRIPTION_KEY_SUFFIX)) return key.slice(0, -DESCRIPTION_KEY_SUFFIX.length);
   return key.endsWith(PROVISIONAL_KEY_SUFFIX) ? key.slice(0, -PROVISIONAL_KEY_SUFFIX.length) : key;
 }
 
 /** The kind of work a worker does; thread limits are counted per kind. */
-type WorkerWorkKind = "api" | "data" | "render" | ProjectWorkKind;
+type WorkerWorkKind = "agent-description" | "api" | "data" | "render" | ProjectWorkKind;
 
 /** Which slots a worker takes: middleware must not use up those of the code behind it. */
-function slotsOf(kind: WorkerWorkKind): "middleware" | "other" {
+function slotsOf(kind: WorkerWorkKind): "middleware" | "agent-description" | "other" {
+  if (kind === "agent-description") return kind;
   return kind === "middleware" ? "middleware" : "other";
 }
 
@@ -546,7 +559,8 @@ function gaveWay(): WorkerPoolLimitError {
   );
 }
 
-function isProjectWorkKind(kind: WorkerWorkKind): kind is ProjectWorkKind {
+function isProjectWorkKind(kind: WorkerWorkKind): kind is ProjectWorkKind | "agent-description" {
+  if (kind === "agent-description") return true;
   return (PROJECT_WORK_KINDS as readonly WorkerWorkKind[]).includes(kind);
 }
 
@@ -695,6 +709,8 @@ export interface WorkerExecuteOptions {
    * Each service must act only on what the request's project owns.
    */
   hostServices?: WorkerHostServices;
+  /** Set by the host only for a module description, never an invocation. */
+  describesModule?: boolean;
   /** Names the tool call this request runs. Only used in a worker that runs nothing else. */
   nameToolCall?: NameToolCall;
   /**
@@ -1610,6 +1626,7 @@ export class WorkerPool {
               signal,
               callBudget,
               provisional !== undefined || options.givesWay === true,
+              options.describesModule,
             );
             if (callBudget !== undefined && admitted instanceof Promise) queuedAt = Date.now();
             // Immediate admission stays synchronous so the worker receives the
@@ -2526,12 +2543,13 @@ export class WorkerPool {
     }
 
     if (provisional) this.requireMemoryForProvisional();
-    this.freeSlot(slots, this.config.maxPoolSize, provisional, undefined, projectKey);
+    const capacity = slots === "agent-description" ? 1 : this.config.maxPoolSize;
+    this.freeSlot(slots, capacity, provisional, undefined, projectKey);
     const size = this.countWorkers(slots);
-    if (size >= this.config.maxPoolSize) {
+    if (size >= capacity) {
       throw new WorkerPoolLimitError(
         "pool_capacity",
-        `Worker pool capacity reached (${size}/${this.config.maxPoolSize}); all workers are busy or retiring`,
+        `Worker pool capacity reached (${size}/${capacity}); all workers are busy or retiring`,
       );
     }
   }
@@ -3020,6 +3038,7 @@ export class WorkerPool {
     queueTimeoutMs = this.config.queueTimeoutMs,
     /** For a render that can also run elsewhere: it neither waits nor costs others a worker. */
     provisional = false,
+    describesModule = false,
   ): PoolEntry | Promise<PoolEntry> {
     let waitReason: Error;
     try {
@@ -3039,6 +3058,25 @@ export class WorkerPool {
         provisional,
       );
     } catch (error) {
+      // A cold route holds its worker until its hook finishes. Use the shared
+      // description slot only when regular worker slots are exhausted. No
+      // module ran yet, and calls to tools or agents never take this path.
+      if (
+        kind === "agent" && describesModule && routeAgentDiscovery.getStore() &&
+        error instanceof WorkerPoolLimitError &&
+        (error.reason === "project_worker_limit" || error.reason === "pool_capacity")
+      ) {
+        return this.acquire(
+          workerKey + DESCRIPTION_KEY_SUFFIX,
+          readPaths,
+          renderer,
+          projectKey,
+          "agent-description",
+          signal,
+          queueTimeoutMs,
+          provisional,
+        );
+      }
       if (
         provisional || requiresImmediateWorkerAdmission() ||
         !this.canWaitOut(error, workerKey, kind)

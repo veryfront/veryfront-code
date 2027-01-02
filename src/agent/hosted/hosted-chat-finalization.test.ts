@@ -927,6 +927,43 @@ describe("agent/hosted-chat-finalization", () => {
     }
   });
 
+  for (const kind of ["response", "detached"] as const) {
+    for (const streamError of [null, new Error("provider stream failed")]) {
+      const expected = streamError ? "STREAM_ERROR" : "EMPTY_RESPONSE";
+      it(`keeps ${expected} for ${kind} runs with only provisional input activity`, async () => {
+        const terminalStates: HostedLifecycleTerminalState[] = [];
+        const calls: string[] = [];
+        const message = createResponseMessage({
+          parts: [
+            { type: "data-veryfront.runtime_context", data: {} },
+            { type: "data-veryfront.tool_input_activity", data: { active: true } },
+            { type: "data-veryfront.tool_input_activity", data: { active: false } },
+          ],
+        });
+        await finalizeHostedChatRun({
+          ...(kind === "response"
+            ? { kind, responseMessage: message }
+            : { kind, mirroredMessage: message, mirroredDurableOutput: true }),
+          isAborted: false,
+          streamResult: createStreamResult({ finishReason: "stop" }),
+          lifecycleAdapter: createLifecycleAdapter({
+            calls,
+            terminalStates,
+            mirror: createDurableRunMirror({ calls }),
+          }),
+          mirroredToolChunkState: createMirroredToolChunkState(),
+          capturedMessageId: "assistant-message-1",
+          incompleteToolCallsPartErrorText: "Tool call did not complete",
+          streamError,
+          cleanup: async () => {},
+        });
+        assertEquals(terminalStates[0]!.status, "failed");
+        assertEquals(terminalStates[0]!.terminalErrorCode, expected);
+        assertEquals(terminalStates[0]!.output, undefined);
+      });
+    }
+  }
+
   it("fails streamed empty reasoning shells with the canonical empty response error", async () => {
     for (const extra of [{}, { signature: "" }, { redactedData: "" }]) {
       const calls: string[] = [];

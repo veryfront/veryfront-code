@@ -1268,6 +1268,33 @@ describe("createChatUiMessageStreamFromDataStream", () => {
     assertEquals(isSyntheticToolResultRecovery(chunks[2]!), true);
   });
 
+  it("streams provisional tool activity without treating it as an answer", async () => {
+    let finish: ChatUiMessageStreamFinish | undefined;
+    const activity = [true, false].map((active) => ({
+      type: "data-veryfront.tool_input_activity" as const,
+      data: { active },
+    }));
+    const chunks = await collectChunks(
+      createChatUiMessageStreamFromDataStream(
+        {
+          stream: createSseStream([
+            { type: "message-start", messageId: "framework-message" },
+            ...activity,
+            { type: "message-finish" },
+          ]),
+        },
+        {
+          generateMessageId: () => "assistant-message",
+          onFinish: (value) => {
+            finish = value;
+          },
+        },
+      ),
+    );
+    assertEquals(chunks.slice(1, -1), activity);
+    assertEquals(finish?.responseMessage.parts, []);
+  });
+
   it("includes data parts in the final response message", async () => {
     let finish: ChatUiMessageStreamFinish | undefined;
     const lifecycle = {

@@ -284,6 +284,11 @@ const CODE_LOADERS: Record<string, CodeLoader> = {
     loads: "Compiled MDX pages",
     count: 2,
   },
+  "src/routing/api/module-loader/external-import-rewriter.ts": {
+    code: "framework",
+    loads: "Nothing: resolves installed package paths for API routes",
+    count: 3,
+  },
   "src/routing/api/module-loader/loader.ts": {
     code: "project",
     runsIn: "server",

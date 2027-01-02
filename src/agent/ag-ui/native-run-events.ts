@@ -429,6 +429,11 @@ export function buildRuntimeEventRecordedEvent(
   return toFrame(RUNTIME_EVENT_RECORDED, { runtime, kind, value });
 }
 
+/** Runtime metadata alone cannot complete an assistant turn. */
+export function isRuntimeFramingPart(type: unknown): boolean {
+  return type === "data-veryfront.runtime_context" || type === "data-veryfront.tool_input_activity";
+}
+
 /** The run event kind of a delegated tool call that waits, parked, on the person's approval card. */
 export const DELEGATED_APPROVAL_PARK_EVENT_KIND = "delegated_approval_park";
 /** The data event a delegated tool publishes to park on its approval card. */
@@ -508,6 +513,14 @@ export function buildNativeRunEventFrame(
         value: { approval_id: approvalId, tool_call_id: toolCallId },
       });
     }
+    case "veryfront.tool_input_activity":
+      return typeof record.active === "boolean"
+        ? buildRuntimeEventRecordedEvent({
+          runtime: "veryfront",
+          kind: "tool_input_activity",
+          value: { active: record.active },
+        })
+        : null;
     case "veryfront.runtime_context":
       // The one producer (runtime/index.ts's #streamWithinTurn) always sends
       // the whole AgentRunRuntimeContext snapshot as the chunk's `data`, so

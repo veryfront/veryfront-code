@@ -187,6 +187,8 @@ export interface DependencyStorePluginOptions {
   store: DependencyStore;
   projectDir: string;
   sourceSnapshot: ProjectSourceSnapshot;
+  /** Namespace that loads installed package files through their own boundary. */
+  installedNamespace?: string;
   /** Every dependency `package.json` declares, with its declared version. */
   declaredDependencies: ReadonlyMap<string, string>;
   allowedHosts: string[];
@@ -460,7 +462,10 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
           if (/^react(?:-dom)?(?:\/|$)/.test(args.path)) {
             const name = args.path.startsWith("react-dom") ? "react-dom" : "react";
             if (await isInstalled(name)) {
-              return { path: await readInstalledModule(name, args.path), namespace: "file" };
+              return {
+                path: await readInstalledModule(name, args.path),
+                namespace: options.installedNamespace ?? "file",
+              };
             }
           }
           const url = ESM_SH_URL.test(args.path);

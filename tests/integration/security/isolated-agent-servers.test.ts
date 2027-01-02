@@ -22,7 +22,6 @@ import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source
 import { createRuntimeAgentStreamResponse } from "#veryfront/internal-agents/run-stream.ts";
 import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
-import { exists } from "#veryfront/platform/compat/fs.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { clearModelProviders, registerModelProvider } from "#veryfront/provider";
 import { __setProjectBuildLimiterForTests } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
@@ -108,11 +107,10 @@ function discover(projectId: string, files: Record<string, string>): Promise<Dis
 }
 
 /** A source run also needs the framework's source, which a compiled worker embeds. */
-async function useWorkersThatReadTheFramework(): Promise<void> {
-  const candidates = ["src", "extensions", "node_modules", "npm/node_modules"]
-    .map((dir) => `${REPOSITORY_ROOT}/${dir}`);
-  const present = await Promise.all(candidates.map((root) => exists(root)));
-  const frameworkRoots = candidates.filter((_, index) => present[index]);
+function useWorkersThatReadTheFramework(): void {
+  // These agents use framework sources only. Parallel Deno processes can
+  // replace node_modules/.bin links during the worker's read-scope audit.
+  const frameworkRoots = ["src", "extensions"].map((dir) => `${REPOSITORY_ROOT}/${dir}`);
   __setWorkerPoolForTests(
     new WorkerPool({}, {
       createWorker: (options) => {
@@ -175,7 +173,7 @@ describe("MCP servers and sandboxes of agents in the project worker", () => {
     setEnv("WORKER_ISOLATION_ENABLED", "1");
     setEnv("WORKER_ISOLATION_AGENTS", "1");
     await __resetPoolForTests();
-    await useWorkersThatReadTheFramework();
+    useWorkersThatReadTheFramework();
   });
 
   afterEach(async () => {
