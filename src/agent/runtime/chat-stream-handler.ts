@@ -27,6 +27,7 @@ import {
 
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 
+import { readToolInputRejection } from "./runtime-tool-errors.ts";
 import type { RuntimeStreamPart, RuntimeStreamResult } from "./runtime-tool-types.ts";
 import type { ModelRuntime } from "#veryfront/provider/types.ts";
 import { forwardVeryfrontCloudModelFacts } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
@@ -2322,6 +2323,28 @@ export function processStreamInternal(
               isUnavailableTool(typedPart.toolName)
             ) {
               suppressToolCall(typedPart.toolCallId, typedPart.toolName);
+              break;
+            }
+            const inputError = readToolInputRejection(typedPart);
+            if (inputError !== undefined) {
+              const { toolCallId, toolName } = typedPart;
+              hasActiveLocalToolInput = false;
+              noteToolProgress();
+              state.toolCalls.set(toolCallId, {
+                id: toolCallId,
+                name: toolName,
+                arguments: "{}",
+                inputAvailable: true,
+                inputAnnounced: true,
+              });
+              pushPrivateArray(state.toolResults, { toolCallId, toolName, error: inputError });
+              sendSSE(controller, encoder, {
+                type: "tool-input-error",
+                toolCallId,
+                toolName,
+                input: null,
+                errorText: inputError,
+              });
               break;
             }
             const providerExecuted = resolveProviderExecuted(
