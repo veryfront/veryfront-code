@@ -62,6 +62,7 @@ export type KnowledgePassageSourceDocument = {
 
 type SearchPassage = {
   sourceId: string;
+  bodySourceId?: string;
   mediaType: string;
   title: string;
   page?: number;
@@ -204,6 +205,15 @@ function readItemPassages(item: unknown): SearchPassage[] {
     if (!isRecord(passage) || typeof passage.text !== "string") continue;
     const page = isPage(passage.page) ? passage.page : undefined;
     const candidate = searchPassage(item.path, title, passage.text, page);
+    // A vector hit can include the document title while a text hit starts at the body.
+    const heading = /^# ([^\r\n]+)\r?\n\r?\n/u.exec(passage.text);
+    if (heading?.[1] === title) {
+      candidate.bodySourceId = passageSourceId(
+        item.path,
+        page,
+        passage.text.slice(heading[0].length),
+      );
+    }
     if (candidate.gramIndex.size > 0) passages.push(candidate);
   }
   return passages;
@@ -718,11 +728,18 @@ export class KnowledgePassageCitations {
   /** The marker for a finished sentence; records each quoted passage for its source. */
   #cite(sentence: string): string {
     const values = words(sentence).map((word) => word.value);
-    const matches: PassageMatch[] = [];
+    const byBody = new Map<string, PassageMatch>();
     for (const passage of this.#passages.values()) {
       const match = matchPassage(values, passage);
-      if (match) matches.push({ passage, ...match });
+      if (!match) continue;
+      // Preserve search order on ties. A quoted heading adds matches only to the longer window.
+      const body = passage.bodySourceId ?? passage.sourceId;
+      const prior = byBody.get(body);
+      if (!prior || match.quoted.length > prior.quoted.length) {
+        byBody.set(body, { passage, ...match });
+      }
     }
+    const matches = [...byBody.values()];
     // Prefer a ranked passage for the same quote, not for other claims in the sentence.
     const ranked = matches.map(({ passage }) => passage);
     for (const doc of this.#documents.values()) {
