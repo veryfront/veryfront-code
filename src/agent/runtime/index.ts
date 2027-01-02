@@ -379,6 +379,7 @@ import {
   withAgentRunRuntimeContext,
   withAgentRunRuntimeContextMetadata,
 } from "./run-runtime-context.ts";
+import { withRuntimeStateSignal } from "./runtime-state-signal.ts";
 
 // Re-export from submodules
 export { cloneRuntimeStateMutableData } from "./runtime-state-clone.ts";
@@ -1658,28 +1659,32 @@ export class AgentRuntime {
     step: number,
     systemPrompt: AgentSystem,
     providerOptionKey: string | undefined,
+    signal?: AbortSignal,
   ): Promise<RuntimeStepState> {
     const structuredSystem = ArrayIsArray(systemPrompt) ? systemPrompt : undefined;
     const resolve = this.config.resolveRuntimeState;
     const refreshed: ResolvedRuntimeState | undefined =
       await (resolve && runProjectAgentCode(() =>
-        resolve.call(this.config, {
-          agentId: this.id,
-          mode,
-          step,
-          system: typeof systemPrompt === "string"
-            ? systemPrompt
-            : flattenSystemInstructions(systemPrompt),
-          ...(structuredSystem === undefined ? {} : {
-            structuredSystem: cloneRuntimeStateMutableData(
-              structuredSystem,
-              canIdentifyProxyWithoutHooks,
-              providerOptionKey,
-            ),
-          }),
-          messages: mapPrivateArray(messages, (message) => message),
-          context,
-        })
+        resolve.call(
+          this.config,
+          withRuntimeStateSignal({
+            agentId: this.id,
+            mode,
+            step,
+            system: typeof systemPrompt === "string"
+              ? systemPrompt
+              : flattenSystemInstructions(systemPrompt),
+            ...(structuredSystem === undefined ? {} : {
+              structuredSystem: cloneRuntimeStateMutableData(
+                structuredSystem,
+                canIdentifyProxyWithoutHooks,
+                providerOptionKey,
+              ),
+            }),
+            messages: mapPrivateArray(messages, (message) => message),
+            context,
+          }, signal),
+        )
       ));
 
     return {
@@ -1738,11 +1743,15 @@ export class AgentRuntime {
    * A per-call schema replaces the configured one; without either, the agent
    * is unconstrained.
    */
-  private resolveOutputSchema(override: unknown): ResolvedAgentOutputSchema | undefined {
+  private resolveOutputSchema(
+    override: unknown,
+    readCheckSignal: () => AbortSignal | undefined,
+  ): ResolvedAgentOutputSchema | undefined {
     return resolveAgentOutputSchema(
       override ?? this.config.outputSchema,
       this.id,
       runProjectAgentCode,
+      readCheckSignal,
     );
   }
 
@@ -1797,7 +1806,8 @@ export class AgentRuntime {
       outputSchema?: unknown;
     },
   ): Promise<AgentResponse> {
-    const outputSchema = this.resolveOutputSchema(options?.outputSchema);
+    const callerSignal = eitherSignal(readSignal(context), abortSignal);
+    const outputSchema = this.resolveOutputSchema(options?.outputSchema, () => callerSignal);
     const terminalControl = createTerminalRunControl(
       context,
       abortSignal,
@@ -2017,7 +2027,16 @@ export class AgentRuntime {
     options?: { outputSchema?: unknown },
   ): Promise<ReadableStream<Uint8Array>> {
     const callerAbortSignal = abortSignal;
-    const outputSchema = this.resolveOutputSchema(options?.outputSchema);
+    const callerSignal = eitherSignal(readSignal(context), callerAbortSignal);
+    let streamSignal: AbortSignal | undefined;
+    // A tool that ended the run also ends the stream's signal, and its answer is still checked.
+    const outputSchema = this.resolveOutputSchema(
+      options?.outputSchema,
+      () =>
+        streamSignal === undefined || isTerminalRunControlError(streamSignal.reason)
+          ? callerSignal
+          : streamSignal,
+    );
     const terminalControl = createTerminalRunControl(
       context,
       abortSignal,
@@ -2052,6 +2071,7 @@ export class AgentRuntime {
       const encoder = new PrivateTextEncoder();
       const streamAbortSignal = abortScope.signal;
       const contextSignal = readSignal(context);
+      streamSignal = eitherSignal(contextSignal, streamAbortSignal);
       const streamCacheCtx = tryGetCacheKeyContext();
       // The caller's own terminal associations, when it has any, win over
       // this invocation's, as its other fields do.
@@ -3548,7 +3568,12 @@ export class AgentRuntime {
           searchMatch,
         );
         if (isFinalMaxStepsToolTurn) {
-          maxStepsParsedOutput = await tryParseMaxStepsOutput(response.text, outputSchema);
+          try {
+            maxStepsParsedOutput = await tryParseMaxStepsOutput(response.text, outputSchema);
+          } catch (error) {
+            await observeGeneratedProviderTurnFinishOnce(response);
+            throw error;
+          }
           await observeGeneratedProviderTurnFinishOnce({
             ...response,
             ...(maxStepsParsedOutput.parsed

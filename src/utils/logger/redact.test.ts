@@ -331,6 +331,30 @@ describe("logger/redact", () => {
       );
     });
 
+    it("masks userinfo after any scheme, or none", () => {
+      const cases = [
+        ["see a.b-c+d://user:pw@host and //user:pw@host", "pw@host", `${REDACTED}@host`],
+        ["_a://user:pw@host 1a://user:pw@host", "pw@host", `${REDACTED}@host`],
+        ["postgres://user:p w@host", "p w@host", `${REDACTED}@host`],
+      ] as const;
+      for (const [text, secret, masked] of cases) {
+        assertEquals(sanitizeUrlCredentials(text), text.replaceAll(secret, masked));
+      }
+      const standalone = "https://host:80 from admin@example.test";
+      assertEquals(sanitizeUrlCredentials(standalone), standalone);
+    });
+
+    it("reads a long dotted text once", () => {
+      const text = "a.".repeat(128 * 1024);
+      const started = performance.now();
+      assertEquals(
+        sanitizeUrlCredentials(`${text}://user:pw@host`).endsWith("user:pw@host"),
+        false,
+      );
+      assertEquals(sanitizeUrlCredentials(text), text);
+      assertEquals(performance.now() - started < 5_000, true);
+    });
+
     it("leaves non-URL strings untouched", () => {
       assertEquals(sanitizeUrlCredentials("just a plain message"), "just a plain message");
     });

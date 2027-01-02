@@ -94,7 +94,10 @@ function routeSource(args: string): string {
 
 const PROJECT_FILES: Record<string, string> = {
   "agents/assistant.ts": agentSource("assistant"),
-  "agents/hooked.ts": agentSource("hooked", `listed: false, onToolResult: () => undefined,`),
+  "agents/hooked.ts": agentSource(
+    "hooked",
+    `listed: false, middleware: [(_context, next) => next()],`,
+  ),
   "app/api/named/route.ts": routeSource(`"assistant", { context: { team: "north" } }`),
   "app/api/unnamed/route.ts": routeSource(""),
   "app/api/hooked/route.ts": routeSource(`"hooked"`),
@@ -602,7 +605,7 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
       return Promise.reject(new Error("must not be admitted"));
     };
     for (const options of [{}, { admit }]) {
-      for (const [route, setting] of [["hooked", "onToolResult"], ["chooser", "decides"]]) {
+      for (const [route, setting] of [["hooked", "middleware"], ["chooser", "decides"]]) {
         const { status, body } = await post(route!, options);
         assertEquals(status, 501, body);
         assertStringIncludes(body, "cannot run in a project worker");

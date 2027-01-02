@@ -1,4 +1,8 @@
-import type { ResolvedAgentOutputSchema } from "../output-schema.ts";
+import {
+  isCheckedExternally,
+  outputSchemaRejectionOf,
+  type ResolvedAgentOutputSchema,
+} from "../output-schema.ts";
 import { getTextFromParts, type Message } from "../types.ts";
 
 /**
@@ -8,6 +12,9 @@ import { getTextFromParts, type Message } from "../types.ts";
  * still returns its partial result. A parse or validation failure here must not
  * throw that result away, so the failure is captured as `outputSchemaError` for
  * the response metadata instead of being swallowed.
+ *
+ * A check that runs somewhere else can also end without an answer. That says nothing about the
+ * output, so it is thrown as on the normal path.
  */
 export type MaxStepsOutputParse =
   | {
@@ -37,6 +44,9 @@ export async function tryParseMaxStepsOutput(
   try {
     return { parsed: true, object: await outputSchema.parseOutput(finalText) };
   } catch (error) {
+    if (isCheckedExternally(outputSchema) && outputSchemaRejectionOf(error) === undefined) {
+      throw error;
+    }
     return {
       parsed: false,
       outputSchemaError: error instanceof Error ? error.message : String(error),
