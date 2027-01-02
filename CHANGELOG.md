@@ -6,6 +6,10 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: Every export of a stable entry point is promised
+
+Public API checks reject partial stability lists.
+
 ### Breaking: `veryfront/skill` and `veryfront/tool` export only promised names
 
 Framework helpers that carried a beta mark leave these two entry points.

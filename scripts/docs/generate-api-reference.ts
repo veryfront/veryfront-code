@@ -14,10 +14,7 @@
 import type { EntryStatus } from "../api/public-api-policy.ts";
 import {
   documentedExports,
-  type NameStatuses,
   readEntryStatuses,
-  readNameStatuses,
-  stableNamesNote,
   SYNTHETIC_PARENTS,
 } from "./entry-statuses.ts";
 import { parseArgs } from "#std/flags";
@@ -786,7 +783,6 @@ const DESCRIPTIONS: Record<string, Record<string, string>> = {
 // ---------------------------------------------------------------------------
 
 let entryStatuses = new Map<string, EntryStatus>();
-let names: NameStatuses = { stableNames: new Map(), betaNames: new Map() };
 
 const STATUS_NOTES: Partial<Record<EntryStatus, string>> = {
   beta: "**Beta:** this import path can change in a minor release.",
@@ -806,22 +802,14 @@ function pageStatus(
   return statuses.size === 1 ? [...statuses][0] : undefined;
 }
 
-function statusNote(exportPath: string, exports: CategorizedExports): string | undefined {
+function statusNote(exportPath: string): string | undefined {
   const status = entryStatuses.get(exportPath);
-  const stableNames = names.stableNames.get(exportPath);
-  if (status === "stable" && stableNames) {
-    return stableNamesNote(stableNames, Object.values(exports).flat().map(({ name }) => name));
-  }
   return status && STATUS_NOTES[status];
 }
 
-/** The table text of an export, marked when it is less stable than its path. */
-function descriptionCell(
-  exportPath: string,
-  item: { name: string; description: string },
-): string {
-  const note = names.betaNames.get(exportPath)?.has(item.name) ? "**Beta.** " : "";
-  return escapeMarkdownTableCell(`${note}${item.description}`.trim());
+/** The table text of an export. */
+function descriptionCell(item: { name: string; description: string }): string {
+  return escapeMarkdownTableCell(item.description.trim());
 }
 
 const API_REFERENCE_INDEX_DESCRIPTIONS: Record<string, string> = {
@@ -907,7 +895,6 @@ function createDeepImport(
 function getModuleGroups(): ModuleGroup[] {
   const denoConfig = JSON.parse(Deno.readTextFileSync(`${ROOT}/deno.json`));
   entryStatuses = readEntryStatuses(ROOT);
-  names = readNameStatuses(ROOT);
   const exports = documentedExports<string>(
     denoConfig.exports ?? {},
     entryStatuses,
@@ -2486,7 +2473,7 @@ function generateMD(
   // pages show duplicate subtitles.
   const note = entry.isSynthetic
     ? status && STATUS_NOTES[status]
-    : statusNote(entry.exportPath, exports);
+    : statusNote(entry.exportPath);
   if (note) lines.push(note, "");
   if (entry.isSynthetic) {
     lines.push(
@@ -2597,7 +2584,7 @@ function generateMD(
       lines.push("|------|-------------|--------|");
       for (const e of items) {
         lines.push(
-          `| \`${e.name}\` | ${descriptionCell(entry.exportPath, e)} | ${
+          `| \`${e.name}\` | ${descriptionCell(e)} | ${
             sourceCell(e)
           } |`,
         );
@@ -2617,7 +2604,7 @@ function generateMD(
     for (const di of deepImports) {
       lines.push(`### \`${di.deep.importPath}\``);
       lines.push("");
-      const note = statusNote(di.deep.exportPath, di.exports);
+      const note = statusNote(di.deep.exportPath);
       if (note) lines.push(note, "");
       if (di.jsdoc.description) {
         lines.push(di.jsdoc.description);
@@ -2657,7 +2644,7 @@ function generateMD(
         for (const item of items) {
           lines.push(
             `| \`${item.name}\` | ${
-              descriptionCell(di.deep.exportPath, item)
+              descriptionCell(item)
             } | ${sourceCell(item)} |`,
           );
         }
