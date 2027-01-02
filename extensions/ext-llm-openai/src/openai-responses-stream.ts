@@ -177,7 +177,7 @@ function readFunctionCallInput(
   status: unknown,
 ): string | undefined {
   const argumentsText = joinOpenAIStreamToolArguments(state.argumentChunks);
-  if (!state.toolCallId || !state.name || (!argumentsText && status !== "completed")) {
+  if (!state.toolCallId || !state.name || (!argumentsText && status === "incomplete")) {
     throw invalidOpenAIResponsesStream(context, "function call was incomplete");
   }
   if (!isJsonObjectText(argumentsText)) {

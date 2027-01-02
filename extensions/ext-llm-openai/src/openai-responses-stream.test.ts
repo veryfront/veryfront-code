@@ -2024,6 +2024,18 @@ describe("ext-llm-openai/openai-responses-stream", () => {
     }
   });
 
+  it("handles invalid arguments consistently when the done item omits status", async () => {
+    const call = { id: "fc_1", type: "function_call", call_id: "call_1", name: "lookup" };
+    for (const args of ["", "{"]) {
+      const parts = await collectParts(streamFromText([
+        data({ type: "response.output_item.added", item: call }),
+        data({ type: "response.output_item.done", item: { ...call, arguments: args } }),
+        data({ type: "response.completed", response: { status: "completed" } }),
+      ].join("")));
+      assertEquals(parts.filter((p) => (p as { type: string }).type === "tool-result").length, 1);
+    }
+  });
+
   it("rejects conflicting deltas and incomplete calls even with malformed JSON", async () => {
     const call = { id: "fc_1", type: "function_call", call_id: "call_1", name: "lookup" };
     for (

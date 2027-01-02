@@ -2330,13 +2330,17 @@ export function processStreamInternal(
               const { toolCallId, toolName } = typedPart;
               hasActiveLocalToolInput = false;
               noteToolProgress();
-              state.toolCalls.set(toolCallId, {
+              const previous = state.toolCalls.get(toolCallId);
+              const rejected: StreamingToolCall = {
                 id: toolCallId,
                 name: toolName,
                 arguments: "{}",
                 inputAvailable: true,
-                inputAnnounced: true,
-              });
+                inputAnnounced: previous?.inputAnnounced ?? false,
+              };
+              retainToolCallOccurrence(previous, rejected);
+              state.toolCalls.set(toolCallId, rejected);
+              announceToolInputStart(rejected);
               pushPrivateArray(state.toolResults, { toolCallId, toolName, error: inputError });
               sendSSE(controller, encoder, {
                 type: "tool-input-error",
