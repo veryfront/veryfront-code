@@ -10,6 +10,216 @@ versions are listed at
 
 ### Breaking
 
+#### `veryfront/skill` and `veryfront/tool` export only promised names
+
+Framework helpers that carried a beta mark leave these two entry points.
+Replace the ones you use:
+
+| Removed | Use |
+| --- | --- |
+| `createLoadSkillTool`, `createLoadSkillReferenceTool`, `createExecuteSkillScriptTool` | `agent({ skills })`, which adds the three tools itself |
+| `createToolsFromRemoteDefinitions` | `loadRemoteToolsFromSource` |
+| `createToolsFromHostDefinitions` | `dynamicTool` for each tool |
+| `hasToolExecutionErrorMarker` | `isErroredToolExecutionResult`, which also checks the `output` of a result |
+| `DEFAULT_SLEEP_TOOL_MAX_SECONDS` | `createSleepTool({ maxSeconds })` with your own limit; the default stays 60 seconds |
+
+Check these differences before you switch:
+
+- `loadRemoteToolsFromSource` is asynchronous and loads every tool of the
+  source. If you passed a filtered list of definitions, remove the other tools
+  from the result before you give it to an agent.
+- `dynamicTool` needs an `id` and throws on an invalid definition instead of
+  skipping it. It doesn't create a `toolCallId`, and it has no `sourceApproval`
+  option.
+- `agent({ skills })` runs skill scripts with the default executor. There is no
+  public way to set another one.
+
+`parseSkillFrontmatter`, `validateSkillMetadata` and the other skill parsers
+have no replacement that returns the parsed file. To check a skill, run
+`veryfront skills validate <directory>`. It applies the strict naming rules, so
+it can refuse a name that `validateSkillMetadata` accepted.
+
+`isErroredToolExecutionResult`, `createRemoteMCPToolSourceFactoryWithTransport`
+and `RemoteMCPToolSourceTransportOptions` are now stable.
+
+The skill constants, path and visibility helpers, the host tool tracing helpers,
+the project-scoped remote tool helpers, `DELEGATED_REQUEST_HEADERS`,
+`DELEGATED_REQUEST_METHODS` and `PERSON_ACTION_METHODS` have no public
+replacement. `claimPlatformRemoteMCPToolSourceFactory`, which only Veryfront's
+own services use, moves to `veryfront/internal/agent`. Projects that run on
+Veryfront Cloud can still import the earlier names.
+
+Affected exports
+
+- `./skill#ActiveSkillContext export-removed`
+- `./skill#AgentCapabilityScope export-removed`
+- `./skill#createExecuteSkillScriptTool export-removed`
+- `./skill#createLoadSkillReferenceTool export-removed`
+- `./skill#createLoadSkillTool export-removed`
+- `./skill#filterToolNamesForSkill export-removed`
+- `./skill#filterToolsForSkill export-removed`
+- `./skill#getSkillScriptExecutor export-removed`
+- `./skill#isSkillInfrastructureToolId export-removed`
+- `./skill#isSkillToolAvailable export-removed`
+- `./skill#isSkillVisibleTo export-removed`
+- `./skill#isValidProviderSafeSkillId export-removed`
+- `./skill#isValidSkillName export-removed`
+- `./skill#isValidStrictSkillName export-removed`
+- `./skill#listSkillSubdir export-removed`
+- `./skill#parseBoundedSkillDocument export-removed`
+- `./skill#ParsedSkillContent export-removed`
+- `./skill#parseSkillFileFrontmatter export-removed`
+- `./skill#parseSkillFrontmatter export-removed`
+- `./skill#SKILL_ALLOWED_TOOL_PATTERN_REGEX export-removed`
+- `./skill#SKILL_ASSETS_DIR export-removed`
+- `./skill#SKILL_DESCRIPTION_MAX_LENGTH export-removed`
+- `./skill#SKILL_MD_FILENAME export-removed`
+- `./skill#SKILL_METADATA_KEY_MAX_LENGTH export-removed`
+- `./skill#SKILL_METADATA_MAX_ENTRIES export-removed`
+- `./skill#SKILL_METADATA_VALUE_MAX_LENGTH export-removed`
+- `./skill#SKILL_NAME_REGEX export-removed`
+- `./skill#SKILL_READABLE_DIRS export-removed`
+- `./skill#SKILL_REFERENCES_DIR export-removed`
+- `./skill#SKILL_RESOURCES_DIR export-removed`
+- `./skill#SKILL_SCRIPTS_DIR export-removed`
+- `./skill#SKILL_TOOL_IDS export-removed`
+- `./skill#SkillScriptExecutor export-removed`
+- `./skill#SkillScriptExecutorInput export-removed`
+- `./skill#SkillScriptResult export-removed`
+- `./skill#SkillScriptSnapshot export-removed`
+- `./skill#SkillScriptSnapshotFile export-removed`
+- `./skill#validateSkillFileMetadata export-removed`
+- `./skill#validateSkillMetadata export-removed`
+- `./skill#validateSkillPath export-removed`
+- `./tool#claimPlatformRemoteMCPToolSourceFactory export-removed`
+- `./tool#createProjectScopedRemoteToolCatalog export-removed`
+- `./tool#createToolsFromHostDefinitions export-removed`
+- `./tool#createToolsFromRemoteDefinitions export-removed`
+- `./tool#DEFAULT_SLEEP_TOOL_MAX_SECONDS export-removed`
+- `./tool#DELEGATED_REQUEST_HEADERS export-removed`
+- `./tool#DELEGATED_REQUEST_METHODS export-removed`
+- `./tool#filterProjectScopedRemoteToolDefinitions export-removed`
+- `./tool#getRemoteMCPSharedDiscoveryScope export-removed`
+- `./tool#hasToolExecutionErrorMarker export-removed`
+- `./tool#HostToolDefinition export-removed`
+- `./tool#HostToolMaterializationOptions export-removed`
+- `./tool#HostToolSet export-removed`
+- `./tool#HostToolTraceAttributeInput export-removed`
+- `./tool#HostToolTraceAttributes export-removed`
+- `./tool#HostToolTraceRunner export-removed`
+- `./tool#hydrateProjectScopedRemoteToolInput export-removed`
+- `./tool#isProjectNavigationRemoteTool export-removed`
+- `./tool#isRemoteToolNameAllowed export-removed`
+- `./tool#isToolVisibleTo export-removed`
+- `./tool#ListProjectScopedRemoteToolNameOptions export-removed`
+- `./tool#listProjectScopedRemoteToolNames export-removed`
+- `./tool#PERSON_ACTION_METHODS export-removed`
+- `./tool#ProjectScopedRemoteToolCatalog export-removed`
+- `./tool#ProjectScopedRemoteToolCatalogOptions export-removed`
+- `./tool#ProjectScopedRemoteToolDefaultProjectId export-removed`
+- `./tool#ProjectScopedRemoteToolDefinitions export-removed`
+- `./tool#ProjectScopedRemoteToolExecution export-removed`
+- `./tool#ProjectScopedRemoteToolExecutionInput export-removed`
+- `./tool#ProjectScopedRemoteToolOptions export-removed`
+- `./tool#resolveProjectScopedRemoteToolProjectId export-removed`
+- `./tool#traceHostTools export-removed`
+- `./tool#TraceHostToolsOptions export-removed`
+
+#### `veryfront/workflow` exports only promised names
+
+Framework helpers that carried a beta mark leave this entry point. Two groups
+move to beta entry points, which can change in a minor release:
+
+- The contract for a custom workflow backend moves to the new
+  `veryfront/workflow/backend`: `WorkflowBackend`, the `has...Support` checks and
+  the run, event and retention types that the contract uses.
+- `WorkflowExecutor` and `WorkflowExecutorConfig` move to
+  `veryfront/workflow/worker`.
+
+Replace the others that you use:
+
+| Removed | Use |
+| --- | --- |
+| `workflowRegistry` | `getWorkflow`, `getAllWorkflowIds` and `registerWorkflow` |
+| `deriveRunEvents`, `snapshotRun`, `RunEventSnapshot` | `observeRunEvents()` of the workflow client |
+| `generateId` | `crypto.randomUUID()` |
+| `RedisAdapter`, `BackendConfig` | `RedisBackendConfig["client"]` and `RedisBackendConfig` |
+| `api` | `createProjectsApi` from `veryfront/api/projects` |
+
+`createProjectsApi` needs an explicit API URL, token and project. It doesn't
+take them from the current request or run as `api` did. `parseDuration`,
+`isTerminalRunStatus`, `getWorkflowTenant` and `CapturedTenantContext` have no
+public replacement. Projects that run on Veryfront Cloud can still import the
+earlier names.
+
+Affected exports
+
+- `./workflow#api export-removed`
+- `./workflow#BackendConfig export-removed`
+- `./workflow#CapturedTenantContext export-removed`
+- `./workflow#deriveRunEvents export-removed`
+- `./workflow#generateId export-removed`
+- `./workflow#getWorkflowTenant export-removed`
+- `./workflow#hasChildRunWaitBoundaryUpdateSupport export-removed`
+- `./workflow#hasEventWaitSupport export-removed`
+- `./workflow#hasRunObservationSupport export-removed`
+- `./workflow#hasTerminalRunRetentionSupport export-removed`
+- `./workflow#hasWorkerSupport export-removed`
+- `./workflow#isTerminalRunStatus export-removed`
+- `./workflow#parseDuration export-removed`
+- `./workflow#RedisAdapter export-removed`
+- `./workflow#RunEventEnvelope export-removed`
+- `./workflow#RunEventSnapshot export-removed`
+- `./workflow#snapshotRun export-removed`
+- `./workflow#TerminalRunRetentionBatch export-removed`
+- `./workflow#TerminalRunRetentionCandidate export-removed`
+- `./workflow#WithChildRunWaitBoundaryUpdateSupport export-removed`
+- `./workflow#WithTerminalRunRetentionSupport export-removed`
+- `./workflow#WorkflowBackend export-removed`
+- `./workflow#WorkflowChildRunWaitBoundary export-removed`
+- `./workflow#WorkflowExecutor export-removed`
+- `./workflow#WorkflowExecutorConfig export-removed`
+- `./workflow#WorkflowQueueDelivery export-removed`
+- `./workflow#workflowRegistry export-removed`
+- `./workflow#WorkflowRunObservation export-removed`
+- `./workflow#WorkflowRunObservedState export-removed`
+- `./workflow#WorkflowRunUpdate export-removed`
+
+#### `veryfront/provider` exports only the model registry and runtime types
+
+Replace imports of the 18 names below before you upgrade. Hosted projects
+can still import them.
+
+- Pass a full `provider/model` ID to `resolveModel`. To select the AI Gateway,
+  use `veryfront-cloud/provider/model`. Use a string for the model ID.
+- To find available models and the default deployment, use the
+  [AI Gateway model list](docs/guides/providers.md#call-the-ai-gateway-from-other-clients).
+  Omit the agent's model to use its default.
+- To prepare a runtime before streaming, replace `await ensureModelReady(model, signal)`
+  with `await model.prepare?.(signal)`.
+- The internal routing and thinking option helpers have no public replacement.
+
+Affected exports
+
+- `./provider#DEFAULT_VERYFRONT_CLOUD_MODEL_ID export-removed`
+- `./provider#ensureModelReady export-removed`
+- `./provider#getVeryfrontCloudProviderFromModelId export-removed`
+- `./provider#loadVeryfrontCloudModelCatalog export-removed`
+- `./provider#normalizeVeryfrontCloudModelId export-removed`
+- `./provider#resolveHostedVeryfrontCloudModelId export-removed`
+- `./provider#resolveVeryfrontCloudDefaultModelId export-removed`
+- `./provider#resolveVeryfrontCloudGatewayModelId export-removed`
+- `./provider#resolveVeryfrontCloudModelId export-removed`
+- `./provider#resolveVeryfrontCloudModelThinking export-removed`
+- `./provider#resolveVeryfrontCloudReasoningOption export-removed`
+- `./provider#resolveVeryfrontCloudThinkingProviderOptions export-removed`
+- `./provider#tryGetVeryfrontCloudProviderFromModelId export-removed`
+- `./provider#VERYFRONT_CLOUD_MODEL_PREFIX export-removed`
+- `./provider#VeryfrontCloudModelId export-removed`
+- `./provider#VeryfrontCloudModelThinkingConfig export-removed`
+- `./provider#VeryfrontCloudProviderId export-removed`
+- `./provider#VeryfrontCloudRuntimeModelId export-removed`
+
 #### `veryfront/eval` exports only supported eval APIs
 
 Replace imports of the 27 names below before you upgrade. Hosted projects
@@ -144,6 +354,12 @@ Affected exports
 - `./workflow#StepOptions changed` (new optional property)
 - `./workflow#toolStep changed` (the option is left out for tool steps)
 - `src/workflow/types#StepNodeConfig changed` (new optional property)
+
+### Changed
+
+#### Every export of a stable entry point is promised
+
+Public API checks reject partial stability lists.
 
 ## 0.1.1302 - 2027-01-02
 

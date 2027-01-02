@@ -104,14 +104,49 @@ to `WORKER_STREAM_CANCEL_GRACE_MS` to finish cleanup before the worker stops.
 
 An agent run fails with an error that names the setting when the agent,
 one of its tools or an agent it delegates to
-uses something the worker cannot provide yet: agent hooks and middleware, a
-server in `mcpServers`, `sandbox`, `outputSchema`, a tool `approval` function or
-delegated integration tools. An empty `mcpServers` list works and turns the
-default Veryfront API tools off.
+uses something the worker cannot provide yet: `middleware`,
+`resolveModelTransport`, a function in `mcpServers`, a sandbox endpoint, a tool
+`approval` function or delegated integration tools.
+
+`mcpServers` works with fixed values: the URL, headers, bearer token and
+`toolPolicy` of up to 32 servers. The host connects to them, so the rules for
+[MCP servers on a private network](./agents.md#mcp-servers-on-a-private-network)
+apply. Every value must be set when the module loads. Environment variables are
+not available then, so a token read from one is missing. The run fails if `auth`,
+a token or a header value is `undefined`, or if `auth` has an empty token or no
+headers. A missing value inside a template string is not detected:
+`Bearer ${token}` becomes the text `Bearer undefined`. One page of a server's
+tool list can be up to 2 MiB, and the whole list up to 4 million characters. A
+`veryfront-api` entry cannot set its own `id`. An empty list turns the default
+Veryfront API tools off.
+
+`sandbox` can name an existing sandbox by `id`, and the agent's own project by
+`projectId`. The setting applies to hosted runs of an agent that selects the
+`bash` tool. The host looks the sandbox up with the credential of the run when
+such a run starts. The run fails if the sandbox belongs to another project, is
+private to one person or cannot be found. In any other run the setting has no
+effect, and nothing is looked up.
 
 `memory`, `edge`, `projectContext` and `environmentContext` work when their
 values are valid plain data. The run fails with the same error for any other
 value, such as an unknown `memory` type.
+
+`onToolResult`, `resolveRuntimeState` and `outputSchema` work. Each call of a hook
+and each check of an answer starts a fresh worker, and may take up to 60 seconds.
+What a hook or a schema returns must have a JSON form and stay within the size
+limits of other results. For example, a schema whose transform returns a `Date`
+fails the run.
+
+A hook receives the request without credentials. Its `context` holds the fields a
+tool receives. It does not hold other fields a caller added, nor the `threadId`,
+`state`, `context` and `forwardedProps` of an AG-UI run. Fields that
+`resolveRuntimeState` adds to `context` reach the later hooks and tools of the run.
+The run fails with an error that names the field when the hook changes a field the
+server sets, such as `userId` or `projectId`, or sets one of the AG-UI fields that
+the run already has. Return new state instead
+of changing the messages, the tool result or a value in `context` in place: such a
+change fails the hook. A tool gets a copy of the added fields, so its changes to
+them do not reach the run.
 
 If an agent names an unknown tool, check the server log for the available tool
 names. Visitors receive a general configuration error in the AG-UI stream.
@@ -125,6 +160,9 @@ top-level `model` field of unnamed events for run metadata.
 Knowledge search and the sandbox API work in a tool: the host sends their
 requests with the credential of the run. Output of a sandbox command arrives
 when the command ends. A tool cannot open a direct connection to a sandbox.
+A tool can use `createIntegrationClient` with a credential of its own. When the
+tool call was approved, the host names that call on the integration calls the
+tool makes while it runs.
 In a run of a deployed project, an approved call of a project tool runs only
 after the platform confirms its start. Without that confirmation, for example
 from a platform that does not support it, the call fails and the tool does not

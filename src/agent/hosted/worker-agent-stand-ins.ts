@@ -4,7 +4,8 @@
  * Discovery receives stand-ins instead of the project's own objects. A
  * stand-in is an ordinary agent, tool, resource or prompt built from the
  * worker's description. The server runs the agent loop, approvals and
- * persistence. Tool calls, resource reads and prompt functions run in the worker.
+ * persistence. Tool calls, resource reads, prompt functions, agent hooks and
+ * output schemas run in the worker.
  *
  * A description is project data. It is parsed, and only settings listed here
  * take effect. An agent or tool that needs anything else is still listed, but
@@ -29,7 +30,10 @@ import { prompt as createPrompt } from "#veryfront/prompt/factory.ts";
 import { resource as createResource } from "#veryfront/resource/factory.ts";
 import type { Resource } from "#veryfront/resource";
 import { defineSchema, type JsonValue } from "#veryfront/schemas/index.ts";
-import type { WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
+import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import { nameEnclosingToolCall } from "#veryfront/integrations/integration-transport.ts";
+import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
+import type { NameToolCall, WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
 import { markWorkerAgentRefusal, setAgentStartCheck } from "./worker-agent-refusal.ts";
 import { confirmToolStart } from "#veryfront/tool/approval-start-gate.ts";
 import { isToolVisibleTo } from "#veryfront/tool/executor.ts";
@@ -38,6 +42,11 @@ import { toolRegistry } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
 import { captureExecutorProjectCallContext } from "./executor-project-context.ts";
 import { createAgentHostService } from "./worker-agent-host-service.ts";
+import { limitWorkerMcpListing } from "#veryfront/agent/runtime/listing-limits.ts";
+import { getWorkerAgentMcpServersSchema } from "./worker-agent-mcp-servers.ts";
+import { createWorkerAgentSandbox, getWorkerAgentSandboxSchema } from "./worker-agent-sandbox.ts";
+import { createWorkerAgentHooks, readWorkerHookState } from "./worker-agent-hooks.ts";
+import { createWorkerOutputSchema } from "./worker-agent-output.ts";
 import { createProjectApiServices } from "./worker-agent-project-services.ts";
 import {
   AGENT_TOOL_DATA_EVENT_SERVICE,
@@ -46,6 +55,8 @@ import {
   getWorkerPlatformCallSchema,
   getWorkerPromptRenderResultSchema,
   getWorkerResourceReadResultSchema,
+  getWorkerSystemPromptResultSchema,
+  getWorkerSystemPromptSchema,
   type WorkerAgentModuleDescription,
   type WorkerAgentToolContext,
   type WorkerAgentToolDescription,
@@ -55,7 +66,12 @@ import {
 /** Runs one request against the project module that discovery is loading. */
 export type RunWorkerAgentWork = (
   work: WorkerAgentWorkInput,
-  options?: { signal?: AbortSignal; hostServices?: WorkerHostServices; offline?: boolean },
+  options?: {
+    signal?: AbortSignal;
+    hostServices?: WorkerHostServices;
+    nameToolCall?: NameToolCall;
+    offline?: boolean;
+  },
 ) => Promise<unknown>;
 
 type ModuleItem = WorkerAgentModuleDescription["items"][number];
@@ -122,7 +138,6 @@ const getProjectContextSchema = defineSchema((v) =>
   v.object({ projectId: v.string(), branchId: v.string().nullable().optional() })
 );
 const getEnvironmentContextSchema = defineSchema((v) => v.string());
-const getEmptyListSchema = defineSchema((v) => v.array(v.unknown()).max(0));
 
 /** Supported settings that take effect only in the form given here. Any other form is refused. */
 const CHECKED_AGENT_SETTINGS = {
@@ -131,7 +146,8 @@ const CHECKED_AGENT_SETTINGS = {
   projectContext: getProjectContextSchema,
   environmentContext: getEnvironmentContextSchema,
   // An empty list turns the default servers off, so it differs from no list.
-  mcpServers: getEmptyListSchema,
+  mcpServers: getWorkerAgentMcpServersSchema,
+  sandbox: getWorkerAgentSandboxSchema,
 } satisfies { [Key in keyof AgentConfig]?: unknown };
 
 function isCheckedSetting(key: string): key is keyof typeof CHECKED_AGENT_SETTINGS {
@@ -145,6 +161,7 @@ function readUnsupported(value: Agent | Tool): readonly string[] {
 function toToolContext(context: ToolExecutionContext | undefined): WorkerAgentToolContext {
   if (!context) return {};
   const skill = captureExecutorProjectCallContext(context);
+  const state = readWorkerHookState(context);
   // Named one by one: the context also holds the run's credentials.
   return {
     agentId: context.agentId,
@@ -159,6 +176,7 @@ function toToolContext(context: ToolExecutionContext | undefined): WorkerAgentTo
     environmentName: context.environmentName,
     progressToken: context.progressToken,
     ...(skill ? { skill } : {}),
+    ...(state ? { state } : {}),
   };
 }
 
@@ -243,6 +261,7 @@ function createToolStandIn(
         const approved = description.approval !== undefined;
         await confirmToolStart(description.id ?? source.exportName, approved, context);
         const offline = context !== undefined && Object.hasOwn(context, TOOL_TEST);
+        const inToolCall = AsyncLocalStorage.snapshot();
         const output = await run({
           op: "call-tool",
           ...source,
@@ -253,6 +272,7 @@ function createToolStandIn(
           signal: readSignal(context),
           offline,
           hostServices: createToolHostServices(context, offline),
+          nameToolCall: (target) => inToolCall(() => nameEnclosingToolCall(target)),
         });
         return (output as { result?: unknown }).result;
       },
@@ -367,15 +387,21 @@ function createPromptStandIn(
 function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWork): Agent {
   const exportName = description.exportNames[0]!;
   const unsupported = [...description.unsupported];
-  // The server checks no output with a schema of the project.
-  if (description.outputSchema !== undefined) unsupported.push("outputSchema");
+  const { outputSchema } = description;
+  const checksOutput = typeof outputSchema === "object" && outputSchema !== null &&
+    !unsupported.includes("outputSchema");
+  if (outputSchema !== undefined && !checksOutput && !unsupported.includes("outputSchema")) {
+    unsupported.push("outputSchema");
+  }
   const config: Omit<Partial<AgentConfig>, "outputSchema"> & Record<string, unknown> = {};
   for (const [key, value] of Object.entries(description.config)) {
     if (SUPPORTED_AGENT_SETTINGS.has(key)) config[key] = value;
     else if (isCheckedSetting(key)) {
       const checked = CHECKED_AGENT_SETTINGS[key]().safeParse(value);
-      if (checked.success) Object.assign(config, { [key]: checked.data });
-      else unsupported.push(key);
+      if (!checked.success) unsupported.push(key);
+      else if (key === "sandbox") config.sandbox = createWorkerAgentSandbox(checked.data);
+      else Object.assign(config, { [key]: checked.data });
+      if (key === "mcpServers") config.mcpServers?.forEach(limitWorkerMcpListing);
     } else if (!Array.isArray(value) || value.length > 0) {
       // An empty list of any other setting asks for nothing.
       unsupported.push(key);
@@ -383,8 +409,19 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
   }
   if (description.systemFunction) {
     config.system = async () => {
-      const output = await run({ op: "resolve-system", exportName });
-      return (output as { system: AgentSystem }).system;
+      const output = getWorkerSystemPromptResultSchema().safeParse(
+        await run({ op: "resolve-system", exportName }),
+      );
+      if (!output.success) throw INVALID_ARGUMENT.create({ detail: "Invalid system prompt" });
+      const value = output.data.system ?? null;
+      // The size check is cheaper than the schema, so it goes first.
+      const bounded = snapshotBoundedJsonValue(value);
+      if (!bounded.success) {
+        throw INVALID_ARGUMENT.create({ detail: "The system prompt exceeds the size limit" });
+      }
+      const system = getWorkerSystemPromptSchema().nullable().safeParse(bounded.value);
+      if (!system.success) throw INVALID_ARGUMENT.create({ detail: "Invalid system prompt" });
+      return system.data as AgentSystem;
     };
   }
   if (unsupported.length > 0) {
@@ -392,9 +429,20 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
     config.system = () =>
       Promise.reject(createRefusal(String(config.id ?? exportName), unsupported));
   }
-  if (description.outputSchema !== undefined) {
+  Object.assign(
+    config,
+    createWorkerAgentHooks(description.hooks ?? [], {
+      exportName,
+      run,
+      toContext: toToolContext,
+      createHostServices: (context) => createToolHostServices(context, false),
+    }),
+  );
+  if (checksOutput) {
+    config.outputSchema = createWorkerOutputSchema(outputSchema, exportName, run);
+  } else if (outputSchema !== undefined) {
     // Listings show it. A schema without a JSON form stays one that cannot be shown.
-    config.outputSchema = description.outputSchema ?? (() => undefined);
+    config.outputSchema = outputSchema ?? (() => undefined);
   }
   const inlineTools = Object.entries(description.inlineTools);
   if (inlineTools.length > 0) {

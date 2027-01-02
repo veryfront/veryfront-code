@@ -29,3 +29,9 @@ export interface WorkerEgressRedirect {
   fromUrl: URL;
   toUrl: URL;
 }
+
+/**
+ * Names the approved tool call that a request to `target` is made inside, as the
+ * value of its request header. Undefined when there is none to name.
+ */
+export type NameToolCall = (target: URL) => string | undefined;

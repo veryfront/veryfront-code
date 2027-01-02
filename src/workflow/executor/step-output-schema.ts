@@ -19,6 +19,7 @@ import { runProjectAgentCode } from "#veryfront/agent/runtime/project-console.ts
 import type { AgentOutputSchema, AgentResponse } from "#veryfront/agent/types.ts";
 import { AGENT_ERROR, INVALID_ARGUMENT, ORCHESTRATION_ERROR } from "#veryfront/errors";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
+import { UncompilableOutputSchemaValidationError } from "#veryfront/schemas/validation-errors.ts";
 import { remoteSchemaDocuments } from "#veryfront/schemas/schema-identity.ts";
 import { callProjectFunction, isInterruptedProjectCall } from "./project-callback.ts";
 
@@ -46,8 +47,8 @@ function replyError({ nodeId, agentId }: StepSchema, reason: string): Error {
 class StepReplyChecker {
   /** The schema to send along with the request. */
   readonly requested: AgentOutputSchema;
-  // The agent runtime can record a failed check instead of throwing it, as it does at its step
-  // limit. A check that got no answer must still end the step as an interrupted call.
+  // An agent object or middleware can swallow a failed check. A check that got no answer must
+  // still end the step as an interrupted call.
   #unanswered?: { error: unknown };
 
   constructor(private readonly step: StepSchema) {
@@ -76,7 +77,7 @@ class StepReplyChecker {
         // The schema itself threw, which refuses the value as it does in this process.
       }
       return { success: false, message: "the value does not match" };
-    });
+    }, schema);
   }
 
   /** Run `work`, and report a reply it refuses without repeating the reply. */
@@ -85,6 +86,12 @@ class StepReplyChecker {
       const result = await work();
       if (!this.#unanswered) return result;
     } catch (error) {
+      if (error instanceof UncompilableOutputSchemaValidationError) {
+        throw new UncompilableOutputSchemaValidationError(
+          `Agent "${this.step.agentId}" outputSchema compilation failed for step "${this.step.nodeId}"`,
+          { cause: error },
+        );
+      }
       const rejection = outputSchemaRejectionOf(error);
       if (!this.#unanswered) {
         throw rejection ? replyError(this.step, REJECTION_REASONS[rejection]) : error;

@@ -270,7 +270,9 @@ the required checks on the generated `merge_group` commit.
 
 - Merge to `main` only through the merge queue. Never merge directly, and never use an admin or
   bypass merge (`gh pr merge --admin`, a ruleset bypass, or a direct push), even when every check
-  is green. A direct merge skips the `merge_group` checks and invalidates the queued entries behind it.
+  is green. Never remove a pull request from the queue to merge it directly.
+  A direct merge skips the `merge_group` checks, so CI must run the full pipeline on `main`.
+  GitHub must also rebuild and retest queued entries based on the previous `main` commit.
 - Do not update, rebase, or re-review a clean pull request only because `main` advanced.
 - Do not rerun successful pull request checks manually only because `main` advanced. If a pull
   request check fails, diagnose it and rerun the unchanged head after an infrastructure flake;

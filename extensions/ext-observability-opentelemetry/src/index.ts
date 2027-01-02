@@ -853,6 +853,27 @@ class FilteringSpanExporter {
   }
 }
 
+// A collector can finish its response before a buffered upload completes.
+// Deno's node:http then removes its socket error listener while a write is
+// still pending. Keep one listener per physical socket, including across reuse.
+function collectorAgent(signal: "TRACES" | "METRICS" | "LOGS") {
+  return async (protocol: string) => {
+    const { convertLegacyHttpOptions } = await import(
+      "@opentelemetry/otlp-exporter-base/node-http"
+    );
+    // Preserve the SDK's signal-specific CA and client certificate settings.
+    const options = convertLegacyHttpOptions({}, signal, "v1/" + signal.toLowerCase(), {});
+    const agent: import("node:http").Agent = await options.agentFactory(protocol);
+    const connect = agent.createConnection.bind(agent);
+    agent.createConnection = (connectionOptions, callback) => {
+      const socket = connect(connectionOptions, callback);
+      socket?.on("error", () => socket.destroy());
+      return socket;
+    };
+    return agent;
+  };
+}
+
 class OtlpTracingExporter implements TracingExporter {
   private projectProviders = new ProviderSet<ProjectTraceProvider>();
 
@@ -918,6 +939,7 @@ class OtlpTracingExporter implements TracingExporter {
         spanProcessors.push(
           new otel.sdkTraceBase.BatchSpanProcessor(
             new otel.traceExporter.OTLPTraceExporter({
+              httpAgentOptions: collectorAgent("TRACES"),
               url: cfg.tracesUrl,
               headers: cfg.tracesHeaders,
             }),
@@ -930,6 +952,7 @@ class OtlpTracingExporter implements TracingExporter {
           new otel.sdkTraceBase.BatchSpanProcessor(
             new FilteringSpanExporter(
               new otel.traceExporter.OTLPTraceExporter({
+                httpAgentOptions: collectorAgent("TRACES"),
                 url: cfg.llmObservabilityUrl,
                 headers: cfg.llmObservabilityHeaders,
               }) as SpanExporterLike,
@@ -988,6 +1011,7 @@ class OtlpTracingExporter implements TracingExporter {
 
       const metricReader = new otel.sdkMetrics.PeriodicExportingMetricReader({
         exporter: new otel.metricsExporter.OTLPMetricExporter({
+          httpAgentOptions: collectorAgent("METRICS"),
           url: cfg.metricsUrl,
           headers: cfg.metricsHeaders,
           temporalityPreference: metricTemporalityPreference(
@@ -1025,6 +1049,7 @@ class OtlpTracingExporter implements TracingExporter {
         processors: [
           new otel.sdkLogs.BatchLogRecordProcessor({
             exporter: new otel.logsExporter.OTLPLogExporter({
+              httpAgentOptions: collectorAgent("LOGS"),
               url: cfg.logsUrl,
               headers: cfg.logsHeaders,
             }),
@@ -1155,6 +1180,7 @@ class OpenTelemetryNodeTelemetryProvider implements NodeTelemetryProvider {
       spanProcessors.push(
         new otel.sdkTraceBase.BatchSpanProcessor(
           new otel.traceExporter.OTLPTraceExporter({
+            httpAgentOptions: collectorAgent("TRACES"),
             url: options.tracesEndpoint,
             headers: headersOrDefault(options.tracesHeaders, options.exporterHeaders),
           }),
@@ -1171,6 +1197,7 @@ class OpenTelemetryNodeTelemetryProvider implements NodeTelemetryProvider {
         new otel.sdkTraceBase.BatchSpanProcessor(
           new FilteringSpanExporter(
             new otel.traceExporter.OTLPTraceExporter({
+              httpAgentOptions: collectorAgent("TRACES"),
               url: options.llmObservabilityEndpoint ?? options.tracesEndpoint,
               headers: headersOrDefault(options.llmObservabilityHeaders, options.tracesHeaders),
             }) as SpanExporterLike,
@@ -1189,6 +1216,7 @@ class OpenTelemetryNodeTelemetryProvider implements NodeTelemetryProvider {
       ? [
         new otel.sdkMetrics.PeriodicExportingMetricReader({
           exporter: new otel.metricsExporter.OTLPMetricExporter({
+            httpAgentOptions: collectorAgent("METRICS"),
             url: options.metricsEndpoint,
             headers: headersOrDefault(options.metricsHeaders, options.exporterHeaders),
             temporalityPreference: metricTemporalityPreference(
@@ -1205,6 +1233,7 @@ class OpenTelemetryNodeTelemetryProvider implements NodeTelemetryProvider {
       ? [
         new otel.sdkLogs.BatchLogRecordProcessor({
           exporter: new otel.logsExporter.OTLPLogExporter({
+            httpAgentOptions: collectorAgent("LOGS"),
             url: options.logsEndpoint,
             headers: headersOrDefault(options.logsHeaders, options.exporterHeaders),
           }),

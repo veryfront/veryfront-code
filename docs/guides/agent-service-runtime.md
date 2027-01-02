@@ -455,9 +455,13 @@ await startNodeVeryfrontCloudAgentService({
 });
 ```
 
-The framework rejects invalid allowlist entries at startup and uses the host
-transport only for an exact normalized URL match. Unmatched, invalid, and
-resolver-based endpoints retain guarded outbound networking. `http:` is
+The framework rejects invalid allowlist entries at startup. It resolves the
+endpoint of each request first, also when a function returns it, and then
+compares its scheme, host, port and path with the list. The query string is not
+compared. The host transport is used for an exact match, and for the project
+routes of a trusted `/mcp` endpoint: `https://api.example.com/mcp` also allows
+`https://api.example.com/projects/<id>/mcp`. Every other endpoint keeps the
+guarded outbound networking. `http:` is
 appropriate only for private deployment-local networking; use `https:` for
 public networks. Never put a callback endpoint or a per-request URL in the
 trusted endpoint list.

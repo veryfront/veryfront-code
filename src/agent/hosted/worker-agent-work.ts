@@ -33,11 +33,16 @@ import { toolToProviderDefinition } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { callAgentHostService, MAX_ORDINARY_HOST_CALLS } from "./worker-agent-host-service.ts";
+import { callWorkerAgentHook } from "./worker-agent-hook-work.ts";
+import { NotJsonError, toJson } from "./worker-agent-json.ts";
+import { checkWorkerAgentOutput, isUsableOutputSchema } from "./worker-agent-output-work.ts";
 import {
   AGENT_TOOL_DATA_EVENT_SERVICE,
   AGENT_TOOL_PLATFORM_CALL_SERVICE,
   getWorkerAgentWorkInputSchema,
   getWorkerToolNamesSchema,
+  isWorkerAgentHookName,
+  type WorkerAgentHookName,
   type WorkerAgentModuleDescription,
   type WorkerAgentToolDescription,
   type WorkerAgentWorkInput,
@@ -57,13 +62,12 @@ refuseHostModelsForAgents(
 );
 
 // Captured before project code runs, which shares these globals.
-const { entries: objectEntries, getPrototypeOf, hasOwn } = Object;
+const { entries: objectEntries, hasOwn } = Object;
 const { isArray } = Array;
 const { stringify } = JSON;
-const { isFinite: isFiniteNumber } = Number;
 const NativePromise = Promise;
+const NativeHeaders = Headers;
 
-const MAX_JSON_DEPTH = 64;
 /** Described on their own, so they never count as settings that cannot leave the process. */
 const SEPARATE_AGENT_SETTINGS: ReadonlySet<string> = new Set(["system", "tools", "outputSchema"]);
 
@@ -99,24 +103,6 @@ function isResource(value: unknown): value is Resource {
 
 function isPrompt(value: unknown): value is Prompt {
   return isRecord(value) && typeof value.getContent === "function";
-}
-
-/** Thrown for a value that has no JSON form, such as a function or a class instance. */
-class NotJsonError extends Error {}
-
-/** A JSON copy of a setting. Undefined fields are left out, as in `JSON.stringify`. */
-function toJson(value: unknown, depth = 0): JsonValue {
-  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
-  if (typeof value === "number" && isFiniteNumber(value)) return value;
-  if (!isRecord(value) || depth > MAX_JSON_DEPTH) throw new NotJsonError();
-  if (isArray(value)) return value.map((entry) => toJson(entry, depth + 1));
-  const prototype = getPrototypeOf(value);
-  if (prototype !== null && getPrototypeOf(prototype) !== null) throw new NotJsonError();
-  const copy: Record<string, JsonValue> = {};
-  for (const [key, entry] of objectEntries(value)) {
-    if (entry !== undefined) copy[key] = toJson(entry, depth + 1);
-  }
-  return copy;
 }
 
 /** The JSON form of `value`, or undefined with its `name` added to `unsupported`. */
@@ -182,16 +168,48 @@ function isFrameworkTool(name: string, value: unknown, delegates: string[] = [])
     delegates.some((id) => name === `${AGENT_DELEGATE_TOOL_PREFIX}${id}`);
 }
 
+/**
+ * `auth` with any `Headers` object as plain pairs, so that it has a JSON form.
+ * Null, which the server refuses, when a value is not set: JSON would leave it out.
+ */
+function toPlainMcpAuth(auth: unknown): unknown {
+  if (!isRecord(auth)) return auth ?? null;
+  const { headers } = auth;
+  if (headers instanceof NativeHeaders) {
+    const pairs = [...headers];
+    // A `Headers` object keeps a value that is not set as this text.
+    return pairs.some(([, value]) => value === "undefined") ? null : { ...auth, headers: pairs };
+  }
+  const isSet = !isRecord(headers) ||
+    objectEntries(headers).every(([, value]) => value !== undefined);
+  return isSet ? auth : null;
+}
+
+function withPlainMcpAuth(servers: unknown): unknown {
+  if (!isArray(servers)) return servers;
+  return servers.map((server) =>
+    isRecord(server) && hasOwn(server, "auth")
+      ? { ...server, auth: toPlainMcpAuth(server.auth) }
+      : server
+  );
+}
+
 /** The agent's settings that have a JSON form, and the names of those that have none. */
 function describeSettings(settings: ReturnType<typeof getAgentExecutionConfig>) {
   const config: Record<string, JsonValue> = {};
   const unsupported: string[] = [];
+  const hooks: WorkerAgentHookName[] = [];
   for (const [key, value] of objectEntries(settings)) {
     if (value === undefined || SEPARATE_AGENT_SETTINGS.has(key)) continue;
-    const described = describeValue(key, value, unsupported);
+    if (isWorkerAgentHookName(key) && typeof value === "function") {
+      hooks.push(key);
+      continue;
+    }
+    const plain = key === "mcpServers" ? withPlainMcpAuth(value) : value;
+    const described = describeValue(key, plain, unsupported);
     if (described !== undefined) config[key] = described;
   }
-  return { config, unsupported };
+  return { config, unsupported, hooks };
 }
 
 /** The schema as a listing shows it. Null when it is declared and has no JSON Schema form. */
@@ -238,7 +256,7 @@ function describePrompt(prompt: Prompt, exportNames: string[]): ModuleItem {
 
 function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
   const settings = getAgentExecutionConfig(agent.config);
-  const { config, unsupported } = describeSettings(settings);
+  const { config, unsupported, hooks } = describeSettings(settings);
   const inlineTools: Record<string, WorkerAgentToolDescription> = {};
 
   const systemFunction = typeof settings.system === "function";
@@ -247,6 +265,7 @@ function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
 
   const { outputSchema } = settings;
   const declaresOutput = outputSchema !== undefined && outputSchema !== null;
+  if (declaresOutput && !isUsableOutputSchema(outputSchema)) unsupported.push("outputSchema");
 
   if (typeof settings.tools === "boolean") {
     config.tools = settings.tools;
@@ -272,6 +291,7 @@ function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
     systemFunction,
     inlineTools,
     outputSchema: declaresOutput ? describeOutputSchema(outputSchema) : undefined,
+    hooks,
     unsupported,
   };
 }
@@ -320,10 +340,22 @@ function findTool(
   return value;
 }
 
-function createToolContext(call: ToolCall, signal: AbortSignal): ToolExecutionContext {
-  const { skill, ...context } = call.context;
+function findAgent(module: ModuleExports, exportName: string): Agent {
+  const agent = readExport(module, exportName);
+  if (!isAgent(agent)) {
+    throw INVALID_ARGUMENT.create({ detail: "The module has no agent with that name" });
+  }
+  return agent;
+}
+
+function createToolContext(
+  call: Pick<ToolCall, "approved" | "context">,
+  signal: AbortSignal,
+): ToolExecutionContext {
+  const { skill, state, ...context } = call.context;
   let approved = call.approved;
   return {
+    ...state,
     ...context,
     ...skill,
     ...signalFields(signal),
@@ -371,6 +403,16 @@ export const runWorkerAgentWork: ProjectWorkHandler = async ({ module, input, si
         throw INVALID_ARGUMENT.create({ detail: "The agent has no system prompt function" });
       }
       return { system: await agent.config.system() };
+    }
+    case "call-hook":
+      return await callWorkerAgentHook(
+        getAgentExecutionConfig(findAgent(module, work.exportName).config),
+        work,
+        (context) => createToolContext({ approved: false, context }, signal),
+      );
+    case "check-output": {
+      const { outputSchema } = getAgentExecutionConfig(findAgent(module, work.exportName).config);
+      return await checkWorkerAgentOutput(outputSchema, work.value);
     }
     case "read-resource": {
       const resource = readExport(module, work.exportName);

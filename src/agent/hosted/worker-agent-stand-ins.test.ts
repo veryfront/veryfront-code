@@ -5,11 +5,15 @@ import { clearModelProviders, registerModelProvider } from "#veryfront/provider"
 import { agent, generateAgentRequest, streamAgentRequest } from "#veryfront/agent/factory.ts";
 import { generateAgentInvocation } from "#veryfront/agent/request-calls.ts";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
-import type { Agent, AgentConfig } from "#veryfront/agent/types.ts";
+import type { Agent, AgentConfig, AgentMcpServerConfig } from "#veryfront/agent/types.ts";
 import type { Resource } from "#veryfront/resource";
 import type { Prompt } from "#veryfront/prompt";
-import { JSON_VALUE_MAX_STRING_BYTES } from "#veryfront/schemas/json-value.ts";
+import {
+  JSON_VALUE_MAX_NODES,
+  JSON_VALUE_MAX_STRING_BYTES,
+} from "#veryfront/schemas/json-value.ts";
 import { createRuntimeAgentDefinitionFromAgent } from "#veryfront/agent/project/agent-runtime.ts";
+import { MAX_WORKER_MCP_SERVERS } from "./worker-agent-mcp-servers.ts";
 import { runWorkerAgentWork } from "./worker-agent-work.ts";
 import {
   assertWorkerAgentSupported,
@@ -142,6 +146,89 @@ describe("project worker MCP results", () => {
       output = invalid;
       await assertRejects(() => greet.getContent(), Error, "Invalid prompt result");
     }
+  });
+});
+
+describe("project worker system prompts", () => {
+  it("accepts valid system prompts up to the size limit", async () => {
+    let system: unknown = "x".repeat(JSON_VALUE_MAX_STRING_BYTES);
+    const loaded = await loadWorkerAgentModule((work) =>
+      Promise.resolve(
+        work.op === "describe-module"
+          ? {
+            items: [{
+              kind: "agent",
+              exportNames: ["helper"],
+              config: { id: "long-prompt-agent", model: "test/model" },
+              systemFunction: true,
+              inlineTools: {},
+              unsupported: [],
+            }],
+          }
+          : { system },
+      )
+    );
+    const resolve = (loaded.helper as Agent).config.system as () => Promise<unknown>;
+
+    assertEquals(await resolve(), system);
+    system = "x".repeat(JSON_VALUE_MAX_STRING_BYTES + 1);
+    await assertRejects(resolve, Error, "The system prompt exceeds the size limit");
+
+    for (const invalid of [3, true, { content: "text" }, [{ role: "system" }]]) {
+      system = invalid;
+      await assertRejects(resolve, Error, "Invalid system prompt");
+    }
+
+    const messages = [{
+      role: "system",
+      content: "text",
+      providerOptions: { test: { cache: true } },
+      name: "kept",
+    }];
+    const loose = [{ content: "text" }, { content: "text", providerOptions: null }];
+    for (const valid of ["", null, false, 0, [], messages, loose]) {
+      system = valid;
+      assertEquals(await resolve(), valid);
+    }
+    system = undefined;
+    assertEquals(await resolve(), null);
+
+    // The size is checked before the shape.
+    system = Array.from({ length: JSON_VALUE_MAX_NODES + 1 }, () => 0);
+    await assertRejects(resolve, Error, "The system prompt exceeds the size limit");
+  });
+
+  it("treats a function that returns no text as the agent itself does", async () => {
+    const values: unknown[] = ["", false, 0, null, undefined];
+    const outcomes: unknown[][] = [[], []];
+    for (const value of values) {
+      const authored = agent({
+        id: "worker-empty-prompt-agent",
+        model: "test/model",
+        system: () => value as string,
+        skills: false,
+      });
+      const standIn = (await loadFromWorker({ authored })).authored as Agent;
+      for (const [index, target] of [authored, standIn].entries()) {
+        const model = scriptedModel([{ text: "Hello." }], { modelId: "test/model" });
+        registerModelProvider("test", () => model);
+        try {
+          await target.generate({ input: "Hello" });
+        } finally {
+          clearModelProviders();
+        }
+        const definition = await createRuntimeAgentDefinitionFromAgent(target).then(
+          ({ instructions }) => instructions,
+          () => "not defined",
+        );
+        outcomes[index]!.push([
+          model.systemPrompts()[0]?.split("<runtime_context>")[0],
+          definition,
+        ]);
+      }
+    }
+    assertEquals(outcomes[1], outcomes[0]);
+    assertEquals(outcomes[0]!.slice(0, 3), [["", ""], ["", "not defined"], ["", "not defined"]]);
   });
 });
 
@@ -309,7 +396,17 @@ describe("project worker plain agent settings", () => {
       ["projectContext", ["docs-project"]],
       ["environmentContext", { region: "north" }],
       ["environmentContext", []],
-      ["mcpServers", [{ kind: "veryfront-api" }]],
+      ["mcpServers", [{ kind: "veryfront-api", id: "other" }]],
+      ["mcpServers", [{ id: "docs", transport: { type: "http" } }]],
+      ["mcpServers", [{
+        id: "docs",
+        transport: { type: "stdio", url: "https://docs.example.test" },
+      }]],
+      ["mcpServers", [{
+        kind: "veryfront-api",
+        transport: { type: "http", url: "https://docs.example.test" },
+      }]],
+      ["sandbox", { id: "sandbox-1", endpoint: "https://sandbox.example.test" }],
     ] as const
   ) {
     it(`refuses ${name} set to ${JSON.stringify(value)}`, async () => {
@@ -334,6 +431,101 @@ describe("project worker plain agent settings", () => {
       );
     });
   }
+
+  it("keeps MCP servers with fixed values", async () => {
+    const http = (
+      id: string,
+      auth?: NonNullable<Extract<AgentMcpServerConfig, { transport: unknown }>["auth"]>,
+    ) => ({
+      id,
+      transport: { type: "http" as const, url: `https://${id}.example.test/mcp` },
+      ...(auth ? { auth } : {}),
+    });
+    const servers: AgentMcpServerConfig[] = [
+      http("open"),
+      http("token", { type: "bearer", token: "synthetic" }),
+      http("record", { type: "headers", headers: { "X-Key": "synthetic" } }),
+      http("pairs", { type: "headers", headers: [["X-Key", "synthetic"]] }),
+      {
+        ...http("limited"),
+        kind: "http",
+        toolPolicy: {
+          allow: ["search"],
+          deny: ["remove"],
+          approval: { tools: ["search"] },
+          approvalPolicy: { approvers: [{ kind: "role", role: "admin" }] },
+        },
+      },
+      { kind: "veryfront-api", toolPolicy: { allow: ["get_file"] } },
+      { kind: "veryfront-studio", required: false },
+    ];
+    const standIn = await loadStandIn(define({ mcpServers: servers }));
+    assertWorkerAgentSupported(standIn);
+    assertEquals(standIn.config.mcpServers, servers);
+
+    const objects = await loadStandIn(define({
+      mcpServers: [
+        http("object", { type: "headers", headers: new Headers({ "X-Key": "synthetic" }) }),
+      ],
+    }));
+    assertWorkerAgentSupported(objects);
+    assertEquals(objects.config.mcpServers, [
+      http("object", { type: "headers", headers: [["x-key", "synthetic"]] }),
+    ]);
+  });
+
+  it("refuses MCP servers with a credential that is not set", async () => {
+    const transport = { type: "http", url: "https://docs.example.test/mcp" };
+    const unset = undefined;
+    for (
+      const auth of [
+        unset,
+        {},
+        { type: "bearer", token: unset },
+        { type: "bearer", token: "" },
+        { type: "bearer", token: " " },
+        { type: "headers", headers: unset },
+        { type: "headers", headers: {} },
+        { type: "headers", headers: [] },
+        { type: "headers", headers: new Headers() },
+        { type: "headers", headers: { "X-Key": unset } },
+        { type: "headers", headers: { "X-Other": "synthetic", "X-Key": unset } },
+        { type: "headers", headers: [["X-Key", unset]] },
+        // A module in JavaScript can pass any value.
+        { type: "headers", headers: new Headers({ "X-Key": unset! }) },
+      ]
+    ) {
+      const mcpServers = [{ id: "docs", transport, auth }] as unknown as AgentMcpServerConfig[];
+      const standIn = await loadStandIn(define({ mcpServers }));
+      assertEquals(Object.hasOwn(standIn.config, "mcpServers"), false, JSON.stringify(auth));
+      await assertRejects(
+        () => standIn.generate({ input: "first" }),
+        Error,
+        "cannot run in a project worker: mcpServers",
+      );
+    }
+  });
+
+  it("refuses MCP servers with functions or more servers than the limit", async () => {
+    const url = "https://docs.example.test/mcp";
+    const transport = { type: "http" as const, url };
+    for (
+      const mcpServers of [
+        [{ id: "docs", transport: { type: "http", url: () => url } }],
+        [{ id: "docs", transport, auth: { type: "bearer", token: () => "synthetic" } }],
+        [{ id: "docs", transport, auth: { type: "headers", headers: () => ({}) } }],
+        Array.from({ length: MAX_WORKER_MCP_SERVERS + 1 }, (_, i) => ({ id: `d${i}`, transport })),
+      ] satisfies AgentMcpServerConfig[][]
+    ) {
+      const standIn = await loadStandIn(define({ mcpServers }));
+      assertEquals(Object.hasOwn(standIn.config, "mcpServers"), false);
+      await assertRejects(
+        () => standIn.generate({ input: "first" }),
+        Error,
+        "cannot run in a project worker: mcpServers",
+      );
+    }
+  });
 
   it("refuses every start of an agent with memory whose tool cannot run", async () => {
     const decides = tool({

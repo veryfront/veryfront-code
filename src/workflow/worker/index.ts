@@ -49,6 +49,9 @@ export {
   type RunExecutor,
 } from "./executors/index.ts";
 
+// Executor that `runWorkflowRun` drives
+export { WorkflowExecutor, type WorkflowExecutorConfig } from "../executor/workflow-executor.ts";
+
 // Workflow run entrypoint (runs inside ephemeral container/process)
 // Use this when workflows are pre-bundled in the container
 export {

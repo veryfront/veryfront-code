@@ -75,11 +75,12 @@ export function privateJsonStringify(
   _replacer: null = null,
   space?: string | number,
   maxNodes = 100_000,
+  maxDepth = 128,
 ) {
   if (_replacer !== null) {
     throw new NativeTypeError("Private JSON supports data-only serialization");
   }
-  return stringifyPrivateData(value, space, maxNodes, false);
+  return stringifyPrivateData(value, space, maxNodes, false, maxDepth);
 }
 
 /** Validate the complete public data graph while permitting ancestor cycles. */
@@ -87,19 +88,33 @@ export function validatePrivateJsonDataWithCycles(value: unknown, maxNodes = 100
   stringifyPrivateData(value, undefined, maxNodes, true);
 }
 
+interface CopyFrame {
+  input: object;
+  output: object;
+  keys: (string | symbol)[];
+  index: number;
+  depth: number;
+  array: boolean;
+  insideArray: boolean;
+  parent: CopyFrame | undefined;
+}
+
 function stringifyPrivateData(
   value: unknown,
   space: string | number | undefined,
   maxNodes: number,
   allowCycles: boolean,
+  maxDepth = 128,
 ) {
-  if (!safeInteger(maxNodes) || maxNodes <= 0) {
+  if (!safeInteger(maxNodes) || maxNodes <= 0 || !safeInteger(maxDepth) || maxDepth < 0) {
     throw new NativeTypeError("Invalid private JSON structural budget");
   }
   const ancestors = new NativeSet<object>();
   let remaining = maxNodes;
+  // Walk containers with explicit frames so a byte-bounded output can exceed the call stack.
+  const stack: { top: CopyFrame | undefined } = { top: undefined };
   const copy = (input: unknown, depth = 0): unknown => {
-    if (--remaining < 0 || depth > 128) {
+    if (--remaining < 0 || depth > maxDepth) {
       throw new NativeTypeError("Private JSON data exceeds its structural limit");
     }
     if (typeof input === "function") return undefined;
@@ -123,35 +138,55 @@ function stringifyPrivateData(
       throw createPrivateJsonCircularError();
     }
     apply(setAdd, ancestors, [input]);
+    const output = array ? [] : {};
+    setPrototypeOf(output, null);
     try {
-      const output = isArray(input) ? [] : {};
-      setPrototypeOf(output, null);
-      const keys = ownKeys(input);
-      for (let index = 0; index < keys.length; index++) {
-        const key = keys[index]!;
-        if (typeof key !== "string") continue;
-        const property = descriptor(input, key);
-        if (!property || (!property.enumerable && !(isArray(input) && key === "length"))) continue;
-        if (!hasOwn(property, "value")) {
-          throw new NativeTypeError("Private JSON requires data properties");
-        }
-        const copiedProperty = {
-          __proto__: null,
-          value: copy(property.value, depth + 1),
-          enumerable: property.enumerable,
-          writable: true,
-          configurable: key !== "length" || !isArray(input),
-        };
-        defineProperty(output, key, copiedProperty);
-      }
-      return output;
+      stack.top = {
+        input,
+        output,
+        keys: ownKeys(input),
+        index: 0,
+        depth,
+        array,
+        insideArray: array || stack.top?.insideArray === true,
+        parent: stack.top,
+      };
     } catch (error) {
-      if (isPrivateJsonCircularError(error)) throw error;
       if (array) throw new PrivateJsonArrayError();
       throw error;
-    } finally {
-      apply(setDelete, ancestors, [input]);
     }
+    return output;
   };
-  return stringify(copy(value), null, space);
+  const root = copy(value);
+  try {
+    while (stack.top) {
+      const frame = stack.top;
+      if (frame.index === frame.keys.length) {
+        apply(setDelete, ancestors, [frame.input]);
+        stack.top = frame.parent;
+        continue;
+      }
+      const key = frame.keys[frame.index++]!;
+      if (typeof key !== "string") continue;
+      const property = descriptor(frame.input, key);
+      const arrayLength = frame.array && key === "length";
+      if (!property || (!property.enumerable && !arrayLength)) continue;
+      if (!hasOwn(property, "value")) {
+        throw new NativeTypeError("Private JSON requires data properties");
+      }
+      const copiedProperty = {
+        __proto__: null,
+        value: copy(property.value, frame.depth + 1),
+        enumerable: property.enumerable,
+        writable: true,
+        configurable: !arrayLength,
+      };
+      defineProperty(frame.output, key, copiedProperty);
+    }
+  } catch (error) {
+    if (isPrivateJsonCircularError(error)) throw error;
+    if (stack.top?.insideArray) throw new PrivateJsonArrayError();
+    throw error;
+  }
+  return stringify(root, null, space);
 }

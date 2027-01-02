@@ -821,8 +821,8 @@ describe("guide content contracts", () => {
     );
     assertStringIncludes(guide, "trustedEndpoints:");
     assertStringIncludes(guide, "requestFetch: hostFetch");
-    assertStringIncludes(guide, "exact normalized URL match");
-    assertStringIncludes(guide, "resolver-based endpoints retain guarded");
+    assertStringIncludes(guide, "project\nroutes of a trusted `/mcp` endpoint");
+    assertStringIncludes(guide, "also when a function returns it");
     assertStringIncludes(guide, "Never put a callback endpoint");
     assertStringIncludes(
       reference,

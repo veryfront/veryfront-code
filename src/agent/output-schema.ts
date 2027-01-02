@@ -1,3 +1,4 @@
+import { canonicalJsonSchema } from "#veryfront/schemas/schema-identity.ts";
 import { isDeepStrictEqual } from "node:util";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 /**
@@ -14,7 +15,11 @@ import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
  * @module agent/output-schema
  */
 
-import type { JsonSchema, JsonSchemaValidationIssue } from "#veryfront/extensions/schema/index.ts";
+import type {
+  JsonSchema,
+  JsonSchemaValidationIssue,
+  Schema,
+} from "#veryfront/extensions/schema/index.ts";
 import type { RuntimeResponseFormat } from "#veryfront/provider/types.ts";
 import {
   isContractSchema,
@@ -26,6 +31,7 @@ import {
   tryCompileJsonSchemaValidator,
 } from "#veryfront/schemas/json-schema.ts";
 import { AGENT_ERROR, getErrorMessage } from "#veryfront/errors";
+import { limitDiagnosticText } from "#veryfront/errors/diagnostic-policy.ts";
 import { UncompilableOutputSchemaValidationError } from "#veryfront/schemas/validation-errors.ts";
 
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
@@ -66,6 +72,35 @@ export interface ResolvedAgentOutputSchema {
   parseOutput(text: string): Promise<unknown>;
 }
 
+const contextSchemaKeys = new WeakMap<Record<string, unknown>, string>();
+const schemaIdentities = new WeakMap<object, number>();
+let nextSchemaIdentity = 0;
+
+/** Bind the effective schema to a middleware context without exposing its parser. */
+export function bindOutputSchemaCacheKey(
+  context: Record<string, unknown>,
+  schema: ResolvedAgentOutputSchema | undefined,
+): void {
+  if (!schema) return;
+  const declaration = schema.declaration;
+  let identity = 0;
+  if (typeof declaration === "object" && declaration !== null) {
+    // External checks belong to one invocation. Only the cache shares the source declaration.
+    const source = weakMapRead(externalChecks, declaration)?.source ?? declaration;
+    identity = weakMapRead(schemaIdentities, source) ?? ++nextSchemaIdentity;
+    weakMapWrite(schemaIdentities, source, identity);
+  }
+  // The document alone can occupy the full schema depth and node budget.
+  const format = schema.responseFormat;
+  const document = format.type === "json_schema" ? canonicalJsonSchema(format.schema) : format.type;
+  weakMapWrite(contextSchemaKeys, context, `${identity}:${document}`);
+}
+
+/** The effective schema partition for a stateless response cache. */
+export function outputSchemaCacheKey(context?: Record<string, unknown>): string {
+  return context ? weakMapRead(contextSchemaKeys, context) ?? "" : "";
+}
+
 const OUTPUT_SCHEMA_PARSER = Symbol("veryfront.agent.outputSchemaParser");
 
 type OutputSchemaParserHost = {
@@ -90,9 +125,15 @@ export type ExternalOutputSchemaAnswer =
   | { success: true; data: unknown }
   | { success: false; message: string };
 
-type CheckExternalOutput = (value: unknown) => Promise<ExternalOutputSchemaAnswer>;
+type CheckExternalOutput = (
+  value: unknown,
+  signal?: AbortSignal,
+) => Promise<ExternalOutputSchemaAnswer>;
 
-const externalChecks = new WeakMap<object, CheckExternalOutput>();
+const externalChecks = new WeakMap<object, {
+  check: CheckExternalOutput;
+  source?: Schema<unknown>;
+}>();
 
 /**
  * An `outputSchema` whose document goes to the model and whose check runs somewhere else.
@@ -102,10 +143,48 @@ const externalChecks = new WeakMap<object, CheckExternalOutput>();
 export function createExternalOutputSchema(
   document: JsonSchema,
   check: CheckExternalOutput,
+  source?: Schema<unknown>,
 ): JsonSchema {
   const schema = objectFreeze({ ...document }) as JsonSchema;
-  weakMapWrite(externalChecks, schema as object, check);
+  weakMapWrite(externalChecks, schema, { check, source });
   return schema;
+}
+
+/** Whether the check of this schema runs somewhere else, so that it can end without an answer. */
+export function isCheckedExternally({ declaration }: ResolvedAgentOutputSchema): boolean {
+  return typeof declaration === "object" && declaration !== null &&
+    weakMapRead(externalChecks, declaration) !== undefined;
+}
+
+const mismatchReasons = new WeakMap<object, string>();
+
+function outputMismatch(agentId: string, message: string): never {
+  // A schema can name every part of a long answer.
+  const reason = limitDiagnosticText(message);
+  const error = AGENT_ERROR.create({
+    detail: `Agent "${agentId}" returned output that failed outputSchema validation: ${reason}`,
+  });
+  weakMapWrite(rejections, error, "mismatch");
+  weakMapWrite(mismatchReasons, error, reason);
+  throw error;
+}
+
+/** Check a parsed value against `outputSchema`, for a process that holds only the schema. */
+export async function checkOutputSchemaValue(
+  outputSchema: unknown,
+  value: unknown,
+): Promise<ExternalOutputSchemaAnswer> {
+  const resolved = resolveAgentOutputSchema(outputSchema, "");
+  if (!resolved) throw new TypeError("No outputSchema is declared");
+  try {
+    return { success: true, data: await resolved.parseOutput(JSON.stringify(value)) };
+  } catch (error) {
+    const reason = typeof error === "object" && error !== null
+      ? weakMapRead(mismatchReasons, error)
+      : undefined;
+    if (reason === undefined) throw error;
+    return { success: false, message: reason };
+  }
 }
 
 function outputSchemaError(
@@ -193,11 +272,13 @@ export function resolveAgentOutputSchema(
   outputSchema: unknown,
   agentId: string,
   runContractParser: (fn: () => unknown) => unknown = (fn) => fn(),
+  /** Read at each check: ends one that runs somewhere else. */
+  readCheckSignal?: () => AbortSignal | undefined,
 ): ResolvedAgentOutputSchema | undefined {
   if (outputSchema === undefined || outputSchema === null) return undefined;
 
   const checkExternal = typeof outputSchema === "object"
-    ? weakMapRead(externalChecks, outputSchema)
+    ? weakMapRead(externalChecks, outputSchema)?.check
     : undefined;
   if (checkExternal) {
     return {
@@ -205,13 +286,12 @@ export function resolveAgentOutputSchema(
       responseFormat: buildResponseFormat(outputSchema as JsonSchema),
       enforcement: "enforced",
       async parseOutput(text: string): Promise<unknown> {
-        const answer = await checkExternal(parseOutputJson(text, agentId));
-        if (answer.success) return answer.data;
-        outputSchemaError(
-          agentId,
-          `returned output that failed outputSchema validation: ${answer.message}`,
-          "mismatch",
+        const answer = await checkExternal(
+          parseOutputJson(text, agentId),
+          readCheckSignal?.(),
         );
+        if (answer.success) return answer.data;
+        outputMismatch(agentId, answer.message);
       },
     };
   }
@@ -234,11 +314,7 @@ export function resolveAgentOutputSchema(
         try {
           return await runContractParser(() => Reflect.apply(parse, schema, [value]));
         } catch (error) {
-          outputSchemaError(
-            agentId,
-            `returned output that failed outputSchema validation: ${getErrorMessage(error)}`,
-            "mismatch",
-          );
+          outputMismatch(agentId, getErrorMessage(error));
         }
       },
     };
@@ -268,13 +344,7 @@ export function resolveAgentOutputSchema(
         const value = parseOutputJson(text, agentId);
         const result = await validate(value);
         if (result.success) return result.value;
-        outputSchemaError(
-          agentId,
-          `returned output that failed outputSchema validation: ${
-            formatValidationIssues(result.errors)
-          }`,
-          "mismatch",
-        );
+        outputMismatch(agentId, formatValidationIssues(result.errors));
       },
     };
   }

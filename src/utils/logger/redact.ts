@@ -695,9 +695,11 @@ for (let index = 0; index < SENSITIVE_URL_PARAMS.length; index++) {
   ]);
 }
 
-const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/|\/\/)([^/?#\s]+)@/gi;
+// These start at the slashes. A pattern that starts at the scheme reads the same dotted text
+// again from each of its words, which takes quadratic time.
+const URL_USERINFO_RE = /\/\/([^/?#\s]+)@/g;
 const HORIZONTAL_WHITESPACE_URL_USERINFO_RE =
-  /(\b[a-z][a-z0-9+.-]*:\/\/|\/\/)([a-z0-9._~!$&'()*+,;=%-]+):([^/?#@\r\n \t]+[ \t][^/?#@\r\n]*)@/gi;
+  /\/\/([a-z0-9._~!$&'()*+,;=%-]+):([^/?#@\r\n \t]+[ \t][^/?#@\r\n]*)@/gi;
 const MAX_URL_PARAMETER_DECODE_PASSES = 3;
 
 interface RedactedAssignmentValue {
@@ -991,6 +993,31 @@ function isSensitiveAssignmentKey(key: string): boolean {
   return tokens.length === 1 && tokens[0] === "auth";
 }
 
+function isAsciiLetterOrDigit(character: string | undefined): boolean {
+  return isAsciiLetter(character) ||
+    (character !== undefined && character >= "0" && character <= "9");
+}
+
+/** The `scheme://` that ends with the slashes at `slashes`, or only the slashes without a scheme. */
+function readSchemeBeforeSlashes(input: string, slashes: number): string {
+  let start = slashes;
+  if (input[slashes - 1] === ":") {
+    for (let index = slashes - 2; index >= 0; index--) {
+      const character = input[index]!;
+      if (
+        !isAsciiLetterOrDigit(character) && character !== "+" && character !== "." &&
+        character !== "-"
+      ) break;
+      // A scheme starts with a letter that does not continue a word.
+      const previous = input[index - 1];
+      if (isAsciiLetter(character) && !isAsciiLetterOrDigit(previous) && previous !== "_") {
+        start = index;
+      }
+    }
+  }
+  return sliceString(input, start, slashes + 2);
+}
+
 function isStandaloneUrlAuthorityBeforeWhitespace(
   scheme: string,
   user: string,
@@ -1057,32 +1084,32 @@ export function sanitizeUrlCredentials(input: string): string {
     input,
     URL_USERINFO_RE,
     (match) => {
-      const scheme = match[1]!;
-      const userinfo = match[2]!;
+      const userinfo = match[1]!;
       const colon = apply(stringIndexOf, userinfo, [":"]) as number;
       if (colon === -1) {
         // `scheme://token@host` — the whole userinfo is credential-like.
-        return `${scheme}${REDACTED}@`;
+        return `//${REDACTED}@`;
       }
       const user = sliceString(userinfo, 0, colon);
-      return `${scheme}${user}:${REDACTED}@`;
+      return `//${user}:${REDACTED}@`;
     },
   );
+  const text = out;
   out = replaceWithCapturedExec(
-    out,
+    text,
     HORIZONTAL_WHITESPACE_URL_USERINFO_RE,
     (match) => {
-      const scheme = match[1]!;
-      const user = match[2]!;
-      const password = match[3]!;
+      const user = match[1]!;
+      const password = match[2]!;
       // Do not reinterpret a complete URL followed later by an email address
       // on the same line as malformed userinfo. Raw-horizontal-whitespace
       // recovery is limited to explicit `user:password` shapes whose prefix
       // cannot already be parsed as a standalone authority.
+      const scheme = readSchemeBeforeSlashes(text, match.index);
       if (isStandaloneUrlAuthorityBeforeWhitespace(scheme, user, password)) {
         return match[0];
       }
-      return `${scheme}${user}:${REDACTED}@`;
+      return `//${user}:${REDACTED}@`;
     },
   );
 

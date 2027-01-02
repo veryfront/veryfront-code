@@ -686,7 +686,9 @@ function parse(
     if (!arg) continue;
 
     if (arg === "--") {
-      (result._ as string[]).push(...args.slice(i + 1));
+      // Sandbox needs the boundary to reject unseparated local and remote flags.
+      const positional = result._ as string[];
+      positional.push(...args.slice(positional[0] === "sandbox" ? i : i + 1));
       break;
     }
 

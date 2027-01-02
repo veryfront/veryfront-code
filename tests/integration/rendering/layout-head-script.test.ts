@@ -132,6 +132,7 @@ describe("the head of a layout that also runs in the browser", () => {
     const { hydrateRoot } = await import("react-dom/client");
     const container = dom.window.document.createElement("div");
     container.innerHTML = html;
+    dom.window.document.body.append(container);
     root = hydrateRoot(container, tree);
     await new Promise((done) => dom.window.setTimeout(done, 50));
   }
@@ -347,6 +348,24 @@ describe("the head of a layout that also runs in the browser", () => {
       assertEquals(dom.window.document.title, "Managed");
       await render(others);
       assertEquals(dom.window.document.title, "Other");
+    }
+  });
+
+  it("shows the title of a Head that starts together with a plain title", async () => {
+    const { renderToString } = await import("react-dom/server");
+    const marker = renderToString(headWith("Managed"));
+    for (const serverTitle of ["Managed", "Plain"]) {
+      for (const parts of [["head", "plain"], ["plain", "head"]]) {
+        await stop();
+        await start(
+          `<title ${HEAD_PROVENANCE_ATTRIBUTE}="true">${serverTitle}</title><title>Layout</title>`,
+        );
+        const page = parts.map((part) =>
+          part === "head" ? headWith("Managed") : title("plain", "Plain")
+        );
+        await hydrate([title("layout", "Layout"), ...page], marker);
+        assertEquals(dom.window.document.title, "Managed");
+      }
     }
   });
 
@@ -631,6 +650,16 @@ describe("the head of a layout that also runs in the browser", () => {
     assertEquals(metas.map((meta) => meta.getAttribute("content")).sort(), ["layout", "page"]);
   });
 
+  it("keeps a layout tag when the page has only another element with that name", async () => {
+    await stop();
+    const layoutTag = { name: "author", content: "layout" };
+    await start('<link rel="author" href="/page">', [
+      { tagName: "meta", attributes: Object.entries(layoutTag) },
+    ]);
+    await render(React.createElement("meta", layoutTag));
+    assertEquals(dom.window.document.head.querySelector("meta")?.name, "author");
+  });
+
   it("shows the outer layout's tag again once the inner layout is gone", async () => {
     await stop();
     await start(`<link rel="canonical" href="/inner"><link rel="icon" href="/icon">`, [
@@ -882,6 +911,13 @@ describe("the head of a layout that also runs in the browser", () => {
       }
     });
   }
+
+  it("keeps the page's title when another script adds one", async () => {
+    const { document } = dom.window;
+    document.head.append(Object.assign(document.createElement("title"), { text: "Script" }));
+    await render(TAGS);
+    assertEquals(document.title, "Page");
+  });
 
   it("keeps a tag that React already uses", async () => {
     const { document } = dom.window;

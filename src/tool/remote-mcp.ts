@@ -161,6 +161,14 @@ class RemoteMCPOAuthExpiredHttpError extends RemoteMCPHttpError {
 
 type ResolvableValue<T> = T | ((context?: ToolExecutionContext) => T | Promise<T>);
 
+/** How much one tools/list listing may return. */
+export interface RemoteMCPListLimits {
+  /** Size of one page. */
+  pageBytes: number;
+  /** Text of all pages together. */
+  totalCharacters: number;
+}
+
 /** Configuration used by remote MCP tool source. */
 export interface RemoteMCPToolSourceConfig {
   id?: string;
@@ -770,12 +778,14 @@ async function parseJsonRpcResponse(
   expectedId: string,
   maxBytes: number,
   signal: AbortSignal,
+  onText?: (text: string) => void,
 ): Promise<unknown> {
   const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
   const text = await withSpan(
     "mcp.readResponseBody",
     () => readBoundedResponseText(response, maxBytes, signal),
   );
+  onText?.(text);
 
   return withSpanSync("mcp.parseResponse", () => {
     if (contentType.includes("text/event-stream")) {
@@ -928,6 +938,7 @@ async function postJsonRpc(
   callerSignal: AbortSignal | undefined,
   maxResponseBytes: number,
   onResponse?: (response: Response) => void,
+  onText?: (text: string) => void,
 ): Promise<unknown> {
   const expectedId = body.id;
   if (expectedId !== undefined && (typeof expectedId !== "string" || expectedId.length === 0)) {
@@ -993,6 +1004,7 @@ async function postJsonRpc(
       expectedId as string,
       maxResponseBytes,
       requestScope.signal,
+      onText,
     );
   } catch (error) {
     if (requestScope.signal.aborted) {
@@ -1237,6 +1249,8 @@ interface McpRequestOptions {
   maxBytes: number;
   operation: "discovery" | "discovery-page" | "execution";
   runId?: string;
+  /** Sees the text of the answer before it is parsed. */
+  onText?: (text: string) => void;
 }
 
 /** Whether a failed request may negotiate or renew a legacy session. */
@@ -1610,6 +1624,7 @@ function createRemoteMCPToolSourceWithFetch(
   config: RemoteMCPToolSourceConfig,
   getRequestFetch: (endpoint: string) => typeof fetch,
   platformAdmission: boolean,
+  listLimits?: RemoteMCPListLimits,
 ): RemoteToolSource {
   const id = config.id ?? "remote-mcp";
   const listMethod = config.listMethod ?? "tools/list";
@@ -1791,7 +1806,16 @@ function createRemoteMCPToolSourceWithFetch(
       const annotations = parameterHeaders.get(identityKey) ??
         shared?.parameterHeaders.get(endpoint);
       const built = buildMcpRequest(headers, body, session, annotations);
-      return postJsonRpc(endpoint, built.headers, built.body, requestFetch, signal, maxBytes);
+      return postJsonRpc(
+        endpoint,
+        built.headers,
+        built.body,
+        requestFetch,
+        signal,
+        maxBytes,
+        undefined,
+        options.onText,
+      );
     };
     if (initializing.has(key)) await initializing.get(key);
     let session = sessions.get(key);
@@ -1838,6 +1862,7 @@ function createRemoteMCPToolSourceWithFetch(
     lease: McpRequestLease,
   ): Promise<ToolDefinition[]> {
     const catalog = createToolListAccumulator();
+    let totalCharacters = 0;
     let cursor: string | undefined;
     for (let page = 0; page < MAX_REMOTE_MCP_TOOL_LIST_PAGES; page += 1) {
       const requestId = `${id}:tools:list`;
@@ -1856,7 +1881,15 @@ function createRemoteMCPToolSourceWithFetch(
         },
         requestFetch: getRequestFetch(endpoint),
         signal: readSignal(context),
-        maxBytes: MAX_REMOTE_MCP_TOOL_LIST_RESPONSE_BYTES,
+        maxBytes: listLimits?.pageBytes ?? MAX_REMOTE_MCP_TOOL_LIST_RESPONSE_BYTES,
+        onText: listLimits && ((text) => {
+          totalCharacters += text.length;
+          if (totalCharacters > listLimits.totalCharacters) {
+            throw protocolError(
+              `Remote MCP tools/list exceeded ${listLimits.totalCharacters} characters`,
+            );
+          }
+        }),
         operation: cursor === undefined ? "discovery" : "discovery-page",
         runId: context?.runId,
       }, lease);
@@ -2031,13 +2064,25 @@ function createRemoteMCPToolSourceWithFetch(
  *
  * The source does not attach the hosted run's writer token or the tool call's
  * admission receipt, also when a cloud agent service's `createRemoteToolSource`
- * builds it. Use {@link claimPlatformRemoteMCPToolSourceFactory} for the
- * deployment's platform sources.
+ * builds it. Veryfront's own services create those platform sources through
+ * `veryfront/internal/agent`.
  */
 export function createRemoteMCPToolSource(
   config: RemoteMCPToolSourceConfig,
 ): RemoteToolSource {
   return createRemoteMCPToolSourceWithFetch(config, () => guardedOutboundFetch, false);
+}
+
+/**
+ * {@link createRemoteMCPToolSource} with other limits for a tools/list listing.
+ *
+ * @internal
+ */
+export function createRemoteMCPToolSourceWithListLimits(
+  config: RemoteMCPToolSourceConfig,
+  listLimits: RemoteMCPListLimits | undefined,
+): RemoteToolSource {
+  return createRemoteMCPToolSourceWithFetch(config, () => guardedOutboundFetch, false, listLimits);
 }
 
 /**
@@ -2078,7 +2123,12 @@ export function claimPlatformRemoteMCPToolSourceFactory(): (
 
 /** Deployment-owned transport policy for trusted MCP endpoint roots. */
 export interface RemoteMCPToolSourceTransportOptions {
-  /** Complete endpoint URLs allowed to use {@link requestFetch}. */
+  /**
+   * Complete endpoint URLs allowed to use {@link requestFetch}. An endpoint
+   * whose path ends in `/mcp` also allows its project routes, for example
+   * `/projects/<id>/mcp` next to `/mcp`. The query string of a request is not
+   * compared.
+   */
   trustedEndpoints: readonly string[];
   /** Host transport captured by the trusted deployment at startup. */
   requestFetch: typeof fetch;
@@ -2178,6 +2228,7 @@ function createTransportSourceFactory(
   options: RemoteMCPToolSourceTransportOptions,
   platformAdmission: boolean,
 ): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
+  const { requestFetch } = options;
   const trustedEndpoints = new Set<string>();
   const trustedEndpointUrls: ParsedTrustedEndpoint[] = [];
   for (const value of options.trustedEndpoints) {
@@ -2194,7 +2245,7 @@ function createTransportSourceFactory(
       config,
       (endpoint) =>
         isTrustedDeploymentMcpEndpoint(endpoint, trustedEndpoints, trustedEndpointUrls)
-          ? options.requestFetch
+          ? requestFetch
           : guardedOutboundFetch,
       platformAdmission,
     );

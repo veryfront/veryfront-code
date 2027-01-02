@@ -1587,6 +1587,7 @@
         "typescript",
         "yargs-parser"
       ],
+      "deprecated": true,
       "bin": true
     },
     "pako@1.0.11": {
@@ -2226,6 +2227,7 @@
           "npm:@opentelemetry/exporter-logs-otlp-http@0.223.2",
           "npm:@opentelemetry/exporter-metrics-otlp-http@0.223.2",
           "npm:@opentelemetry/exporter-trace-otlp-http@0.223.2",
+          "npm:@opentelemetry/otlp-exporter-base@0.223.2",
           "npm:@opentelemetry/otlp-transformer@0.223.2",
           "npm:@opentelemetry/resources@2.12.1",
           "npm:@opentelemetry/sdk-logs@0.223.2",

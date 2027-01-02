@@ -1,4 +1,9 @@
 import {
+  discoveryExecutionCall,
+  proxyInputRecoveryError,
+  resolveProxyTarget,
+} from "./tool-proxy-target.ts";
+import {
   buildGeneratedAssistantMessage,
   buildStreamFinishUsage,
   getResponseFinishReason,
@@ -151,10 +156,7 @@ import { CONFIG_INVALID, INVALID_ARGUMENT } from "#veryfront/errors";
 import { readStreamFailureDiagnosticCause } from "#veryfront/runtime/provider-stream-error-provenance.ts";
 import { generateId } from "#veryfront/utils/id.ts";
 import { detectPlatform, getPlatformCapabilities } from "#veryfront/platform/core-platform.ts";
-import {
-  canIdentifyProxyWithoutHooks,
-  isProxyWithoutHooks,
-} from "#veryfront/platform/compat/error-introspection.ts";
+import { canIdentifyProxyWithoutHooks } from "#veryfront/platform/compat/error-introspection.ts";
 import { createAgentMemory, type Memory, NoMemory } from "#veryfront/agent/memory/index.ts";
 import { normalizeEagerLoadingConfig } from "#veryfront/agent/eager-loading-config.ts";
 import {
@@ -212,7 +214,7 @@ import {
 import { StreamLifecycleFailure } from "#veryfront/agent/streaming/lifecycle/index.ts";
 import { createRepeatedToolDiscoveryGuard, rediscoveredTool } from "./repeated-tool-discovery.ts";
 import { repairToolCall } from "./repair-tool-call.ts";
-import { createSensitiveToolInputs, type SensitiveToolInputs } from "./sensitive-tool-inputs.ts";
+import { createSensitiveToolInputs } from "./sensitive-tool-inputs.ts";
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
 import { readSensitiveArguments } from "#veryfront/tool/sensitive-arguments.ts";
 import {
@@ -246,6 +248,7 @@ import {
 } from "./provider-replay-protocol.ts";
 import {
   attachOutputSchemaParser,
+  bindOutputSchemaCacheKey,
   copyOutputSchemaParser,
   readStructuredAgentOutput,
   resolveAgentOutputSchema,
@@ -376,6 +379,7 @@ import {
   withAgentRunRuntimeContext,
   withAgentRunRuntimeContextMetadata,
 } from "./run-runtime-context.ts";
+import { withRuntimeStateSignal } from "./runtime-state-signal.ts";
 
 // Re-export from submodules
 export { cloneRuntimeStateMutableData } from "./runtime-state-clone.ts";
@@ -508,7 +512,6 @@ import { buildRuntimeUsageTraceAttributes, type RuntimeUsageTraceInput } from ".
 import {
   createToolExposureCheckpoint,
   createToolExposureState,
-  isProxyDirectToolDefinition,
   TOOL_CALL_TOOL_NAME,
   TOOL_SEARCH_TOOL_NAME,
   type ToolExposureCheckpoint,
@@ -533,7 +536,7 @@ import {
 } from "./served-request-budget.ts";
 import { resolveAdditiveReasoningOutputTokens } from "#veryfront/runtime/model-call-context-request.ts";
 import { createAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
-import { GET_TOOL_RESULT_TOOL_NAME, readToolResultContext } from "./tool-result-context-tools.ts";
+import { readToolResultContext } from "./tool-result-context-tools.ts";
 
 const ArrayIsArray = Array.isArray;
 const IntrinsicWeakMap = WeakMap;
@@ -626,72 +629,6 @@ function resolveToolExecutionAuthority(input: {
     }
   }
   return undefined;
-}
-
-function discoveryExecutionCall(call: ToolCall | undefined): ToolCall | undefined {
-  if (call?.name !== TOOL_CALL_TOOL_NAME) return call;
-  const target = readToolSearchArg(call.args, "name");
-  return typeof target === "string" ? { ...call, name: target } : call;
-}
-
-function proxyInputRecoveryError(
-  name: string,
-  args: Record<string, unknown>,
-  plan: ToolExposurePlan,
-  sensitive: SensitiveToolInputs,
-  id: string,
-): string | undefined {
-  if (!plan.proxy || name !== TOOL_CALL_TOOL_NAME) return undefined;
-  try {
-    sensitive.exactInput(id, name, args);
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
-  return undefined;
-}
-
-function resolveProxyTarget(
-  name: string,
-  args: Record<string, unknown>,
-  plan: ToolExposurePlan,
-  sensitive: SensitiveToolInputs,
-  id: string,
-) {
-  if (!plan.proxy || name !== TOOL_CALL_TOOL_NAME) return undefined;
-  try {
-    return proxyToolTarget(name, sensitive.exactInput(id, name, args), plan);
-  } catch {
-    return undefined;
-  }
-}
-
-/** Resolve only discovered server tools, retaining the provider envelope separately. */
-function proxyToolTarget(name: string, args: Record<string, unknown>, plan: ToolExposurePlan) {
-  if (!plan.proxy || name !== TOOL_CALL_TOOL_NAME || isProxyWithoutHooks(args)) return undefined;
-  const target = readToolSearchArg(args, "name");
-  const input = readToolSearchArg(args, "input");
-  if (
-    typeof target !== "string" || !input || typeof input !== "object" || ArrayIsArray(input) ||
-    isProxyWithoutHooks(input)
-  ) return undefined;
-  if (
-    target === TOOL_CALL_TOOL_NAME || target === TOOL_SEARCH_TOOL_NAME ||
-    target === GET_TOOL_RESULT_TOOL_NAME
-  ) return undefined;
-  let definition: ToolDefinition | undefined;
-  forEachPrivateArray(plan.authorized, (tool) => {
-    if (tool.name === target) definition = tool;
-  });
-  if (
-    !definition || isRuntimeProviderSchemaHiddenTool(definition) ||
-    isProxyDirectToolDefinition(definition)
-  ) return undefined;
-  if (
-    !(plan.bootstrapToolNames &&
-      IntrinsicReflectApply(IntrinsicSetHas, plan.bootstrapToolNames, [target])) &&
-    !IntrinsicReflectApply(IntrinsicSetHas, plan.loadedToolNames, [target])
-  ) return undefined;
-  return { name: target, input: input as Record<string, unknown>, definition };
 }
 
 function parseToolResultJson(result: string): unknown {
@@ -1722,28 +1659,32 @@ export class AgentRuntime {
     step: number,
     systemPrompt: AgentSystem,
     providerOptionKey: string | undefined,
+    signal?: AbortSignal,
   ): Promise<RuntimeStepState> {
     const structuredSystem = ArrayIsArray(systemPrompt) ? systemPrompt : undefined;
     const resolve = this.config.resolveRuntimeState;
     const refreshed: ResolvedRuntimeState | undefined =
       await (resolve && runProjectAgentCode(() =>
-        resolve.call(this.config, {
-          agentId: this.id,
-          mode,
-          step,
-          system: typeof systemPrompt === "string"
-            ? systemPrompt
-            : flattenSystemInstructions(systemPrompt),
-          ...(structuredSystem === undefined ? {} : {
-            structuredSystem: cloneRuntimeStateMutableData(
-              structuredSystem,
-              canIdentifyProxyWithoutHooks,
-              providerOptionKey,
-            ),
-          }),
-          messages: mapPrivateArray(messages, (message) => message),
-          context,
-        })
+        resolve.call(
+          this.config,
+          withRuntimeStateSignal({
+            agentId: this.id,
+            mode,
+            step,
+            system: typeof systemPrompt === "string"
+              ? systemPrompt
+              : flattenSystemInstructions(systemPrompt),
+            ...(structuredSystem === undefined ? {} : {
+              structuredSystem: cloneRuntimeStateMutableData(
+                structuredSystem,
+                canIdentifyProxyWithoutHooks,
+                providerOptionKey,
+              ),
+            }),
+            messages: mapPrivateArray(messages, (message) => message),
+            context,
+          }, signal),
+        )
       ));
 
     return {
@@ -1802,11 +1743,15 @@ export class AgentRuntime {
    * A per-call schema replaces the configured one; without either, the agent
    * is unconstrained.
    */
-  private resolveOutputSchema(override: unknown): ResolvedAgentOutputSchema | undefined {
+  private resolveOutputSchema(
+    override: unknown,
+    readCheckSignal: () => AbortSignal | undefined,
+  ): ResolvedAgentOutputSchema | undefined {
     return resolveAgentOutputSchema(
       override ?? this.config.outputSchema,
       this.id,
       runProjectAgentCode,
+      readCheckSignal,
     );
   }
 
@@ -1861,7 +1806,8 @@ export class AgentRuntime {
       outputSchema?: unknown;
     },
   ): Promise<AgentResponse> {
-    const outputSchema = this.resolveOutputSchema(options?.outputSchema);
+    const callerSignal = eitherSignal(readSignal(context), abortSignal);
+    const outputSchema = this.resolveOutputSchema(options?.outputSchema, () => callerSignal);
     const terminalControl = createTerminalRunControl(
       context,
       abortSignal,
@@ -1906,6 +1852,8 @@ export class AgentRuntime {
           data: context,
           platform: detectPlatform(),
         };
+
+        bindOutputSchemaCacheKey(agentContext, outputSchema);
 
         // Persist only after the middleware chain accepted this turn. Committing
         // to memory first would store a rejected (hostile) message, and the next
@@ -2079,7 +2027,16 @@ export class AgentRuntime {
     options?: { outputSchema?: unknown },
   ): Promise<ReadableStream<Uint8Array>> {
     const callerAbortSignal = abortSignal;
-    const outputSchema = this.resolveOutputSchema(options?.outputSchema);
+    const callerSignal = eitherSignal(readSignal(context), callerAbortSignal);
+    let streamSignal: AbortSignal | undefined;
+    // A tool that ended the run also ends the stream's signal, and its answer is still checked.
+    const outputSchema = this.resolveOutputSchema(
+      options?.outputSchema,
+      () =>
+        streamSignal === undefined || isTerminalRunControlError(streamSignal.reason)
+          ? callerSignal
+          : streamSignal,
+    );
     const terminalControl = createTerminalRunControl(
       context,
       abortSignal,
@@ -2114,6 +2071,7 @@ export class AgentRuntime {
       const encoder = new PrivateTextEncoder();
       const streamAbortSignal = abortScope.signal;
       const contextSignal = readSignal(context);
+      streamSignal = eitherSignal(contextSignal, streamAbortSignal);
       const streamCacheCtx = tryGetCacheKeyContext();
       // The caller's own terminal associations, when it has any, win over
       // this invocation's, as its other fields do.
@@ -2170,6 +2128,7 @@ export class AgentRuntime {
         data: context,
         platform: detectPlatform(),
       };
+      bindOutputSchemaCacheKey(agentContext, outputSchema);
       const chain = new MiddlewareChain(this.config.middleware);
 
       // Persist only after the middleware chain accepted this turn, so a
@@ -2852,6 +2811,7 @@ export class AgentRuntime {
               tools: runtimeTools,
               experimental_repairToolCall: repairToolCall,
               maxOutputTokens,
+              maxStepOutputTokens: this.config.maxStepOutputTokens,
               ...(temperature === undefined ? {} : { temperature }),
               ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
                 firstCallOfUserTurn: searchFirstTurn && step === 0,
@@ -3608,7 +3568,12 @@ export class AgentRuntime {
           searchMatch,
         );
         if (isFinalMaxStepsToolTurn) {
-          maxStepsParsedOutput = await tryParseMaxStepsOutput(response.text, outputSchema);
+          try {
+            maxStepsParsedOutput = await tryParseMaxStepsOutput(response.text, outputSchema);
+          } catch (error) {
+            await observeGeneratedProviderTurnFinishOnce(response);
+            throw error;
+          }
           await observeGeneratedProviderTurnFinishOnce({
             ...response,
             ...(maxStepsParsedOutput.parsed
@@ -4506,6 +4471,7 @@ export class AgentRuntime {
             tools: runtimeTools,
             experimental_repairToolCall: repairToolCall,
             maxOutputTokens,
+            maxStepOutputTokens: this.config.maxStepOutputTokens,
             ...(temperature === undefined ? {} : { temperature }),
             ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
               firstCallOfUserTurn,

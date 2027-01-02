@@ -162,6 +162,8 @@ export interface StepExecutorConfig {
     input: unknown;
     signal?: AbortSignal;
     execute: (signal?: AbortSignal) => Promise<StepResult>;
+    /** Check a recovered result before the wrapper records the step outcome. */
+    validateResult?: (result: StepResult) => void;
   }) => Promise<StepResult>;
   /**
    * Step lifecycle hooks. `runId` scopes the event to one run: without it a
@@ -361,6 +363,16 @@ export class StepExecutor {
             delegatedRetryLoop = true;
             let entered = false;
             const agentId = typeof config.agent === "string" ? config.agent : config.agent.id;
+            let validated: StepResult | undefined;
+            const validateResult = (result: StepResult) => {
+              // A result without a local execution comes from a previously finished child run.
+              if (!entered && result.success && hasOutputSchema(config, delegatedAgent)) {
+                assertStoredStepValue(node.id, result.output, {
+                  required: config.outputSchema !== undefined,
+                });
+              }
+              validated = result;
+            };
             const result = await this.config.runAgentNode({
               nodeId: node.id,
               executionPath,
@@ -368,6 +380,7 @@ export class StepExecutor {
               agentId,
               input: resolvedInput,
               signal: abortSignal,
+              validateResult,
               execute: async (signal) => {
                 if (entered) {
                   throw ORCHESTRATION_ERROR.create({
@@ -397,12 +410,8 @@ export class StepExecutor {
                 }
               },
             });
-            // A result without an execution here comes from a child run that finished earlier.
-            if (!entered && result.success && hasOutputSchema(config, delegatedAgent)) {
-              assertStoredStepValue(node.id, result.output, {
-                required: config.outputSchema !== undefined,
-              });
-            }
+            // Custom runners can return a result without calling the validation hook.
+            if (result !== validated) validateResult(result);
             return { kind: "wrapped" as const, result };
           }
           await this.config.onStepStart?.(node.id, resolvedInput, runId, {

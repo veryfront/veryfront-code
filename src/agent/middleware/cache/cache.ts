@@ -1,4 +1,5 @@
-import { copyOutputSchemaParser } from "#veryfront/agent/output-schema.ts";
+import { privateJsonStringify } from "#veryfront/security/private-json.ts";
+import { copyOutputSchemaParser, outputSchemaCacheKey } from "#veryfront/agent/output-schema.ts";
 import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { mapPrivateArray } from "#veryfront/security/private-array.ts";
 import type { AgentMiddleware, AgentResponse, Message } from "#veryfront/agent/types.ts";
@@ -312,7 +313,12 @@ function toCacheableInputString(input: string | Message[]): string {
 export function cacheMiddleware(
   config: CacheConfig,
 ): AgentMiddleware & { destroy(): void } {
-  const cache = createCache(config);
+  const keyGenerator = config.keyGenerator ?? defaultKeyGenerator;
+  const cache = createCache({
+    ...config,
+    keyGenerator: (input, context) =>
+      privateJsonStringify([outputSchemaCacheKey(context), keyGenerator(input, context)]),
+  });
 
   const middleware = ((context, next) =>
     withSpan(

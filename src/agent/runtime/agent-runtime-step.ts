@@ -117,6 +117,7 @@ export type RuntimeStepStateResolver = (
   step: number,
   systemPrompt: AgentSystem,
   providerOptionKey: string | undefined,
+  signal?: AbortSignal,
 ) => Promise<AgentRuntimeStepState>;
 
 export interface PrepareAgentRuntimeStepInput {
@@ -184,27 +185,27 @@ const INTEGRATION_TOOL_DISCOVERY_STATUS_HEADER = "Integration tool discovery sta
 const INTEGRATION_TOOL_DISCOVERY_STATUS_FOOTER = "End integration tool discovery status.";
 
 function removeIntegrationToolDiscoveryStatusText(systemPrompt: string): string {
-  let result = systemPrompt;
+  const kept: string[] = [];
+  let cursor = 0;
   while (true) {
-    const headerIndex = privateTextIndexOf(result, INTEGRATION_TOOL_DISCOVERY_STATUS_HEADER);
-    if (headerIndex < 0) return result;
-    const footerIndex = privateTextIndexOf(
-      result,
+    const headerIndex = privateTextIndexOf(
+      systemPrompt,
+      INTEGRATION_TOOL_DISCOVERY_STATUS_HEADER,
+      cursor,
+    );
+    const footerIndex = headerIndex < 0 ? -1 : privateTextIndexOf(
+      systemPrompt,
       INTEGRATION_TOOL_DISCOVERY_STATUS_FOOTER,
       headerIndex + INTEGRATION_TOOL_DISCOVERY_STATUS_HEADER.length,
     );
-    if (footerIndex < 0) return result;
-
-    result = joinPrivateArray(
-      filterPrivateArray([
-        privateTextTrimEnd(privateTextSlice(result, 0, headerIndex)),
-        privateTextTrimStart(
-          privateTextSlice(result, footerIndex + INTEGRATION_TOOL_DISCOVERY_STATUS_FOOTER.length),
-        ),
-      ], (text) => text.length > 0),
-      "\n\n",
-    );
+    if (footerIndex < 0) break;
+    const text = privateTextTrimEnd(privateTextSlice(systemPrompt, cursor, headerIndex));
+    kept[kept.length] = cursor === 0 ? text : privateTextTrimStart(text);
+    cursor = footerIndex + INTEGRATION_TOOL_DISCOVERY_STATUS_FOOTER.length;
   }
+  if (cursor === 0) return systemPrompt;
+  kept[kept.length] = privateTextTrimStart(privateTextSlice(systemPrompt, cursor));
+  return joinPrivateArray(filterPrivateArray(kept, (text) => text.length > 0), "\n\n");
 }
 
 function removeIntegrationToolDiscoveryStatus(systemPrompt: AgentSystem): AgentSystem {
@@ -326,6 +327,7 @@ export async function prepareAgentRuntimeStep(
   const hasTrustedBranch = input.toolContextBase !== undefined &&
     ObjectHasOwn(input.toolContextBase, "branch");
   const trustedBranch = input.toolContextBase?.branch;
+  const runSignal = readSignal(input.toolContextBase);
   const runtimeState = await withSpan("chat.resolveStepState", () =>
     input.resolveRuntimeState(
       input.messages,
@@ -338,6 +340,7 @@ export async function prepareAgentRuntimeStep(
           input.effectiveModel ?? input.config.model,
           input.modelRuntime,
         ),
+      runSignal,
     ));
   const toolContext: ToolExecutionContext = inheritTerminalRunControl(
     runtimeState.context,
@@ -353,7 +356,6 @@ export async function prepareAgentRuntimeStep(
   if (hasTrustedBranch) {
     toolContext.branch = trustedBranch;
   }
-  const runSignal = readSignal(input.toolContextBase);
   if (runSignal !== undefined) {
     toolContext.signal = runSignal;
     toolContext.abortSignal = runSignal;
