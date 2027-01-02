@@ -90,7 +90,7 @@ The CLI sends changed regular files from the Git root, including uncommitted cha
 
 The command runs in the same relative folder as in your local checkout. For example, if you run `veryfront sandbox run -- pwd` from `packages/foo`, the path ends in `/repo/packages/foo`. If that folder is missing in the sandbox, the CLI stops. Run from a folder that contains a synced file or from the Git root.
 
-The API requests a 30-second timeout by default. The command can run longer. Your terminal receives stdout, stderr and the exit code. Use `veryfront sandbox run -- sh -c 'pwd && ls'` for shell expressions. Remote changes stay in the sandbox. If a local file replaces a directory that still contains remote-only files, move those files before running the command again.
+To set a time limit, pass a positive whole number of seconds before `--`, for example `veryfront sandbox run --timeout 600 -- pnpm test`. Without `--timeout`, the API default applies. The API rejects values above the platform limit. Your terminal receives stdout, stderr and the exit code. Use `veryfront sandbox run -- sh -c 'pwd && ls'` for shell expressions. Remote changes stay in the sandbox. If a local file replaces a directory that still contains remote-only files, move those files before running the command again.
 
 ## Adding a New Command
 

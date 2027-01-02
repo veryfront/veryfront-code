@@ -16,8 +16,14 @@ export function sandboxError(detail: string) {
   return SANDBOX_RUN_FAILED.create({ detail });
 }
 
-const options = defineSchema((v) => v.object({ sandbox: v.string().uuid().optional() }));
+const options = defineSchema((v) =>
+  v.object({
+    sandbox: v.string().uuid().optional(),
+    timeout: v.number().int().positive().optional(),
+  })
+);
 export const parseSandboxArgs = createArgParser(lazySchema(options), {
+  timeout: { keys: ["timeout"], type: "number" },
   sandbox: { keys: ["sandbox"], type: "string" },
 }, { rejectUnknown: true });
 
@@ -70,6 +76,7 @@ export async function runRemoteCommand(
   checkout: { root: string; cwd: string; remote: string },
   argv: string[],
   write: (channel: "stdout" | "stderr", data: string) => void,
+  timeoutSeconds?: number,
 ): Promise<number> {
   const path = relative(checkout.root, checkout.cwd);
   if (isAbsolute(path) || path === ".." || path.startsWith(".." + sep)) {
@@ -81,7 +88,8 @@ export async function runRemoteCommand(
     ? `CDPATH= cd ${quote(checkout.remote + "/" + subfolder)} 2>/dev/null || ` +
       `{ echo 'Cannot enter this folder in the sandbox. Make sure it contains a synced file.' >&2; exit 1; }; ${exec}`
     : `cd ${quote(checkout.remote)} && ${exec}`;
-  for await (const event of sandbox.streamCommand(command)) {
+  const options = timeoutSeconds === undefined ? undefined : { timeoutSeconds };
+  for await (const event of sandbox.streamCommand(command, options)) {
     if (event.type === "stdout" || event.type === "stderr") {
       write(event.type, event.data ?? "");
     } else if (event.type === "error") {
