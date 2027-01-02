@@ -185,7 +185,9 @@ describe("turn persistence", () => {
       const reason of [undefined, null, "validation failure", Object.freeze({ rejected: true })]
     ) {
       const f = fixture();
-      registerTurnProviderRequestValidator(f.context, () => Promise.reject(reason));
+      registerTurnProviderRequestValidator(f.context, async () => {
+        throw reason;
+      });
       assertStrictEquals(
         await assertRejects(() => f.persistence.validateProviderRequest("system", f.input)),
         reason,
