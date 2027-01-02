@@ -5,7 +5,11 @@ import * as pathHelper from "#veryfront/compat/path";
 import { resolveEarlierFrameworkImport } from "#veryfront/platform/compat/earlier-package-exports.ts";
 import { isDeno, isNode } from "#veryfront/platform/compat/runtime.ts";
 import { rewriteNpmImports } from "#veryfront/transforms/npm-import-rewrites.ts";
-import { resolveContainedPackagePath } from "#veryfront/transforms/import-rewriter/package-resolution.ts";
+import {
+  pickPackageExportEntry,
+  resolveContainedPackagePath,
+  resolvePackageExportPath,
+} from "#veryfront/transforms/import-rewriter/package-resolution.ts";
 import { parseImports, replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
 import {
   getNodeExternalPackagesToResolveForRoute,
@@ -66,21 +70,24 @@ export async function readProjectDependencies(
 
 /**
  * The `require` of a route in a compiled Deno binary: the runtime's own
- * `createRequire`, bound to the project, so CommonJS dependencies load with
+ * `createRequire`, bound to the dependency root, so CommonJS dependencies load with
  * the runtime's resolution and module cache (`exports`, `#imports`, nested
  * `node_modules`, `module.parent`, Node's error codes).
  *
  * The route's own requires, and each CommonJS dependency the route imports
  * (see {@link createNativeCommonJSPlugin}), resolve first and load only a file
- * whose real path is inside the project (VULN-FS-5): a symlinked
+ * whose real path is inside the dependency root (VULN-FS-5): a symlinked
  * `node_modules` entry cannot pull in code from outside it. Requires a
  * dependency makes itself are the runtime's own, as on every other runtime.
  *
  * `__vf_native_require` is the loader that the dependency wrappers call.
  */
-export function generateCompiledBinaryRequireShim(projectDir: string): string {
-  const safeManifest = JSON.stringify(projectDir + "/package.json");
-  const safeProjectRoot = JSON.stringify(pathHelper.resolve(projectDir));
+export function generateCompiledBinaryRequireShim(
+  projectDir: string,
+  dependencyRoot = projectDir,
+): string {
+  const safeManifest = JSON.stringify(dependencyRoot + "/package.json");
+  const safeProjectRoot = JSON.stringify(pathHelper.resolve(dependencyRoot));
 
   return `
 import { createRequire as __vf_createRequire } from "node:module";
@@ -183,8 +190,10 @@ export async function rewriteNodeExternalImports(
   userDeps: Map<string, string>,
   options: {
     loadRunningPackage?: () => Promise<RunningVeryfrontPackage | null>;
+    dependencyRoot?: string;
   } = {},
 ): Promise<string> {
+  const dependencyRoot = options.dependencyRoot ?? projectDir;
   const { pathToFileURL } = await import("node:url");
   const replacements = new Map<string, string>();
 
@@ -205,12 +214,32 @@ export async function rewriteNodeExternalImports(
 
     const { path: specifierPath, suffix } = splitImportSuffix(specifier);
     const subpath = specifierPath.slice(pkg.length);
+    if (options.dependencyRoot !== undefined) {
+      const packageDir = pathHelper.resolve(dependencyRoot, "node_modules", pkg);
+      const manifest = JSON.parse(
+        await fs.readTextFile(pathHelper.join(packageDir, "package.json")),
+      );
+      const key = subpath ? `.${subpath}` : ".";
+      let entry: string | null;
+      if (manifest.exports !== undefined) {
+        entry = resolvePackageExportPath(manifest.exports, key);
+        if (!entry && key === ".") entry = pickPackageExportEntry(manifest.exports);
+      } else {
+        entry = subpath ? `.${subpath}` : manifest.module || manifest.main || "index.js";
+      }
+      if (!entry) throw new TypeError(`Package does not export ${key}: ${pkg}`);
+      const target = resolveContainedPackagePath(packageDir, entry);
+      if (!target) throw new ProjectBoundaryViolationError("Import escapes the project directory");
+      await fs.readTextFile(target);
+      replacements.set(specifier, `${pathToFileURL(target).href}${suffix}`);
+      continue;
+    }
     if (subpath) {
       // The subpath comes from the handler source; reject any that escape the
       // package directory (e.g. "pkg/../../secret") by leaving the import
       // untouched so it fails to resolve rather than reading outside
       // node_modules.
-      const packageDir = pathHelper.resolve(projectDir, "node_modules", pkg);
+      const packageDir = pathHelper.resolve(dependencyRoot, "node_modules", pkg);
       const target = resolveContainedPackagePath(packageDir, `.${subpath}`);
       if (!target) {
         logger.warn(`Skipping subpath import that escapes package directory: ${specifier}`);
@@ -222,7 +251,7 @@ export async function rewriteNodeExternalImports(
       continue;
     }
 
-    const resolvedUrl = await resolveNodePackageToFileUrl(projectDir, pkg, fs, pathToFileURL);
+    const resolvedUrl = await resolveNodePackageToFileUrl(dependencyRoot, pkg, fs, pathToFileURL);
     if (!resolvedUrl) continue;
     logger.debug(`Resolved ${pkg} to a project package`);
     replacements.set(specifier, resolvedUrl);
@@ -246,15 +275,16 @@ export async function rewriteNodeExternalImports(
     // CLI against a newer project dependency. A split instance still beats a
     // bare specifier the temp handler module cannot resolve at all.
     const resolveFromProjectCopy = async (specifier: string, subpath: string): Promise<void> => {
-      projectExports ??= await loadVeryfrontExportsMap(projectDir, fs);
+      projectExports ??= await loadVeryfrontExportsMap(dependencyRoot, fs);
       const exportEntry = projectExports[subpath];
       if (!exportEntry?.import) {
         if (subpath !== ".") logger.warn(`No export found for ${subpath}`);
         return;
       }
 
-      const vfPackagePath = pathHelper.join(projectDir, "node_modules", "veryfront");
+      const vfPackagePath = pathHelper.join(dependencyRoot, "node_modules", "veryfront");
       const resolvedPath = pathHelper.join(vfPackagePath, exportEntry.import);
+      if (options.dependencyRoot !== undefined) await fs.readTextFile(resolvedPath);
       logger.debug(`Resolved ${specifier} from the project's veryfront copy`);
       replacements.set(specifier, pathToFileURL(resolvedPath).href);
     };
@@ -266,7 +296,7 @@ export async function rewriteNodeExternalImports(
         const earlier = await resolveEarlierImportForProject(
           specifier,
           runningPackage,
-          projectDir,
+          dependencyRoot,
           fs,
         );
         if (earlier) {
@@ -316,7 +346,11 @@ export async function rewriteDenoNpmDependencyImports(
   fs: SourceReader,
   userDeps: Map<string, string>,
   forWorker = false,
+  dependencyRoot?: string,
 ): Promise<string> {
+  if (dependencyRoot !== undefined) {
+    return await rewriteNodeExternalImports(code, projectDir, fs, userDeps, { dependencyRoot });
+  }
   const packages = forWorker && getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV)
     ? new Set<string>()
     : undefined;
@@ -466,6 +500,8 @@ export async function rewriteDenoVeryfrontImports(
 export type FrameworkLinkage = "host" | "worker";
 
 export interface RewriteExternalImportsOptions {
+  /** Installed package root; the reader must enforce this root boundary. */
+  dependencyRoot?: string;
   /**
    * `host` (default) source is imported from a temp file in the host realm.
    * `defer` keeps bare imports in the host cache until the loader writes its sidecars.
@@ -511,7 +547,13 @@ export async function rewriteExternalImports(
 
   if (isNode) {
     try {
-      transformed = await rewriteNodeExternalImports(transformed, projectDir, fs, userDeps);
+      transformed = await rewriteNodeExternalImports(
+        transformed,
+        projectDir,
+        fs,
+        userDeps,
+        options,
+      );
     } catch (e) {
       rethrowProjectBoundaryViolation(e);
       logger.warn(`Failed to import node:module: ${redactedErrorMessage(e)}`);
@@ -523,7 +565,11 @@ export async function rewriteExternalImports(
     transformed = rewriteDenoNodeBuiltinImports(transformed);
 
     if (!compiled) {
-      transformed = await rewriteDenoVeryfrontImports(transformed, projectDir, fs);
+      transformed = await rewriteDenoVeryfrontImports(
+        transformed,
+        options.dependencyRoot ?? projectDir,
+        fs,
+      );
     }
 
     // Rewrite user-installed npm dependencies.
@@ -532,8 +578,19 @@ export async function rewriteExternalImports(
     // injected as a collision-safe bundler symbol) to load CJS packages from node_modules,
     // since npm: specifiers only work for packages embedded at compile time.
     if (compiled) {
-      const esmDeps = await resolveEsmUserDependencies(projectDir, fs, userDeps);
+      const esmDeps = await resolveEsmUserDependencies(
+        options.dependencyRoot ?? projectDir,
+        fs,
+        userDeps,
+      );
       transformed = rewriteCompiledBinaryUserDependencyImports(transformed, userDeps, esmDeps);
+      if (options.dependencyRoot !== undefined) {
+        for (const imported of await parseImports(transformed)) {
+          if (imported.n?.startsWith("file:")) {
+            await fs.readTextFile(pathHelper.fromFileUrl(imported.n));
+          }
+        }
+      }
     } else {
       transformed = await rewriteDenoNpmDependencyImports(
         transformed,
@@ -541,6 +598,7 @@ export async function rewriteExternalImports(
         fs,
         userDeps,
         options.frameworkLinkage === "worker",
+        options.dependencyRoot,
       );
     }
 

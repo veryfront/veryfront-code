@@ -201,6 +201,7 @@ export function loadHandlerModule(options: LoadHostModuleOptions): Promise<APIRo
             loadModule({
               modulePath,
               projectDir,
+              dependencyRoot: options.dependencyRoot,
               adapter,
               fs,
               config,
@@ -486,6 +487,7 @@ function prepareWorkerModule(
           background,
           modulePath,
           projectDir,
+          dependencyRoot: options.dependencyRoot,
           adapter,
           config,
           allowHostTypeScriptConfigReads: false,
@@ -577,6 +579,7 @@ function requestedRelease(): CheckedRelease | undefined {
 }
 
 interface ModuleLoadOptions {
+  dependencyRoot?: string;
   modulePath: string;
   projectDir: string;
   adapter: RuntimeAdapter;
@@ -590,6 +593,7 @@ interface ModuleLoadOptions {
 }
 
 async function loadModule(args: ModuleLoadOptions): Promise<APIRoute> {
+  if (args.dependencyRoot !== undefined) return loadAndTranspileModule(args);
   const {
     modulePath,
     projectDir,
@@ -2721,6 +2725,7 @@ async function loadAndTranspileModule(options: ModuleLoadOptions): Promise<APIRo
   const source = await buildTranspiledModuleSource({
     modulePath,
     projectDir,
+    dependencyRoot: options.dependencyRoot,
     adapter,
     config,
     resolvedDecoratorOptions: decoratorOptions,
@@ -2730,11 +2735,16 @@ async function loadAndTranspileModule(options: ModuleLoadOptions): Promise<APIRo
   return await loadModuleFromCode(
     source,
     fs,
-    `${projectDir}\u0000${modulePath}\u0000${await bundledModuleScopeDiscriminator()}`,
+    `${projectDir}\u0000${
+      options.dependencyRoot === undefined
+        ? "project-dependencies"
+        : pathHelper.resolve(options.dependencyRoot)
+    }\u0000${modulePath}\u0000${await bundledModuleScopeDiscriminator()}`,
   );
 }
 
-function buildTranspiledModuleSourceUncached(options: {
+async function buildTranspiledModuleSourceUncached(options: {
+  dependencyRoot?: string;
   modulePath: string;
   projectDir: string;
   adapter: RuntimeAdapter;
@@ -2796,6 +2806,10 @@ function buildTranspiledModuleSourceUncached(options: {
     renderReactVersion,
     takeTurn = (work) => work(),
   } = options;
+  const dependencyRoot = options.dependencyRoot ?? projectDir;
+  const dependencySource = options.dependencyRoot === undefined
+    ? projectSource
+    : await createProjectSourceSnapshot(dependencyRoot, adapter);
   const acceptVariableKeys = options.acceptVariableKeys === true;
   if (acceptVariableKeys && frameworkLinkage !== "worker") {
     throw new TypeError("A module for a process of its project cannot be loaded by the server");
@@ -3004,7 +3018,7 @@ function buildTranspiledModuleSourceUncached(options: {
       // and load from file:// URLs.
       const compiledBinary = isDeno && isCompiledBinary();
       const commonJSDeps = compiledBinary
-        ? await compiledCommonJSDependencies(projectDir, sourceSnapshot, userDeps)
+        ? await compiledCommonJSDependencies(dependencyRoot, dependencySource, userDeps)
         : new Set<string>();
       // A worker can load nothing the host did not link into its module, so
       // npm imports no project file satisfies come from the dependency store.
@@ -3014,7 +3028,7 @@ function buildTranspiledModuleSourceUncached(options: {
         // A declared package that is not installed has nothing for the
         // runtime's `require` to load; it links from the store instead.
         for (const name of Array.from(commonJSDeps)) {
-          if (!(await isPackageInstalled(sourceSnapshot, projectDir, name))) {
+          if (!(await isPackageInstalled(dependencySource, dependencyRoot, name))) {
             commonJSDeps.delete(name);
           }
         }
@@ -3030,12 +3044,14 @@ function buildTranspiledModuleSourceUncached(options: {
       // Many npm packages use CJS require() for Node built-ins (e.g. require('fs')).
       // When esbuild bundles CJS into ESM output, these become __require() shims that
       // fail at runtime. Inject a createRequire-based shim so require() works in ESM.
-      // Use projectDir as the resolve base so require() finds the project's node_modules.
-      const safeProjectDir = JSON.stringify(projectDir + "/package.json");
-      const requireShim = compiledBinary ? generateCompiledBinaryRequireShim(projectDir) : [
-        'import { createRequire as __vf_createRequire } from "node:module";',
-        `var require = __vf_createRequire(${safeProjectDir});`,
-      ].join("\n");
+      // Resolve installed dependencies from their configured root.
+      const safeProjectDir = JSON.stringify(dependencyRoot + "/package.json");
+      const requireShim = compiledBinary
+        ? generateCompiledBinaryRequireShim(projectDir, dependencyRoot)
+        : [
+          'import { createRequire as __vf_createRequire } from "node:module";',
+          `var require = __vf_createRequire(${safeProjectDir});`,
+        ].join("\n");
       const routeSourceUrl = pathHelper.toFileUrl(resolvedPath).href;
       const workerShim = [
         `const __vf_routeSourceUrl = ${JSON.stringify(routeSourceUrl)};`,
@@ -3161,8 +3177,8 @@ function buildTranspiledModuleSourceUncached(options: {
           // esm.sh package and run the capability analysis on third-party code.
           createDependencyStorePlugin({
             store: getDependencyStore(),
-            projectDir,
-            sourceSnapshot,
+            projectDir: dependencyRoot,
+            sourceSnapshot: dependencySource,
             declaredDependencies: allDeps,
             linkZod: linkStoredDependencies,
             ...(!linkStoredDependencies ? { packages: new Set(["react", "react-dom"]) } : {}),
@@ -3234,7 +3250,8 @@ function buildTranspiledModuleSourceUncached(options: {
       // A compiled binary loads the installed files of a package instead.
       if (workerRender && !compiledBinary) await assertRegistryPackages(js, userDeps);
 
-      return await rewriteExternalImports(js, projectDir, sourceSnapshot, userDeps, {
+      return await rewriteExternalImports(js, projectDir, dependencySource, userDeps, {
+        dependencyRoot: options.dependencyRoot,
         frameworkLinkage: frameworkLinkage === "host" ? "defer" : frameworkLinkage,
       });
     },
@@ -3700,6 +3717,9 @@ function reusedBuildScope(options: TranspiledModuleOptions, isPage: boolean): st
     buildProjectKey(options.projectDir),
     pathHelper.resolve(options.projectDir),
     pathHelper.resolve(options.modulePath),
+    options.dependencyRoot === undefined
+      ? "project-dependencies"
+      : `dependency-root:${pathHelper.resolve(options.dependencyRoot)}`,
     options.frameworkLinkage,
     reusedBuildKind(options),
     options.allowHostTypeScriptConfigReads ? "host-config" : "snapshot-config",
