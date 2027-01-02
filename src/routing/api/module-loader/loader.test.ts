@@ -1,10 +1,12 @@
 // @veryfront-test runtime-guarded-deno
+import { rewriteExternalImports } from "./external-import-rewriter.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { recordDefaultImports } from "#veryfront/config/import-map-provenance.ts";
 import {
   isApiImportRejection,
   remoteFetchMessage,
 } from "#veryfront/errors/api-import-rejection.ts";
+import { createProjectSourceSnapshot } from "./project-source-snapshot.ts";
 import { validateHTTPImports } from "./http-validator.ts";
 import { prepareProjectWork } from "#veryfront/server/handlers/request/api/project-work-runner.ts";
 import type { HandlerContext } from "#veryfront/server/handlers/types.ts";
@@ -805,6 +807,171 @@ describe("TypeScript source execution selection", () => {
 });
 
 describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, () => {
+  describe("loader dependency root", () => {
+    denoIt("loads legacy CommonJS entries and preserves guarded missing imports", async () => {
+      const projectDir = await makeTempDir();
+      const dependencyRoot = await makeTempDir();
+      try {
+        await fs.writeTextFile(
+          join(projectDir, "package.json"),
+          JSON.stringify({ dependencies: { legacy: "1", missing: "1" } }),
+        );
+        const pkg = join(dependencyRoot, "node_modules", "legacy");
+        await fs.mkdir(join(pkg, "lib"), { recursive: true });
+        await fs.writeTextFile(join(pkg, "lib", "index.js"), 'module.exports = "legacy";');
+        const modulePath = join(projectDir, "handler.ts");
+        await fs.writeTextFile(
+          modulePath,
+          'import value from "legacy"; export const GET = async () => { try { await import("missing"); } catch {} return new Response(value); };',
+        );
+        for (
+          const manifest of [{ main: "lib" }, { main: "lib/index" }, {
+            exports: { require: "./lib/index.js" },
+          }]
+        ) {
+          await fs.writeTextFile(
+            join(pkg, "package.json"),
+            JSON.stringify({ name: "legacy", ...manifest }),
+          );
+          const reader = await createProjectSourceSnapshot(dependencyRoot, adapter);
+          const rewritten = await rewriteNodeExternalImports(
+            'import value from "legacy"; const missing = () => import("missing");',
+            projectDir,
+            reader,
+            new Map([["legacy", "1"], ["missing", "1"]]),
+            { dependencyRoot },
+          );
+          assertEquals(rewritten.includes(toFileUrl(join(pkg, "lib", "index.js")).href), true);
+          assertEquals(rewritten.includes('import("missing")'), true);
+          assertEquals(
+            await getText(
+              await loadHandlerModule({ projectDir, modulePath, adapter, dependencyRoot }),
+            ),
+            "legacy",
+          );
+        }
+      } finally {
+        await fs.remove(projectDir, { recursive: true });
+        await fs.remove(dependencyRoot, { recursive: true });
+      }
+    });
+    for (const specifier of ["../value.js", "#value", "#import-only", "#dual"]) {
+      denoIt(
+        `bundles installed React through ${specifier} and validates the target`,
+        async () => {
+          const projectDir = await makeTempDir();
+          const dependencyRoot = await makeTempDir();
+          try {
+            await fs.writeTextFile(
+              join(projectDir, "package.json"),
+              JSON.stringify({ dependencies: { react: "1" } }),
+            );
+            const pkg = join(dependencyRoot, "node_modules", "react");
+            await fs.mkdir(join(pkg, "lib"), { recursive: true });
+            await fs.writeTextFile(
+              join(pkg, "package.json"),
+              JSON.stringify({
+                name: "react",
+                type: "module",
+                main: "lib/index.js",
+                imports: {
+                  "#value": "./value.js",
+                  "#import-only": { import: "./value.js" },
+                  "#dual": { require: "./require.cjs", import: "./value.js" },
+                },
+              }),
+            );
+            await fs.writeTextFile(
+              join(pkg, "lib", "index.js"),
+              specifier === "#dual"
+                ? 'import value from "#dual"; import other from "./other.cjs"; export default value + other;'
+                : `export { default } from "${specifier}";`,
+            );
+            await fs.mkdir(join(pkg, "node_modules", "scheduler"), { recursive: true });
+            await fs.writeTextFile(
+              join(pkg, "node_modules", "scheduler", "package.json"),
+              JSON.stringify({
+                name: "scheduler",
+                type: "module",
+                exports: { import: "./index.js" },
+              }),
+            );
+            await fs.writeTextFile(
+              join(pkg, "node_modules", "scheduler", "index.js"),
+              'export default "dependency-react";',
+            );
+            await fs.writeTextFile(
+              join(pkg, "lib", "other.cjs"),
+              'module.exports = require("#dual");',
+            );
+            await fs.writeTextFile(join(pkg, "require.cjs"), 'module.exports = "require";');
+            await fs.writeTextFile(join(pkg, "value.js"), 'export { default } from "scheduler";');
+            const load = async (file: string) => {
+              const modulePath = join(projectDir, file);
+              await fs.writeTextFile(
+                modulePath,
+                'import value from "react"; export const GET = () => new Response(value);',
+              );
+              return loadHandlerModule({ projectDir, modulePath, adapter, dependencyRoot });
+            };
+            const target = join(pkg, "value.js");
+            assertEquals(
+              await getText(await load("handler.ts")),
+              specifier === "#dual" ? "dependency-reactrequire" : "dependency-react",
+            );
+            await fs.writeTextFile(target, 'import "node:vm"; export default "blocked";');
+            await assertRejects(() => load("forbidden.ts"), Error, "node:vm");
+            await fs.remove(target);
+            const outside = join(projectDir, "outside.js");
+            await fs.writeTextFile(outside, 'export default "outside";');
+            await Deno.symlink(outside, target);
+            await assertRejects(
+              () => load("escaping.ts"),
+              Error,
+              "Import escapes the project directory",
+            );
+          } finally {
+            await fs.remove(projectDir, { recursive: true });
+            await fs.remove(dependencyRoot, { recursive: true });
+          }
+        },
+      );
+    }
+    denoIt("loads root-only packages and separates cached builds by root", async () => {
+      const projectDir = await makeTempDir();
+      const roots = [await makeTempDir(), await makeTempDir()];
+      try {
+        await fs.writeTextFile(
+          join(projectDir, "package.json"),
+          JSON.stringify({ dependencies: { "root-only": "1.0.0" } }),
+        );
+        const modulePath = join(projectDir, "handler.ts");
+        await fs.writeTextFile(
+          modulePath,
+          'import value from "root-only"; export const GET = () => new Response(value);',
+        );
+        for (const [i, dependencyRoot] of roots.entries()) {
+          const pkg = join(dependencyRoot, "node_modules", "root-only");
+          await fs.mkdir(pkg, { recursive: true });
+          await fs.writeTextFile(
+            join(pkg, "package.json"),
+            JSON.stringify({ name: "root-only", version: "1.0.0", main: "index.cjs" }),
+          );
+          await fs.writeTextFile(join(pkg, "index.cjs"), `module.exports = "root-${i}";`);
+          assertEquals(
+            await getText(
+              await loadHandlerModule({ projectDir, modulePath, adapter, dependencyRoot }),
+            ),
+            `root-${i}`,
+          );
+        }
+      } finally {
+        await fs.remove(projectDir, { recursive: true });
+        for (const root of roots) await fs.remove(root, { recursive: true });
+      }
+    });
+  });
+
   afterAll(async () => {
     await __resetPoolForTests();
     const { stop } = await import("veryfront/extensions/bundler");
@@ -7410,11 +7577,14 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
  */
 async function importCompiledBinaryRequireShim(
   projectDir: string,
+  dependencyRoot?: string,
 ): Promise<(id: string) => unknown> {
   const shimPath = join(projectDir, "vf-require-shim.mjs");
   await fs.writeTextFile(
     shimPath,
-    `${generateCompiledBinaryRequireShim(projectDir)}\nexport { require as vfRequire };\n`,
+    `${
+      generateCompiledBinaryRequireShim(projectDir, dependencyRoot)
+    }\nexport { require as vfRequire };\n`,
   );
   const module = await import(toFileUrl(shimPath).href) as {
     vfRequire: (id: string) => unknown;
@@ -7706,5 +7876,157 @@ describe("isSpecifierResolutionError", () => {
   it("ignores non-Error values", () => {
     assertEquals(isSpecifierResolutionError(null), false);
     assertEquals(isSpecifierResolutionError("not a dependency"), false);
+  });
+});
+
+describe("separate dependency root", () => {
+  for (const mode of ["compiled", "node", "deno"] as const) {
+    denoIt(`${mode} loads root-only packages and refuses escaping packages and files`, async () => {
+      const projectDir = await makeTempDir();
+      const dependencyRoot = await makeTempDir();
+      const outside = await makeTempDir();
+      try {
+        const pkg = join(dependencyRoot, "node_modules", "separate-root-package");
+        await fs.mkdir(pkg, { recursive: true });
+        await fs.writeTextFile(join(pkg, "package.json"), JSON.stringify({ main: "index.cjs" }));
+        await fs.writeTextFile(join(pkg, "index.cjs"), "module.exports = 8449;");
+        await fs.writeTextFile(
+          join(outside, "package.json"),
+          JSON.stringify({ main: "index.cjs" }),
+        );
+        await fs.writeTextFile(join(outside, "index.cjs"), "module.exports = 'outside';");
+        await Deno.symlink(outside, join(dependencyRoot, "node_modules", "escape"));
+        await Deno.symlink(join(outside, "index.cjs"), join(pkg, "escape.cjs"));
+        if (mode === "compiled") {
+          const require = await importCompiledBinaryRequireShim(projectDir, dependencyRoot);
+          assertEquals(require("separate-root-package"), 8449);
+          assertThrows(() => require("escape"), Error, "blocked path outside project");
+          assertThrows(
+            () => require("separate-root-package/escape.cjs"),
+            Error,
+            "blocked path outside project",
+          );
+        } else {
+          const rewrite = async (name: string) => {
+            const reader = await createProjectSourceSnapshot(dependencyRoot, adapter);
+            return mode === "node"
+              ? rewriteNodeExternalImports(
+                `import value from "${name}";`,
+                projectDir,
+                reader,
+                new Map([["separate-root-package", "1.0.0"], ["escape", "1.0.0"]]),
+                { dependencyRoot },
+              )
+              : rewriteDenoNpmDependencyImports(
+                `import value from "${name}";`,
+                projectDir,
+                reader,
+                new Map([["separate-root-package", "1.0.0"], ["escape", "1.0.0"]]),
+                false,
+                dependencyRoot,
+              );
+          };
+          assertEquals(
+            (await rewrite("separate-root-package")).includes(
+              toFileUrl(join(pkg, "index.cjs")).href,
+            ),
+            true,
+          );
+          await fs.writeTextFile(
+            join(pkg, "package.json"),
+            JSON.stringify({
+              exports: { ".": { import: "./index.cjs" }, "./feature": "./index.cjs" },
+            }),
+          );
+          for (const name of ["separate-root-package", "separate-root-package/feature"]) {
+            assertEquals(
+              (await rewrite(name)).includes(toFileUrl(join(pkg, "index.cjs")).href),
+              true,
+            );
+          }
+          await fs.writeTextFile(join(pkg, "package.json"), JSON.stringify({ main: "index.cjs" }));
+          for (const specifier of ["escape", "separate-root-package/escape.cjs"]) {
+            await assertRejects(
+              () => rewrite(specifier),
+              TypeError,
+              "Import escapes the project directory",
+            );
+          }
+        }
+      } finally {
+        await fs.remove(projectDir, { recursive: true });
+        await fs.remove(dependencyRoot, { recursive: true });
+        await fs.remove(outside, { recursive: true });
+      }
+    });
+  }
+});
+
+describe("compiled dependency-root ESM containment", () => {
+  denoIt("refuses symlinked ESM entries and subpaths outside the dependency root", async () => {
+    const root = await makeTempDir();
+    const outside = await makeTempDir();
+    try {
+      const pkg = join(root, "node_modules", "esm-root");
+      await fs.mkdir(pkg, { recursive: true });
+      await fs.writeTextFile(
+        join(pkg, "package.json"),
+        JSON.stringify({ type: "module", main: "index.js" }),
+      );
+      await fs.writeTextFile(join(outside, "outside.js"), "export default 1;");
+      await Deno.symlink(join(outside, "outside.js"), join(pkg, "index.js"));
+      await Deno.symlink(join(outside, "outside.js"), join(pkg, "escape.js"));
+      for (const name of ["esm-root", "esm-root/escape.js"]) {
+        const reader = await createProjectSourceSnapshot(root, adapter);
+        await assertRejects(
+          () =>
+            rewriteExternalImports(
+              `import value from "${name}";`,
+              root,
+              reader,
+              new Map([["esm-root", "1.0.0"]]),
+              { compiled: true, dependencyRoot: root },
+            ),
+          TypeError,
+          "Import escapes the project directory",
+        );
+      }
+    } finally {
+      await fs.remove(root, { recursive: true });
+      await fs.remove(outside, { recursive: true });
+    }
+  });
+});
+
+describe("dependency-root framework fallback", () => {
+  denoIt("refuses an installed framework export whose target escapes the root", async () => {
+    const root = await makeTempDir();
+    const outside = await makeTempDir();
+    try {
+      const pkg = join(root, "node_modules", "veryfront");
+      await fs.mkdir(pkg, { recursive: true });
+      await fs.writeTextFile(
+        join(pkg, "package.json"),
+        JSON.stringify({ exports: { "./extra": { import: "./escape.js" } } }),
+      );
+      await fs.writeTextFile(join(outside, "outside.js"), "export default 1;");
+      await Deno.symlink(join(outside, "outside.js"), join(pkg, "escape.js"));
+      const reader = await createProjectSourceSnapshot(root, adapter);
+      await assertRejects(
+        () =>
+          rewriteNodeExternalImports(
+            'import value from "veryfront/extra";',
+            root,
+            reader,
+            new Map(),
+            { dependencyRoot: root, loadRunningPackage: () => Promise.resolve(null) },
+          ),
+        TypeError,
+        "Import escapes the project directory",
+      );
+    } finally {
+      await fs.remove(root, { recursive: true });
+      await fs.remove(outside, { recursive: true });
+    }
   });
 });

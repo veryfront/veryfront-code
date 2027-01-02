@@ -37,6 +37,8 @@ export type APIRoute = Partial<Record<HTTPMethod, RouteHandler>> & {
 
 export interface LoadModuleOptions {
   projectDir: string;
+  /** Installed package root. Defaults to the project directory. */
+  dependencyRoot?: string;
   modulePath: string;
   adapter: RuntimeAdapter;
   config?: VeryfrontConfig;
