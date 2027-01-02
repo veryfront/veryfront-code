@@ -226,6 +226,7 @@ export async function fitRuntimeStepRequestToServedBudget<
     tools: request.runtimeTools,
     responseFormat: input.responseFormat,
     limit: servedLimit,
+    authoredOutputLimit: ceiling !== undefined && ceiling === servedLimit?.output,
     requestedOutputTokens,
     explicitOutputTokens: input.explicitOutputTokens,
     additionalOutputTokens: input.additionalOutputTokens,

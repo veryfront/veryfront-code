@@ -136,6 +136,10 @@ function isReadableSecurity(value: unknown): boolean {
   }
 }
 
+const getStepOutputTokensSchema = defineSchema((v) =>
+  v.number().int().positive().max(Number.MAX_SAFE_INTEGER)
+);
+
 /** Zod schema for get runtime agent markdown definition. */
 export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
   v.object({
@@ -153,7 +157,7 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
     temperature: v.number().min(0).max(2).optional(),
     parallelToolCalls: v.boolean().optional(),
     maxSteps: v.number().optional(),
-    maxStepOutputTokens: v.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+    maxStepOutputTokens: getStepOutputTokensSchema().optional(),
     /** The answers a workflow step asks the agent for (`AgentConfig.answers`). */
     answers: v.array(v.string().min(1)).optional(),
     providerTools: v.array(v.string().min(1)).optional(),
@@ -362,23 +366,37 @@ function parseMcpServers(value: unknown): RuntimeAgentMcpServerConfig[] {
   return value.map((server) => getRuntimeAgentMcpServerConfigSchema().parse(server));
 }
 
-/** Read only the `security` setting from an agent's Markdown source. */
-export function parseRuntimeAgentMarkdownSecurity(
+function readStepOutputTokens(attrs: Record<string, unknown>): unknown {
+  return readOptionalAlias(attrs, "max-step-output-tokens", "maxStepOutputTokens");
+}
+
+/** Read the settings the structured agent document leaves in its Markdown source. */
+export function parseRuntimeAgentMarkdownSourceFields(
   agentId: string,
   content: string,
   projectId?: string,
-): RuntimeAgentMarkdownDefinition["security"] {
-  if (!hasFrontmatter(content)) return undefined;
-  let attrs: Record<string, unknown> | undefined;
+): Pick<RuntimeAgentMarkdownDefinition, "security" | "maxStepOutputTokens"> {
+  if (!hasFrontmatter(content)) return {};
+  let attrs: Record<string, unknown>;
   try {
     attrs = extract<Record<string, unknown>>(content).attrs;
   } catch {
+    if (/max-step-output-tokens|maxStepOutputTokens/.test(content)) {
+      throw CONFIG_INVALID.create({ detail: "Cannot read maxStepOutputTokens from invalid YAML." });
+    }
     // Mask when frontmatter that cannot be read mentions the setting.
     return content.includes("filterStreamedPII")
-      ? { output: { filterStreamedPII: true } }
-      : undefined;
+      ? { security: { output: { filterStreamedPII: true } } }
+      : {};
   }
-  return normalizeAgentSecurityConfig(attrs?.security, agentId, projectId) || undefined;
+  const security = normalizeAgentSecurityConfig(attrs?.security, agentId, projectId);
+  const ceiling = readStepOutputTokens(attrs ?? {});
+  return {
+    ...(security ? { security } : {}),
+    ...(ceiling === undefined
+      ? {}
+      : { maxStepOutputTokens: getStepOutputTokensSchema().parse(ceiling) }),
+  };
 }
 
 /** Definition for parse runtime agent markdown. */
@@ -403,11 +421,7 @@ export function parseRuntimeAgentMarkdownDefinition(
   const temperature = typeof attrs.temperature === "number" ? attrs.temperature : undefined;
   const parallelToolCalls = readOptionalAlias(attrs, "parallel-tool-calls", "parallelToolCalls");
   const maxSteps = typeof attrs["max-steps"] === "number" ? attrs["max-steps"] : undefined;
-  const maxStepOutputTokens = readOptionalAlias(
-    attrs,
-    "max-step-output-tokens",
-    "maxStepOutputTokens",
-  );
+  const maxStepOutputTokens = readStepOutputTokens(attrs);
   const answers = Object.hasOwn(attrs, "answers")
     ? parseStringArray(attrs.answers, "answers")
     : undefined;

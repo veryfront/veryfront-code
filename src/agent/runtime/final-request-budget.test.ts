@@ -785,6 +785,26 @@ describe("final model request budget", () => {
     assertEquals(model.calls[0]?.maxOutputTokens, 512);
   });
 
+  it("names the authored limit when additive thinking leaves no output tokens", async () => {
+    const model = scriptedModel([{ text: "unexpected" }], {
+      modelId: "anthropic/claude-haiku-4-5",
+      provider: "anthropic",
+    });
+    const runtime = new AgentRuntime("bounded-thinking", {
+      model: model.modelId,
+      system: "Answer",
+      skills: false,
+      tools: {},
+      maxStepOutputTokens: 2_000,
+      resolveModelTransport: () => ({
+        model,
+        reasoning: { enabled: true, budgetTokens: 2_000 },
+      }),
+    });
+    await assertRejects(() => runtime.generate("Plan"), VeryfrontError, "maxStepOutputTokens");
+    assertEquals(model.callCount, 0);
+  });
+
   it("rolls back a turn when a native output override violates an authored ceiling", async () => {
     const model = scriptedModel([{ text: "unexpected" }], {
       modelId: "anthropic/claude-haiku-4-5",

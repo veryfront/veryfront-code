@@ -124,6 +124,8 @@ export type FinalRequestBudgetInput = {
   nativeTools?: { readonly value: unknown };
   responseFormat?: unknown;
   limit?: ServedRequestLimit;
+  /** Which limit to name when the authored ceiling is binding. */
+  authoredOutputLimit?: boolean;
   requestedOutputTokens: number;
   explicitOutputTokens?: boolean;
   /** Tokens the provider adds on top of the output request, such as a thinking budget. */
@@ -149,10 +151,11 @@ export function enforceFinalRequestBudget(
 ): { maxOutputTokens: number; estimatedInputTokens: number | null } {
   const estimate = inspectFinalRequestBudget(input);
   if (estimate.outputExceeded) {
+    const limitName = input.authoredOutputLimit ? "maxStepOutputTokens" : "the served output limit";
     throw AGENT_CONTEXT_WINDOW_EXCEEDED.create({
       detail: `Requested output ${
         input.requestedOutputTokens + (input.additionalOutputTokens ?? 0)
-      } exceeds the served output limit ${input.limit?.output}`,
+      } exceeds ${limitName} ${input.limit?.output}`,
     });
   }
   if (!estimate.fits) {

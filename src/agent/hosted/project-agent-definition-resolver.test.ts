@@ -346,6 +346,54 @@ describe("project agent definition document fields", () => {
     }
   });
 
+  it("preserves the step output ceiling from structured Markdown without replacing document fields", () => {
+    const read = (field: string) =>
+      toRuntimeAgentDefinitionFromAgentDocument(
+        {
+          ...DOCS.omitted_tools_markdown,
+          system_prompt: "Saved instructions.",
+          tool_ids: ["lookup"],
+          all_tools_enabled: false,
+          source: `---\n${field}\ntools: true\n---\nSource instructions.`,
+        },
+        DOCS.omitted_tools_markdown.id,
+      );
+    const definition = read("max-step-output-tokens: 16384");
+    assertEquals(definition.maxStepOutputTokens, 16_384);
+    assertEquals(definition.instructions, "Saved instructions.");
+    assertEquals(definition.tools, ["lookup"]);
+    assertEquals(read("maxStepOutputTokens: 512").maxStepOutputTokens, 512);
+    assertEquals("maxStepOutputTokens" in read(""), false);
+    assertThrows(
+      () => read("max-step-output-tokens: ["),
+      HostedChildAgentResolutionError,
+      "Cannot read maxStepOutputTokens",
+    );
+    assertThrows(() => read("max-step-output-tokens: 0"), HostedChildAgentResolutionError);
+    assertThrows(
+      () => read("maxStepOutputTokens: 512\nmax-step-output-tokens: 8192"),
+      HostedChildAgentResolutionError,
+    );
+  });
+
+  it("warns when a saved code agent names a step ceiling the resolver cannot read", () => {
+    const warnings: string[] = [];
+    __registerLogRecordEmitter((entry) => {
+      if (entry.level === "warn") warnings.push(entry.message);
+    });
+    try {
+      const definition = toRuntimeAgentDefinitionFromAgentDocument(
+        { ...DOCS.tool_ids_typescript, source: "agent({ maxStepOutputTokens: LIMIT })" },
+        DOCS.tool_ids_typescript.id,
+      );
+      assertEquals(definition.maxStepOutputTokens, undefined);
+      assertEquals(warnings.length, 1);
+      assert(warnings[0]?.includes("maxStepOutputTokens"));
+    } finally {
+      __resetLogRecordEmitterForTests();
+    }
+  });
+
   it("reads the streaming mask from the agent source and rejects an invalid one", () => {
     const read = (source: string, source_path: string) =>
       toRuntimeAgentDefinitionFromAgentDocument(
