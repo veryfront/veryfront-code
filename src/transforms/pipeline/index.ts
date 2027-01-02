@@ -134,6 +134,7 @@ async function validateFrameworkBundles(
   }
 
   const missing = await findMissingFrameworkBundlePaths(code, exists, {
+    requireKnownImports: true,
     onError: (path, error) => {
       logger.error("Framework bundle validation error", {
         path,

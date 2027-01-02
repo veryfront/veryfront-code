@@ -22,13 +22,18 @@ import { publishCacheFile } from "#veryfront/utils/cache-file-ops.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
 import { IMPORT_RESOLUTION_ERROR } from "#veryfront/errors";
 import { parseImports, replaceSpecifiers } from "../../../esm/lexer.ts";
-import { hashCodeHex } from "#veryfront/utils/hash-utils.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
+import { hashCodeHex } from "#veryfront/utils/hash-utils.ts";
 import { getHttpBundleCacheDir, getMdxEsmCacheDir } from "#veryfront/utils/cache-dir.ts";
 import { cacheHttpImportsToLocal } from "../../../esm/http-cache.ts";
 import { loadImportMap } from "#veryfront/modules/import-map/index.ts";
 import { getReactImportMap } from "../../../import-rewriter/url-builder.ts";
-import { extractFrameworkBundlePaths } from "../../../shared/framework-bundle-paths.ts";
+import {
+  collectFrameworkBundles,
+  extractFrameworkBundlePaths,
+  hasFrameworkBundle,
+  recordFrameworkBundle,
+} from "../../../shared/framework-bundle-paths.ts";
 import { findRelativeImports } from "./import-finder.ts";
 import {
   resolveRelativeFrameworkImport,
@@ -145,22 +150,11 @@ export function isCyclePlaceholder(code: string): boolean {
   return code.startsWith(CYCLE_PLACEHOLDER_PREFIX);
 }
 
-// Content-addressed paths have immutable imports. Eviction forces a fresh transform
-// instead of reading every generated module back from disk on a warm cache hit.
-const bundleImports = new LRUCache<string, string[]>({ maxEntries: 2000 });
-
 async function bundlesAvailable(paths: string[], ctx: TransformContext): Promise<boolean> {
   const verified = ctx.graphSources!.verifiedBundles ??= new Set<string>();
-  const pending = new Set(paths.filter((path) => !verified.has(path)));
-  // Set iteration visits newly added dependencies and stops at shared edges and cycles.
-  for (const path of pending) {
-    const imports = bundleImports.get(path);
-    if (!imports) return false;
-    for (const dependency of imports) {
-      if (!verified.has(dependency)) pending.add(dependency);
-    }
-  }
-  const files = await Promise.all([...pending].map(async (path) => {
+  const graph = collectFrameworkBundles(paths, verified);
+  for (const bundle of graph.values()) if (!bundle) return false;
+  const files = await Promise.all([...graph.keys()].map(async (path) => {
     try {
       return (await ctx.fs.stat(path)).isFile;
     } catch {
@@ -168,7 +162,7 @@ async function bundlesAvailable(paths: string[], ctx: TransformContext): Promise
     }
   }));
   if (!files.every(Boolean)) return false;
-  for (const path of pending) verified.add(path);
+  for (const path of graph.keys()) verified.add(path);
   return true;
 }
 
@@ -208,17 +202,13 @@ export async function cacheTransformedCode(
   return await frameworkWriteFlight.do(cachePath, async () => {
     await fs.mkdir(frameworkCacheDir, { recursive: true });
 
-    bundleImports.set(cachePath, extractFrameworkBundlePaths(transformed));
-
-    // Check if file already exists to avoid unnecessary writes
     if (await fs.exists(cachePath)) {
       logger.debug(`${LOG_PREFIX} Framework module cache hit`, { cachePath });
-      return cachePath;
+    } else {
+      await publishCacheFile(fs, cachePath, transformed);
+      logger.debug(`${LOG_PREFIX} Wrote framework module to cache`, { cachePath });
     }
-
-    await publishCacheFile(fs, cachePath, transformed);
-    logger.debug(`${LOG_PREFIX} Wrote framework module to cache`, { cachePath });
-
+    recordFrameworkBundle(cachePath, transformed);
     return cachePath;
   });
 }
@@ -825,6 +815,18 @@ async function transformFrameworkCodeUncoalesced(
   }
 }
 
+async function canReuseSpecifier(url: string, ctx: TransformContext): Promise<boolean> {
+  const path = fromFileUrl(url);
+  if (hasFrameworkBundle(path)) return await bundlesAvailable([path], ctx);
+  // The scoped specifier cache may outlive the import index. Only read its
+  // own entry, and require a complete graph for every referenced dependency.
+  try {
+    return await canReuseTransform(await ctx.fs.readTextFile(path), ctx);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Resolve a #veryfront/ import to a file:// path pointing to transformed JavaScript.
  * Recursively transforms dependencies and caches them for reuse.
@@ -858,7 +860,7 @@ export async function resolveAndTransformVeryfrontImport(
     );
     const cached = veryfrontTransformCache.get(transformKey);
     if (cached) {
-      if (await bundlesAvailable([fromFileUrl(cached)], ctx)) {
+      if (await canReuseSpecifier(cached, ctx)) {
         ctx.onProgress?.({ phase: "framework:specifier-cache-hit", filePath: sourcePath });
         return cached;
       }

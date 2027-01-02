@@ -15,6 +15,8 @@ import { stop as stopEsbuild } from "veryfront/extensions/bundler";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { LayoutApplicator } from "#veryfront/rendering/layouts/layout-applicator.ts";
 import { createLayoutComponentCache } from "#veryfront/rendering/layouts/utils/component-loader.ts";
+import { transformModuleCodeWithCache } from "#veryfront/rendering/orchestrator/module-loader/module-transform-cache.ts";
+import { prepareModuleESM } from "#veryfront/transforms/mdx/esm-module-loader/module-writer.ts";
 import { transformToESM } from "#veryfront/transforms/esm/index.ts";
 import { extractFrameworkBundlePaths } from "#veryfront/transforms/shared/framework-bundle-paths.ts";
 import { runWithCacheDir } from "#veryfront/utils/cache-dir.ts";
@@ -28,6 +30,79 @@ describe("legacy framework providers", () => {
     resetReactCache();
     await stopEsbuild();
   });
+
+  for (const reader of ["module cache", "pipeline cache", "MDX preparation"]) {
+    it(`restores a deleted child through the ${reader} for the same module`, async () => {
+      const restoreTransport = installOfflineReactTransportForTests();
+      try {
+        await withTempDir((projectDir) =>
+          runWithCacheDir(projectDir, async () => {
+            const adapter = createMockAdapter();
+            const projectId = crypto.randomUUID();
+            const reactVersion = REACT_DEFAULT_VERSION;
+            const fileContent = 'export { PageContextProvider } from "veryfront/context";';
+            const filePath = projectDir + "/page.ts";
+            const phases: string[] = [];
+            const transform = async () => {
+              if (reader === "module cache") {
+                const result = await transformModuleCodeWithCache({
+                  adapter,
+                  projectDir,
+                  fileContent,
+                  filePath,
+                  effectiveProjectId: projectId,
+                  mode: "production",
+                  onProgress: ({ phase }) => phases.push(phase),
+                  reactVersion,
+                });
+                return result.code;
+              }
+              return await transformToESM(fileContent, filePath, projectDir, adapter, {
+                projectId,
+                dev: false,
+                ssr: true,
+                reactVersion,
+                readFile: (path) =>
+                  path === filePath ? Promise.resolve(fileContent) : readTextFile(path),
+                onProgress: ({ phase }) => phases.push(phase),
+              });
+            };
+            const code = await transform();
+            if (reader !== "MDX preparation") {
+              assertEquals(await transform(), code);
+              assert(
+                phases.includes(
+                  reader === "pipeline cache" ? "pipeline:cache-hit" : "transform-cache:hit",
+                ),
+              );
+            }
+            const [entry] = extractFrameworkBundlePaths(code);
+            assert(entry);
+            const [child] = extractFrameworkBundlePaths(await readTextFile(entry));
+            assert(child);
+            const original = await readTextFile(child);
+            await remove(child);
+
+            if (reader === "MDX preparation") {
+              await prepareModuleESM(code, {
+                adapter,
+                projectDir,
+                projectId,
+                reactVersion,
+                contentSourceId: "release-test",
+                dependencyPinningCacheKey: "off",
+              });
+            } else {
+              assertEquals(await transform(), code);
+            }
+            assertEquals(await readTextFile(child), original);
+          })
+        );
+      } finally {
+        restoreTransport();
+      }
+    });
+  }
 
   it("restores a deleted server render context before rendering", async () => {
     const restoreTransport = installOfflineReactTransportForTests();
