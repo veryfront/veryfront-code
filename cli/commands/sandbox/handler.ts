@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import { stderr, stdout } from "node:process";
 import { getEnvironmentConfig } from "veryfront/config";
 import { INVALID_ARGUMENT } from "veryfront/errors";
@@ -27,7 +28,8 @@ export async function handleSandboxCommand(args: ParsedArgs): Promise<void> {
       detail: "Sandbox run streams directly to your terminal. Remove --json and --output.",
     });
   }
-  const root = await repositoryRoot(cwd());
+  const current = await realpath(cwd());
+  const root = await repositoryRoot(current);
   const project = id ? undefined : await resolveManagementConfigDetailsNoModule(root);
   if (project?.projectReferenceSource.kind === "inferred") {
     throw INVALID_ARGUMENT.create({
@@ -56,7 +58,7 @@ export async function handleSandboxCommand(args: ParsedArgs): Promise<void> {
   );
   const code = await runRemoteCommand(
     sandbox,
-    directory,
+    { root, cwd: current, remote: directory },
     args._.slice(3).map(String),
     (channel, data) => {
       (channel === "stdout" ? stdout : stderr).write(data);
