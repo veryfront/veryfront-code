@@ -26,13 +26,7 @@ export function createStreamedToolInputLimit(
   const pending = createPrivateMap<string, string>();
   let needsProviderFinish = false;
   const budget = createStreamRetentionBudget();
-  return function check(
-    part: RuntimeStreamPart | ProviderOutputTruncatedError,
-  ): RuntimeStreamPart[] | undefined {
-    if (part instanceof ProviderOutputTruncatedError) {
-      if (needsProviderFinish || !pending.size) return;
-      part = { type: "finish", finishReason: "length" };
-    }
+  function trackCall(part: RuntimeStreamPart) {
     switch (part?.type) {
       case "tool-input-start":
         if (part.providerExecuted === true || !local.has(part.toolName)) {
@@ -55,28 +49,12 @@ export function createStreamedToolInputLimit(
         if (id !== undefined) pending.delete(id);
         return;
       }
-      case "tool-input-delta":
-        if (!pending.has(part.id)) return;
-        if (!reserveStreamRetention(budget, part.delta, limits) && budget.bytes < limits.maxBytes) {
-          return;
-        }
-        // A local cutoff cannot attest to a sibling's execution or provider completion.
-        if (needsProviderFinish) {
-          throw new ProviderOutputTruncatedError({
-            provider: "runtime",
-            status: 200,
-            retryable: false,
-            message:
-              "Tool input reached the step output limit before the provider completed the batch.",
-          });
-        }
-        break;
-      case "finish":
-        if (part.finishReason !== "length" || !pending.size) return;
-        break;
-      default:
-        return;
     }
+  }
+
+  function rejectPending(
+    totalUsage?: Extract<RuntimeStreamPart, { type: "finish" }>["totalUsage"],
+  ) {
     const rejected: RuntimeStreamPart[] = [];
     for (const [toolCallId, toolName] of pending) {
       rejected.push({
@@ -95,8 +73,40 @@ export function createStreamedToolInputLimit(
     rejected.push({
       type: "finish",
       finishReason: "tool-calls",
-      ...(part.type === "finish" && part.totalUsage ? { totalUsage: part.totalUsage } : {}),
+      ...(totalUsage ? { totalUsage } : {}),
     });
     return rejected;
+  }
+
+  return function check(
+    part: RuntimeStreamPart | ProviderOutputTruncatedError,
+  ): RuntimeStreamPart[] | undefined {
+    if (part instanceof ProviderOutputTruncatedError) {
+      return !needsProviderFinish && pending.size ? rejectPending() : undefined;
+    }
+    if (part?.type === "finish") {
+      return part.finishReason === "length" && pending.size
+        ? rejectPending(part.totalUsage)
+        : undefined;
+    }
+    if (part?.type !== "tool-input-delta") {
+      trackCall(part);
+      return;
+    }
+    if (!pending.has(part.id)) return;
+    if (!reserveStreamRetention(budget, part.delta, limits) && budget.bytes < limits.maxBytes) {
+      return;
+    }
+    // A local cutoff cannot attest to a sibling's execution or provider completion.
+    if (needsProviderFinish) {
+      throw new ProviderOutputTruncatedError({
+        provider: "runtime",
+        status: 200,
+        retryable: false,
+        message:
+          "Tool input reached the step output limit before the provider completed the batch.",
+      });
+    }
+    return rejectPending();
   };
 }

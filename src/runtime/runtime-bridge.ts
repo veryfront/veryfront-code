@@ -1335,7 +1335,7 @@ function streamUsageToGenerateUsage(
 
 async function buildGenerateResultFromStream(
   stream: ReadableStream<unknown>,
-  checkInput?: ReturnType<typeof createStreamedToolInputLimit>,
+  checkInput?: ToolInputLimit,
 ): Promise<RuntimeGenerateTextResult> {
   let text = "";
   let reasoning = "";
@@ -1661,15 +1661,28 @@ function inputLimit(options: DirectTextOptions, tools: ModelCallTool[] | undefin
     : undefined;
 }
 
+type ToolInputLimit = ReturnType<typeof createStreamedToolInputLimit>;
+
+function recoverProviderTruncation(error: unknown, checkInput?: ToolInputLimit) {
+  if (!checkInput) throw error;
+  const wrapped = readRuntimeProviderStreamFailureCause(error);
+  const cause = wrapped.found ? wrapped.cause : error;
+  if (!(cause instanceof ProviderOutputTruncatedError)) throw error;
+  const rejection = checkInput(cause);
+  if (!rejection) throw error;
+  return rejection;
+}
+
 async function* mapReadableStream(
   stream: ReadableStream<unknown>,
-  checkInput?: ReturnType<typeof createStreamedToolInputLimit>,
+  checkInput?: ToolInputLimit,
 ): AsyncIterable<unknown> {
   const reader = stream.getReader();
   let completed = false;
   let cleanupContinuesInBackground = false;
 
   const cancel = () => {
+    if (cleanupContinuesInBackground) return;
     // Cleanup may stall. Only cancel this provider attempt, leaving the run live.
     cleanupContinuesInBackground = true;
     void reader.cancel().catch(() => {}).finally(() => reader.releaseLock());
@@ -1677,40 +1690,24 @@ async function* mapReadableStream(
 
   try {
     while (true) {
-      let part: ReadableStreamReadResult<unknown>;
-      try {
-        part = await reader.read();
-      } catch (error) {
-        if (!checkInput) throw error;
-        const wrapped = readRuntimeProviderStreamFailureCause(error);
-        const cause = wrapped.found ? wrapped.cause : error;
-        if (!(cause instanceof ProviderOutputTruncatedError)) throw error;
-        const rejection = checkInput(cause);
-        if (!rejection) throw error;
-        completed = true;
-        for (const result of rejection) yield result;
-        return;
-      }
+      const part = await reader.read();
       if (part.done) {
         completed = true;
         return;
       }
-
-      try {
-        const value = materializeProviderStreamPart(part.value) as RuntimeStreamPart;
-        const rejection = checkInput?.(value);
-        if (!rejection) {
-          yield value;
-          continue;
-        }
-        if (value.type !== "finish") cancel();
-        for (const result of rejection) yield result;
-        if (cleanupContinuesInBackground) return;
-      } catch (error) {
-        if (!cleanupContinuesInBackground) cancel();
-        throw error;
+      const value = materializeProviderStreamPart(part.value) as RuntimeStreamPart;
+      const rejection = checkInput?.(value);
+      if (!rejection) {
+        yield value;
+        continue;
       }
+      if (value.type !== "finish") cancel();
+      yield* rejection;
+      if (cleanupContinuesInBackground) return;
     }
+  } catch (error) {
+    cancel();
+    yield* recoverProviderTruncation(error, checkInput);
   } finally {
     if (!cleanupContinuesInBackground) {
       try {
