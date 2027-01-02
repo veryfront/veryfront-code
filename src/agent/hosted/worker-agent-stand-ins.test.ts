@@ -2,8 +2,10 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { clearModelProviders, registerModelProvider } from "#veryfront/provider";
-import { agent } from "#veryfront/agent/factory.ts";
-import type { Agent } from "#veryfront/agent/types.ts";
+import { agent, generateAgentRequest, streamAgentRequest } from "#veryfront/agent/factory.ts";
+import { generateAgentInvocation } from "#veryfront/agent/request-calls.ts";
+import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
+import type { Agent, AgentConfig } from "#veryfront/agent/types.ts";
 import type { Resource } from "#veryfront/resource";
 import type { Prompt } from "#veryfront/prompt";
 import { JSON_VALUE_MAX_STRING_BYTES } from "#veryfront/schemas/json-value.ts";
@@ -11,6 +13,7 @@ import { createRuntimeAgentDefinitionFromAgent } from "#veryfront/agent/project/
 import { runWorkerAgentWork } from "./worker-agent-work.ts";
 import {
   assertWorkerAgentSupported,
+  checkAgentWhenStarted,
   describeWorkerToolRefusal,
   getWorkerToolInputCheck,
   loadWorkerAgentModule,
@@ -154,6 +157,201 @@ describe("project worker agent answers", () => {
     const standIn = loaded.triage as Agent;
     assertWorkerAgentSupported(standIn);
     assertEquals(standIn.config.answers, ["Urgent", "Normal", "Low"]);
+  });
+});
+
+describe("project worker plain agent settings", () => {
+  const define = (settings: Partial<AgentConfig>) =>
+    agent({
+      id: "worker-plain-agent",
+      model: "plain/model",
+      system: "Help.",
+      skills: false,
+      ...settings,
+    });
+
+  async function loadStandIn(authored: Agent): Promise<Agent> {
+    const standIn = (await loadFromWorker({ authored })).authored as Agent;
+    checkAgentWhenStarted(standIn);
+    return standIn;
+  }
+
+  /** Runs `start` against a model that answers every call, and returns what the model was sent. */
+  async function recordCalls(start: () => Promise<unknown>) {
+    const model = scriptedModel(
+      Array.from({ length: 8 }, () => ({ text: "Noted." })),
+      { modelId: "plain/model" },
+    );
+    registerModelProvider("plain", () => model);
+    try {
+      await start();
+      return {
+        conversations: model.calls.map(({ prompt }) =>
+          ["first", "second", "third"].filter((text) => JSON.stringify(prompt).includes(text))
+        ),
+        // The clock at the end differs between calls.
+        systemPrompts: model.systemPrompts().map((prompt) => prompt.split("<runtime_context>")[0]),
+        outputTokens: model.calls.map(({ maxOutputTokens }) => maxOutputTokens),
+      };
+    } finally {
+      clearModelProviders();
+    }
+  }
+
+  const inTurn = async (start: (input: string) => Promise<unknown>) => {
+    for (const input of ["first", "second", "third"]) await start(input);
+  };
+
+  for (
+    const [memory, direct] of [
+      [{ type: "conversation", maxMessages: 50 }, [["first"], ["first", "second"], [
+        "first",
+        "second",
+        "third",
+      ]]],
+      [{ type: "buffer", maxMessages: 2 }, [["first"], ["second"], ["third"]]],
+      [{ type: "conversation", enabled: false }, [["first"], ["second"], ["third"]]],
+    ] satisfies [AgentConfig["memory"], string[][]][]
+  ) {
+    it(`shares a conversation only where the agent itself does with ${JSON.stringify(memory)}`, async () => {
+      const authored = define({ memory });
+      for (const target of [authored, await loadStandIn(authored)]) {
+        await target.clearMemory();
+        const calls = await recordCalls(() => inTurn((input) => target.generate({ input })));
+        assertEquals(calls.conversations, direct);
+
+        // A request never sees direct calls, another request or one it overlaps.
+        const alone = [["first"], ["second"], ["third"]];
+        const requests = await recordCalls(() =>
+          inTurn((input) => generateAgentRequest(target, { input }))
+        );
+        assertEquals(requests.conversations, alone);
+        const overlapping = await recordCalls(() =>
+          Promise.all(
+            ["first", "second", "third"].map(async (input) => {
+              const stream = await streamAgentRequest(target, { input });
+              await stream.toDataStreamResponse().text();
+            }),
+          )
+        );
+        assertEquals(overlapping.conversations.toSorted(), alone);
+      }
+    });
+  }
+
+  it("keeps the memory of each loaded module apart", async () => {
+    const authored = define({ memory: { type: "conversation" } });
+    const [one, other] = [await loadStandIn(authored), await loadStandIn(authored)];
+    const calls = await recordCalls(async () => {
+      await one.generate({ input: "first" });
+      await other.generate({ input: "second" });
+    });
+    assertEquals(calls.conversations, [["first"], ["second"]]);
+  });
+
+  it("applies context, edge and memory limits as the agent itself does", async () => {
+    const edge = { enabled: true, maxSteps: 1 };
+    const authored = define({
+      edge,
+      memory: { type: "conversation", maxTokens: 321 },
+      projectContext: { projectId: "docs-project", branchId: "draft" },
+      environmentContext: "Region: north",
+    });
+    const standIn = await loadStandIn(authored);
+    assertEquals(standIn.config.edge, edge);
+    const expected = await recordCalls(() => authored.generate({ input: "first" }));
+    assertEquals(
+      await recordCalls(() => standIn.generate({ input: "first" })),
+      expected,
+    );
+    assertEquals(expected.outputTokens, [321]);
+    assertEquals(expected.systemPrompts[0]?.includes('project_reference: "docs-project"'), true);
+    assertEquals(expected.systemPrompts[0]?.includes("Region: north"), true);
+  });
+
+  it("stops at the step limit of edge", async () => {
+    const lookup = tool({
+      id: "worker-plain-lookup",
+      description: "Look up a record.",
+      inputSchema: defineSchema((v) => v.object({}))(),
+      execute: () => "found",
+    });
+    const authored = define({
+      edge: { enabled: true, maxSteps: 2 },
+      maxSteps: 5,
+      tools: { lookup },
+    });
+    for (const target of [authored, await loadStandIn(authored)]) {
+      const model = scriptedModel(
+        Array.from({ length: 5 }, (_, index) => ({
+          toolCalls: [{ id: `call-${index}`, name: "lookup", input: {} }],
+        })),
+        { modelId: "plain/model" },
+      );
+      registerModelProvider("plain", () => model);
+      try {
+        await target.generate({ input: "first" }).catch(() => undefined);
+      } finally {
+        clearModelProviders();
+      }
+      assertEquals(model.callCount, 2);
+    }
+  });
+
+  for (
+    const [name, value] of [
+      ["memory", { type: "redis" }],
+      ["memory", { type: "conversation", maxMessages: -1 }],
+      ["memory", "conversation"],
+      ["edge", { enabled: true, maxSteps: 0 }],
+      ["edge", { enabled: "yes" }],
+      ["projectContext", { projectId: 7 }],
+      ["projectContext", ["docs-project"]],
+      ["environmentContext", { region: "north" }],
+      ["environmentContext", []],
+      ["mcpServers", [{ kind: "veryfront-api" }]],
+    ] as const
+  ) {
+    it(`refuses ${name} set to ${JSON.stringify(value)}`, async () => {
+      const loaded = await loadWorkerAgentModule(() =>
+        Promise.resolve({
+          items: [{
+            kind: "agent",
+            exportNames: ["default"],
+            config: { id: "worker-invalid-agent", system: "Help.", skills: false, [name]: value },
+            systemFunction: false,
+            inlineTools: {},
+            unsupported: [],
+          }],
+        })
+      );
+      const standIn = loaded.default as Agent;
+      assertEquals(Object.hasOwn(standIn.config, name), false);
+      await assertRejects(
+        () => Promise.resolve().then(() => assertWorkerAgentSupported(standIn)),
+        Error,
+        `cannot run in a project worker: ${name}`,
+      );
+    });
+  }
+
+  it("refuses every start of an agent with memory whose tool cannot run", async () => {
+    const decides = tool({
+      id: "worker-plain-decides",
+      description: "Decide.",
+      inputSchema: defineSchema((v) => v.object({}))(),
+      approval: () => "not-required",
+      execute: () => "decided",
+    });
+    const standIn = await loadStandIn(
+      define({ memory: { type: "conversation" }, tools: { decides } }),
+    );
+    for (const start of [generateAgentInvocation, generateAgentRequest, streamAgentRequest]) {
+      const { conversations } = await recordCalls(() =>
+        assertRejects(() => start(standIn, { input: "first" }), Error, "approval function")
+      );
+      assertEquals(conversations, []);
+    }
   });
 });
 

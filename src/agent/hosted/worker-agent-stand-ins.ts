@@ -20,7 +20,9 @@ import { agent as createAgent } from "#veryfront/agent/factory.ts";
 import { isNativeRunEventName } from "#veryfront/agent/ag-ui/native-run-events.ts";
 import { agUiSseEventTypes } from "#veryfront/agent/ag-ui/sse-parser.ts";
 import { getAgent } from "#veryfront/agent/composition/index.ts";
+import { getAgentRequestCalls, registerAgentRequestCalls } from "#veryfront/agent/request-calls.ts";
 import { resolveVisibleRegistryTool } from "#veryfront/agent/runtime/tool-helpers.ts";
+import { getEdgeConfigSchema, getMemoryConfigSchema } from "#veryfront/agent/schemas/index.ts";
 import type { Agent, AgentConfig, AgentSystem } from "#veryfront/agent/types.ts";
 import type { Prompt } from "#veryfront/prompt";
 import { prompt as createPrompt } from "#veryfront/prompt/factory.ts";
@@ -114,6 +116,26 @@ const SUPPORTED_AGENT_SETTINGS: ReadonlySet<string> = new Set(
     "version",
   ] satisfies (keyof RuntimeAgentConfig | "version")[],
 );
+
+const getProjectContextSchema = defineSchema((v) =>
+  v.object({ projectId: v.string(), branchId: v.string().nullable().optional() })
+);
+const getEnvironmentContextSchema = defineSchema((v) => v.string());
+const getEmptyListSchema = defineSchema((v) => v.array(v.unknown()).max(0));
+
+/** Supported settings that take effect only in the form given here. Any other form is refused. */
+const CHECKED_AGENT_SETTINGS = {
+  memory: getMemoryConfigSchema,
+  edge: getEdgeConfigSchema,
+  projectContext: getProjectContextSchema,
+  environmentContext: getEnvironmentContextSchema,
+  // An empty list turns the default servers off, so it differs from no list.
+  mcpServers: getEmptyListSchema,
+} satisfies { [Key in keyof AgentConfig]?: unknown };
+
+function isCheckedSetting(key: string): key is keyof typeof CHECKED_AGENT_SETTINGS {
+  return Object.hasOwn(CHECKED_AGENT_SETTINGS, key);
+}
 
 function readUnsupported(value: Agent | Tool): readonly string[] {
   return (value as { [UNSUPPORTED]?: readonly string[] })[UNSUPPORTED] ?? [];
@@ -349,8 +371,14 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
   const config: Omit<Partial<AgentConfig>, "outputSchema"> & Record<string, unknown> = {};
   for (const [key, value] of Object.entries(description.config)) {
     if (SUPPORTED_AGENT_SETTINGS.has(key)) config[key] = value;
-    // An empty list asks for nothing.
-    else if (!Array.isArray(value) || value.length > 0) unsupported.push(key);
+    else if (isCheckedSetting(key)) {
+      const checked = CHECKED_AGENT_SETTINGS[key]().safeParse(value);
+      if (checked.success) Object.assign(config, { [key]: checked.data });
+      else unsupported.push(key);
+    } else if (!Array.isArray(value) || value.length > 0) {
+      // An empty list of any other setting asks for nothing.
+      unsupported.push(key);
+    }
   }
   if (description.systemFunction) {
     config.system = async () => {
@@ -401,6 +429,15 @@ export function checkAgentWhenStarted(agent: Agent): void {
     stream: checked(stream),
     respond: checked(respond),
   });
+  // Steps and requests start an agent with memory through these instead.
+  const calls = getAgentRequestCalls(agent);
+  if (calls) {
+    registerAgentRequestCalls(agent, {
+      hasMemory: calls.hasMemory,
+      generate: checked(calls.generate),
+      stream: checked(calls.stream),
+    });
+  }
 }
 
 function createStandIn(
