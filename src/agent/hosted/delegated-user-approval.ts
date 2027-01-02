@@ -444,6 +444,12 @@ export type DelegatedApprovalDescription<Executed> = {
    */
   executed: (body: unknown, approved: boolean) => Executed;
   /**
+   * What the model is told when the approved action answered with a success the
+   * API counts as failed, from its JSON body: it ran and did not do what was
+   * asked. Undefined says only that no success was recorded.
+   */
+  unsuccessful?: (body: unknown) => string | undefined;
+  /**
    * What the model is told when the API refuses the request (a 4xx other than
    * the approval itself) before a card opens or when the approved action
    * runs, from the refusal's status and problem `slug`. Undefined keeps the
@@ -519,6 +525,8 @@ function approvalOutcome<Executed>(
         }`,
       );
     }
+    const known = describe.unsuccessful?.(ownValue(outcome.result, "body"));
+    if (known !== undefined) throw new Error(known);
     throw checkFirstFailure(
       `The person approved ${action}, but Veryfront did not record that it succeeded.`,
     );
