@@ -855,78 +855,74 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         await fs.remove(dependencyRoot, { recursive: true });
       }
     });
-    denoIt(
-      "bundles installed React and its relative files through the dependency boundary",
-      async () => {
-        const projectDir = await makeTempDir();
-        const dependencyRoot = await makeTempDir();
-        try {
-          await fs.writeTextFile(
-            join(projectDir, "package.json"),
-            JSON.stringify({ dependencies: { react: "1" } }),
-          );
-          const pkg = join(dependencyRoot, "node_modules", "react");
-          await fs.mkdir(pkg, { recursive: true });
-          await fs.writeTextFile(
-            join(pkg, "package.json"),
-            JSON.stringify({ name: "react", type: "module", main: "index.js" }),
-          );
-          await fs.writeTextFile(join(pkg, "index.js"), 'export { default } from "./value.js";');
-          await fs.mkdir(join(pkg, "node_modules", "scheduler"), { recursive: true });
-          await fs.writeTextFile(
-            join(pkg, "node_modules", "scheduler", "package.json"),
-            JSON.stringify({
-              name: "scheduler",
-              type: "module",
-              exports: { import: "./index.js" },
-            }),
-          );
-          await fs.writeTextFile(
-            join(pkg, "node_modules", "scheduler", "index.js"),
-            'export default "dependency-react";',
-          );
-          await fs.writeTextFile(join(pkg, "value.js"), 'export { default } from "scheduler";');
-          const modulePath = join(projectDir, "handler.ts");
-          await fs.writeTextFile(
-            modulePath,
-            'import value from "react"; export const GET = () => new Response(value);',
-          );
-          assertEquals(
-            await getText(
-              await loadHandlerModule({ projectDir, modulePath, adapter, dependencyRoot }),
-            ),
-            "dependency-react",
-          );
-          await fs.writeTextFile(
-            join(pkg, "value.js"),
-            'import "node:vm"; export default "blocked";',
-          );
-          const forbidden = join(projectDir, "forbidden.ts");
-          await fs.writeTextFile(
-            forbidden,
-            'import value from "react"; export const GET = () => new Response(value);',
-          );
-          await assertRejects(() =>
-            loadHandlerModule({ projectDir, modulePath: forbidden, adapter, dependencyRoot })
-          );
-          await fs.remove(join(pkg, "value.js"));
-          const outside = join(projectDir, "outside.js");
-          await fs.writeTextFile(outside, 'export default "outside";');
-          await Deno.symlink(outside, join(pkg, "value.js"));
-          const escaping = join(projectDir, "escaping.ts");
-          await fs.writeTextFile(
-            escaping,
-            'import value from "react"; export const GET = () => new Response(value);',
-          );
-          await assertRejects(() =>
-            loadHandlerModule({ projectDir, modulePath: escaping, adapter, dependencyRoot })
-          );
-        } finally {
-          await fs.remove(projectDir, { recursive: true });
-          await fs.remove(dependencyRoot, { recursive: true });
-        }
-      },
-    );
+    for (const specifier of ["../value.js", "#value"]) {
+      denoIt(
+        `bundles installed React through ${specifier} and validates the target`,
+        async () => {
+          const projectDir = await makeTempDir();
+          const dependencyRoot = await makeTempDir();
+          try {
+            await fs.writeTextFile(
+              join(projectDir, "package.json"),
+              JSON.stringify({ dependencies: { react: "1" } }),
+            );
+            const pkg = join(dependencyRoot, "node_modules", "react");
+            await fs.mkdir(join(pkg, "lib"), { recursive: true });
+            await fs.writeTextFile(
+              join(pkg, "package.json"),
+              JSON.stringify({
+                name: "react",
+                type: "module",
+                main: "lib/index.js",
+                imports: { "#value": "./value.js" },
+              }),
+            );
+            await fs.writeTextFile(
+              join(pkg, "lib", "index.js"),
+              `export { default } from "${specifier}";`,
+            );
+            await fs.mkdir(join(pkg, "node_modules", "scheduler"), { recursive: true });
+            await fs.writeTextFile(
+              join(pkg, "node_modules", "scheduler", "package.json"),
+              JSON.stringify({
+                name: "scheduler",
+                type: "module",
+                exports: { import: "./index.js" },
+              }),
+            );
+            await fs.writeTextFile(
+              join(pkg, "node_modules", "scheduler", "index.js"),
+              'export default "dependency-react";',
+            );
+            await fs.writeTextFile(join(pkg, "value.js"), 'export { default } from "scheduler";');
+            const load = async (file: string) => {
+              const modulePath = join(projectDir, file);
+              await fs.writeTextFile(
+                modulePath,
+                'import value from "react"; export const GET = () => new Response(value);',
+              );
+              return loadHandlerModule({ projectDir, modulePath, adapter, dependencyRoot });
+            };
+            const target = join(pkg, "value.js");
+            assertEquals(await getText(await load("handler.ts")), "dependency-react");
+            await fs.writeTextFile(target, 'import "node:vm"; export default "blocked";');
+            await assertRejects(() => load("forbidden.ts"), Error, "node:vm");
+            await fs.remove(target);
+            const outside = join(projectDir, "outside.js");
+            await fs.writeTextFile(outside, 'export default "outside";');
+            await Deno.symlink(outside, target);
+            await assertRejects(
+              () => load("escaping.ts"),
+              Error,
+              "Import escapes the project directory",
+            );
+          } finally {
+            await fs.remove(projectDir, { recursive: true });
+            await fs.remove(dependencyRoot, { recursive: true });
+          }
+        },
+      );
+    }
     denoIt("loads root-only packages and separates cached builds by root", async () => {
       const projectDir = await makeTempDir();
       const roots = [await makeTempDir(), await makeTempDir()];

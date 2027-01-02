@@ -183,6 +183,15 @@ export async function loadVeryfrontExportsMap(
   }
 }
 
+/** Resolve a filename only. The caller validates the target against its source snapshot. */
+export async function resolveNativePackagePath(
+  importer: string,
+  specifier: string,
+): Promise<string> {
+  const { createRequire } = await import("node:module");
+  return createRequire(importer).resolve(specifier);
+}
+
 export async function rewriteNodeExternalImports(
   code: string,
   projectDir: string,
@@ -233,9 +242,10 @@ export async function rewriteNodeExternalImports(
       }
       if (!entry || manifest.exports === undefined) {
         try {
-          const { createRequire } = await import("node:module");
-          const require = createRequire(pathHelper.join(dependencyRoot, "package.json"));
-          const resolved = require.resolve(specifierPath);
+          const resolved = await resolveNativePackagePath(
+            pathHelper.resolve(dependencyRoot, "package.json"),
+            specifierPath,
+          );
           await fs.readTextFile(resolved);
           const canonicalRoot = await realPath(dependencyRoot);
           const logical = pathHelper.resolve(
@@ -247,7 +257,6 @@ export async function rewriteNodeExternalImports(
           continue;
         } catch (error) {
           rethrowProjectBoundaryViolation(error);
-          if (!entry) continue;
         }
       }
       if (!entry) continue;

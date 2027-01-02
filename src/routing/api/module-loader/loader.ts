@@ -112,6 +112,7 @@ import {
   NODE_BUILTINS,
   readProjectDependencies,
   resolveEsmUserDependencies,
+  resolveNativePackagePath,
   rewriteCompiledBinaryVeryfrontImports,
   rewriteExternalImports,
 } from "./external-import-rewriter.ts";
@@ -2597,6 +2598,29 @@ async function installedPackageManifest(
   throw new TypeError(`Package not installed: ${name}`);
 }
 
+async function resolveInstalledImport(
+  source: ProjectSourceSnapshot,
+  root: string,
+  importer: string,
+  specifier: string,
+  requireCall: boolean,
+): Promise<string | null> {
+  // Package imports belong to the importing package's scope, not a node_modules entry.
+  if (specifier.startsWith("#")) return resolveNativePackagePath(importer, specifier);
+
+  const parts = specifier.split("/");
+  const name = specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
+  const { packageDir, manifest } = await installedPackageManifest(source, root, importer, name);
+  if (!requireCall && manifest.exports !== undefined) {
+    const subpath = specifier.slice(name.length);
+    const exportKey = subpath ? `.${subpath}` : ".";
+    let entry = resolvePackageExportPath(manifest.exports, exportKey);
+    if (!entry && exportKey === ".") entry = pickPackageExportEntry(manifest.exports);
+    if (entry) return resolveContainedPackagePath(packageDir, entry);
+  }
+  return resolveNativePackagePath(importer, specifier);
+}
+
 function createInstalledDependencyPlugin(
   source: ProjectSourceSnapshot,
   root: string,
@@ -2624,26 +2648,13 @@ function createInstalledDependencyPlugin(
         if (args.path.startsWith("node:") || NODE_BUILTINS.some((name) => name === args.path)) {
           return { path: args.path, external: true };
         }
-        const { createRequire } = await import("node:module");
-        const require = createRequire(args.importer);
-        const parts = args.path.split("/");
-        const name = args.path.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
-        const { packageDir, manifest } = await installedPackageManifest(
+        const target = await resolveInstalledImport(
           source,
           root,
           args.importer,
-          name,
+          args.path,
+          args.kind === "require-call",
         );
-        const subpath = args.path.slice(name.length);
-        const exportKey = subpath ? `.${subpath}` : ".";
-        let entry: string | null = null;
-        if (args.kind !== "require-call" && manifest.exports !== undefined) {
-          entry = resolvePackageExportPath(manifest.exports, exportKey);
-          if (!entry && exportKey === ".") entry = pickPackageExportEntry(manifest.exports);
-        }
-        const target = entry
-          ? resolveContainedPackagePath(packageDir, entry)
-          : require.resolve(args.path);
         if (!target) return projectBoundaryError(args.path, root);
         await source.readTextFile(target);
         const canonicalModules = await realPath(pathHelper.resolve(root, "node_modules"));
@@ -3038,24 +3049,24 @@ async function buildTranspiledModuleSourceUncached(options: {
 
       const dataImports = inertComponentImports ? new DataImportChecks() : undefined;
       const release = workerRender || inertComponentImports ? requestedRelease() : undefined;
-      const prepareSource: PrepareProjectSource = async (filePath, contents) => {
+      const prepareSource = async (
+        filePath: string,
+        contents: string,
+        snapshot = sourceSnapshot,
+      ) => {
         // JSON is parsed as data and cannot execute imports.
         if (isJSONModulePath(filePath)) return contents;
         contents = projectDependencySource(filePath, contents);
         // Content of a dependency is compiled here like the project's own.
-        const isRenderSource = options.renderSources !== undefined &&
-          (/\.mdx?$/i.test(filePath) ||
-            ((options.dependencyRoot === undefined ||
-              isWithinDirectory(pathHelper.resolve(projectDir), filePath)) &&
-              await isProjectOwnFile(sourceSnapshot, filePath)));
+        const isRenderSource = options.renderSources !== undefined && snapshot === sourceSnapshot &&
+          (/\.mdx?$/i.test(filePath) || await isProjectOwnFile(snapshot, filePath));
         if (options.renderSources && isRenderSource) {
           options.renderSources.set(filePath, contents);
         }
         const path = projectModuleLabel(filePath, projectDir);
         const own = (acceptVariableKeys || !!dataImports || !!release) &&
-          ((options.dependencyRoot === undefined ||
-            isWithinDirectory(pathHelper.resolve(projectDir), filePath)) &&
-            await isProjectOwnFile(sourceSnapshot, filePath));
+          snapshot === sourceSnapshot &&
+          await isProjectOwnFile(snapshot, filePath);
         let reuse = release &&
           sourceChecks.reuse(release, { kind: pathHelper.extname(filePath), own });
         const scan = await validateHTTPImports(contents, allowedHosts, {
@@ -3078,10 +3089,12 @@ async function buildTranspiledModuleSourceUncached(options: {
                 analyze.analyzePatterns(contents, options, reuse),
             },
           ),
-        }).catch(recordProjectRejection(sourceSnapshot, filePath));
-        sourceSnapshot.readAhead(importedProjectFiles(scan, filePath, projectDir));
+        }).catch(recordProjectRejection(snapshot, filePath));
+        if (snapshot === sourceSnapshot) {
+          snapshot.readAhead(importedProjectFiles(scan, filePath, projectDir));
+        }
         await validateBundledLocalWorkerEntries({
-          sourceSnapshot,
+          sourceSnapshot: snapshot,
           projectDir,
           routeModulePath: resolvedPath,
           modulePath: filePath,
@@ -3261,6 +3274,12 @@ async function buildTranspiledModuleSourceUncached(options: {
             ]
             : []),
           createRouteRuntimeShimPlugin(routeRuntimeShim),
+          ...(options.dependencyRoot !== undefined
+            ? [
+              createInstalledDependencyPlugin(dependencySource, dependencyRoot, (path, contents) =>
+                prepareSource(path, contents, dependencySource)),
+            ]
+            : []),
           ...(commonJSDeps.size > 0 ? [createNativeCommonJSPlugin(commonJSDeps)] : []),
           createImportMapPlugin({
             projectDir,
@@ -3277,9 +3296,6 @@ async function buildTranspiledModuleSourceUncached(options: {
             projectDir,
             prepareSource,
           ),
-          ...(options.dependencyRoot !== undefined
-            ? [createInstalledDependencyPlugin(dependencySource, dependencyRoot, prepareSource)]
-            : []),
           createAdapterResolvePlugin(
             sourceSnapshot,
             projectDir,
