@@ -3,6 +3,7 @@ import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join, resolve, toFileUrl } from "#veryfront/compat/path";
 import {
+  FRAMEWORK_EMBEDDED_SRC_DIR,
   FRAMEWORK_ROOT,
   FRAMEWORK_SRC_DIR,
 } from "#veryfront/platform/compat/framework-source-resolver.ts";
@@ -48,6 +49,13 @@ describe("captured framework references", () => {
       resolveCapturedFrameworkReference(
         "../../_dnt.shims.js",
         join(FRAMEWORK_SRC_DIR, "react/server-render-context.js"),
+      ),
+      "/_vf_modules/_veryfront/_dnt.shims.js",
+    );
+    assertEquals(
+      resolveCapturedFrameworkReference(
+        "../../_dnt.shims.js",
+        join(FRAMEWORK_EMBEDDED_SRC_DIR, "react/server-render-context.js.src"),
       ),
       "/_vf_modules/_veryfront/_dnt.shims.js",
     );

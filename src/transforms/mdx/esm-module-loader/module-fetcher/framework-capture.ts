@@ -3,6 +3,7 @@ import {
   FRAMEWORK_EMBEDDED_SRC_DIR,
   FRAMEWORK_ROOT,
   FRAMEWORK_SRC_DIR,
+  getOriginalFrameworkSourcePath,
 } from "#veryfront/platform/compat/framework-source-resolver.ts";
 import { PUBLISHED_RUNTIME_HELPERS } from "#veryfront/platform/compat/published-runtime-helpers.ts";
 import { getDenoRuntime, isDenoCompiled } from "#veryfront/platform/compat/runtime.ts";
@@ -44,8 +45,9 @@ export function resolveCapturedFrameworkReference(
   if (!specifier.startsWith("./") && !specifier.startsWith("../")) return undefined;
   const { path, suffix } = splitSpecifierSuffix(specifier);
   const target = resolve(dirname(from), path);
+  const originalTarget = resolve(dirname(getOriginalFrameworkSourcePath(from)), path);
   for (const helper of PUBLISHED_RUNTIME_HELPERS) {
-    if (target === publishedRuntimeHelperPath(helper)) {
+    if (originalTarget === publishedRuntimeHelperPath(helper)) {
       return `/_vf_modules/_veryfront/${helper}${suffix}`;
     }
   }
