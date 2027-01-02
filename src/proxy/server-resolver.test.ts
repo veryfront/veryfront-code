@@ -1278,6 +1278,37 @@ Deno.test("cached dedicated assignment resolution", async (t) => {
     }
   });
 
+  await t.step("uses the shared pool until the first server has started", async () => {
+    const { state, resolver } = createCached();
+    try {
+      state.answer = () => Response.json({ assignment: "starting", server: null });
+      assertEquals(await resolver.resolve("env"), null);
+      assertEquals(await resolver.resolve("env"), null);
+      assertEquals(state.calls, 1);
+      state.now = 1_000;
+      state.answer = () => Response.json(running);
+      assertEquals(await resolver.resolve("env"), DEDICATED);
+      // A server that has run once is never replaced by the shared pool.
+      state.now = 31_000;
+      state.answer = () => Response.json(unavailable);
+      await refuses(resolver);
+    } finally {
+      resolver.close();
+    }
+  });
+
+  await t.step("strict routing refuses while the first server starts", async () => {
+    const resolver = new ServerResolver("https://api.example.com", "", "", 0, {
+      requireAssignment: true,
+      fetchImpl: () => Promise.resolve(Response.json({ assignment: "starting", server: null })),
+    });
+    try {
+      await refuses(resolver);
+    } finally {
+      resolver.close();
+    }
+  });
+
   await t.step("uses the last confirmed answer while lookups fail", async () => {
     for (
       const [answer, target, limit] of [
@@ -1350,7 +1381,7 @@ Deno.test("cached dedicated assignment resolution", async (t) => {
         () => new Response("{", { headers: { "content-type": "application/json" } }),
         () => new Response("<html>", { headers: { "content-type": "text/html" } }),
         unavailable,
-        { assignment: "starting", server: null },
+        { assignment: "starting", server: running.server },
         { server: null },
         { ...running, server: { ...running.server, status: "provisioning" } },
         { ...running, server: { status: "running" } },

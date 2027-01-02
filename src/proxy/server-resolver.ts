@@ -269,7 +269,11 @@ function parseTargetUrl(value: unknown): LookupResult {
     : { targetUrl: null, assignedNotRunning: true };
 }
 
-function parseResponse(value: unknown, requireAssignment: boolean): LookupResult {
+function parseResponse(
+  value: unknown,
+  requireAssignment: boolean,
+  cacheAssignments: boolean,
+): LookupResult {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new TypeError("Dedicated server API returned an invalid response");
   }
@@ -284,6 +288,11 @@ function parseResponse(value: unknown, requireAssignment: boolean): LookupResult
     const assignment = ownDataValue(descriptors, "assignment");
     if (assignment === "none" && server === null) {
       return { targetUrl: null, assignedNotRunning: false };
+    }
+    // The environment's first server has never run, so the shared pool still
+    // serves it. Strict routing has no such grace period and refuses.
+    if (cacheAssignments && assignment === "starting" && server === null) {
+      return { targetUrl: null, assignedNotRunning: true };
     }
     if (assignment === "unavailable") throw new DedicatedServerLookupUnavailable();
     if (assignment !== "running" || server === null) {
@@ -677,7 +686,7 @@ export class ServerResolver {
         MAX_RESPONSE_BYTES,
         controller.signal,
       );
-      return parseResponse(body, this.requireAssignment);
+      return parseResponse(body, this.requireAssignment, this.cacheAssignments);
     } catch (error) {
       if (controller.signal.aborted) throw abortReason(controller.signal);
       // The API answered in full, but not with an assignment this proxy can
