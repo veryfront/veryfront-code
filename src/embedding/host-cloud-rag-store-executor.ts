@@ -33,8 +33,11 @@ import {
   snapshotSearchOptions,
 } from "./host-rag-store-executor.ts";
 import { AUTO_EMBEDDING_MODEL, normalizeEmbeddingModelConfig } from "./model-resolution.ts";
-import type { RagDocumentScope, RagStore } from "./types.ts";
-import { createVeryfrontCloudRagStore } from "./veryfront-cloud/rag-store.ts";
+import type { RagDocumentMeta, RagDocumentScope, RagSearchResult, RagStore } from "./types.ts";
+import {
+  createVeryfrontCloudRagStore,
+  isStoreDocumentResult,
+} from "./veryfront-cloud/rag-store.ts";
 
 /** Store calls one request may make. An ingest or an index run is one call. */
 export const MAX_CLOUD_RAG_STORE_CALLS_PER_REQUEST = 256;
@@ -137,11 +140,44 @@ function snapshotDocumentScope(value: unknown): RagDocumentScope | undefined {
   };
 }
 
+/** Whether a match was indexed from the document as it is listed now. */
+function isCurrentText(result: RagSearchResult, document: RagDocumentMeta): boolean {
+  return result.title.trim() === document.title.trim() &&
+    result.source === (document.source ?? "") && result.type === (document.type ?? "");
+}
+
+/**
+ * Keep the matches the worker's filter admitted. A decision holds only for the
+ * metadata it was made for, so it is checked against a listing that is read
+ * after the search. A matched document that was added or changed since is
+ * reported, and the worker evaluates its filter again.
+ *
+ * Text the listing does not vouch for is left out without a report, because it
+ * can stay for long: text of a removed or unfinished document, or of another
+ * version of a listed one. Content that is no store document is not listed, so
+ * the filter never saw it: it is kept only when the API admitted it by scope.
+ */
+async function applyDocumentDecisions(
+  store: RagStore,
+  found: RagSearchResult[],
+  decide: (document: RagDocumentMeta) => boolean,
+  scoped: boolean,
+): Promise<RagSearchResult[]> {
+  if (!found.some(isStoreDocumentResult)) return scoped ? found : [];
+  const current = new Map(
+    (await store.listDocuments()).map((document) => [document.id, document]),
+  );
+  return found.filter((result) => {
+    if (!isStoreDocumentResult(result)) return scoped;
+    const document = current.get(result.documentId);
+    // Decide first: it also reports a document that was added or changed.
+    return document !== undefined && decide(document) && isCurrentText(result, document);
+  });
+}
+
 /**
  * Search the cloud store. It cannot run a document filter before it ranks, so
- * the worker's decisions are applied to the best matches afterwards. Content
- * indexed outside the store is not a listed document, so the worker made no
- * decision about it: it is returned only when the API admitted it by scope.
+ * the filter chooses among the best matches afterwards.
  */
 async function searchCloudStore(
   store: RagStore,
@@ -149,30 +185,24 @@ async function searchCloudStore(
   value: unknown,
 ): Promise<HostRagFilteredSearchResult> {
   requireString(query, "query", MAX_QUERY_CHARS);
-  const { options, filtered } = snapshotSearchOptions(value);
+  const { options, documentsChanged } = snapshotSearchOptions(value);
+  const filterDocument = options?.filterDocument;
   const documentScope = isPlainRecord(value)
     ? snapshotDocumentScope(value.documentScope)
     : undefined;
   const topK = options?.topK ?? DEFAULT_TOP_K;
   const found = await store.search(query, {
-    topK: filtered ? MAX_TOP_K : topK,
+    topK: filterDocument ? MAX_TOP_K : topK,
     ...(options?.threshold === undefined ? {} : { threshold: options.threshold }),
     ...(documentScope === undefined ? {} : { documentScope }),
   });
-  let results = [...found];
-  if (filtered) {
-    // snapshotSearchOptions has validated every entry.
-    const { evaluatedDocuments } = value as {
-      evaluatedDocuments: Array<{ id: string; admitted: boolean }>;
-    };
-    const decisions = new Map(evaluatedDocuments.map(({ id, admitted }) => [id, admitted]));
-    results = results
-      .filter((result) => decisions.get(result.documentId) ?? documentScope !== undefined)
-      .slice(0, topK);
-  }
+  const results = filterDocument
+    ? (await applyDocumentDecisions(store, found, filterDocument, documentScope !== undefined))
+      .slice(0, topK)
+    : [...found];
   return {
     results,
-    documentsChanged: false,
+    documentsChanged: documentsChanged(),
     ...(found.documentsNeedingRebuild === undefined
       ? {}
       : { documentsNeedingRebuild: found.documentsNeedingRebuild }),

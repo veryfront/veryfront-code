@@ -23,6 +23,9 @@ import type { RagDocumentScope, RagStoreConfig } from "#veryfront/embedding/type
 import {
   createFakeCloudRagApi,
   type FakeCloudRagApiOptions,
+  type FakeCloudRequest,
+  fakeDocument,
+  type FakeMatch,
 } from "../../_helpers/fake-cloud-rag-api.ts";
 
 const MATCHES = {
@@ -50,7 +53,12 @@ const SCOPE: RagDocumentScope = {
 type Service = (call: unknown, signal?: AbortSignal) => Promise<HostRagStoreResult>;
 
 function inProject<T>(fn: () => T, slug = "project-a", token = "project-token"): T {
-  return runWithRequestContext({ projectSlug: slug, token, branch: "draft" }, fn);
+  let value!: T;
+  void runWithRequestContext({ projectSlug: slug, token, branch: "draft" }, () => {
+    value = fn();
+    return Promise.resolve();
+  });
+  return value;
 }
 
 function hostedService(): Service {
@@ -136,7 +144,7 @@ describe("cloud RAG store for hosted project workers", () => {
         assertEquals((await store.search("hours")).length, 2);
       });
       const search = api.requests.at(-1)!;
-      assertEquals((search.body?.model as { name: string }).name, name);
+      assertEquals((search.body!.model as { name: string }).name, name);
       assertStringIncludes(search.path, "/branches/other/search");
     }
   });
@@ -225,8 +233,9 @@ describe("cloud RAG store for hosted project workers", () => {
       });
       assertEquals([...results].map((result) => result.title), ["Handbook"]);
     });
-    assertEquals(api.requests.at(-1)!.body?.document_scope, SCOPE);
-    assertEquals(api.requests.at(-1)!.body?.limit, 100);
+    const search = api.requests.find(({ path }) => path.endsWith("/search"))!;
+    assertEquals(search.body?.document_scope, SCOPE);
+    assertEquals(search.body?.limit, 100);
   });
 
   it("returns content outside the document list only when a scope admitted it", async () => {
@@ -244,6 +253,153 @@ describe("cloud RAG store for hosted project workers", () => {
         );
       assertEquals(await titles(), ["Handbook"]);
       assertEquals(await titles(SCOPE), ["Handbook", "Guide"]);
+    });
+  });
+
+  describe("when documents change between the filter and the search", () => {
+    const isPublic = (document: { title: string }) => !document.title.startsWith("Private");
+
+    /** Search while `change` runs on the arrival of the first search request. */
+    async function searchDuring(
+      change: (matches: FakeMatch[], documents: Record<string, unknown>[]) => void,
+      documentScope?: RagDocumentScope,
+    ) {
+      const matches: FakeMatch[] = [
+        { documentId: "doc-1", title: "Handbook", text: "Open at nine." },
+        { documentId: "content/guide.md", title: "Guide", text: "Indexed.", unlisted: true },
+      ];
+      let titles: string[] = [];
+      let searches = 0;
+      await withHostedStore(
+        {
+          matches: { "project-a": matches },
+          onRequest: ({ path }, documents) => {
+            if (path.endsWith("/search") && ++searches === 1) {
+              change(matches, documents.get("project-a")!);
+            }
+          },
+        },
+        {},
+        async (store) => {
+          const results = await store.search("hours", { filterDocument: isPublic, documentScope });
+          titles = results.map(({ title }) => title);
+        },
+      );
+      return { titles, searches };
+    }
+
+    for (const documentScope of [undefined, SCOPE]) {
+      const guide = documentScope ? ["Guide"] : [];
+      const scoped = documentScope ? " with a scope" : "";
+
+      it(`evaluates a refreshed document again${scoped}`, async () => {
+        const outcome = await searchDuring((matches, documents) => {
+          matches[0] = { documentId: "doc-1", title: "Private plan", text: "Secret." };
+          documents[0] = fakeDocument(matches[0]);
+        }, documentScope);
+        assertEquals(outcome, { titles: guide, searches: 2 });
+      });
+
+      it(`evaluates an added document${scoped}`, async () => {
+        for (const title of ["Private plan", "News"]) {
+          const outcome = await searchDuring((matches, documents) => {
+            const added = { documentId: "doc-2", title, text: "Added." };
+            matches.push(added);
+            documents.push(fakeDocument(added));
+          }, documentScope);
+          assertEquals(outcome, {
+            titles: ["Handbook", ...guide, ...(title === "News" ? ["News"] : [])],
+            searches: 2,
+          });
+        }
+      });
+
+      it(`leaves out text that no listed document vouches for${scoped}`, async () => {
+        const outcome = await searchDuring((matches) => {
+          // An ingest and a refresh that have written text but not their record.
+          matches.push(
+            { documentId: "doc-2", title: "Private plan", text: "Secret.", uncommitted: true },
+            { documentId: "doc-1", title: "Handbook", text: "Secret.", source: "private/plan" },
+          );
+        }, documentScope);
+        assertEquals(outcome, { titles: ["Handbook", ...guide], searches: 1 });
+      });
+    }
+  });
+
+  describe("when the request is cancelled", () => {
+    /** The mutations the API receives when `when` is the request that ends the call. */
+    async function mutationsWhenCancelled(
+      when: (request: FakeCloudRequest) => boolean,
+      operation: string,
+      args: unknown[],
+    ): Promise<string[]> {
+      const controller = new AbortController();
+      const api = createFakeCloudRagApi({
+        matches: MATCHES,
+        onRequest: (request) => {
+          if (when(request)) controller.abort();
+        },
+      });
+      await withMockFetch(api.fetch, async () => {
+        const result = await inProject(hostedService)(
+          call({ requested: { backend: "auto" }, contentDir: "content" }, operation, args),
+          controller.signal,
+        );
+        assert(controller.signal.aborted);
+        // A committed operation that only had cleanup left still succeeds.
+        if (!result.ok) assertStringIncludes(result.error.detail, "cancelled");
+      });
+      return api.requests
+        .filter(({ method, path }) => method !== "GET" && !path.includes("/ai/"))
+        .map(({ method, path }) =>
+          `${method} ${/retrieval-documents|chunks$|embeddings$/.exec(path)?.[0]}`
+        );
+    }
+    const isListing = ({ method, path }: FakeCloudRequest) =>
+      method === "GET" && path.endsWith("/retrieval-documents");
+
+    it("starts no mutation after it", async () => {
+      assertEquals(await mutationsWhenCancelled(isListing, "removeDocument", ["doc-1"]), []);
+      assertEquals(
+        await mutationsWhenCancelled(isListing, "refreshDocument", ["doc-1", "New text"]),
+        [],
+      );
+      assertEquals(await mutationsWhenCancelled(isListing, "indexContentDir", []), []);
+      assertEquals(
+        await mutationsWhenCancelled(({ path }) => path.includes("/ai/"), "ingest", ["T", "Text"]),
+        [],
+      );
+    });
+
+    it("removes what an unfinished write left behind", async () => {
+      assertEquals(
+        await mutationsWhenCancelled(
+          ({ method, path }) => method === "POST" && path.endsWith("/chunks"),
+          "ingest",
+          ["Title", "Text"],
+        ),
+        ["POST chunks", "DELETE chunks"],
+      );
+    });
+
+    it("finishes the cleanup of a committed write", async () => {
+      assertEquals(
+        await mutationsWhenCancelled(
+          ({ method }) => method === "DELETE",
+          "removeDocument",
+          ["doc-1"],
+        ),
+        ["DELETE retrieval-documents", "DELETE chunks"],
+      );
+      assertEquals(
+        await mutationsWhenCancelled(
+          ({ method }) => method === "PUT",
+          "refreshDocument",
+          ["doc-1", "New text"],
+        ),
+        ["POST chunks", "POST embeddings", "PUT retrieval-documents", "DELETE chunks"],
+      );
     });
   });
 
