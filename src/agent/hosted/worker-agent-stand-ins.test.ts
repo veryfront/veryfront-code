@@ -174,7 +174,7 @@ describe("project worker system prompts", () => {
     system = "x".repeat(JSON_VALUE_MAX_STRING_BYTES + 1);
     await assertRejects(resolve, Error, "The system prompt exceeds the size limit");
 
-    for (const invalid of [3, { content: "text" }, [{ role: "system" }]]) {
+    for (const invalid of [3, true, { content: "text" }, [{ role: "system" }]]) {
       system = invalid;
       await assertRejects(resolve, Error, "Invalid system prompt");
     }
@@ -186,7 +186,7 @@ describe("project worker system prompts", () => {
       name: "kept",
     }];
     const loose = [{ content: "text" }, { content: "text", providerOptions: null }];
-    for (const valid of ["", null, [], messages, loose]) {
+    for (const valid of ["", null, false, 0, [], messages, loose]) {
       system = valid;
       assertEquals(await resolve(), valid);
     }
@@ -196,6 +196,39 @@ describe("project worker system prompts", () => {
     // The size is checked before the shape.
     system = Array.from({ length: JSON_VALUE_MAX_NODES + 1 }, () => 0);
     await assertRejects(resolve, Error, "The system prompt exceeds the size limit");
+  });
+
+  it("treats a function that returns no text as the agent itself does", async () => {
+    const values: unknown[] = ["", false, 0, null, undefined];
+    const outcomes: unknown[][] = [[], []];
+    for (const value of values) {
+      const authored = agent({
+        id: "worker-empty-prompt-agent",
+        model: "test/model",
+        system: () => value as string,
+        skills: false,
+      });
+      const standIn = (await loadFromWorker({ authored })).authored as Agent;
+      for (const [index, target] of [authored, standIn].entries()) {
+        const model = scriptedModel([{ text: "Hello." }], { modelId: "test/model" });
+        registerModelProvider("test", () => model);
+        try {
+          await target.generate({ input: "Hello" });
+        } finally {
+          clearModelProviders();
+        }
+        const definition = await createRuntimeAgentDefinitionFromAgent(target).then(
+          ({ instructions }) => instructions,
+          () => "not defined",
+        );
+        outcomes[index]!.push([
+          model.systemPrompts()[0]?.split("<runtime_context>")[0],
+          definition,
+        ]);
+      }
+    }
+    assertEquals(outcomes[1], outcomes[0]);
+    assertEquals(outcomes[0]!.slice(0, 3), [["", ""], ["", "not defined"], ["", "not defined"]]);
   });
 });
 

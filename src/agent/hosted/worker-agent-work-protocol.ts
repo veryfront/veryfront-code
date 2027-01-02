@@ -174,9 +174,17 @@ export const getWorkerSystemPromptResultSchema = defineSchema((v) =>
   v.object({ system: v.unknown().optional() }).strict()
 );
 
-/** The agent loop reads only the text and passes other properties on. */
+/**
+ * The agent loop reads only the text and passes other properties on. It takes `false` and `0`,
+ * as in `() => condition && "text"`, for an empty prompt.
+ */
 export const getWorkerSystemPromptSchema = defineSchema((v) =>
-  v.union([v.string(), v.array(v.object({ content: v.string() }).passthrough())])
+  v.union([
+    v.string(),
+    v.array(v.object({ content: v.string() }).passthrough()),
+    v.literal(false),
+    v.literal(0),
+  ])
 );
 
 /** What `resolveRuntimeState` returned. A field that is absent keeps the state of the run. */
