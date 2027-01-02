@@ -1,13 +1,13 @@
 import { assertStrictEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { ERROR_REGISTRY } from "#veryfront/errors/error-registry.ts";
+import { DOCUMENTED_ERRORS } from "#veryfront/errors/documented-errors.ts";
 import {
   DEPENDENCY_INTEGRITY_ERROR,
   DEPENDENCY_UNAVAILABLE_ERROR,
   OBJECT_STORE_CONFIGURATION_ERROR,
 } from "./index.ts";
 
-/** The error reference page is generated from the registry, and every reported error links to it. */
+/** The error reference page is generated from these definitions, and every reported error links to it. */
 describe("dependency store errors", () => {
   for (
     const [slug, definition] of [
@@ -16,8 +16,8 @@ describe("dependency store errors", () => {
       ["dependency-store-misconfigured", OBJECT_STORE_CONFIGURATION_ERROR],
     ] as const
   ) {
-    it(`registers ${slug}`, () => {
-      assertStrictEquals((ERROR_REGISTRY as Record<string, unknown>)[slug], definition);
+    it(`documents ${slug}`, () => {
+      assertStrictEquals(DOCUMENTED_ERRORS[slug], definition);
     });
   }
 });

@@ -37,7 +37,7 @@
 import {
   DEPENDENCY_INTEGRITY_ERROR,
   DEPENDENCY_UNAVAILABLE_ERROR,
-} from "#veryfront/errors/error-registry/module.ts";
+} from "#veryfront/errors/error-registry/dependency-store.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
 
 export { DEPENDENCY_INTEGRITY_ERROR, DEPENDENCY_UNAVAILABLE_ERROR };

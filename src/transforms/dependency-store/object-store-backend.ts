@@ -16,7 +16,7 @@
 import { guardedOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { readHttpModuleText } from "#veryfront/transforms/shared/http-module-response.ts";
 import { signRequest } from "./sigv4.ts";
-import { OBJECT_STORE_CONFIGURATION_ERROR } from "#veryfront/errors/error-registry/config.ts";
+import { OBJECT_STORE_CONFIGURATION_ERROR } from "#veryfront/errors/error-registry/dependency-store.ts";
 import type { VeryfrontError } from "#veryfront/errors/types.ts";
 import {
   type DependencyStoreBackend,

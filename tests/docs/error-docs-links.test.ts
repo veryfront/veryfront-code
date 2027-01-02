@@ -1,6 +1,6 @@
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { ERROR_REGISTRY, getAllSlugs } from "../../src/errors/error-registry.ts";
+import { DOCUMENTED_ERRORS } from "../../src/errors/documented-errors.ts";
 import { buildErrorDocsUrl, ERROR_DOCS_BASE_URL } from "../../src/errors/diagnostic-policy.ts";
 import { escapeMdxText } from "../../scripts/docs/generate-error-reference.ts";
 
@@ -60,7 +60,7 @@ describe("error docs links", () => {
     const anchors = anchorsIn(markdown);
     const pagePath = new URL(ERROR_DOCS_BASE_URL.split("#")[0]).pathname;
 
-    const slugs = getAllSlugs();
+    const slugs = Object.keys(DOCUMENTED_ERRORS);
     assert(slugs.length > 0, "registry must not be empty");
 
     const dead: string[] = [];
@@ -102,7 +102,7 @@ describe("error docs links", () => {
   it("does not document anchors for slugs the registry no longer emits", async () => {
     const docFile = localFileForDocsBaseUrl(ERROR_DOCS_BASE_URL);
     const markdown = await Deno.readTextFile(docFile);
-    const registered = new Set(getAllSlugs());
+    const registered = new Set(Object.keys(DOCUMENTED_ERRORS));
     // Slug anchors are the level-3 headings; section headings are level 2.
     const slugHeadings = [...markdown.matchAll(/^###\s+(.+?)\s*$/gm)].map((m) => m[1]);
     const stale = slugHeadings.filter((heading) => !registered.has(heading));
@@ -155,11 +155,7 @@ describe("error docs links", () => {
     const docFile = localFileForDocsBaseUrl(ERROR_DOCS_BASE_URL);
     const markdown = await Deno.readTextFile(docFile);
     const missing: string[] = [];
-    for (const slug of getAllSlugs()) {
-      const entry = (ERROR_REGISTRY as Record<string, {
-        title: string;
-        suggestion?: string;
-      }>)[slug];
+    for (const [slug, entry] of Object.entries(DOCUMENTED_ERRORS)) {
       // Registry text is MDX-escaped on the page (see escapeMdxText), so
       // compare against the escaped form the reader actually gets.
       if (!markdown.includes(escapeMdxText(entry.title))) missing.push(`${slug}: title`);
