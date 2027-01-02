@@ -68,14 +68,14 @@ describe("runtime step request", () => {
   it("adds deferred discovery guidance only to the provider prompt", () => {
     const request = input();
     request.plan = createToolExposurePlan({
-      authorized: request.plan.authorized,
+      authorized: [{ ...request.plan.authorized[0]!, name: "gmail__list_emails" }],
       mode: "deferred",
       state: createToolExposureState(),
     });
     request.broadCatalog = true;
     const result = assembleRuntimeStepRequest(request);
     assertStrictEquals(result.systemPrompt, request.baseSystemPrompt);
-    assertMatch(JSON.stringify(result.providerSystemPrompt), /lookup/);
+    assertMatch(JSON.stringify(result.providerSystemPrompt), /gmail__/);
     assertEquals(Object.keys(result.runtimeTools ?? {}), ["veryfront__tool_search"]);
     assertEquals(request.baseSystemPrompt, "You are helpful.");
   });
