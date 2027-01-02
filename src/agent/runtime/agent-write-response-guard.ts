@@ -26,7 +26,8 @@ export function didReloadProjectAgentWriteTool(result: FrameworkToolSearchResult
 }
 
 function compareToolNames(left: { name: string }, right: { name: string }): number {
-  return left.name < right.name ? -1 : left.name > right.name ? 1 : 0;
+  if (left.name < right.name) return -1;
+  return left.name > right.name ? 1 : 0;
 }
 
 export function applyAgentWriteFinalResponseGuard(
