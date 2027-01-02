@@ -1991,6 +1991,24 @@ describe("hydration-script-builder/runtime/router", () => {
     assertEquals(harness.window.location.href, "https://veryfront.test/next");
   });
 
+  for (const clientModuleStrategy of ["fs", "rsc-module"] as const) {
+    it(`leaves a server-rendered App Router page through the browser (${clientModuleStrategy})`, async () => {
+      const harness = createRouterHarness({
+        hydrationData: {
+          clientModuleStrategy,
+          ...(clientModuleStrategy === "fs" ? { clientBoundaries: true } : {}),
+          appRouterRoot: "app",
+          pagePath: "app/page.tsx",
+        },
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      harness.router.prefetch("/next");
+      await harness.runtime.navigateSPA("/next");
+      assertEquals(harness.fetchCalls, [], "the page has no React root to render page data into");
+      assertEquals(harness.window.location.href, "https://veryfront.test/next");
+    });
+  }
+
   it("uses the current document URL for relative local island navigation", async () => {
     const harness = createRouterHarness({
       pathname: "/docs/item",
