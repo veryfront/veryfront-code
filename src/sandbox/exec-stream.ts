@@ -21,7 +21,7 @@ import {
 function parseExecStreamLine(line: string): CommandStreamEvent | null {
   if (!line.trim()) return null;
 
-  let event: CommandStreamEvent & { exit_code?: unknown };
+  let event: CommandStreamEvent & { exit_code?: unknown; workspace_warning?: unknown };
   try {
     event = JSON.parse(line);
   } catch (_) {
@@ -31,7 +31,11 @@ function parseExecStreamLine(line: string): CommandStreamEvent | null {
   // The API's exit event spells the code exit_code; the public event type keeps exitCode.
   if (event?.type === "exit" && typeof event.exit_code === "number") {
     const { exit_code: exitCode, ...rest } = event;
-    return { ...rest, exitCode };
+    event = { ...rest, exitCode };
+  }
+  if (event?.type === "exit" && typeof event.workspace_warning === "string") {
+    const { workspace_warning: workspaceWarning, ...rest } = event;
+    event = { ...rest, workspaceWarning };
   }
   return event;
 }
