@@ -158,7 +158,8 @@ omit it. Its provider, `vendorHostedHttpImports` in
 Only HTTPS requests to `esm.sh` on the default port without credentials are
 allowed, including redirects and nested imports. One build downloads each URL
 once and reuses that source in every later call, so a different upstream answer
-mid-build cannot give one library two versions. Bare React imports resolve
+mid-build cannot give one library two versions. That source cache is limited in
+size; a library that doesn't fit is downloaded again. Bare React imports resolve
 to the release's React URLs. Each call shares the builder's byte, module,
 depth and time limits across its roots, and downloads up to 16 modules at a
 time. The trailing source map comment that `esm.sh` adds is dropped. A denied

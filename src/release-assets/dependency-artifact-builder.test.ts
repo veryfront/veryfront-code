@@ -19,6 +19,7 @@ import {
   parseDependencyArtifactBuildTaskInput,
   runDependencyArtifactBuild,
 } from "./dependency-artifact-builder.ts";
+import { createDependencySourceCache } from "./dependency-source-cache.ts";
 import { materializeDependencyArtifactGraph } from "./dependency-artifact-graph.ts";
 
 const encoder = new TextEncoder();
@@ -150,13 +151,16 @@ describe("hosted release dependency vendor", () => {
       "https://esm.sh/pkg": () => Promise.resolve(response(`export const version = ${++version};`)),
     }, calls));
     const source = 'import "https://esm.sh/pkg";';
-    const sourceModules = new Map();
+    const sourceModules = createDependencySourceCache();
     const options = { tempDir: "/unused", sourceModules };
     const first = await vendor(source, options);
     assertEquals((await vendor(source, options)).dependencies, first.dependencies);
     assertEquals(calls.length, 1);
 
-    const nextBuild = await vendor(source, { tempDir: "/unused", sourceModules: new Map() });
+    const nextBuild = await vendor(source, {
+      tempDir: "/unused",
+      sourceModules: createDependencySourceCache(),
+    });
     assertEquals(calls.length, 2);
     assertStringIncludes(nextBuild.dependencies[0]!.code, "version = 2");
   });
@@ -166,7 +170,7 @@ describe("hosted release dependency vendor", () => {
     const vendor = createHostedHttpImportVendor(fixtureFetch({
       "https://esm.sh/pkg": () => Promise.resolve(response(`export const version = ${++version};`)),
     }));
-    const options = { tempDir: "/unused", sourceModules: new Map() };
+    const options = { tempDir: "/unused", sourceModules: createDependencySourceCache() };
     const [first, second] = await Promise.all([
       vendor('import "https://esm.sh/pkg";', options),
       vendor('import "https://esm.sh/pkg";', options),
