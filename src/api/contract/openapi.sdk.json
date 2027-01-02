@@ -66186,7 +66186,7 @@
       }
     },
     "/projects/{project_reference}/uploads/grants/{upload_path}/{user_id}": {
-      "put": {
+      "patch": {
         "operationId": "updateUploadGrant",
         "tags": [
           "projects/Uploads/Upload access"
@@ -70896,7 +70896,7 @@
           ]
         }
       },
-      "put": {
+      "patch": {
         "operationId": "updateAgent",
         "tags": [
           "agents/Agents/Agents"
@@ -86709,7 +86709,7 @@
           ]
         }
       },
-      "put": {
+      "patch": {
         "operationId": "updatePrompt",
         "tags": [
           "agents/Prompts/Prompts"
@@ -88339,7 +88339,7 @@
           ]
         }
       },
-      "put": {
+      "patch": {
         "operationId": "updateTool",
         "tags": [
           "agents/Tools/Tools"
@@ -89580,7 +89580,7 @@
           ]
         }
       },
-      "put": {
+      "patch": {
         "operationId": "updateSkill",
         "tags": [
           "agents/Skills/Skills"
@@ -90749,7 +90749,7 @@
           ]
         }
       },
-      "put": {
+      "patch": {
         "operationId": "updateProjectResource",
         "tags": [
           "agents/Resources/Project resources"
