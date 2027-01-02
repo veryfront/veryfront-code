@@ -310,6 +310,24 @@ For browser chat, validate your application's session cookie in `authorize`.
 Do not ship the bearer secret to the browser. Templates leave authorization off
 because they do not define an application sign-in flow.
 
+### Add context before an agent runs
+
+Use `beforeStream` to add messages to a request or to stop it with your own
+`Response`. See [Add request preprocessing](./chat-ui.md#add-request-preprocessing)
+for an example.
+
+On a server that runs API routes in an isolated worker, `beforeStream` runs in
+the worker and the agent runs in the host process:
+
+- Return plain data with text, tool, image or file message parts.
+- Return changed messages or context. Changes made in place do not reach the agent.
+- On a server that many projects share, only `userId` of a returned `context`
+  reaches the run.
+- `onComplete` and `runtimeRestrictions` are not supported for an agent
+  referenced by id. The route answers HTTP 501.
+
+See [Self-hosting](./self-hosting.md) for the isolation settings.
+
 ## Verify it worked
 
 Call each handler with `curl` from another terminal while `veryfront dev` is

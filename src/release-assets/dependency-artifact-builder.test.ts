@@ -19,6 +19,7 @@ import {
   parseDependencyArtifactBuildTaskInput,
   runDependencyArtifactBuild,
 } from "./dependency-artifact-builder.ts";
+import { createDependencySourceCache } from "./dependency-source-cache.ts";
 import { materializeDependencyArtifactGraph } from "./dependency-artifact-graph.ts";
 
 const encoder = new TextEncoder();
@@ -141,6 +142,41 @@ describe("hosted release dependency vendor", () => {
       const dependency = result.dependencies.find(({ manifestKey }) => manifestKey === entry);
       assertStringIncludes(dependency!.code, `/_vf/assets/${hash}.js`);
     }
+  });
+
+  it("reuses a build's library sources and downloads again for the next build", async () => {
+    const calls: string[] = [];
+    let version = 0;
+    const vendor = createHostedHttpImportVendor(fixtureFetch({
+      "https://esm.sh/pkg": () => Promise.resolve(response(`export const version = ${++version};`)),
+    }, calls));
+    const source = 'import "https://esm.sh/pkg";';
+    const sourceModules = createDependencySourceCache();
+    const options = { tempDir: "/unused", sourceModules };
+    const first = await vendor(source, options);
+    assertEquals((await vendor(source, options)).dependencies, first.dependencies);
+    assertEquals(calls.length, 1);
+
+    const nextBuild = await vendor(source, {
+      tempDir: "/unused",
+      sourceModules: createDependencySourceCache(),
+    });
+    assertEquals(calls.length, 2);
+    assertStringIncludes(nextBuild.dependencies[0]!.code, "version = 2");
+  });
+
+  it("keeps one source when two calls download the same URL at once", async () => {
+    let version = 0;
+    const vendor = createHostedHttpImportVendor(fixtureFetch({
+      "https://esm.sh/pkg": () => Promise.resolve(response(`export const version = ${++version};`)),
+    }));
+    const options = { tempDir: "/unused", sourceModules: createDependencySourceCache() };
+    const [first, second] = await Promise.all([
+      vendor('import "https://esm.sh/pkg";', options),
+      vendor('import "https://esm.sh/pkg";', options),
+    ]);
+    assertEquals(version, 2);
+    assertEquals(first.dependencies, second.dependencies);
   });
 });
 

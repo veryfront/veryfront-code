@@ -6,6 +6,25 @@ versions are listed at
 
 ## Unreleased
 
+### Added: Share named memory slots across agent conversations
+
+Set `memory.slots` with a provider and scope to recall selected values across
+conversations. Use `capture` to choose what to save after each completed turn.
+Existing agents and workflows need no changes.
+
+Affected exports
+
+- `./agent#AgentConfig changed`
+- `./agent#MemoryConfig changed`
+- `./workflow#StepOptions changed`
+- `./workflow#toolStep changed`
+- `src/workflow/executor/step-executor#StepExecutorConfig changed`
+- `src/workflow/types#StepNodeConfig changed`
+
+### Changed: Every export of a stable entry point is promised
+
+Public API checks reject partial stability lists.
+
 ### Breaking: `veryfront/skill` and `veryfront/tool` export only promised names
 
 Framework helpers that carried a beta mark leave these two entry points.

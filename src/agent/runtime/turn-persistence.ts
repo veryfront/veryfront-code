@@ -1,23 +1,37 @@
-import type { AgentContext, AgentSystem, Message } from "../types.ts";
-import { getTurnProviderRequestValidator } from "../middleware/turn-validation.ts";
+import type { AgentContext, AgentResponse, AgentSystem, Message } from "../types.ts";
+import {
+  getTurnInputValidator,
+  getTurnMessageProjectionValidator,
+  getTurnProviderRequestValidator,
+} from "../middleware/turn-validation.ts";
+import { copyOutputSchemaParser } from "../output-schema.ts";
+import { filterPrivateArray } from "#veryfront/security/private-array.ts";
 import { chainPrivatePromise } from "#veryfront/security/private-promise.ts";
+import { serverLogger } from "#veryfront/utils";
 import { resolveValidatedTurnInput } from "./input-utils.ts";
+import type { recallMemorySlots } from "./memory-slots.ts";
+import { runProjectAgentCode } from "./project-console.ts";
 import { terminalReceiptPersistenceFailure } from "./terminal-run-control.ts";
 import type { TurnProviderRequestAdmission } from "./served-request-budget.ts";
 
-export type PrepareTurnMessages = (
-  inputMessages: Message[],
-  context?: AgentContext,
-  abortSignal?: AbortSignal,
-  transactionalAdmission?: boolean,
-) => Promise<{
+const logger = serverLogger.component("agent");
+
+export interface PreparedTurn {
   messages: Message[];
   addMessage: (message: Message) => Promise<void>;
   prepareTerminalDispatch: () => Promise<void>;
   commit: () => Promise<void>;
   rollback: () => Promise<void>;
   finalized: Promise<void>;
-}>;
+  slots?: Awaited<ReturnType<typeof recallMemorySlots>>;
+}
+
+export type PrepareTurnMessages = (
+  inputMessages: Message[],
+  context?: AgentContext,
+  abortSignal?: AbortSignal,
+  transactionalAdmission?: boolean,
+) => Promise<PreparedTurn>;
 
 async function rejectTurn(error: unknown): Promise<never> {
   throw error;
@@ -35,6 +49,7 @@ export function createTurnPersistence(
   addMessage: (message: Message) => Promise<void>;
   prepareTerminalDispatch: () => Promise<void>;
   commit: () => Promise<void>;
+  captureSlots: (response: AgentResponse, signal?: AbortSignal) => Promise<AgentResponse>;
   finalize: () => Promise<void>;
   validationState: () => "pending" | "accepted" | "rejected";
   validateProviderRequest: TurnProviderRequestAdmission;
@@ -91,6 +106,27 @@ export function createTurnPersistence(
       return chainPrivatePromise(transaction, ({ messages }) => messages);
     },
     commit,
+    captureSlots: async (response: AgentResponse, signal?: AbortSignal) => {
+      const slots = (await transaction)?.slots;
+      if (!slots) return response;
+      if (response.status === "completed" && !signal?.aborted) {
+        try {
+          const validate = getTurnMessageProjectionValidator(context) ??
+            getTurnInputValidator(context);
+          await runProjectAgentCode(() => slots.capture(response.text, validate));
+        } catch {
+          // The reply is committed. Retrying the turn would duplicate it in history.
+          logger.warn("Could not save a memory slot for the completed turn");
+        }
+      }
+      // Clients may replay the response transcript as the next turn's history.
+      const recalledId = slots.message?.id;
+      if (!recalledId) return response;
+      return copyOutputSchemaParser(response, {
+        ...response,
+        messages: filterPrivateArray(response.messages, (message) => message.id !== recalledId),
+      });
+    },
     prepareTerminalDispatch: async () => {
       if (rejection) throw rejection.error;
       if (validationState !== "accepted") {

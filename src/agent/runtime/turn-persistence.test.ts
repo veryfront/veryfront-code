@@ -6,17 +6,25 @@ import {
   assertStrictEquals,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import type { AgentContext, Message } from "../types.ts";
+import type { AgentContext, AgentResponse, Message } from "../types.ts";
 import { registerTurnProviderRequestValidator } from "../middleware/turn-validation.ts";
-import { createTurnPersistence, type PrepareTurnMessages } from "./turn-persistence.ts";
+import {
+  createTurnPersistence,
+  type PreparedTurn,
+  type PrepareTurnMessages,
+} from "./turn-persistence.ts";
 
-function fixture(failure?: "prepare" | "addMessage" | "prepareTerminalDispatch" | "commit") {
+function fixture(
+  failure?: "prepare" | "addMessage" | "prepareTerminalDispatch" | "commit",
+  slots?: PreparedTurn["slots"],
+) {
   const input: Message[] = [{ id: "input", role: "user", parts: [] }];
   const context: AgentContext = { agentId: "fixture", input, platform: {} };
   const signal = new AbortController().signal;
   const events: string[] = [];
   const error = new Error("fixture failure");
   const prepared = {
+    slots,
     messages: input,
     addMessage: (_message: Message) => step("addMessage"),
     prepareTerminalDispatch: () => step("prepareTerminalDispatch"),
@@ -38,6 +46,51 @@ function fixture(failure?: "prepare" | "addMessage" | "prepareTerminalDispatch" 
 }
 
 describe("turn persistence", () => {
+  it("captures output and removes recalled projections only from the response", async () => {
+    const recalled: Message = { id: "recalled", role: "user", parts: [] };
+    let captured = "";
+    const f = fixture(undefined, {
+      message: recalled,
+      capture: (output) => {
+        captured = output;
+        return Promise.resolve();
+      },
+    });
+    const response: AgentResponse = {
+      text: "answer",
+      messages: [recalled, f.input[0]!],
+      toolCalls: [],
+      status: "completed",
+    };
+    assertStrictEquals(await fixture().persistence.captureSlots(response), response);
+    await f.persistence.persist();
+    const capturedResponse = await f.persistence.captureSlots(response);
+    assertEquals(captured, "answer");
+    assertEquals(capturedResponse.messages, f.input);
+    assertEquals(response.messages, [recalled, f.input[0]!]);
+  });
+
+  it("keeps completed responses on capture failure and skips aborted capture", async () => {
+    let captures = 0;
+    const f = fixture(undefined, {
+      message: undefined,
+      capture: () => {
+        captures++;
+        return Promise.reject(new Error("capture failed"));
+      },
+    });
+    const response: AgentResponse = {
+      text: "answer",
+      messages: [],
+      toolCalls: [],
+      status: "completed",
+    };
+    await f.persistence.persist();
+    assertStrictEquals(await f.persistence.captureSlots(response), response);
+    assertStrictEquals(await f.persistence.captureSlots(response, AbortSignal.abort()), response);
+    assertEquals(captures, 1);
+  });
+
   it("lazily snapshots middleware input once and commits an accepted turn once", async () => {
     const f = fixture();
     await f.persistence.commit();

@@ -49,48 +49,7 @@
       "status": "stable"
     },
     "./agent": {
-      "status": "stable",
-      "stableExports": [
-        "AgUiHandlerConfigWithAgent",
-        "AgUiHandlerOptions",
-        "Agent",
-        "AgentConfig",
-        "AgentContext",
-        "AgentGenerateInput",
-        "AgentMessage",
-        "AgentMiddleware",
-        "AgentOutputSchema",
-        "AgentResponse",
-        "AgentStatus",
-        "AgentStreamInput",
-        "AgentStreamResult",
-        "AgentSystem",
-        "BufferMemory",
-        "ConversationMemory",
-        "EdgeConfig",
-        "Memory",
-        "MemoryConfig",
-        "MessagePart",
-        "ModelProvider",
-        "ModelString",
-        "ResolvedRuntimeState",
-        "RuntimeStateRequest",
-        "StreamToolCall",
-        "SummaryMemory",
-        "ToolCall",
-        "agent",
-        "agentAsTool",
-        "createAgUiHandler",
-        "createEphemeralAgent",
-        "createMemory",
-        "getAgent",
-        "getAgentsAsTools",
-        "getAllAgentIds",
-        "registerAgent",
-        "veryfrontApiMcpServer",
-        "veryfrontStudioMcpServer",
-        "getAllAgents"
-      ]
+      "status": "stable"
     },
     "./agent/service": {
       "status": "beta"
@@ -213,42 +172,7 @@
       "status": "stable"
     },
     "./errors": {
-      "status": "stable",
-      "stableExports": [
-        "AGENT_CONTEXT_WINDOW_EXCEEDED",
-        "AGENT_ERROR",
-        "AGENT_NOT_FOUND",
-        "AGENT_TIMEOUT",
-        "ALREADY_EXISTS",
-        "AUTHENTICATION_REQUIRED",
-        "COST_LIMIT_EXCEEDED",
-        "createErrorResponse",
-        "createProblemResponse",
-        "defineError",
-        "ErrorCategory",
-        "ErrorCreateOptions",
-        "ErrorDefinition",
-        "ErrorSlug",
-        "errorToResponse",
-        "getErrorMessage",
-        "INPUT_VALIDATION_FAILED",
-        "INVALID_ARGUMENT",
-        "isVeryfrontError",
-        "NETWORK_ERROR",
-        "NOT_SUPPORTED",
-        "PERMISSION_DENIED",
-        "PROBLEM_JSON_CONTENT_TYPE",
-        "RegisteredError",
-        "RESOURCE_NOT_FOUND",
-        "retryWithBackoff",
-        "RetryWithBackoffOptions",
-        "RFC9457Response",
-        "SERVICE_OVERLOADED",
-        "TIMEOUT_ERROR",
-        "UNKNOWN_ERROR",
-        "VeryfrontError",
-        "VeryfrontErrorOptions"
-      ]
+      "status": "stable"
     },
     "./security": {
       "status": "stable"

@@ -4619,6 +4619,43 @@ describe("release asset build executor", () => {
     });
   }
 
+  it("packages a shared library once when the upstream answers differently mid-build", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const requests = new Map<string, number>();
+    const fetchModule: typeof fetch = (input) => {
+      const name = new URL(String(input)).pathname.slice(1);
+      const request = (requests.get(name) ?? 0) + 1;
+      requests.set(name, request);
+      const sources: Record<string, string> = {
+        first: 'export * from "./shared"; export const first = true;',
+        second: 'export * from "./shared"; export const second = true;',
+        shared: `export const marker = "shared-library-${request}";`,
+      };
+      const code = sources[name] ?? "export default {};";
+      return Promise.resolve(
+        new Response(code, { headers: { "content-type": "application/javascript" } }),
+      );
+    };
+    const files = ["first", "second"].map((name) => ({
+      path: `pages/${name}.tsx`,
+      content: `export * from "https://esm.sh/${name}";`,
+    }));
+    const input = {
+      ...baseInput(makeClient(files, rec), (source: string) => Promise.resolve(source)),
+      dependencyMode: "immutable" as const,
+      vendorHttpImports: createHostedHttpImportVendor(fetchModule),
+    };
+
+    const result = await runReleaseAssetBuild(input, await tmp());
+
+    assertEquals(result.success, true, JSON.stringify(result.coverageFailures));
+    assertExists(parseReleaseAssetManifest(rec.manifest));
+    assertEquals(
+      rec.uploads.filter((upload) => upload.text.includes("shared-library-")).length,
+      1,
+    );
+  });
+
   it("finalizes dependency-pinned project module paths", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const pinnedChild =

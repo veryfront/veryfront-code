@@ -4,6 +4,7 @@ import {
   assertExists,
   assertInstanceOf,
   assertRejects,
+  assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -50,6 +51,85 @@ function ownHeaderValue(headers: HeadersInit | undefined, name: string): string 
 }
 
 describe("tool/remote-mcp", () => {
+  describe("request time limits", () => {
+    const ENDPOINT = "https://93.184.216.34/mcp";
+
+    /**
+     * Runs one operation against a server that answers after `answerAfterMs`,
+     * or never, and moves a fake clock `advanceMs` once the request is sent.
+     */
+    async function settleAgainstSlowServer<T>(
+      operation: (source: ReturnType<typeof createRemoteMCPToolSource>) => Promise<T>,
+      input: { answerAfterMs?: number; advanceMs: number },
+    ) {
+      let markSent: () => void = () => {};
+      const sent = new Promise<void>((resolve) => markSent = resolve);
+      let outcome: { value: T } | { error: unknown } | undefined;
+      using time = new FakeTime();
+      await withMockFetch((_url, init) => {
+        const request = observeFetchRequestInit(init);
+        const body = JSON.parse(String(request.body));
+        return new Promise<Response>((resolve, reject) => {
+          const signal = request.signal!;
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          if (input.answerAfterMs !== undefined) {
+            setTimeout(() =>
+              resolve(Response.json({
+                jsonrpc: "2.0",
+                id: body.id,
+                result: { structuredContent: { ok: true } },
+              })), input.answerAfterMs);
+          }
+          markSent();
+        });
+      }, async () => {
+        const pending = operation(createRemoteMCPToolSource({ endpoint: ENDPOINT })).then(
+          (value) => outcome = { value },
+          (error) => outcome = { error },
+        );
+        await sent;
+        await time.tickAsync(input.advanceMs - 1);
+        const settledEarly = outcome !== undefined;
+        await time.tickAsync(1);
+        await pending;
+        assertEquals(settledEarly, false, "the request ended before its limit");
+      });
+      return outcome!;
+    }
+
+    it("returns the answer of a tool call that takes 50 seconds", async () => {
+      assertEquals(
+        await settleAgainstSlowServer(
+          (source) => source.executeTool("slow_tool", {}),
+          { answerAfterMs: 50_000, advanceMs: 50_000 },
+        ),
+        { value: { ok: true } },
+      );
+    });
+
+    it("ends a tool call that never answers after 60 seconds", async () => {
+      const outcome = await settleAgainstSlowServer(
+        (source) => source.executeTool("stuck_tool", {}),
+        { advanceMs: 60_000 },
+      );
+      assertStringIncludes(
+        String((outcome as { error: unknown }).error),
+        "Remote MCP request timed out after 60000ms",
+      );
+    });
+
+    it("ends a tool listing that never answers after 30 seconds", async () => {
+      const outcome = await settleAgainstSlowServer(
+        (source) => source.listTools(),
+        { advanceMs: 30_000 },
+      );
+      assertStringIncludes(
+        String((outcome as { error: unknown }).error),
+        "Remote MCP request timed out after 30000ms",
+      );
+    });
+  });
+
   it("preserves MCP output contracts through materialization and exact discovery", async () => {
     const source = createRemoteMCPToolSource({
       id: "contracts",
