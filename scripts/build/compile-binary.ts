@@ -90,6 +90,7 @@ export const DEFAULT_INCLUDES = [
   "src/security/index.ts",
   "src/skill/index.ts",
   "src/task/index.ts",
+  "src/testing/index.ts",
   "src/tool/index.ts",
   "src/webhook/index.ts",
   "src/errors/error-registry/general.ts",

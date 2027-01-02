@@ -1618,6 +1618,23 @@ describe("ext-llm-openai/openai-responses-stream", () => {
     }]);
   });
 
+  it("reports a response the provider's content filter stopped as content-filter", async () => {
+    const parts = await collectParts(streamFromText(data({
+      type: "response.incomplete",
+      response: {
+        status: "incomplete",
+        incomplete_details: { reason: "content_filter" },
+        usage: { input_tokens: 0, output_tokens: 0 },
+      },
+    })));
+
+    assertEquals(parts, [{
+      type: "finish",
+      finishReason: { unified: "content-filter", raw: "incomplete" },
+      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+    }]);
+  });
+
   it("fully processes a trailing terminal response without a final delimiter", async () => {
     const parts = await collectParts(streamFromText(
       `data: ${
@@ -2272,6 +2289,18 @@ describe("ext-llm-openai/openai-responses-stream", () => {
       raw: "completed",
     });
     assertEquals(normalizeOpenAIResponsesFinishReason("in_progress"), null);
+    assertEquals(
+      normalizeOpenAIResponsesFinishReason("incomplete", { reason: "max_output_tokens" }),
+      { unified: "length", raw: "incomplete" },
+    );
+    assertEquals(
+      normalizeOpenAIResponsesFinishReason("incomplete", { reason: "content_filter" }),
+      { unified: "content-filter", raw: "incomplete" },
+    );
+    assertEquals(normalizeOpenAIResponsesFinishReason("incomplete", null), {
+      unified: "length",
+      raw: "incomplete",
+    });
     assertEquals(normalizeOpenAIResponsesFinishReason(undefined), null);
   });
 });

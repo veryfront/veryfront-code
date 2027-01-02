@@ -71,6 +71,7 @@ const REDUCED_ENTRY_POINTS = [
   "veryfront/security",
   "veryfront/skill",
   "veryfront/task",
+  "veryfront/testing",
   "veryfront/tool",
   "veryfront/webhook",
   "veryfront/workflow",

@@ -305,6 +305,27 @@ describe("openai-provider", () => {
     });
   });
 
+  it("reports a Responses answer the provider's content filter stopped as content-filter", async () => {
+    const provider = createOpenAIResponsesRuntime({
+      apiKey: "k",
+      baseURL: "https://example.openai.test/v1",
+      fetch: () =>
+        Promise.resolve(
+          Response.json({
+            status: "incomplete",
+            incomplete_details: { reason: "content_filter" },
+            output: [],
+          }),
+        ),
+    }, "gpt-5.4-mini");
+
+    const filtered = await provider.doGenerate({
+      prompt: [{ role: "user", content: [{ type: "text", text: "Hi" }] }],
+    });
+
+    assertEquals(filtered.finishReason, { unified: "content-filter", raw: "incomplete" });
+  });
+
   it("rejects unsupported Chat content parts instead of silently dropping them", async () => {
     const runtime = createOpenAIModelRuntime({
       apiKey: "k",

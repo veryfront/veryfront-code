@@ -181,6 +181,58 @@ Affected exports
 - `./workflow#WorkflowRunObservedState export-removed`
 - `./workflow#WorkflowRunUpdate export-removed`
 
+### Breaking: `veryfront/testing` exports only promised test helpers
+
+Replace imports of the 34 helpers below before you upgrade. Hosted projects
+can still import them. The assertion and BDD subpaths stay the same.
+
+- Use `withTempDir`, `withTempFile` and `withEnv` to scope temporary resources
+  to a callback. They clean up when the callback finishes. Use your runtime's
+  file, process and environment APIs for direct access.
+- Use `assertEquals` to check equality. It throws on a mismatch. If you need
+  a boolean or custom formatting, use your own comparison or serializer.
+- Use `waitFor` to wait for a condition and `afterEach` to release resources
+  your test owns. For fixed durations and runtime detection, use your runtime's
+  timers and feature checks. There is no public replacement for the framework's
+  time scale or global test state reset.
+
+Affected exports
+
+- `./testing#chmod export-removed`
+- `./testing#createFileSystem export-removed`
+- `./testing#cwd export-removed`
+- `./testing#deepEquals export-removed`
+- `./testing#delay export-removed`
+- `./testing#deleteEnv export-removed`
+- `./testing#env export-removed`
+- `./testing#exists export-removed`
+- `./testing#exit export-removed`
+- `./testing#getArgs export-removed`
+- `./testing#getEnv export-removed`
+- `./testing#getTestTimeScale export-removed`
+- `./testing#isAlreadyExistsError export-removed`
+- `./testing#isBun export-removed`
+- `./testing#isDeno export-removed`
+- `./testing#isNode export-removed`
+- `./testing#isNotFoundError export-removed`
+- `./testing#makeTempDir export-removed`
+- `./testing#makeTempDirWithOptions export-removed`
+- `./testing#makeTempFile export-removed`
+- `./testing#mkdir export-removed`
+- `./testing#readDir export-removed`
+- `./testing#readFile export-removed`
+- `./testing#readTextFile export-removed`
+- `./testing#registerTestCleanup export-removed`
+- `./testing#remove export-removed`
+- `./testing#resetAllTestState export-removed`
+- `./testing#safeStringify export-removed`
+- `./testing#scaleMs export-removed`
+- `./testing#setEnv export-removed`
+- `./testing#stat export-removed`
+- `./testing#testDelay export-removed`
+- `./testing#writeFile export-removed`
+- `./testing#writeTextFile export-removed`
+
 ## 0.1.1302 - 2027-01-02
 
 ### Breaking

@@ -965,7 +965,10 @@ function buildOpenAIResponsesGenerateResult(
   }
   return {
     content,
-    finishReason: normalizeOpenAIResponsesFinishReason(record?.status),
+    finishReason: normalizeOpenAIResponsesFinishReason(
+      record?.status,
+      record?.incomplete_details,
+    ),
     usage: sanitizeRuntimeUsage(extractOpenAIResponsesUsage(payload)),
     ...(rawOutputItems.length > 0
       ? {

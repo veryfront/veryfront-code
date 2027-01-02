@@ -14,6 +14,7 @@ export const REMOVED_NAMES = {
   "veryfront/security": "validatePathSync",
   "veryfront/skill": "parseSkillFrontmatter",
   "veryfront/task": "deriveTaskId",
+  "veryfront/testing": "getTestTimeScale",
   "veryfront/tool": "isToolVisibleTo",
   "veryfront/webhook": "discoverWebhooks",
   "veryfront/workflow": "getWorkflowTenant",
