@@ -121,6 +121,66 @@ Affected exports
 - `./tool#traceHostTools export-removed`
 - `./tool#TraceHostToolsOptions export-removed`
 
+### Breaking: `veryfront/workflow` exports only promised names
+
+Framework helpers that carried a beta mark leave this entry point. Two groups
+move to beta entry points, which can change in a minor release:
+
+- The contract for a custom workflow backend moves to the new
+  `veryfront/workflow/backend`: `WorkflowBackend`, the `has...Support` checks and
+  the run, event and retention types that the contract uses.
+- `WorkflowExecutor` and `WorkflowExecutorConfig` move to
+  `veryfront/workflow/worker`.
+
+Replace the others that you use:
+
+| Removed | Use |
+| --- | --- |
+| `workflowRegistry` | `getWorkflow`, `getAllWorkflowIds` and `registerWorkflow` |
+| `deriveRunEvents`, `snapshotRun`, `RunEventSnapshot` | `observeRunEvents()` of the workflow client |
+| `generateId` | `crypto.randomUUID()` |
+| `RedisAdapter`, `BackendConfig` | `RedisBackendConfig["client"]` and `RedisBackendConfig` |
+| `api` | `createProjectsApi` from `veryfront/api/projects` |
+
+`createProjectsApi` needs an explicit API URL, token and project. It doesn't
+take them from the current request or run as `api` did. `parseDuration`,
+`isTerminalRunStatus`, `getWorkflowTenant` and `CapturedTenantContext` have no
+public replacement. Projects that run on Veryfront Cloud can still import the
+earlier names.
+
+Affected exports
+
+- `./workflow#api export-removed`
+- `./workflow#BackendConfig export-removed`
+- `./workflow#CapturedTenantContext export-removed`
+- `./workflow#deriveRunEvents export-removed`
+- `./workflow#generateId export-removed`
+- `./workflow#getWorkflowTenant export-removed`
+- `./workflow#hasChildRunWaitBoundaryUpdateSupport export-removed`
+- `./workflow#hasEventWaitSupport export-removed`
+- `./workflow#hasRunObservationSupport export-removed`
+- `./workflow#hasTerminalRunRetentionSupport export-removed`
+- `./workflow#hasWorkerSupport export-removed`
+- `./workflow#isTerminalRunStatus export-removed`
+- `./workflow#parseDuration export-removed`
+- `./workflow#RedisAdapter export-removed`
+- `./workflow#RunEventEnvelope export-removed`
+- `./workflow#RunEventSnapshot export-removed`
+- `./workflow#snapshotRun export-removed`
+- `./workflow#TerminalRunRetentionBatch export-removed`
+- `./workflow#TerminalRunRetentionCandidate export-removed`
+- `./workflow#WithChildRunWaitBoundaryUpdateSupport export-removed`
+- `./workflow#WithTerminalRunRetentionSupport export-removed`
+- `./workflow#WorkflowBackend export-removed`
+- `./workflow#WorkflowChildRunWaitBoundary export-removed`
+- `./workflow#WorkflowExecutor export-removed`
+- `./workflow#WorkflowExecutorConfig export-removed`
+- `./workflow#WorkflowQueueDelivery export-removed`
+- `./workflow#workflowRegistry export-removed`
+- `./workflow#WorkflowRunObservation export-removed`
+- `./workflow#WorkflowRunObservedState export-removed`
+- `./workflow#WorkflowRunUpdate export-removed`
+
 ## 0.1.1302 - 2027-01-02
 
 ### Breaking

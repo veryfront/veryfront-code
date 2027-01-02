@@ -580,9 +580,11 @@ node once the duration elapses. Canceling a run resolves its pending event
 waits, so a canceled run no longer reports itself as parked.
 
 The built-in `MemoryBackend` and `RedisBackend` implement durable event waits.
-Use `hasEventWaitSupport(backend)` to check a custom backend before relying on
-`waitForEvent` or `delay`. The interface for custom backends is not stable yet: it
-can change in a minor release.
+To keep runs in a store of your own, implement `WorkflowBackend` from
+`veryfront/workflow/backend`. Use `hasEventWaitSupport(backend)` from the same
+entry point to check a custom backend before relying on `waitForEvent` or
+`delay`. The interface for custom backends is not stable yet: it can change in a
+minor release.
 
 `publishEvent` is run-scoped. There is no broadcast by workflow id.
 

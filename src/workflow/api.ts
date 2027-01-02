@@ -6,7 +6,7 @@
  *
  * @example
  * ```typescript
- * import { api } from "veryfront/workflow";
+ * import { api } from "#veryfront/workflow";
  *
  * const myTool = {
  *   id: "fetch-file",

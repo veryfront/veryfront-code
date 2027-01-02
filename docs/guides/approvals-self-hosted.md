@@ -6,7 +6,7 @@ order: 155
 
 The agent runtime enforces approval in your process. Before running a gated tool call, it asks your approval channel to confirm that someone other than the person who started the run approved that exact call.
 
-Use `createWorkflowApprovalGate()` to supply the channel. The gate checks who may approve. Your workflow store (memory, Redis or any `WorkflowBackend`) keeps the requests and decisions. If another service performs the operation and needs to enforce approval independently, check the decision in that service too.
+Use `createWorkflowApprovalGate()` to supply the channel. The gate checks who may approve. Your workflow store (memory, Redis or your own `WorkflowBackend`) keeps the requests and decisions. If another service performs the operation and needs to enforce approval independently, check the decision in that service too.
 
 For how to declare `approval` on a tool, see [Tools](./tools.md). For the workflow store and its backends, see [Workflows](./workflows.md).
 

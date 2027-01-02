@@ -96,6 +96,7 @@ export const DEFAULT_INCLUDES = [
   "src/errors/error-registry/module.ts",
   "src/extensions/types.ts",
   "src/workflow/claude-code/types.ts",
+  "src/workflow/index.ts",
   "src/workflow/registry-public.ts",
   "dist/framework-src",
 ];

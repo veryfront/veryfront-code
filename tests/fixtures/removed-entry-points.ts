@@ -16,6 +16,7 @@ export const REMOVED_NAMES = {
   "veryfront/task": "deriveTaskId",
   "veryfront/tool": "isToolVisibleTo",
   "veryfront/webhook": "discoverWebhooks",
+  "veryfront/workflow": "getWorkflowTenant",
 } as const;
 
 /** The removed paths that API routes could load before the removal. */

@@ -118,6 +118,22 @@ const UNPROMISED: Record<string, readonly string[]> = {
     "traceHostTools",
   ],
   webhook: ["discoverWebhooks", "prepareWebhookInvocation"],
+  workflow: [
+    "api",
+    "deriveRunEvents",
+    "generateId",
+    "getWorkflowTenant",
+    "hasChildRunWaitBoundaryUpdateSupport",
+    "hasEventWaitSupport",
+    "hasRunObservationSupport",
+    "hasTerminalRunRetentionSupport",
+    "hasWorkerSupport",
+    "isTerminalRunStatus",
+    "parseDuration",
+    "snapshotRun",
+    "WorkflowExecutor",
+    "workflowRegistry",
+  ],
 };
 
 describe("entry points that export only promised names", () => {
@@ -138,4 +154,18 @@ describe("entry points that export only promised names", () => {
       );
     });
   }
+
+  it("keeps the custom backend contract and the executor in beta entry points", async () => {
+    const load = (path: string) => import(new URL(exports[path], root).href);
+    const hosted = await import(new URL(imports["veryfront/workflow"], root).href);
+    for (
+      const [path, name] of [
+        ["./workflow/backend", "hasEventWaitSupport"],
+        ["./workflow/worker", "WorkflowExecutor"],
+      ] as const
+    ) {
+      assertEquals(entries[path], { status: "beta" });
+      assertEquals((await load(path))[name], hosted[name]);
+    }
+  });
 });

@@ -11,7 +11,7 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { withEnv } from "#veryfront/testing";
+import { withEnv, withTempDir } from "#veryfront/testing";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import {
   agent,
@@ -77,7 +77,10 @@ import {
   listConnectors,
 } from "../../src/integrations/index.ts";
 import { HOST_LOCAL_INTEGRATION_CREDENTIALS_ENV } from "../../src/integrations/local-credential-host-policy.ts";
-import { loadRemoteToolsFromSource } from "#veryfront/tool";
+import { loadRemoteToolsFromSource, tool } from "#veryfront/tool";
+import { defineSchema } from "#veryfront/schemas";
+import { createWorkflowClient, step, workflow } from "#veryfront/workflow";
+import { LocalBlobStorage } from "#veryfront/workflow/blob/local-storage.ts";
 import { parseDeployArgs } from "../../cli/commands/deploy/command.ts";
 import { buildKnowledgeIngestRunResult } from "../../cli/commands/knowledge/result.ts";
 import { parsePullArgs } from "../../cli/commands/pull/command.ts";
@@ -120,6 +123,7 @@ const THIS_GUIDE_EXAMPLE_SUITE = [
   "workflow-loops.md",
   "workflow-retention.md",
   "workflow-ui.md",
+  "workflows-advanced.md",
   "agent-events.md",
   "agent-service-runtime.md",
   "ai-gateway-quickstart.md",
@@ -2009,10 +2013,38 @@ describe("Guides: workflow loops, artifacts, and UI", () => {
         'import { useWorkflow, useWorkflowStart } from "veryfront/workflow"',
         "useWorkflowStart({",
         "useWorkflow({ runId })",
+        "executor: { blobStorage: new LocalBlobStorage(",
       ]
     ) {
       assertStringIncludes(guide, snippet);
     }
+  });
+
+  it("gives the steps of a client the storage from executor.blobStorage", async () => {
+    await withTempDir(async (dir) => {
+      const client = createWorkflowClient({
+        executor: { blobStorage: new LocalBlobStorage(dir) },
+      });
+      try {
+        const save = tool({
+          id: "save-report",
+          description: "Save a report",
+          inputSchema: defineSchema((v) => v.object({}))(),
+          execute: async (_input, context) => {
+            const blob = await context!.blobStorage!.put("report", { id: "report" });
+            return { id: blob.id };
+          },
+        });
+        client.register(
+          workflow({ id: "reports", steps: [step("save", { tool: save, input: {} })] }),
+        );
+        const handle = await client.start("reports", {});
+        await handle.result();
+        assertEquals(await new LocalBlobStorage(dir).getText("report"), "report");
+      } finally {
+        await client.destroy();
+      }
+    });
   });
 });
 

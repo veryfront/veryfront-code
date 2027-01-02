@@ -504,6 +504,7 @@ for (const [specifier, name] of [
   ["veryfront/security", "validatePathSync"],
   ["veryfront/task", "deriveTaskId"],
   ["veryfront/webhook", "discoverWebhooks"],
+  ["veryfront/workflow", "getWorkflowTenant"],
 ]) {
   if (!(name in await import(resolveEarlierFrameworkImport(specifier)))) {
     throw new Error("earlier framework name missing: " + specifier + "#" + name);
