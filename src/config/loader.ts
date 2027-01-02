@@ -1,12 +1,4 @@
 import {
-  configRequireModulePath,
-  configRequireModuleSource,
-  configSourceLoader,
-  isConfigSourceModule,
-  isLocalProjectConfigSpecifier,
-  resolveConfigImportMetaUrl,
-} from "./loader-module-locations.ts";
-import {
   CONFIG_PACKAGE_TARGET_INVALID,
   CONFIG_PACKAGE_TARGET_INVALID_CONFIG,
   CONFIG_PACKAGE_TARGET_NO_MATCH,
@@ -208,6 +200,14 @@ import {
   deferredConfigResolveErrorExpression,
   ownStringProperty,
 } from "./loader-resolve-error.ts";
+import {
+  configRequireModulePath,
+  configRequireModuleSource,
+  configSourceLoader,
+  isConfigSourceModule,
+  isLocalProjectConfigSpecifier,
+  resolveConfigImportMetaUrl,
+} from "./loader-module-locations.ts";
 
 export { __serializeConfigResolveErrorForTests } from "./loader-resolve-error.ts";
 
