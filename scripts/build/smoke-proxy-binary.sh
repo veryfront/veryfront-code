@@ -5,10 +5,9 @@ binary="${1:?usage: smoke-proxy-binary.sh <binary> [base_port]}"
 base_port="${2:-18080}"
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/veryfront-proxy-smoke.XXXXXX")"
 proxy_pid=""
-# Pinned Deno 2.9.7 produced a 201,327,088-byte Linux proxy in CI.
-# Keep a 196 MiB ceiling. smoke-proxy-memory.sh checks that the proxy still
-# starts under its memory limit.
-max_binary_bytes="${PROXY_BINARY_MAX_BYTES:-205520896}"
+# Pinned Deno 2.9.7 produced a 191,203,872-byte Linux proxy in CI.
+# Keep a 192 MiB ceiling with headroom for the pinned runtime.
+max_binary_bytes="${PROXY_BINARY_MAX_BYTES:-201326592}"
 
 cleanup() {
   if [[ -n "$proxy_pid" ]]; then
