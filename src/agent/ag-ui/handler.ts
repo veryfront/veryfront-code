@@ -1477,6 +1477,39 @@ async function runAgUiRequest(
   return isResponseLike(chat) ? chat : await chat.send(parsed, stream);
 }
 
+/** `beforeStream` could change a message after the route has stored it. */
+function assertDurableOptions(
+  options: AgUiHandlerOptions | undefined,
+  config: string | AgUiHandlerOptions | undefined,
+): void {
+  const sources = typeof config === "object" ? [options, config] : [options];
+  if (sources.some((item) => item?.durable) && sources.some((item) => item?.beforeStream)) {
+    throw INVALID_ARGUMENT.create({
+      detail: "createAgUiHandler does not support `beforeStream` together with `durable`",
+    });
+  }
+}
+
+/** Ask the route's `authorize` callback. Returns the answer for a refused request. */
+async function authorizeAgUiRequest(
+  request: Request,
+  authorize: AgUiHandlerOptions["authorize"],
+): Promise<Response | undefined> {
+  if (!authorize) return undefined;
+  const authorizationRequest = createApplicationRequest(request);
+  try {
+    const authorized = await authorize(authorizationRequest);
+    if (isResponseLike(authorized)) return authorized;
+    if (authorized === true) return undefined;
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  } catch {
+    // Callback errors can contain private credential or session details.
+    return Response.json({ error: "Internal server error" }, { status: 500 });
+  } finally {
+    cancelUnusedRequestBody(authorizationRequest);
+  }
+}
+
 function buildAgUiHandler(
   audience: "client" | "eval",
   agentIdOrConfig?: string | AgUiHandlerConfigWithAgent | AgUiHandlerOptions,
@@ -1495,16 +1528,7 @@ function buildAgUiHandler(
     };
     agentIdOrConfig = undefined;
   }
-  const handlerConfig = typeof agentIdOrConfig === "object" ? agentIdOrConfig : undefined;
-  if (
-    (options?.durable || handlerConfig?.durable) &&
-    (options?.beforeStream || handlerConfig?.beforeStream)
-  ) {
-    // It could change the message after the route has stored it.
-    throw INVALID_ARGUMENT.create({
-      detail: "createAgUiHandler does not support `beforeStream` together with `durable`",
-    });
-  }
+  assertDurableOptions(options, agentIdOrConfig);
 
   return async function POST(requestOrCtx: unknown, routeContext?: unknown): Promise<Response> {
     let request = extractRequest(requestOrCtx);
@@ -1520,21 +1544,8 @@ function buildAgUiHandler(
       request = bounded;
     }
     const applicationRequest = createApplicationRequest(request);
-    if (requestOptions?.authorize) {
-      const authorizationRequest = createApplicationRequest(applicationRequest);
-      try {
-        const authorized = await requestOptions.authorize(authorizationRequest);
-        if (isResponseLike(authorized)) return authorized;
-        if (authorized !== true) {
-          return Response.json({ error: "Unauthorized" }, { status: 401 });
-        }
-      } catch {
-        // Callback errors can contain private credential or session details.
-        return Response.json({ error: "Internal server error" }, { status: 500 });
-      } finally {
-        cancelUnusedRequestBody(authorizationRequest);
-      }
-    }
+    const refusal = await authorizeAgUiRequest(applicationRequest, requestOptions?.authorize);
+    if (refusal) return refusal;
 
     if (applicationRequest.headers.get(formAnswerHeader) === "1") {
       // The route authorizes the visitor here. Only the host has the configured
