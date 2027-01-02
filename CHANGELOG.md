@@ -11,6 +11,13 @@ versions are listed at
 Files under `/_vf/css/` and `/_vf/assets/` now share one span name per directory.
 The exact path remains on `http.target`.
 
+### Added: Keep memory slots in Redis
+
+Pass a connected ioredis or node-redis client to `RedisSlotProvider` from
+`veryfront/agent` to keep `memory.slots` values after a restart and share them
+between instances. Values do not expire unless you set `ttl`, so delete them
+when you no longer need them. Existing providers need no changes.
+
 ### Added: Share named memory slots across agent conversations
 
 Set `memory.slots` with a provider and scope to recall selected values across

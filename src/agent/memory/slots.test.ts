@@ -9,6 +9,7 @@ import {
   type MemorySlotsConfig,
   type MemorySlotScope,
 } from "#veryfront/agent/public.ts";
+import { testMemorySlotProvider } from "./slot-provider-contract.test-helpers.ts";
 import type { ModelRuntime } from "#veryfront/provider";
 
 const scope = { type: "team", key: "design" } as const;
@@ -46,6 +47,11 @@ function conversation(slots: MemorySlotsConfig, prompts: string[], enabled = tru
     resolveModelTransport: () => Promise.resolve({ model }),
   });
 }
+
+testMemorySlotProvider(
+  "InMemorySlotProvider",
+  (run) => run(new InMemorySlotProvider()),
+);
 
 describe("memory slots", () => {
   it("recalls only the team's captured value in a new conversation", async () => {
