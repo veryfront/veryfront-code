@@ -6,7 +6,12 @@ import type { Agent, AgentConfig, AgentOutputSchema } from "#veryfront/agent/typ
 import type { JsonSchema } from "#veryfront/extensions/schema/index.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
-import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { tool } from "#veryfront/tool";
 import { step } from "../dsl/step.ts";
@@ -303,10 +308,14 @@ describe("a workflow agent step with an outputSchema", () => {
     });
     const textOnly = { text: MANGLED, status: "completed" };
 
-    const refused = await run(node(getReportSchema()), stored(textOnly));
-    assertEquals([refused.success, refused.output], [false, undefined]);
-    assertStringIncludes(refused.error ?? "", 'Step "write" has an outputSchema');
-    for (const part of REPLY_PARTS) assert(!refused.error?.includes(part));
+    assertRefused(
+      await run(node(getReportSchema()), stored(textOnly)),
+      "the reply is not valid JSON",
+    );
+    assertRefused(
+      await run(node(getReportSchema()), stored({ result: 42 })),
+      "the reply is not valid JSON",
+    );
 
     assertEquals((await run(node(), stored(textOnly))).output, textOnly);
     const whole = { text: MATCHING, data: { included: [1] }, object: { included: [1] } };
@@ -346,6 +355,41 @@ describe("a step outputSchema whose project code runs in another process", () =>
       );
     });
   }
+
+  it("does not repeat what a schema throws about a reply", async () => {
+    const schema = defineSchema((v) =>
+      v.object({ name: v.string() }).transform((value) => {
+        throw new Error(`Unknown name ${value.name}`);
+      })
+    )();
+    const reply = () => writer([{ text: '{"name":"121_sentinel"}' }]).agent;
+    for (
+      const node of [
+        step("write", { agent: reply(), outputSchema: schema }),
+        await remoteStep(reply(), schema),
+      ]
+    ) assertRefused(await run(node), "the reply failed validation");
+  });
+
+  it("refuses a JSON Schema that cannot be compiled before the agent runs", async () => {
+    const outputSchema = {
+      type: "object",
+      properties: { a: { type: "nope" } },
+    } as unknown as JsonSchema;
+    const { model, agent } = writer([{ text: "{}" }]);
+    const node = step("write", { agent, outputSchema });
+    assertEquals((await run(node)).success, false);
+    assertEquals(model.callCount, 0);
+    const error = await assertRejects(
+      () =>
+        WorkflowInvoker.create({
+          id: "report",
+          steps: [step("write", { agent: "writer", outputSchema })],
+        }),
+      Error,
+    );
+    assertStringIncludes(String(error), 'outputSchema" is a JSON Schema that cannot be compiled');
+  });
 
   for (const maxSteps of [1, 3]) {
     it(`never repeats a check that got no answer, with a limit of ${maxSteps}`, async () => {

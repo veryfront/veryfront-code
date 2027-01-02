@@ -309,6 +309,8 @@ reply.
 - It replaces the agent's own `outputSchema` and `answers` for this step.
 - The agent can still use its tools. Veryfront checks its last reply.
 - A tool step cannot have one.
+- An agent with `cacheMiddleware` can answer from its cache, also on a `retry`. The
+  step checks that answer too, and fails when it was given for another schema.
 
 Veryfront checks the reply after the agent's tools have run, so a failed step does
 not undo what they did. Veryfront does not ask the agent again unless you set

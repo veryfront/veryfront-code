@@ -1,7 +1,11 @@
 /** Describes a workflow definition as data and keeps the project code the description refers to. */
 import type { Agent, AgentOutputSchema } from "#veryfront/agent/types.ts";
 import { NOT_SUPPORTED } from "#veryfront/errors";
-import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
+import type {
+  JsonSchema,
+  JsonSchemaValidationFunction,
+  Schema,
+} from "#veryfront/extensions/schema/index.ts";
 import {
   compileJsonSchemaValidator,
   isOptionalSchema,
@@ -100,8 +104,11 @@ function checkSchema(schema: Schema<unknown>, value: unknown): SchemaAnswer {
   };
 }
 
-async function checkJsonSchema(document: JsonSchema, value: unknown): Promise<SchemaAnswer> {
-  const result = await compileJsonSchemaValidator(document)(value);
+async function checkJsonSchema(
+  validate: JsonSchemaValidationFunction,
+  value: unknown,
+): Promise<SchemaAnswer> {
+  const result = await validate(value);
   if (result.success) return { success: true, data: result.value };
   return {
     success: false,
@@ -360,11 +367,21 @@ class SkeletonWriter {
   ): SchemaReference | undefined {
     if (schema === undefined || isContractSchema(schema)) return this.#schema(schema, ref);
     const document = schema as JsonSchema;
+    let validate: JsonSchemaValidationFunction;
+    try {
+      validate = compileJsonSchemaValidator(document);
+    } catch (cause) {
+      // Refused here, because a check comes after the agent ran its tools.
+      throw NOT_SUPPORTED.create({
+        detail: `Workflow field "${ref}" is a JSON Schema that cannot be compiled`,
+        cause,
+      });
+    }
     this.callables.set(ref, {
       call: "value",
       mayBeAsync: true,
       returnsSteps: false,
-      run: ([value]) => checkJsonSchema(document, value),
+      run: ([value]) => checkJsonSchema(validate, value),
     });
     const reference: SchemaReference = {
       kind: "schema",

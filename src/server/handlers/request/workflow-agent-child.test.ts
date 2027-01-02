@@ -514,7 +514,9 @@ describe("workflow agent child protocol", () => {
         matches ? "matches" : "does not match"
       }`,
       async () => {
-        const text = matches ? '{"included":[12137,12136]}' : '{"included":[12137,121_sentinel]}';
+        // A child run stores an excerpt of a value this long, next to the whole reply text.
+        const value = { included: Array.from({ length: 300 }, (_, index) => 12000 + index) };
+        const text = matches ? JSON.stringify(value) : '{"included":[12137,121_sentinel]}';
         const model = Object.assign(scriptedModel([{ text }], { only: "generate" }), {
           runtimeCapabilities: { structuredOutput: true },
         });
@@ -615,11 +617,12 @@ describe("workflow agent child protocol", () => {
         });
         assertEquals(outcome.completed, matches, outcome.error);
         if (matches) {
-          const value = { included: [12137, 12136] };
-          assertEquals([terminal?.status, terminal?.output], ["completed", value]);
+          assertEquals(terminal?.status, "completed");
+          assertEquals((terminal?.output as { captureStatus?: string }).captureStatus, "partial");
           assertEquals(finished.map(({ status }) => status), ["completed"]);
           // A resumed workflow reads the finished child run and does not ask the agent again.
-          assertEquals((await execute()).completed, true);
+          const resumed = await execute();
+          assertEquals(resumed.completed, true, resumed.error);
           assertEquals(consumed, [value, value]);
         } else {
           const message =

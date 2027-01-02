@@ -35,11 +35,11 @@ const reflectApply = Reflect.apply;
 const weakMapGet = WeakMap.prototype.get;
 const weakMapSet = WeakMap.prototype.set;
 
-function weakMapRead<V>(map: WeakMap<object, V>, key: object): V | undefined {
+function weakMapRead<K extends WeakKey, V>(map: WeakMap<K, V>, key: K): V | undefined {
   return reflectApply(weakMapGet, map, [key]) as V | undefined;
 }
 
-function weakMapWrite<V>(map: WeakMap<object, V>, key: object, value: V): void {
+function weakMapWrite<K extends WeakKey, V>(map: WeakMap<K, V>, key: K, value: V): void {
   reflectApply(weakMapSet, map, [key, value]);
 }
 

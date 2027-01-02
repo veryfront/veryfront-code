@@ -69,12 +69,13 @@ describe("step()", () => {
     for (
       const define of [
         () => step("post", { tool: "post", ...options }),
+        // @ts-expect-error -- the type refuses it too
         () => toolStep("post", "post", options),
       ]
     ) {
-      const error = assertThrows(define, VeryfrontError);
-      assertEquals(
-        error.message,
+      assertThrows(
+        define,
+        VeryfrontError,
         "Step \"post\" runs a tool, and only an agent step can have an 'outputSchema'",
       );
     }

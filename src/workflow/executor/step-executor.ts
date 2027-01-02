@@ -32,7 +32,7 @@ import {
   mayRetryWorkflowError,
   retryTelemetryErrorType,
 } from "./retry-policy.ts";
-import { generateWithStepSchema } from "./step-output-schema.ts";
+import { generateWithStepSchema, restoreStepSchemaOutput } from "./step-output-schema.ts";
 import {
   callProjectFunction,
   isInterruptedProjectCall,
@@ -233,20 +233,6 @@ function buildAgentStepOutput(fields: Record<string, unknown>): Record<string, u
 }
 
 /**
- * A delegated agent step can return a stored result instead of running again. One that was stored
- * without a structured value must not complete a step that declares a schema.
- */
-function requireStepObject(config: StepNodeConfig, nodeId: string, result: StepResult): StepResult {
-  if (config.outputSchema === undefined || !result.success) return result;
-  if (readStructuredAgentOutput(result.output)?.object !== undefined) return result;
-  return {
-    success: false,
-    error: `Step "${nodeId}" has an outputSchema, and its stored agent result has no value for it`,
-    executionTime: result.executionTime,
-  };
-}
-
-/**
  * The request a workflow step makes of an agent that declares `answers`: one of them, as `object.answer`, so a later
  * step or condition can read which. Only a step asks: the agent answers anyone else, in chat or by API, as it always
  * does. An agent with an `outputSchema` of its own keeps it, and a step with one does not use this.
@@ -361,11 +347,12 @@ export class StepExecutor {
           if (!prepared && config.agent && this.config.runAgentNode) {
             delegatedRetryLoop = true;
             let entered = false;
+            const agentId = typeof config.agent === "string" ? config.agent : config.agent.id;
             const result = await this.config.runAgentNode({
               nodeId: node.id,
               executionPath,
               runId,
-              agentId: typeof config.agent === "string" ? config.agent : config.agent.id,
+              agentId,
               input: resolvedInput,
               signal: abortSignal,
               execute: async (signal) => {
@@ -397,10 +384,17 @@ export class StepExecutor {
                 }
               },
             });
-            return {
-              kind: "wrapped" as const,
-              result: requireStepObject(config, node.id, result),
-            };
+            // A result without an execution here comes from a child run that finished earlier.
+            if (!entered && result.success && config.outputSchema !== undefined) {
+              const output = await restoreStepSchemaOutput({
+                nodeId: node.id,
+                agentId,
+                outputSchema: config.outputSchema,
+                signal: abortSignal,
+              }, result.output);
+              return { kind: "wrapped" as const, result: { ...result, output } };
+            }
+            return { kind: "wrapped" as const, result };
           }
           await this.config.onStepStart?.(node.id, resolvedInput, runId, {
             kind: stepKind,
@@ -680,8 +674,7 @@ export class StepExecutor {
         agentId: resolvedAgent.id,
         outputSchema: step.outputSchema,
         signal: abortSignal,
-        generate: (outputSchema) => generate({ outputSchema }),
-      });
+      }, (outputSchema) => generate({ outputSchema }));
     abortSignal?.throwIfAborted();
 
     // `object` is the validated structured output from the agent's

@@ -6,6 +6,7 @@
  *
  * @module
  */
+import { isPartialStructuredOutput } from "#veryfront/agent/ag-ui/encoder.ts";
 import {
   createExternalOutputSchema,
   isResponseCheckedBy,
@@ -19,15 +20,13 @@ import type { AgentOutputSchema, AgentResponse } from "#veryfront/agent/types.ts
 import { AGENT_ERROR, INVALID_ARGUMENT } from "#veryfront/errors";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
 import { remoteSchemaDocuments } from "#veryfront/schemas/schema-identity.ts";
-import { callProjectFunction } from "./project-callback.ts";
+import { callProjectFunction, isInterruptedProjectCall } from "./project-callback.ts";
 
-export interface StepSchemaRequest {
+export interface StepSchema {
   nodeId: string;
   agentId: string;
   outputSchema: AgentOutputSchema;
   signal?: AbortSignal;
-  /** Ask the agent, with the schema to send along. */
-  generate: (outputSchema: AgentOutputSchema) => Promise<AgentResponse>;
 }
 
 const REJECTION_REASONS: Readonly<Record<OutputSchemaRejection, string>> = {
@@ -36,22 +35,27 @@ const REJECTION_REASONS: Readonly<Record<OutputSchemaRejection, string>> = {
 };
 
 /** The same kind of error an agent raises for its own schema, so a step's `retry` treats both alike. */
-function replyError({ nodeId, agentId }: StepSchemaRequest, reason: string): Error {
+function replyError({ nodeId, agentId }: StepSchema, reason: string): Error {
   return AGENT_ERROR.create({
     detail:
       `The reply of agent "${agentId}" did not match the outputSchema of step "${nodeId}": ${reason}`,
   });
 }
 
-export async function generateWithStepSchema(
-  step: StepSchemaRequest,
-): Promise<{ response: AgentResponse; structured: { data: unknown; object: unknown } }> {
-  const { nodeId, agentId, outputSchema, signal } = step;
+/** Checks replies for one step. */
+class StepReplyChecker {
+  /** The schema to send along with the request. */
+  readonly requested: AgentOutputSchema;
   // The agent runtime can record a failed check instead of throwing it, as it does at its step
   // limit. A check that got no answer must still end the step as an interrupted call.
-  const unanswered: { error: unknown }[] = [];
+  #unanswered?: { error: unknown };
 
-  const remoteSchema = (): AgentOutputSchema | undefined => {
+  constructor(private readonly step: StepSchema) {
+    this.requested = this.#remote() ?? step.outputSchema;
+  }
+
+  #remote(): AgentOutputSchema | undefined {
+    const { nodeId, outputSchema, signal } = this.step;
     const remote = remoteSchemaDocuments(outputSchema);
     if (!remote) return undefined;
     if (!remote.document) {
@@ -63,38 +67,52 @@ export async function generateWithStepSchema(
     return createExternalOutputSchema(remote.document, async (value) => {
       try {
         const answer = await callProjectFunction(schema.safeParse, schema, [value], { signal });
-        return answer.success
-          ? { success: true, data: answer.data }
-          : { success: false, message: "the value does not match" };
+        if (answer.success) return { success: true, data: answer.data };
       } catch (error) {
-        unanswered.push({ error });
-        throw error;
+        if (signal?.aborted || isInterruptedProjectCall(error)) {
+          this.#unanswered = { error };
+          throw error;
+        }
+        // The schema itself threw, which refuses the value as it does in this process.
       }
+      return { success: false, message: "the value does not match" };
     });
-  };
+  }
 
-  const checked = async <T>(work: () => Promise<T>): Promise<T> => {
+  /** Run `work`, and report a reply it refuses without repeating the reply. */
+  async run<T>(work: () => Promise<T>): Promise<T> {
     try {
-      return await work();
+      const result = await work();
+      if (!this.#unanswered) return result;
     } catch (error) {
-      if (unanswered[0]) throw unanswered[0].error;
       const rejection = outputSchemaRejectionOf(error);
-      throw rejection ? replyError(step, REJECTION_REASONS[rejection]) : error;
+      if (!this.#unanswered) {
+        throw rejection ? replyError(this.step, REJECTION_REASONS[rejection]) : error;
+      }
     }
-  };
+    throw this.#unanswered.error;
+  }
 
-  const requested = remoteSchema() ?? outputSchema;
-  const response = await checked(() => step.generate(requested));
-  if (unanswered[0]) throw unanswered[0].error;
+  parse(text: string): Promise<unknown> {
+    return this.run(async () =>
+      await resolveAgentOutputSchema(this.requested, this.step.agentId, runProjectAgentCode)
+        ?.parseOutput(text)
+    );
+  }
+}
 
+/** Ask the agent with the step's schema, and return its reply with the value the schema accepted. */
+export async function generateWithStepSchema(
+  step: StepSchema,
+  generate: (outputSchema: AgentOutputSchema) => Promise<AgentResponse>,
+): Promise<{ response: AgentResponse; structured: { data: unknown; object: unknown } }> {
+  const checker = new StepReplyChecker(step);
+  const response = await checker.run(() => generate(checker.requested));
   // Middleware can answer from a cache that was filled for another schema, and an agent object can
   // ignore the schema. Neither value was checked by this step's schema.
-  const object = isResponseCheckedBy(response, requested)
+  const object = isResponseCheckedBy(response, checker.requested)
     ? readStructuredAgentOutput(response)?.object
-    : await checked(async () =>
-      await resolveAgentOutputSchema(requested, agentId, runProjectAgentCode)
-        ?.parseOutput(response.text)
-    );
+    : await checker.parse(response.text);
   if (object === undefined) {
     throw replyError(
       step,
@@ -104,4 +122,20 @@ export async function generateWithStepSchema(
     );
   }
   return { response, structured: { data: object, object } };
+}
+
+/**
+ * Restore the output of an agent step that a finished child run stored.
+ *
+ * A child run keeps the whole reply text, but only an excerpt of a large value, and none when it
+ * ran without a schema. The value is then read from the text again.
+ */
+export async function restoreStepSchemaOutput(step: StepSchema, output: unknown): Promise<unknown> {
+  const object = readStructuredAgentOutput(output)?.object;
+  if (object !== undefined && !isPartialStructuredOutput(object)) return output;
+  const stored = typeof output === "object" && output !== null ? output : {};
+  const text = "text" in stored && typeof stored.text === "string" ? stored.text : "";
+  const value = await new StepReplyChecker(step).parse(text);
+  if (value === undefined) throw replyError(step, "the schema returned no value");
+  return { ...stored, data: value, object: value };
 }
