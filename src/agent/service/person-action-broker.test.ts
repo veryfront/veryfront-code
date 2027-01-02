@@ -378,7 +378,12 @@ describe("managed broker person actions", () => {
     });
 
     it("refuses clearly when the person denies, and when the card expires", async () => {
-      const denied = await waiting([status("denied")]).admitted();
+      const denied = await waiting([status("denied", { comment: "Wrong destination." })])
+        .admitted();
+      assertEquals(
+        !denied.ok && denied.reason?.endsWith('Person’s comment: "Wrong destination."'),
+        true,
+      );
       assertEquals(denied.ok ? undefined : [denied.code, denied.status], ["refused", 403]);
       assertEquals(
         !denied.ok &&
@@ -808,6 +813,17 @@ describe("managed broker delegated requests", () => {
         assertEquals(!outcome.ok && outcome.reason?.startsWith(start), true);
         assertEquals(requestsOf(f).length, 1);
       }
+    });
+
+    it("includes the denial comment and does not send the request again", async () => {
+      const f = waiting([status("denied", { comment: "Wrong destination." })]);
+      const outcome = await f.delegated();
+      assertEquals(outcome.ok ? undefined : [outcome.code, outcome.status], ["refused", 403]);
+      assertEquals(
+        !outcome.ok && outcome.reason?.endsWith('Person’s comment: "Wrong destination."'),
+        true,
+      );
+      assertEquals(requestsOf(f).length, 1);
     });
 
     it("never sends again a request another call already claimed and sent", async () => {
