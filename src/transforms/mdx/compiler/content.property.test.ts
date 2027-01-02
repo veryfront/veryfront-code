@@ -1,5 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "./__tests__/content-processor-setup.ts";
+import { Buffer } from "node:buffer";
 import fc from "npm:fast-check@4.11.1";
 import { type DefaultTreeAdapterMap, parseFragment } from "npm:parse5@8.1.1";
 import { type ComponentType, createElement } from "react";
@@ -102,7 +103,9 @@ async function check(doc: Document, extension: "md" | "mdx", target: "server" | 
     `/project/page.${extension}`,
     target,
   );
-  const module = await import(`data:text/javascript,${encodeURIComponent(result.compiledCode)}`);
+  const module = await import(
+    `data:text/javascript;base64,${Buffer.from(result.compiledCode).toString("base64")}`
+  );
   const html = renderToStaticMarkup(createElement(module.default as ComponentType, {}));
   assertEquals(normalize(parseFragment(html)), input.expected);
   assertEquals(result.frontmatter, input.frontmatter);
@@ -117,6 +120,7 @@ const parameters = {
   seed: 8325,
   interruptAfterTimeLimit: 30_000,
   markInterruptAsFailure: true,
+  includeErrorInReport: true,
 };
 
 class HeadingMutationDetected extends Error {}
