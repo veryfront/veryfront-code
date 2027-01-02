@@ -45,6 +45,7 @@ import { createAgentHostService } from "./worker-agent-host-service.ts";
 import { limitWorkerMcpListing } from "#veryfront/agent/runtime/listing-limits.ts";
 import { getWorkerAgentMcpServersSchema } from "./worker-agent-mcp-servers.ts";
 import { createWorkerAgentSandbox, getWorkerAgentSandboxSchema } from "./worker-agent-sandbox.ts";
+import { createToolIntegrations } from "./worker-agent-integrations.ts";
 import { createWorkerAgentHooks, readWorkerHookState } from "./worker-agent-hooks.ts";
 import { createWorkerOutputSchema } from "./worker-agent-output.ts";
 import { createProjectApiServices } from "./worker-agent-project-services.ts";
@@ -237,9 +238,6 @@ function createToolStandIn(
   run: RunWorkerAgentWork,
 ): Tool {
   const { delegatedIntegrationTools, unsupported } = description;
-  if (delegatedIntegrationTools?.length && !unsupported.includes("delegatedIntegrationTools")) {
-    unsupported.push("delegatedIntegrationTools");
-  }
   const standIn: Tool = Object.assign(
     dynamicTool({
       ...(description.id === undefined ? {} : { id: description.id }),
@@ -262,6 +260,11 @@ function createToolStandIn(
         await confirmToolStart(description.id ?? source.exportName, approved, context);
         const offline = context !== undefined && Object.hasOwn(context, TOOL_TEST);
         const inToolCall = AsyncLocalStorage.snapshot();
+        const integrations = createToolIntegrations(context, {
+          toolId: description.id ?? source.exportName,
+          declared: delegatedIntegrationTools ?? [],
+          offline,
+        });
         const output = await run({
           op: "call-tool",
           ...source,
@@ -271,8 +274,13 @@ function createToolStandIn(
         }, {
           signal: readSignal(context),
           offline,
-          hostServices: createToolHostServices(context, offline),
+          hostServices: {
+            ...createToolHostServices(context, offline),
+            ...integrations.services,
+          },
           nameToolCall: (target) => inToolCall(() => nameEnclosingToolCall(target)),
+        }).catch(async (error: unknown) => {
+          throw await integrations.describeFailure(error);
         });
         return (output as { result?: unknown }).result;
       },

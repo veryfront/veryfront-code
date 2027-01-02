@@ -204,8 +204,8 @@ When a server isolates agents and tools in project workers, direct tool tests
 and tool evals run without general network access. The tool, its input check,
 and the eval's dataset and grading code cannot fetch external URLs or open
 network sockets. These workers cannot use the project sandbox or knowledge
-APIs. Veryfront lists tools that declare integration operations but refuses
-to run them in isolated tests.
+APIs. A tool that declares integration operations runs there, but each of its
+integration calls fails with an error that says so.
 
 Each isolated tool eval uses a grading worker and calls its tool in a
 separate worker. Allow at least three workers per project, including one

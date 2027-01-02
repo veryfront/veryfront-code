@@ -17,6 +17,7 @@ import {
   JSON_VALUE_MAX_STRING_BYTES,
   snapshotBoundedJsonValue,
 } from "#veryfront/schemas/json-value.ts";
+import { MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH } from "#veryfront/integrations/limits.ts";
 import { getMcpConfigSchema } from "#veryfront/resource/schemas/index.ts";
 import { getPromptMCPConfigSchema } from "#veryfront/prompt/schemas/prompt.schema.ts";
 import {
@@ -67,6 +68,28 @@ export const getWorkerPlatformCallSchema = defineSchema((v) =>
     name: v.string().min(1).max(1024),
     input: v.record(v.string(), getJsonValueSchema()),
   }).strict()
+);
+
+/** Host service that runs an integration tool the calling tool declares. */
+export const AGENT_INTEGRATION_CALL_SERVICE = "agent-integration-call";
+
+export const getWorkerIntegrationCallSchema = defineSchema((v) =>
+  v.object({
+    id: v.string().uuid(),
+    name: v.string().min(1).max(MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH),
+    input: v.record(v.string(), getJsonValueSchema()),
+  }).strict()
+);
+
+/** Host service that lists the integration tools the calling tool may run. */
+export const AGENT_INTEGRATION_LIST_SERVICE = "agent-integration-list";
+
+/** Host service that cancels an integration call or listing by its id. */
+export const AGENT_INTEGRATION_CANCEL_SERVICE = "agent-integration-cancel";
+
+/** The id only tells the requests of one tool call apart. */
+export const getWorkerIntegrationRequestIdSchema = defineSchema((v) =>
+  v.object({ id: v.string().uuid() }).strict()
 );
 
 const getNameSchema = defineSchema((v) => v.string().min(1).max(1024));

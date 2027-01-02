@@ -1,6 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { loadWorkerAgentModule } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { Tool } from "#veryfront/tool/types.ts";
 import { toolTestDeclarationError } from "./tool-test-operations.ts";
@@ -10,7 +10,7 @@ describe("isolated tool integration declarations", () => {
     const read = "github__list_issues";
     const write = "github__create_issue";
     const loaded = await loadWorkerAgentModule(async (work) => {
-      if (work.op !== "describe-module") throw new Error("Unexpected execution");
+      if (work.op !== "describe-module") return { result: "done" };
       return {
         items: [{
           kind: "tool",
@@ -34,6 +34,6 @@ describe("isolated tool integration declarations", () => {
         "Tool integration operations changed. Start a new test.",
       );
     }
-    await assertRejects(() => search.execute({}, {}), Error, "delegatedIntegrationTools");
+    assertEquals(await search.execute({}, {}), "done");
   });
 });

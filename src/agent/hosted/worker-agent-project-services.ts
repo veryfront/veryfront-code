@@ -8,7 +8,6 @@
  * @module agent/hosted/worker-agent-project-services
  */
 
-import { AsyncLocalStorage } from "node:async_hooks";
 import { INVALID_ARGUMENT, PERMISSION_DENIED } from "#veryfront/errors";
 import { resolveHostOwnedApiBaseUrl } from "#veryfront/config/host-api-base.ts";
 import {
@@ -28,6 +27,7 @@ import {
 } from "#veryfront/security/sandbox/worker-types.ts";
 import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
 import { createAgentHostService } from "./worker-agent-host-service.ts";
+import { requireRunContext } from "./worker-run-credential.ts";
 import {
   AGENT_KNOWLEDGE_SEARCH_SERVICE,
   AGENT_SANDBOX_CANCEL_SERVICE,
@@ -37,22 +37,6 @@ import {
   getWorkerSandboxRequestSchema,
 } from "./worker-agent-work-protocol.ts";
 
-const runCredential = new AsyncLocalStorage<string | undefined>();
-const apply = Reflect.apply;
-const run = AsyncLocalStorage.prototype.run;
-const getStore = AsyncLocalStorage.prototype.getStore;
-
-/** Bind host service authority without adding it to the authored tool context. */
-export function runWithWorkerProjectCredential<T>(token: string | undefined, fn: () => T): T {
-  return apply(run, runCredential, [token, fn]) as T;
-}
-
-function requireRunCredential(context: ToolExecutionContext | undefined): string {
-  const token = apply(getStore, runCredential, []) ?? context?.authToken; // NOSONAR: host-only legacy context read.
-  if (typeof token === "string" && token) return token;
-  throw PERMISSION_DENIED.create({ detail: "This call has no credential for the project" });
-}
-
 /** Search the knowledge of the run's project, whatever project the worker names. */
 export async function runWorkerKnowledgeSearch(
   payload: unknown,
@@ -61,7 +45,7 @@ export async function runWorkerKnowledgeSearch(
 ): Promise<unknown> {
   const search = getWorkerKnowledgeSearchSchema().safeParse(payload);
   if (!search.success) throw INVALID_ARGUMENT.create({ detail: "Invalid knowledge search" });
-  const authToken = requireRunCredential(context);
+  const runContext = requireRunContext(context);
   const { input, config } = search.data;
   return await searchRunKnowledge(
     {
@@ -71,7 +55,7 @@ export async function runWorkerKnowledgeSearch(
         scope: config.scope as KnowledgeScopeSelector | undefined,
       },
     },
-    { ...context, authToken },
+    runContext,
     signal,
   );
 }
@@ -181,13 +165,13 @@ export async function runWorkerSandboxRequest(
   const request = getWorkerSandboxRequestSchema().safeParse(payload);
   if (!request.success) throw INVALID_ARGUMENT.create({ detail: "Invalid sandbox request" });
   const { method, path, body } = request.data;
-  const authToken = requireRunCredential(context);
+  const runContext = requireRunContext(context);
   const url = resolveSandboxRequestUrl(path);
-  assertOwnProject(url, body, context!);
+  assertOwnProject(url, body, runContext);
   const response = await fetchSandboxUrl(url.href, {
     method,
     headers: {
-      Authorization: `Bearer ${resolveSandboxAuthToken({ authToken })}`,
+      Authorization: `Bearer ${resolveSandboxAuthToken({ authToken: runContext.authToken })}`,
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body,

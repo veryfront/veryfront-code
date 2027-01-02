@@ -9,10 +9,14 @@ import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.
 import { MAX_PROJECT_WORK_JSON_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
 import {
   createWorkerSandboxServices,
-  runWithWorkerProjectCredential,
   runWorkerKnowledgeSearch,
   runWorkerSandboxRequest,
 } from "#veryfront/agent/hosted/worker-agent-project-services.ts";
+import {
+  requireRunContext,
+  runWithWorkerProjectCredential,
+  runWithWorkflowStepCredential,
+} from "#veryfront/agent/hosted/worker-run-credential.ts";
 
 const RUN = { authToken: "run-token" };
 const { signal } = new AbortController();
@@ -107,6 +111,83 @@ describe("agent/hosted/worker-agent-project-services", () => {
           "This call has no credential for the project",
         );
       });
+    });
+  });
+
+  it("holds the credential of a workflow step only while the step runs", async () => {
+    const tenant = { projectId: "project-1", projectSlug: "one", productionMode: false };
+    const read = () => {
+      try {
+        return requireRunContext({ projectSlug: "two", runId: "other" });
+      } catch (error) {
+        return (error as { detail?: string }).detail;
+      }
+    };
+    const missing = "This call has no credential for the project";
+    const held = {
+      projectId: "project-1",
+      projectSlug: "one",
+      productionMode: false,
+      releaseId: undefined,
+      branch: undefined,
+      environmentName: undefined,
+      runId: undefined,
+      authToken: "step-token",
+    };
+    const stop = new AbortController();
+    for (const end of ["returned", "failed", "aborted"]) {
+      const later = Promise.withResolvers<void>();
+      let leftover: Promise<unknown> | undefined;
+      const step = runWithWorkflowStepCredential(
+        { ...tenant, token: "step-token" },
+        stop.signal,
+        async () => {
+          assertEquals(read(), held);
+          leftover = later.promise.then(read);
+          await Promise.resolve();
+          if (end === "failed") throw new Error("failed");
+          if (end !== "aborted") return;
+          stop.abort();
+          assertEquals(read(), missing);
+        },
+      );
+      await step.catch(() => {});
+      later.resolve();
+      assertEquals([end, await leftover, read()], [end, missing, missing]);
+    }
+    // The agent run around a workflow may be of another project.
+    await runWithWorkerProjectCredential(
+      "run-token",
+      () =>
+        runWithWorkflowStepCredential({ ...tenant, token: "step-token" }, undefined, () => {
+          assertEquals(read(), held);
+          return Promise.resolve();
+        }),
+    );
+  });
+
+  it("keeps the sandbox requests of a workflow step in the project of its run", async () => {
+    const tenant = { projectId: "project-1", projectSlug: "one", productionMode: false };
+    const create = (project: string) =>
+      runWithWorkflowStepCredential(
+        { ...tenant, token: "step-token" },
+        undefined,
+        () =>
+          runWorkerSandboxRequest(
+            {
+              method: "POST",
+              path: "/sandboxes",
+              body: JSON.stringify({ project_reference: project }),
+            },
+            { projectSlug: "two" },
+            signal,
+          ),
+      ).then(
+        ({ status }) => status,
+        (error: { slug?: string }) => error.slug,
+      );
+    await withMockFetch(() => Promise.resolve(Response.json({})), async () => {
+      assertEquals([await create("two"), await create("one")], ["permission-denied", 200]);
     });
   });
 

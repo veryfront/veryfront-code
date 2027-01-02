@@ -1,3 +1,4 @@
+import { INTEGRATION_TOOL_CALL_REFUSED } from "#veryfront/errors";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import type { ToolExecutionContext } from "./types.ts";
 
@@ -12,7 +13,7 @@ const objectHasOwn = Object.hasOwn;
  * sent and did not return a result. After a step timeout only this error may replace
  * the executor's timeout: the call may have run, so the retry policy must not replay it.
  */
-export const WORKFLOW_TOOL_CALL_REFUSED_SLUG = "integration-tool-call-refused";
+export const WORKFLOW_TOOL_CALL_REFUSED_SLUG = INTEGRATION_TOOL_CALL_REFUSED.slug;
 
 /**
  * Marks a tool context that the workflow step executor built for a `tool()` step.

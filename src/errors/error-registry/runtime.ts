@@ -89,6 +89,16 @@ export const LOCAL_INTEGRATION_RESPONSE_INVALID = defineError({
   suggestion: "Check the provider response contract and retry",
 });
 
+/** An integration call that was refused, or was sent and did not return a result. */
+export const INTEGRATION_TOOL_CALL_REFUSED = defineError({
+  slug: "integration-tool-call-refused",
+  category: "RUNTIME",
+  status: 422,
+  title: "Integration tool call refused",
+  suggestion:
+    "Check that the integration is connected and the project may use the tool, then retry the run",
+});
+
 /** Trigger target (task or workflow) not found during local run */
 export const TRIGGER_TARGET_NOT_FOUND = defineError({
   slug: "trigger-target-not-found",
@@ -127,6 +137,7 @@ export const RUNTIME_REGISTRY = {
   "page-not-found": PAGE_NOT_FOUND,
   "api-error": API_ERROR,
   "middleware-error": MIDDLEWARE_ERROR,
+  "integration-tool-call-refused": INTEGRATION_TOOL_CALL_REFUSED,
   "local-integration-credential-unavailable": LOCAL_INTEGRATION_CREDENTIAL_UNAVAILABLE,
   "local-integration-request-failed": LOCAL_INTEGRATION_REQUEST_FAILED,
   "local-integration-response-invalid": LOCAL_INTEGRATION_RESPONSE_INVALID,
