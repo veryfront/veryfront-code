@@ -11,7 +11,10 @@
 
 import { serverLogger } from "#veryfront/utils";
 import { isValidContentHash, RELEASE_ASSET_CONTENT_TYPES, releaseAssetUrl } from "./constants.ts";
-import type { ReleaseAssetManifest } from "./manifest-schema.ts";
+import {
+  hasImmutableReleaseAssetDependencies,
+  type ReleaseAssetManifest,
+} from "./manifest-schema.ts";
 
 const logger = serverLogger.component("release-asset-consume");
 
@@ -58,6 +61,39 @@ export function resolveManifestModuleUrl(
 
   logger.debug("manifest module miss", { key });
   return null;
+}
+
+// Keep speculative downloads and the extra HTML bounded even for large releases.
+const MAX_CHAT_PRELOAD_FILES = 512;
+const MAX_CHAT_PRELOAD_BYTES = 4 * 1024 * 1024;
+
+/** Resolve the extra module hints for a chat page using the release import map. */
+export function resolveChatDependencyPreloadUrls(
+  manifest: ReleaseAssetManifest,
+  route: string,
+  chatUrl: string | undefined,
+): string[] {
+  // Dependencies are release-wide. A multi-route app can include unrelated page bundles.
+  const chat = ownEntry(manifest.dependencies, "veryfront/chat");
+  if (
+    !hasImmutableReleaseAssetDependencies(manifest) ||
+    !ownEntry(manifest.routes, route)?.modules.length ||
+    !isUsableJavaScriptAsset(chat) ||
+    chatUrl !== releaseAssetUrl(chat.contentHash, "js") ||
+    Object.keys(manifest.routes).length !== 1
+  ) return [];
+
+  const urls = new Set<string>();
+  let bytes = 0;
+  for (const asset of Object.values(manifest.dependencies)) {
+    if (!isUsableJavaScriptAsset(asset)) continue;
+    const url = releaseAssetUrl(asset.contentHash, "js");
+    if (urls.has(url)) continue;
+    urls.add(url);
+    bytes += asset.size;
+    if (urls.size > MAX_CHAT_PRELOAD_FILES || bytes > MAX_CHAT_PRELOAD_BYTES) return [];
+  }
+  return [...urls];
 }
 
 /** Resolve the route closure module URLs for preload hints from the manifest. */

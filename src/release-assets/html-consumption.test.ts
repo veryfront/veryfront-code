@@ -9,6 +9,7 @@ import {
 } from "#veryfront/observability/request-profiler.ts";
 import {
   normalizeManifestModuleKey,
+  resolveChatDependencyPreloadUrls,
   resolveManifestModuleUrl,
   resolveManifestRoutePreloadUrls,
 } from "./html-consumption.ts";
@@ -97,6 +98,36 @@ describe("html consumption helpers", () => {
     assertEquals(resolveManifestRoutePreloadUrls(manifest(), "/"), [
       `/_vf/assets/${MOD_HASH}.js`,
     ]);
+  });
+
+  it("limits dependency hints to covered, immutable single-route chat releases", () => {
+    const value = manifest();
+    const chat = { contentHash: "b".repeat(64), size: 10, contentType: "text/javascript" } as const;
+    value.dependencies["veryfront/chat"] = chat;
+    const chatUrl = `/_vf/assets/${chat.contentHash}.js`;
+    const preload = () => resolveChatDependencyPreloadUrls(value, "/", chatUrl);
+    assertEquals(preload(), []);
+    value.dependencyMode = "immutable";
+    assertEquals(preload(), [chatUrl]);
+    assertEquals(resolveChatDependencyPreloadUrls(value, "/", "/chat.js"), []);
+    assertEquals(resolveChatDependencyPreloadUrls(value, "/other", chatUrl), []);
+    value.routes["/other"] = { modules: [], css: [] };
+    assertEquals(preload(), []);
+  });
+
+  it("avoids speculative downloads beyond the byte or file limit", () => {
+    const value = manifest();
+    value.dependencyMode = "immutable";
+    const chat = { contentHash: "b".repeat(64), size: 10, contentType: "text/javascript" } as const;
+    value.dependencies["veryfront/chat"] = chat;
+    const chatUrl = `/_vf/assets/${chat.contentHash}.js`;
+    value.dependencies.large = { ...chat, contentHash: "c".repeat(64), size: 4 * 1024 * 1024 };
+    assertEquals(resolveChatDependencyPreloadUrls(value, "/", chatUrl), []);
+    delete value.dependencies.large;
+    for (let i = 0; i < 512; i++) {
+      value.dependencies[String(i)] = { ...chat, contentHash: i.toString(16).padStart(64, "0") };
+    }
+    assertEquals(resolveChatDependencyPreloadUrls(value, "/", chatUrl), []);
   });
 
   it("returns no preloads for an uncovered route", () => {

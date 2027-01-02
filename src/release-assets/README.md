@@ -80,6 +80,12 @@ specifier names, such as a framework module imported only by another one, is
 listed under its `__dependencies__/` path. The API refuses files of a protected
 release that its manifest doesn't list.
 
+For a single-route chat release, the HTML shell preloads the dependency list
+when the route has browser modules and the import map resolves `veryfront/chat`
+to its immutable release asset. It skips these extra hints above 512 distinct
+files or 4 MiB. Multi-route releases keep route-only hints because dependencies
+are shared across routes. Preview and Studio embeds use the live module server.
+
 Before uploading, the executor asks the optional `lookupReleaseAssets()` client
 method which hashes the project's latest published release already includes, and
 uploads only the others. The lookup only saves uploads: if it fails, every asset

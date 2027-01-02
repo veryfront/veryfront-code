@@ -10,6 +10,7 @@ import {
   RELEASE_MODULE_VERSION_PARAM,
 } from "#veryfront/release-assets/constants.ts";
 import {
+  resolveChatDependencyPreloadUrls,
   resolveManifestModuleUrl,
   resolveManifestRoutePreloadUrls,
 } from "#veryfront/release-assets/html-consumption.ts";
@@ -115,7 +116,8 @@ function resolveProjectCSSScope(
 function generateModulePreloadHints(
   options: HTMLGenerationOptions,
   releaseManifest: ReleaseAssetManifest | null,
-): string {
+  imports: Record<string, string>,
+): { modulePreloadHints: string; dependencyPreloadHints: string } {
   const hints: string[] = [];
   const addedUrls = new Set<string>();
   const projectDir = options.projectDir ?? "";
@@ -136,9 +138,9 @@ function generateModulePreloadHints(
     options.isolatedClientPage !== true &&
     (relativePagePath === appRouterRoot || relativePagePath.startsWith(`${appRouterRoot}/`));
 
-  function addHint(moduleUrl: string): void {
+  function addHint(moduleUrl: string, target = hints): void {
     if (!moduleUrl || addedUrls.has(moduleUrl)) return;
-    hints.push(`<link rel="modulepreload" href="${escapeHTML(moduleUrl)}">`);
+    target.push(`<link rel="modulepreload" href="${escapeHTML(moduleUrl)}">`);
     addedUrls.add(moduleUrl);
   }
 
@@ -173,21 +175,27 @@ function generateModulePreloadHints(
   // Skip manifest-based preloads in preview/studio-embed mode:
   // HMR reloads modules with ?t=timestamp, so preloaded versions won't match
   // and the browser will warn about unused preloads.
-  if (studioEmbed || options.environment === "preview") {
-    return hints.join("\n  ");
+  if (!releaseManifest || studioEmbed || options.environment === "preview") {
+    return { modulePreloadHints: hints.join("\n  "), dependencyPreloadHints: "" };
   }
 
-  const releaseManifestRoute = relativePagePath ? routeForPage(relativePagePath) ?? "" : "";
+  const route = relativePagePath ? routeForPage(relativePagePath) ?? "" : "";
+  for (const url of resolveManifestRoutePreloadUrls(releaseManifest, route)) addHint(url);
 
-  // Manifest-covered routes: preload the full closure from the manifest.
-  if (releaseManifest) {
-    for (const url of resolveManifestRoutePreloadUrls(releaseManifest, releaseManifestRoute)) {
-      addHint(url);
-    }
-    return hints.join("\n  ");
+  // Place bulk hints after the hydration runtime and stylesheet.
+  const dependencyHints: string[] = [];
+  const dependencies = resolveChatDependencyPreloadUrls(
+    releaseManifest,
+    route,
+    imports["veryfront/chat"],
+  );
+  for (const url of dependencies) {
+    if (url !== imports["react/jsx-runtime"]) addHint(url, dependencyHints);
   }
-
-  return hints.join("\n  ");
+  return {
+    modulePreloadHints: hints.join("\n  "),
+    dependencyPreloadHints: dependencyHints.join("\n  "),
+  };
 }
 
 export function generateHTMLShellParts(
@@ -353,9 +361,13 @@ async function generateHTMLShellPartsImpl(
 
   const modeStyles = useDevScripts ? getErrorOverlayStyles(nonce) : "";
 
-  const modulePreloadHints = generateModulePreloadHints(options, releaseManifest);
   const importMap = await profilePhase("html.import_map", () => importMapPromise);
   const importMapJson = importMap.json;
+  const { modulePreloadHints, dependencyPreloadHints } = generateModulePreloadHints(
+    options,
+    releaseManifest,
+    importMap.imports,
+  );
 
   // Preload critical React dependencies to avoid waterfall delays.
   // jsx-runtime is discovered late (only when modules execute), adding ~500ms latency.
@@ -476,7 +488,7 @@ async function generateHTMLShellPartsImpl(
 
   <!-- Tailwind CSS: Server-side JIT compiled -->
   ${tailwindCSSBlock}
-  ${markdownPreviewStyles}
+  ${markdownPreviewStyles}${dependencyPreloadHints ? `\n  ${dependencyPreloadHints}` : ""}
 
   ${linkTags}
   ${styleTags}
