@@ -57,31 +57,37 @@ function union(
   return text;
 }
 
-function typeOutline(schema: BoundedJsonValue | undefined, depth: number): string {
-  if (!isRecord(schema)) return "unknown";
-  // Before the alternatives: beside fields of its own they are rules about those fields, which the outline names.
-  if (schema.type === "object" && isRecord(schema.properties)) {
-    return (depth < MAX_DEPTH ? fieldsOutline(schema, depth + 1) : undefined) ?? "object";
-  }
-  if (schema.const !== undefined) return literal(schema.const) ?? "unknown";
-  if (isArray(schema.enum)) {
-    const choices = union(schema.enum, literal);
-    if (choices) return choices;
-  }
+function objectOutline(schema: JsonRecord, depth: number): string {
+  if (!isRecord(schema.properties) || depth >= MAX_DEPTH) return "object";
+  return fieldsOutline(schema, schema.properties, depth + 1) ?? "object";
+}
+
+function unionOutline(schema: JsonRecord, depth: number): string | undefined {
   const variants = schema.anyOf ?? schema.oneOf;
   if (isArray(variants)) {
     return union(variants, (variant) => typeOutline(variant, depth + 1)) ?? "unknown";
   }
+  if (isArray(schema.type)) {
+    return union(schema.type, (type) => typeOutline({ ...schema, type }, depth)) ?? "unknown";
+  }
+}
+
+function namedTypeOutline(schema: JsonRecord, depth: number): string {
   const { type } = schema;
-  if (isArray(type)) {
-    return union(type, (name) => typeOutline({ ...schema, type: name }, depth)) ?? "unknown";
-  }
-  if (type === "array") {
-    const items = depth < MAX_DEPTH ? typeOutline(schema.items, depth + 1) : "unknown";
-    return `array<${items}>`;
-  }
   if (type === "object") return "object";
+  if (type === "array") {
+    return `array<${depth < MAX_DEPTH ? typeOutline(schema.items, depth + 1) : "unknown"}>`;
+  }
   return typeof type === "string" && PRIMITIVES.has(type) ? type : "unknown";
+}
+
+function typeOutline(schema: BoundedJsonValue | undefined, depth: number): string {
+  if (!isRecord(schema)) return "unknown";
+  // Before the alternatives: beside fields of its own they are rules about those fields, which the outline names.
+  if (schema.type === "object" && isRecord(schema.properties)) return objectOutline(schema, depth);
+  if (schema.const !== undefined) return literal(schema.const) ?? "unknown";
+  const choices = isArray(schema.enum) ? union(schema.enum, literal) : undefined;
+  return choices || (unionOutline(schema, depth) ?? namedTypeOutline(schema, depth));
 }
 
 // Only where the schema says so, as in the compact signature: most schemas leave it unsaid, and inviting other fields
@@ -93,37 +99,60 @@ function takesOtherFields(schema: JsonRecord): boolean {
     patternProperties !== undefined;
 }
 
-function fieldsOutline(schema: JsonRecord, depth: number): string | undefined {
-  const properties = schema.properties as JsonRecord;
-  const required = createPrivateSet<string>();
-  if (schema.required !== undefined) {
-    if (!isArray(schema.required)) return;
-    for (let i = 0; i < schema.required.length; i++) {
-      const name = schema.required[i];
-      // A required field that is not described would make the outline wrong, not just short.
-      if (typeof name !== "string" || properties[name] === undefined) return;
-      required.add(name);
-    }
+function hasConditions(schema: JsonRecord): boolean {
+  for (let i = 0; i < CONDITIONS.length; i++) {
+    if (schema[CONDITIONS[i]!] !== undefined) return true;
   }
+  return false;
+}
+
+/** The required names; `undefined` when one is not described, which would make the outline wrong, not just short. */
+function requiredFields(schema: JsonRecord, properties: JsonRecord): Set<string> | undefined {
+  const required = createPrivateSet<string>();
+  if (schema.required === undefined) return required;
+  if (!isArray(schema.required)) return;
+  for (let i = 0; i < schema.required.length; i++) {
+    const name = schema.required[i];
+    if (typeof name !== "string" || properties[name] === undefined) return;
+    required.add(name);
+  }
+  return required;
+}
+
+/** The required fields, or the others, joined; `undefined` when one cannot be named or they grow too long. */
+function listFields(
+  properties: JsonRecord,
+  include: (name: string) => boolean,
+  mark: string,
+  depth: number,
+): string | undefined {
   const names = keys(properties);
-  let mandatory = "";
-  let optional = "";
+  let text = "";
   for (let i = 0; i < names.length; i++) {
     const name = names[i]!;
+    if (!include(name)) continue;
     if (!testPrivateRegExp(FIELD_NAME, name)) return;
-    const type = typeOutline(properties[name], depth);
-    if (required.has(name)) mandatory += `${mandatory ? ", " : ""}${name}: ${type}`;
-    else optional += `${optional || required.size ? ", " : ""}${name}?: ${type}`;
-    if (mandatory.length + optional.length > MAX_OUTLINE_LENGTH) return;
+    text += `${text ? ", " : ""}${name}${mark}: ${typeOutline(properties[name], depth)}`;
+    if (text.length > MAX_OUTLINE_LENGTH) return;
   }
-  const open = takesOtherFields(schema)
-    ? `${mandatory || optional ? ", " : ""}...other fields`
-    : "";
-  const fields = `{${mandatory}${optional}${open}}`;
-  for (let i = 0; i < CONDITIONS.length; i++) {
-    if (schema[CONDITIONS[i]!] !== undefined) return `${fields} (some fields depend on others)`;
-  }
-  return fields;
+  return text;
+}
+
+function fieldsOutline(
+  schema: JsonRecord,
+  properties: JsonRecord,
+  depth: number,
+): string | undefined {
+  const required = requiredFields(schema, properties);
+  if (!required) return;
+  const mandatory = listFields(properties, (name) => required.has(name), "", depth);
+  const optional = listFields(properties, (name) => !required.has(name), "?", depth);
+  if (mandatory === undefined || optional === undefined) return;
+  let fields = mandatory;
+  if (optional) fields += `${fields ? ", " : ""}${optional}`;
+  if (takesOtherFields(schema)) fields += `${fields ? ", " : ""}...other fields`;
+  if (fields.length > MAX_OUTLINE_LENGTH) return;
+  return `{${fields}}${hasConditions(schema) ? " (some fields depend on others)" : ""}`;
 }
 
 /**
@@ -133,5 +162,5 @@ function fieldsOutline(schema: JsonRecord, depth: number): string | undefined {
  */
 export function inputOutline(schema: BoundedJsonValue): string | undefined {
   if (!isRecord(schema) || schema.type !== "object" || !isRecord(schema.properties)) return;
-  return fieldsOutline(schema, 0);
+  return fieldsOutline(schema, schema.properties, 0);
 }
