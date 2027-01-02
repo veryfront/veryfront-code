@@ -482,7 +482,7 @@ describe("agent hooks in the project worker", () => {
           ops.push(work.op);
           if (work.op === "call-tool") return Promise.resolve({ result: "found" });
           return new Promise((_, reject) => {
-            options!.signal!.addEventListener("abort", () => reject(options!.signal!.reason));
+            options!.signal!.addEventListener("abort", () => reject(new Error("cancelled")));
             setTimeout(() => cancel.abort(new Error("cancelled")), 1);
           });
         });
