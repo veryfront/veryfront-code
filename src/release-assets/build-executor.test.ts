@@ -4626,11 +4626,12 @@ describe("release asset build executor", () => {
       const name = new URL(String(input)).pathname.slice(1);
       const request = (requests.get(name) ?? 0) + 1;
       requests.set(name, request);
-      const code = name === "first" || name === "second"
-        ? `export * from "./shared"; export const ${name} = true;`
-        : name === "shared"
-        ? `export const marker = "shared-library-${request}";`
-        : "export default {};";
+      const sources: Record<string, string> = {
+        first: 'export * from "./shared"; export const first = true;',
+        second: 'export * from "./shared"; export const second = true;',
+        shared: `export const marker = "shared-library-${request}";`,
+      };
+      const code = sources[name] ?? "export default {};";
       return Promise.resolve(
         new Response(code, { headers: { "content-type": "application/javascript" } }),
       );
