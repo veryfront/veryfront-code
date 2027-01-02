@@ -141,6 +141,15 @@ export const PROJECT_API_URL = defineError({
     "Remove the API URL the project sets to use production, or set it in your shell to use the project's API",
 });
 
+/** The object store's settings are incomplete or malformed. */
+export const OBJECT_STORE_CONFIGURATION_ERROR = defineError({
+  slug: "dependency-store-misconfigured",
+  category: "CONFIG",
+  status: 500,
+  title: "The dependency store's object storage settings are incomplete or malformed",
+  suggestion: "Set every object storage variable of the dependency store, or none of them.",
+});
+
 /** Registry fragment for CONFIG errors (slug → definition). */
 export const CONFIG_REGISTRY = {
   "config-not-found": CONFIG_NOT_FOUND,
@@ -158,4 +167,5 @@ export const CONFIG_REGISTRY = {
   "trigger-config-invalid": TRIGGER_CONFIG_INVALID,
   "template-not-found": TEMPLATE_NOT_FOUND,
   "project-api-url": PROJECT_API_URL,
+  "dependency-store-misconfigured": OBJECT_STORE_CONFIGURATION_ERROR,
 } as const;

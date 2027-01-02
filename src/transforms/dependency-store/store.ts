@@ -34,7 +34,13 @@
  * @module transforms/dependency-store/store
  */
 
-import { defineError, VeryfrontError } from "#veryfront/errors/types.ts";
+import {
+  DEPENDENCY_INTEGRITY_ERROR,
+  DEPENDENCY_UNAVAILABLE_ERROR,
+} from "#veryfront/errors/error-registry/module.ts";
+import { VeryfrontError } from "#veryfront/errors/types.ts";
+
+export { DEPENDENCY_INTEGRITY_ERROR, DEPENDENCY_UNAVAILABLE_ERROR };
 
 /** What a build imports: a package, the version it asked for, and a subpath. */
 export interface DependencyRequest {
@@ -110,24 +116,6 @@ export interface DependencyStoreOptions {
   /** Told when a verified module or version could not be copied locally. */
   readonly onWarning?: (message: string) => void;
 }
-
-/** A stored module does not match the hash recorded for it. */
-export const DEPENDENCY_INTEGRITY_ERROR = defineError({
-  slug: "dependency-integrity-mismatch",
-  category: "MODULE",
-  status: 500,
-  title: "A stored dependency does not match its recorded hash",
-  suggestion: "The stored module was changed after it was written. Remove it from the store.",
-});
-
-/** A dependency is not stored and its build source could not provide it. */
-export const DEPENDENCY_UNAVAILABLE_ERROR = defineError({
-  slug: "dependency-unavailable",
-  category: "MODULE",
-  status: 503,
-  title: "A dependency is not in the store and could not be built",
-  suggestion: "Check the package name and version, then build again.",
-});
 
 export function dependencyIntegrityError(message: string): VeryfrontError {
   return DEPENDENCY_INTEGRITY_ERROR.create({ message });
