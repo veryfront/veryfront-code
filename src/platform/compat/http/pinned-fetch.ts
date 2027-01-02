@@ -570,6 +570,12 @@ function lockCredentialSocketInstance(
   }
 }
 
+// node:http can detach its request listener after an early response while
+// a write is pending. Listen once per physical connection, even across reuse.
+function closeFailedSocket(this: Socket): void {
+  this.destroy();
+}
+
 function createPinnedPlainSocket(
   intrinsics: NodeTransportIntrinsics,
   options: NetConnectOpts,
@@ -583,6 +589,7 @@ function createPinnedPlainSocket(
     ? intrinsics.capturedNetCreateConnection(options)
     : intrinsics.capturedNetCreateConnection(options, lockedCallback);
   lockCredentialSocketInstance(intrinsics, socket);
+  socket.on("error", closeFailedSocket);
   return socket;
 }
 
@@ -599,6 +606,7 @@ function createPinnedTlsSocket(
     ? intrinsics.capturedTlsConnect(options)
     : intrinsics.capturedTlsConnect(options, lockedCallback);
   lockCredentialSocketInstance(intrinsics, socket);
+  socket.on("error", closeFailedSocket);
   return socket;
 }
 
@@ -620,6 +628,7 @@ function createPinnedDenoHttpsSocket(
     ? intrinsics.capturedPrivateHttpsAgentCreateConnection(pinnedOptions)
     : intrinsics.capturedPrivateHttpsAgentCreateConnection(pinnedOptions, lockedCallback);
   lockCredentialSocketInstance(intrinsics, socket);
+  socket.on("error", closeFailedSocket);
   return socket;
 }
 
@@ -1355,9 +1364,6 @@ export async function fetchWithPinnedAddresses(
         // destroy the request before anything is written if a member changed.
         request.once("socket", (socket: Socket) => {
           activeSocket = socket;
-          // An early response can detach node:http's listener before the
-          // pending upload fails. This socket belongs to just this attempt.
-          socket.on("error", rejectBeforeResponse);
           try {
             assertNodeRequestMembersUnchanged(intrinsics);
             lockCredentialSocketInstance(intrinsics, socket);
