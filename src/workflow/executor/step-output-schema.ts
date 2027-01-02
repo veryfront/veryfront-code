@@ -125,14 +125,19 @@ export async function generateWithStepSchema(
 }
 
 /**
- * Refuse the stored output of a finished child run that has no whole value.
+ * Refuse a stored excerpt or a missing value required by a step's own schema.
  *
  * The schema does not run again here. It is project code, and a transform can give another value
  * each time, so the step would silently get a value that differs from the one it accepted.
  */
-export function assertStoredStepValue(nodeId: string, output: unknown): void {
-  const object = readStructuredAgentOutput(output)?.object;
-  if (object !== undefined && !isPartialStructuredOutput(object)) return;
+export function assertStoredStepValue(
+  nodeId: string,
+  output: unknown,
+  { required }: { required: boolean },
+): void {
+  const structured = readStructuredAgentOutput(output);
+  if (!structured && !required) return;
+  if (structured?.object !== undefined && !isPartialStructuredOutput(structured.object)) return;
   throw ORCHESTRATION_ERROR.create({
     detail:
       `The agent of step "${nodeId}" finished before this run resumed, but the value its outputSchema accepted was not stored in full. Start a new run`,

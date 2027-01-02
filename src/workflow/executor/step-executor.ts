@@ -253,6 +253,11 @@ function answersRequest(agent: Agent): { outputSchema?: Record<string, unknown> 
   };
 }
 
+/** Store and replay the same checked value regardless of which schema the step uses. */
+function hasOutputSchema(step: Pick<StepNodeConfig, "outputSchema">, agent?: Agent): boolean {
+  return step.outputSchema !== undefined || agent?.config?.outputSchema !== undefined;
+}
+
 export class StepExecutor {
   private config: StepExecutorConfig;
   private nonCooperativeErrors = new WeakSet<Error>();
@@ -309,13 +314,18 @@ export class StepExecutor {
     // A delegated agent node is admitted as a child run before the agent is resolved,
     // so an unknown agent would surface as the admission's refusal. Refuse it here,
     // naming the step and the agent, before anything is admitted.
+    let delegatedAgent = typeof config.agent === "string" ? undefined : config.agent;
     if (
       !prepared && typeof config.agent === "string" && this.config.runAgentNode &&
-      this.config.agentRegistry && !this.config.agentRegistry.get(config.agent)
+      this.config.agentRegistry
     ) {
-      throw AGENT_NOT_FOUND.create({
-        detail: `Step ${node.id} calls agent ${config.agent}, which does not exist in this project`,
-      });
+      delegatedAgent = this.config.agentRegistry.get(config.agent);
+      if (!delegatedAgent) {
+        throw AGENT_NOT_FOUND.create({
+          detail:
+            `Step ${node.id} calls agent ${config.agent}, which does not exist in this project`,
+        });
+      }
     }
 
     if (config.retry) {
@@ -388,8 +398,10 @@ export class StepExecutor {
               },
             });
             // A result without an execution here comes from a child run that finished earlier.
-            if (!entered && result.success && config.outputSchema !== undefined) {
-              assertStoredStepValue(node.id, result.output);
+            if (!entered && result.success && hasOutputSchema(config, delegatedAgent)) {
+              assertStoredStepValue(node.id, result.output, {
+                required: config.outputSchema !== undefined,
+              });
             }
             return { kind: "wrapped" as const, result };
           }
@@ -686,7 +698,7 @@ export class StepExecutor {
       ...(structured ?? readStructuredAgentOutput(response)),
     });
     // A later resume reads the accepted value back, because the schema does not run again.
-    return structured ? keepWholeStructuredOutput(output) : output;
+    return hasOutputSchema(step, resolvedAgent) ? keepWholeStructuredOutput(output) : output;
   }
 
   private async executeTool(
