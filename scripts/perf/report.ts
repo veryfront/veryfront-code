@@ -93,16 +93,23 @@ export function summarizeProfile(profile: CpuProfile) {
   };
 }
 
+/** Middle value, or the mean of the middle two. Values may be negative. */
+export function median(values: number[]): number {
+  if (!values.length) throw new Error("A median needs measurements");
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2
+    ? sorted[middle]!
+    : (sorted[middle - 1]! + sorted[middle]!) / 2;
+}
+
 export function summarizeRuns(values: number[]) {
   if (!values.length || values.some((v) => !Number.isFinite(v) || v < 0)) {
     throw new Error("Measurements must contain finite non-negative values");
   }
   const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
   return {
-    median: sorted.length % 2
-      ? sorted[middle]!
-      : (sorted[middle - 1]! + sorted[middle]!) / 2,
+    median: median(sorted),
     min: sorted[0]!,
     max: sorted.at(-1)!,
     samples: sorted.length,

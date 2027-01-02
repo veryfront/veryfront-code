@@ -6,6 +6,7 @@ import {
   type CpuProfile,
   escapeHtml,
   flamegraph,
+  median,
   summarizeProfile,
   summarizeRuns,
   zoomFlamegraph,
@@ -215,10 +216,8 @@ function loadTable(results: Results): string {
     s.runs[0]?.requestP50Ms !== undefined
   );
   if (http.length === 0) return "";
-  const median = (s: ScenarioResult, read: (run: Measurement) => number) =>
-    [...s.runs].map(read).sort((a, b) => a - b)[
-      Math.floor(s.runs.length / 2)
-    ]!;
+  const typical = (s: ScenarioResult, read: (run: Measurement) => number) =>
+    median(s.runs.map(read));
   return [
     `\n\n## HTTP load with ${results.settings.concurrency} concurrent ${
       results.settings.concurrency === 1 ? "request" : "requests"
@@ -227,9 +226,9 @@ function loadTable(results: Results): string {
     "| --- | ---: | ---: | ---: | ---: |",
     ...http.map((s) =>
       `| ${s.name} | ${(1000 / s.latencyMs.median).toFixed(0)} | ${
-        median(s, (r) => r.requestP50Ms!).toFixed(2)
-      } | ${median(s, (r) => r.requestP95Ms!).toFixed(2)} | ${
-        (median(s, (r) => r.heapGrowthBytesPerOperation!) / 1024).toFixed(2)
+        typical(s, (r) => r.requestP50Ms!).toFixed(2)
+      } | ${typical(s, (r) => r.requestP95Ms!).toFixed(2)} | ${
+        (typical(s, (r) => r.heapGrowthBytesPerOperation!) / 1024).toFixed(2)
       } |`
     ),
   ].join("\n");

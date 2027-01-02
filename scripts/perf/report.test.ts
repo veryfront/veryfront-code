@@ -9,6 +9,7 @@ import {
   type CpuProfile,
   escapeHtml,
   flamegraph,
+  median,
   percentile,
   sanitizeProfile,
   summarizeProfile,
@@ -127,6 +128,11 @@ describe("performance reports", () => {
     assertEquals(percentile(values, 95), 95);
     assertEquals(percentile([7], 95), 7);
     assertThrows(() => percentile([], 50));
+  });
+  it("averages the middle two values and accepts shrinking heaps", () => {
+    assertEquals(median([101, 1, 100, 2]), 51);
+    assertEquals(median([3, -5, 1]), 1);
+    assertThrows(() => median([]));
   });
   it("labels lower latency as improvement and rejects invalid measurements", () => {
     assertEquals(compare(10, 8), { changePercent: -20, speedup: 1.25 });
