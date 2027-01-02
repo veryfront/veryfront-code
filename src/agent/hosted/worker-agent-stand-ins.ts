@@ -29,7 +29,9 @@ import { prompt as createPrompt } from "#veryfront/prompt/factory.ts";
 import { resource as createResource } from "#veryfront/resource/factory.ts";
 import type { Resource } from "#veryfront/resource";
 import { defineSchema, type JsonValue } from "#veryfront/schemas/index.ts";
-import type { WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
+import { nameEnclosingToolCall } from "#veryfront/integrations/integration-transport.ts";
+import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
+import type { NameToolCall, WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
 import { markWorkerAgentRefusal, setAgentStartCheck } from "./worker-agent-refusal.ts";
 import { confirmToolStart } from "#veryfront/tool/approval-start-gate.ts";
 import { isToolVisibleTo } from "#veryfront/tool/executor.ts";
@@ -55,7 +57,12 @@ import {
 /** Runs one request against the project module that discovery is loading. */
 export type RunWorkerAgentWork = (
   work: WorkerAgentWorkInput,
-  options?: { signal?: AbortSignal; hostServices?: WorkerHostServices; offline?: boolean },
+  options?: {
+    signal?: AbortSignal;
+    hostServices?: WorkerHostServices;
+    nameToolCall?: NameToolCall;
+    offline?: boolean;
+  },
 ) => Promise<unknown>;
 
 type ModuleItem = WorkerAgentModuleDescription["items"][number];
@@ -242,6 +249,7 @@ function createToolStandIn(
         const approved = description.approval !== undefined;
         await confirmToolStart(description.id ?? source.exportName, approved, context);
         const offline = context !== undefined && Object.hasOwn(context, TOOL_TEST);
+        const inToolCall = AsyncLocalStorage.snapshot();
         const output = await run({
           op: "call-tool",
           ...source,
@@ -252,6 +260,7 @@ function createToolStandIn(
           signal: readSignal(context),
           offline,
           hostServices: createToolHostServices(context, offline),
+          nameToolCall: (target) => inToolCall(() => nameEnclosingToolCall(target)),
         });
         return (output as { result?: unknown }).result;
       },

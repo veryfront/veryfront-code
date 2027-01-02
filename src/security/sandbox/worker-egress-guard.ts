@@ -53,6 +53,7 @@ import type {
   WorkerEgressPinnedFetch,
   WorkerEgressRedirect,
 } from "./worker-egress-types.ts";
+import type { NameToolCall } from "./worker-types.ts";
 import type { ProvisionalRenderGate } from "./provisional-render.ts";
 import { currentRenderMark } from "./worker-render-mark.ts";
 import { fetchWithPinnedAddresses } from "#veryfront/platform/compat/http/pinned-fetch.ts";
@@ -228,6 +229,9 @@ export const WORKER_INTERNAL_EGRESS_ALLOWED_HOSTS_ENV = "VERYFRONT_WORKER_ALLOWE
 export class WorkerEgressBlockedError extends Error {
   override name = "WorkerEgressBlockedError";
 }
+
+/** The broker could not complete a request that no rule refused. */
+export class WorkerEgressFailedError extends WorkerEgressBlockedError {}
 
 // Blocks raised because the destination is, or resolves to, a private address.
 // Recorded at the throw site so callers never infer the reason from a message
@@ -1518,6 +1522,9 @@ const BROKER_ERROR_HEADER = "x-veryfront-egress-error";
 const BROKER_RENDER_HEADER = "x-veryfront-egress-render";
 const BROKER_CONTENT_ENCODING_HEADER = "x-veryfront-egress-content-encoding";
 const BROKER_CONTENT_LENGTH_HEADER = "x-veryfront-egress-content-length";
+/** Only the host names tool calls. What a worker sends in these headers is dropped. */
+const ENCLOSING_TOOL_CALL_HEADER = "x-veryfront-enclosing-tool-call";
+const REGISTERED_TOOL_CALL_HEADER = "x-veryfront-registered-tool-call";
 
 const HOP_BY_HOP_HEADERS = [
   "connection",
@@ -1629,7 +1636,8 @@ async function fetchThroughHttpBroker(
     } catch {
       // Keep the stable fallback when the broker response is malformed.
     }
-    throw new WorkerEgressBlockedError(message);
+    if (brokerResponse.status === 403) throw new WorkerEgressBlockedError(message);
+    throw new WorkerEgressFailedError(message);
   }
 
   const responseHeaders = new NativeHeaders(brokerResponse.headers);
@@ -2126,6 +2134,7 @@ export function startWorkerEgressBroker(
   socketDirectoryOverride?: string,
   /** Set for a worker that gets provisional renders. It must use socket files. */
   renderGate?: ProvisionalRenderGate,
+  nameToolCall?: NameToolCall,
 ): WorkerEgressBroker {
   const runtime = getPinnedEgressRuntime(runtimeOverride);
   const deno = getDenoRuntime();
@@ -2236,6 +2245,10 @@ export function startWorkerEgressBroker(
     headers.delete(BROKER_CONTENT_LENGTH_HEADER);
     headers.delete("content-length");
     stripHopByHopHeaders(headers);
+    headers.delete(REGISTERED_TOOL_CALL_HEADER);
+    headers.delete(ENCLOSING_TOOL_CALL_HEADER);
+    const toolCall = nameToolCall?.(targetUrl);
+    if (toolCall !== undefined) headers.set(ENCLOSING_TOOL_CALL_HEADER, toolCall);
 
     try {
       const response = await guardedEgressFetch(
@@ -2281,10 +2294,11 @@ export function startWorkerEgressBroker(
         headers: responseHeaders,
       });
     } catch (error) {
-      const message = error instanceof WorkerEgressBlockedError
-        ? error.message
-        : "Worker network egress blocked or failed";
-      return brokerErrorResponse(message, 502);
+      if (error instanceof WorkerEgressBlockedError) return brokerErrorResponse(error.message, 403);
+      // The proxy hop does not say why it ended a connection, so check the target again.
+      const refused = await resolveWorkerHostEgressAddresses(targetUrl.hostname, options, signal)
+        .then(() => false, (reason) => reason instanceof WorkerEgressBlockedError);
+      return brokerErrorResponse("Worker network egress blocked or failed", refused ? 403 : 502);
     }
   };
 
@@ -2479,6 +2493,13 @@ export async function guardedWorkerConnectTls(
   }
 }
 
+let workerEgressFetch: typeof fetch | undefined;
+
+/** The guarded `fetch` of a project worker, also after project code replaced the global one. */
+export function getWorkerEgressFetch(): typeof fetch | undefined {
+  return workerEgressFetch;
+}
+
 export function installWorkerEgressGuard(
   options: InstalledWorkerEgressGuardOptions,
 ): void {
@@ -2513,6 +2534,7 @@ export function installWorkerEgressGuard(
   };
   Object.defineProperty(fetchWrapper, guardedFetch, { value: true });
   globalThis.fetch = fetchWrapper as typeof fetch;
+  workerEgressFetch = fetchWrapper as typeof fetch;
 
   if (typeof Deno.connect === "function") {
     const connectWrapper = async (options: unknown): Promise<Deno.TcpConn> => {

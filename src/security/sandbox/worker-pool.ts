@@ -147,6 +147,7 @@ import {
   ISOLATED_API_PREPARATION_UNSUPPORTED_REASON,
 } from "./isolation-capability.ts";
 import type {
+  NameToolCall,
   PreparedReactRenderer,
   PreparedWorkerModule,
   ProjectWorkKind,
@@ -694,6 +695,8 @@ export interface WorkerExecuteOptions {
    * Each service must act only on what the request's project owns.
    */
   hostServices?: WorkerHostServices;
+  /** Names the tool call this request runs. Only used in a worker that runs nothing else. */
+  nameToolCall?: NameToolCall;
   /**
    * Makes a page render provisional: the caller decides later whether its
    * result counts, and may repeat it elsewhere. It never waits for a worker,
@@ -1633,7 +1636,7 @@ export class WorkerPool {
             entry,
             request,
             signal,
-            options.hostServices,
+            options,
             options.waitForStop,
             queuedAt,
             provisional,
@@ -3248,7 +3251,7 @@ export class WorkerPool {
     entry: PoolEntry,
     request: WorkerRequest,
     signal: AbortSignal | undefined,
-    hostServices?: WorkerHostServices,
+    { hostServices, nameToolCall }: WorkerExecuteOptions = {},
     waitForStop = false,
     queuedAt?: number,
     provisional?: ProvisionalRender,
@@ -3279,6 +3282,7 @@ export class WorkerPool {
     const run = () => {
       const pending = entry.worker.execute(admitModules(request, entry), {
         hostServices,
+        nameToolCall,
         ...(provisional ? { provisional } : {}),
         ...(workerCancels
           ? {

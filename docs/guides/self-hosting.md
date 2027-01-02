@@ -125,6 +125,9 @@ top-level `model` field of unnamed events for run metadata.
 Knowledge search and the sandbox API work in a tool: the host sends their
 requests with the credential of the run. Output of a sandbox command arrives
 when the command ends. A tool cannot open a direct connection to a sandbox.
+A tool can use `createIntegrationClient` with a credential of its own. When the
+tool call was approved, the host names that call on the integration calls the
+tool makes while it runs.
 In a run of a deployed project, an approved call of a project tool runs only
 after the platform confirms its start. Without that confirmation, for example
 from a platform that does not support it, the call fails and the tool does not

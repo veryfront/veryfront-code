@@ -701,6 +701,12 @@ export type WorkerHostServices = Readonly<
   Record<string, (payload: unknown, context: WorkerHostServiceContext) => Promise<unknown>>
 >;
 
+/**
+ * Names the approved tool call that a request to `target` is made inside, as the
+ * value of its request header. Undefined when there is none to name.
+ */
+export type NameToolCall = (target: URL) => string | undefined;
+
 /** What the host tells a service about the call it is running. */
 export interface WorkerHostServiceContext {
   /**
