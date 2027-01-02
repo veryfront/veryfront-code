@@ -177,6 +177,50 @@ provider. Use `provider.read(scope, name)` to read a value and
 `clearMemory()` clears conversation history. Use `provider.delete(scope, name)`
 to remove a slot.
 
+#### Write your own provider
+
+Implement `MemorySlotProvider` and pass an instance as `memory.slots.provider`.
+The agent passes a plain `{ type, key }` object to `list(scope)` once before
+inference. Return only the named values for that scope. After a completed
+turn, the agent calls `write(scope, slot)` if `capture` returns a value that
+passes validation. If the write fails, the agent logs a warning and returns
+the reply. Only your application calls `read` and `delete`.
+
+This example stores values in memory. It uses both scope fields so a team
+and a user with the same key have separate slots.
+
+```ts
+import type { MemorySlot, MemorySlotProvider, MemorySlotScope } from "veryfront/agent";
+
+class ReportPreferences implements MemorySlotProvider {
+  private scopes = new Map<string, Map<string, string>>();
+
+  private id(scope: MemorySlotScope) {
+    return JSON.stringify([scope.type, scope.key]);
+  }
+
+  async list(scope: MemorySlotScope) {
+    const slots = this.scopes.get(this.id(scope));
+    return slots ? Array.from(slots, ([name, value]) => ({ name, value })) : [];
+  }
+
+  async write(scope: MemorySlotScope, { name, value }: MemorySlot) {
+    const id = this.id(scope);
+    const slots = this.scopes.get(id) ?? new Map<string, string>();
+    slots.set(name, value);
+    this.scopes.set(id, slots);
+  }
+
+  async read(scope: MemorySlotScope, name: string) {
+    return this.scopes.get(this.id(scope))?.get(name);
+  }
+
+  async delete(scope: MemorySlotScope, name: string) {
+    this.scopes.get(this.id(scope))?.delete(name);
+  }
+}
+```
+
 ### Validate conversation history
 
 Load conversation history on the server for the signed-in user. Validate new input before adding it with `getMemory().add()`, and keep user input separate from stored assistant and tool messages.
