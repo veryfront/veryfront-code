@@ -146,8 +146,8 @@ describe("project worker MCP results", () => {
 });
 
 describe("project worker system prompts", () => {
-  it("refuses a system prompt above the size limit", async () => {
-    let system = "x".repeat(JSON_VALUE_MAX_STRING_BYTES);
+  it("accepts valid system prompts up to the size limit", async () => {
+    let system: unknown = "x".repeat(JSON_VALUE_MAX_STRING_BYTES);
     const loaded = await loadWorkerAgentModule((work) =>
       Promise.resolve(
         work.op === "describe-module"
@@ -167,8 +167,24 @@ describe("project worker system prompts", () => {
     const resolve = (loaded.helper as Agent).config.system as () => Promise<unknown>;
 
     assertEquals(await resolve(), system);
-    system += "x";
+    system = "x".repeat(JSON_VALUE_MAX_STRING_BYTES + 1);
     await assertRejects(resolve, Error, "The system prompt exceeds the size limit");
+
+    for (const invalid of [3, { content: "text" }, [{ role: "user", content: "text" }]]) {
+      system = invalid;
+      await assertRejects(resolve, Error, "Invalid system prompt");
+    }
+
+    const messages = [{
+      role: "system",
+      content: "text",
+      providerOptions: { test: { cache: true } },
+      name: "kept",
+    }];
+    for (const valid of ["", undefined, null, [], messages]) {
+      system = valid;
+      assertEquals(await resolve(), valid);
+    }
   });
 });
 
