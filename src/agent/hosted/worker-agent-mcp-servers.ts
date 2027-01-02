@@ -33,10 +33,13 @@ const getToolPolicySchema = defineSchema((v) =>
 const getHeadersSchema = defineSchema((v) => {
   const text = () => v.string().max(MAX_MCP_VALUE_LENGTH);
   return v.union([
-    v.array(v.array(text()).min(2).max(2)).max(MAX_MCP_HEADERS),
+    v.array(v.array(text()).min(2).max(2)).min(1).max(MAX_MCP_HEADERS),
     v.record(v.string().max(1024), text()).refine(
-      (headers) => Object.keys(headers).length <= MAX_MCP_HEADERS,
-      { message: "Too many headers" },
+      (headers) => {
+        const count = Object.keys(headers).length;
+        return count > 0 && count <= MAX_MCP_HEADERS;
+      },
+      { message: "Invalid number of headers" },
     ),
   ]);
 });
@@ -52,7 +55,7 @@ export const getWorkerAgentMcpServersSchema = defineSchema((v) => {
       kind: v.literal("http").optional(),
       transport: v.object({ type: v.literal("http"), url: value() }).strict(),
       auth: v.union([
-        v.object({ type: v.literal("bearer"), token: value() }).strict(),
+        v.object({ type: v.literal("bearer"), token: value().regex(/\S/) }).strict(),
         v.object({ type: v.literal("headers"), headers: getHeadersSchema() }).strict(),
       ]).optional(),
       toolPolicy,

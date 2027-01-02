@@ -41,6 +41,7 @@ import { toolRegistry } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
 import { captureExecutorProjectCallContext } from "./executor-project-context.ts";
 import { createAgentHostService } from "./worker-agent-host-service.ts";
+import { limitWorkerMcpListing } from "#veryfront/agent/runtime/listing-limits.ts";
 import { getWorkerAgentMcpServersSchema } from "./worker-agent-mcp-servers.ts";
 import { createWorkerAgentSandbox, getWorkerAgentSandboxSchema } from "./worker-agent-sandbox.ts";
 import { createProjectApiServices } from "./worker-agent-project-services.ts";
@@ -391,6 +392,7 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
       if (!checked.success) unsupported.push(key);
       else if (key === "sandbox") config.sandbox = createWorkerAgentSandbox(checked.data);
       else Object.assign(config, { [key]: checked.data });
+      if (key === "mcpServers") config.mcpServers?.forEach(limitWorkerMcpListing);
     } else if (!Array.isArray(value) || value.length > 0) {
       // An empty list of any other setting asks for nothing.
       unsupported.push(key);

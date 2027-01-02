@@ -183,15 +183,30 @@ function isFrameworkTool(name: string, value: unknown, delegates: string[] = [])
     delegates.some((id) => name === `${AGENT_DELEGATE_TOOL_PREFIX}${id}`);
 }
 
-/** The servers with any `Headers` object as plain pairs, so that it has a JSON form. */
-function withPlainMcpHeaders(servers: unknown): unknown {
+/**
+ * `auth` with any `Headers` object as plain pairs, so that it has a JSON form.
+ * Null, which the server refuses, when a value is not set: JSON would leave it out.
+ */
+function toPlainMcpAuth(auth: unknown): unknown {
+  if (!isRecord(auth)) return auth ?? null;
+  const { headers } = auth;
+  if (headers instanceof NativeHeaders) {
+    const pairs = [...headers];
+    // A `Headers` object keeps a value that is not set as this text.
+    return pairs.some(([, value]) => value === "undefined") ? null : { ...auth, headers: pairs };
+  }
+  const isSet = !isRecord(headers) ||
+    objectEntries(headers).every(([, value]) => value !== undefined);
+  return isSet ? auth : null;
+}
+
+function withPlainMcpAuth(servers: unknown): unknown {
   if (!isArray(servers)) return servers;
-  return servers.map((server) => {
-    const auth = isRecord(server) && isRecord(server.auth) ? server.auth : undefined;
-    return auth?.headers instanceof NativeHeaders
-      ? { ...server, auth: { ...auth, headers: [...auth.headers] } }
-      : server;
-  });
+  return servers.map((server) =>
+    isRecord(server) && hasOwn(server, "auth")
+      ? { ...server, auth: toPlainMcpAuth(server.auth) }
+      : server
+  );
 }
 
 /** The agent's settings that have a JSON form, and the names of those that have none. */
@@ -200,7 +215,7 @@ function describeSettings(settings: ReturnType<typeof getAgentExecutionConfig>) 
   const unsupported: string[] = [];
   for (const [key, value] of objectEntries(settings)) {
     if (value === undefined || SEPARATE_AGENT_SETTINGS.has(key)) continue;
-    const plain = key === "mcpServers" ? withPlainMcpHeaders(value) : value;
+    const plain = key === "mcpServers" ? withPlainMcpAuth(value) : value;
     const described = describeValue(key, plain, unsupported);
     if (described !== undefined) config[key] = described;
   }

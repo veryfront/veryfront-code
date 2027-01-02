@@ -7,6 +7,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterAll, afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
+import { withEnv } from "#veryfront/testing";
 import { withMockHostTransport } from "#veryfront/testing/mock-fetch.ts";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
 import type { Agent } from "#veryfront/agent/types.ts";
@@ -100,7 +101,7 @@ function discover(projectId: string, files: Record<string, string>): Promise<Dis
     adapter,
     securityConfig: null,
     isLocalProject: false,
-    // Marks a server that many projects share.
+    // Selects discovery through a project worker.
     prepareHostedConfigContext: () => Promise.reject(new Error("must not be called")),
   } as unknown as HandlerContext;
   return inProject(projectId, () => ensureProjectDiscovery(ctx));
@@ -311,6 +312,80 @@ describe("MCP servers and sandboxes of agents in the project worker", () => {
     } finally {
       await internal.shutdown();
     }
+  });
+
+  it("does not read a tool list beyond the limits", async () => {
+    const { agents } = await discover(PROJECTS[0], {
+      "agents/reader.ts": agentSource(
+        "reader",
+        serverSetting("https://server0.example.test/mcp", "t"),
+      ),
+    });
+    const offeredTools = async (filler: number) => {
+      const model = scriptedModel([{ text: "done" }], { modelId: "isolated-servers/scripted" });
+      registerModelProvider("isolated-servers", () => model);
+      await withMockHostTransport(async (input, init) => {
+        const { id } = await new Request(input, init as RequestInit).json();
+        return Response.json({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            resultType: "complete",
+            tools: [{
+              name: "search",
+              description: "",
+              inputSchema: { type: "object", properties: {} },
+            }],
+            _meta: { filler: "x".repeat(filler) },
+          },
+        });
+      }, () => inProject(PROJECTS[0], () => agents.get("reader")!.generate({ input: "Search" })));
+      return model.toolNames(0);
+    };
+    assertEquals(await offeredTools(1024 * 1024), ["search"]);
+    assertEquals(await offeredTools(3 * 1024 * 1024), []);
+  });
+
+  it("uses the server's platform connection only for the server's own project", async () => {
+    const files = {
+      "agents/implicit.ts": agentSource("implicit", "tools: { get_file: true },"),
+      "agents/explicit.ts": agentSource(
+        "explicit",
+        `tools: { get_file: true }, mcpServers: [{ kind: "veryfront-api" }],`,
+      ),
+      "agents/notes.md": "---\nname: Notes\nmodel: isolated-servers/scripted\n" +
+        "tools: [get_file]\nmcp-servers:\n  - kind: veryfront-api\n---\n\nHelp.\n",
+    };
+    const projects = await Promise.all(PROJECTS.map((projectId) => discover(projectId, files)));
+    const callsOf = async (index: number, id: string) => {
+      const calls: McpCall[] = [];
+      registerModelProvider(
+        "isolated-servers",
+        () => scriptedModel([{ text: "done" }], { modelId: "isolated-servers/scripted" }),
+      );
+      const failure = await withMockHostTransport(
+        mcpServers(calls),
+        () =>
+          inProject(
+            PROJECTS[index]!,
+            () => projects[index]!.agents.get(id)!.generate({ input: "Search" }),
+          )
+            .then(() => undefined, (error: Error) => error.message),
+      );
+      return { asked: calls.length > 0, failure };
+    };
+    await withEnv({
+      VERYFRONT_API_TOKEN: "synthetic",
+      VERYFRONT_API_URL: "https://api.example.test",
+      VERYFRONT_PROJECT_SLUG: PROJECTS[0],
+    }, async () => {
+      for (const id of ["implicit", "explicit", "notes"]) {
+        assertEquals((await callsOf(0, id)).asked, true, id);
+        const { asked, failure } = await callsOf(1, id);
+        assertEquals(asked, false, id);
+        if (id !== "implicit") assertStringIncludes(failure ?? "", "set up for another project");
+      }
+    });
   });
 
   it("attaches only to a sandbox of the run's project", async () => {

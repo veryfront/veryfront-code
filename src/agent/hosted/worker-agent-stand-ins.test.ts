@@ -441,6 +441,38 @@ describe("project worker plain agent settings", () => {
     ]);
   });
 
+  it("refuses MCP servers with a credential that is not set", async () => {
+    const transport = { type: "http", url: "https://docs.example.test/mcp" };
+    const unset = undefined;
+    for (
+      const auth of [
+        unset,
+        {},
+        { type: "bearer", token: unset },
+        { type: "bearer", token: "" },
+        { type: "bearer", token: " " },
+        { type: "headers", headers: unset },
+        { type: "headers", headers: {} },
+        { type: "headers", headers: [] },
+        { type: "headers", headers: new Headers() },
+        { type: "headers", headers: { "X-Key": unset } },
+        { type: "headers", headers: { "X-Other": "synthetic", "X-Key": unset } },
+        { type: "headers", headers: [["X-Key", unset]] },
+        // A module in JavaScript can pass any value.
+        { type: "headers", headers: new Headers({ "X-Key": unset! }) },
+      ]
+    ) {
+      const mcpServers = [{ id: "docs", transport, auth }] as unknown as AgentMcpServerConfig[];
+      const standIn = await loadStandIn(define({ mcpServers }));
+      assertEquals(Object.hasOwn(standIn.config, "mcpServers"), false, JSON.stringify(auth));
+      await assertRejects(
+        () => standIn.generate({ input: "first" }),
+        Error,
+        "cannot run in a project worker: mcpServers",
+      );
+    }
+  });
+
   it("refuses MCP servers with functions or more servers than the limit", async () => {
     const url = "https://docs.example.test/mcp";
     const transport = { type: "http" as const, url };
