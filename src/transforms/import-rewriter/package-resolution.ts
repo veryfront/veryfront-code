@@ -1,5 +1,9 @@
 import * as pathHelper from "#veryfront/compat/path";
 
+const supportsModuleSync = (globalThis as {
+  process?: { features?: { require_module?: boolean } };
+}).process?.features?.require_module === true;
+
 interface PackagePathHelper {
   resolve(packagePath: string, entryPoint: string): string;
 }
@@ -34,7 +38,10 @@ export function pickPackageExportEntry(
   if (typeof entry === "object") {
     // The package author sets precedence by ordering the condition keys.
     for (const [condition, candidate] of Object.entries(entry)) {
-      if (condition !== mode && condition !== "node" && condition !== "default") continue;
+      if (
+        condition !== mode && condition !== "node" && condition !== "default" &&
+        !(condition === "module-sync" && supportsModuleSync)
+      ) continue;
       const match = pickPackageExportEntry(candidate, mode);
       if (match !== undefined) return match;
     }
@@ -79,6 +86,15 @@ export function resolvePackageExportPath(
   if (subpath in map) return pickPackageExportEntry(map[subpath], mode);
 
   return resolveExportPattern(map, subpath, mode);
+}
+
+// A blocked root must never fall back to a legacy main or module field.
+export function resolvePackageRoot(manifest: Record<string, unknown>): string | null {
+  const entry = resolvePackageExportPath(manifest.exports, ".");
+  if (entry !== undefined) return entry;
+  if (typeof manifest.module === "string" && manifest.module) return manifest.module;
+  if (typeof manifest.main === "string" && manifest.main) return manifest.main;
+  return "index.js";
 }
 
 function resolveExportPattern(

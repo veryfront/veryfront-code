@@ -5,7 +5,6 @@ import {
   FILE_EXTENSIONS,
   getLoaderForFile,
   projectDependencySource,
-  resolveExportEntry,
   validateModulePath,
 } from "./loader-helpers.ts";
 
@@ -25,13 +24,6 @@ describe("routing/api/module-loader helpers", () => {
       Error,
       "module path escapes project directory",
     );
-  });
-
-  it("resolves export entries from strings and nested export objects", () => {
-    assertEquals(resolveExportEntry("./dist/index.js"), "./dist/index.js");
-    assertEquals(resolveExportEntry({ import: "./esm.js" }), "./esm.js");
-    assertEquals(resolveExportEntry({ default: { default: "./nested.js" } }), "./nested.js");
-    assertEquals(resolveExportEntry({ require: "./cjs.js" }), undefined);
   });
 
   it("adapts the pinned dependency helper and preserves other sources", () => {

@@ -45,22 +45,6 @@ export function validateModulePath(modulePath: string, projectDir: string): void
   }
 }
 
-export function resolveExportEntry(entry: unknown): string | undefined {
-  if (typeof entry === "string") return entry;
-  if (entry && typeof entry === "object") {
-    const obj = entry as Record<string, unknown>;
-    for (const key of ["import", "default"]) {
-      const value = obj[key];
-      if (typeof value === "string") return value;
-      if (value && typeof value === "object") {
-        const nested = value as Record<string, unknown>;
-        if (typeof nested.default === "string") return nested.default;
-      }
-    }
-  }
-  return undefined;
-}
-
 export function getLoaderForFile(filePath: string): "tsx" | "jsx" | "ts" | "js" | "json" {
   const ext = filePath.split(".").pop() ?? "";
   return EXT_TO_LOADER[ext] ?? "js";
