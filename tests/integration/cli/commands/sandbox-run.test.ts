@@ -122,6 +122,23 @@ describe("sandbox Git sync", () => {
       assertEquals(await readFile(join(folder, "lib"), "utf8"), "two");
     }));
 
+  for (const removed of ["lib/sub/deep/a", "lib/sub/deep"]) {
+    it(`recovers a directory replacement interrupted after removing ${removed}`, () =>
+      withCheckout(async (root, remote, _cache, sync) => {
+        await mkdir(join(root, "lib/sub/deep"), { recursive: true });
+        await writeFile(join(root, "lib/sub/deep/a"), "old");
+        const folder = join(remote, await sync());
+        await remove(join(root, "lib"), { recursive: true });
+        await writeFile(join(root, "lib"), "replacement");
+
+        await remove(join(dirname(folder), "revision"));
+        await remove(join(folder, removed), { recursive: true });
+
+        await sync();
+        assertEquals(await readFile(join(folder, "lib"), "utf8"), "replacement");
+      }));
+  }
+
   it("recovers when a partial apply replaces one directory and another is blocked", () =>
     withCheckout(async (root, remote, _cache, sync) => {
       for (const dir of ["lib", "z"]) {

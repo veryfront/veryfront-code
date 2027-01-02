@@ -60,10 +60,10 @@ function checkedFile(path, removing = false) {
   for (let i = 1; i < parts.length; i++) {
     const stat = fs.lstatSync(parts.slice(0, i).join("/"), {throwIfNoEntry:false});
     if (stat?.isSymbolicLink()) throw Error("Linked directory");
-    if (!stat?.isDirectory()) {
+    if (!stat) break;
+    if (!stat.isDirectory()) {
       if (removing) return;
-      if (stat) throw Error("Input parent is not a directory");
-      break;
+      throw Error("Input parent is not a directory");
     }
   }
   return parts.join("/");
@@ -72,11 +72,13 @@ function removeInput(path) {
   const file = checkedFile(path, true);
   if (!file) return;
   const stat = fs.lstatSync(file, {throwIfNoEntry:false});
-  if (!stat || stat.isDirectory()) return;
-  fs.unlinkSync(file);
+  if (stat?.isDirectory()) return;
+  if (stat) fs.unlinkSync(file);
+  // An interrupted apply can leave empty ancestors after the input is removed.
   for (let dir = dirname(file); dir !== "repo"; dir = dirname(dir)) {
     try { fs.rmdirSync(dir); }
     catch (error) {
+      if (error.code === "ENOENT") continue;
       if (error.code === "ENOTEMPTY") break;
       throw error;
     }
