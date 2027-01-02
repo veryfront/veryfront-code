@@ -164,6 +164,7 @@ import {
   readStreamMasking,
 } from "#veryfront/agent/agent-security-config.ts";
 import { isStreamMasked, withStreamMasking } from "./stream-masking-scope.ts";
+import { recallMemorySlots } from "./memory-slots.ts";
 import { beginMemoryTransaction } from "#veryfront/agent/memory/memory.ts";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { serverLogger } from "#veryfront/utils";
@@ -1090,6 +1091,16 @@ function isMaxOutputTokensOverride(value: number | undefined): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 1;
 }
 
+interface PreparedTurn {
+  messages: Message[];
+  addMessage: (message: Message) => Promise<void>;
+  prepareTerminalDispatch: () => Promise<void>;
+  commit: () => Promise<void>;
+  rollback: () => Promise<void>;
+  finalized: Promise<void>;
+  slots?: Awaited<ReturnType<typeof recallMemorySlots>>;
+}
+
 /** Implement agent runtime. */
 export class AgentRuntime {
   #manualPause: AgentManualPause | undefined;
@@ -1234,14 +1245,7 @@ export class AgentRuntime {
     context?: AgentContext,
     abortSignal?: AbortSignal,
     transactionalAdmission = false,
-  ): Promise<{
-    messages: Message[];
-    addMessage: (message: Message) => Promise<void>;
-    prepareTerminalDispatch: () => Promise<void>;
-    commit: () => Promise<void>;
-    rollback: () => Promise<void>;
-    finalized: Promise<void>;
-  }> {
+  ): Promise<PreparedTurn> {
     // Serialize validate-then-write per runtime: two concurrent turns that
     // both read the same history before either writes could each validate an
     // individually harmless fragment whose interleaved writes become adjacent
@@ -1323,6 +1327,7 @@ export class AgentRuntime {
     addMessage: (message: Message) => Promise<void>;
     prepareTerminalDispatch: () => Promise<void>;
     commit: () => Promise<void>;
+    captureSlots: (response: AgentResponse) => Promise<AgentResponse>;
     finalize: () => Promise<void>;
     validationState: () => "pending" | "accepted" | "rejected";
     validateProviderRequest: TurnProviderRequestAdmission;
@@ -1383,6 +1388,20 @@ export class AgentRuntime {
         return chainPrivatePromise(transaction, ({ messages }) => messages);
       },
       commit,
+      captureSlots: async (response: AgentResponse) => {
+        const slots = (await transaction)?.slots;
+        if (!slots) return response;
+        if (response.status === "completed" && !abortSignal?.aborted) {
+          await runProjectAgentCode(() => slots.capture(response.text));
+        }
+        // Clients may replay the response transcript as the next turn's history.
+        const recalledId = slots.message?.id;
+        if (!recalledId) return response;
+        return copyOutputSchemaParser(response, {
+          ...response,
+          messages: filterPrivateArray(response.messages, (message) => message.id !== recalledId),
+        });
+      },
       prepareTerminalDispatch: async () => {
         if (rejection) throw rejection.error;
         if (validationState !== "accepted") {
@@ -1450,14 +1469,7 @@ export class AgentRuntime {
     inputMessages: Message[],
     context?: AgentContext,
     transactionalAdmission = false,
-  ): Promise<{
-    messages: Message[];
-    addMessage: (message: Message) => Promise<void>;
-    prepareTerminalDispatch: () => Promise<void>;
-    commit: () => Promise<void>;
-    rollback: () => Promise<void>;
-    finalized: Promise<void>;
-  }> {
+  ): Promise<PreparedTurn> {
     const committedInputMessages = mapPrivateArray(inputMessages, (message) => {
       const cloned = cloneMessageForCommit(message);
       propagateSyntheticMessageMarks(message, cloned);
@@ -1475,6 +1487,11 @@ export class AgentRuntime {
     await this.restoreInputReplayMetadata(committedInputMessages);
     if (validateTurnInput) await validateTurnInput(committedInputMessages);
 
+    const memory = this.config.memory;
+    const slotConfig = memory?.enabled === false ? undefined : memory?.slots;
+    const slots = slotConfig
+      ? await runProjectAgentCode(() => recallMemorySlots(slotConfig, committedInputMessages))
+      : undefined;
     const validateTurnMessages = context && getTurnMessageValidator(context);
     const validateProjectedMessages = context && getTurnMessageProjectionValidator(context);
     const validateProviderRequest = context && getTurnProviderRequestValidator(context);
@@ -1534,6 +1551,13 @@ export class AgentRuntime {
       // Newly admitted messages carry only sidecars rebuilt from live runtime
       // ownership. Restore those marks after serializing adapters clone parts.
       restoreTrustedPlatformPolicyResultsFromPersistedHistory(persisted);
+      // Validate recalled data as part of the provider projection, outside durable history.
+      if (slots?.message) {
+        persisted = concatPrivateArrays(
+          [slots.message],
+          persisted.length ? persisted : committedInputMessages,
+        );
+      }
       if (persisted.length > 0 && !providerTranscriptsEqual(persisted, validated)) {
         if (validateProjectedMessages) {
           await validateProjectedMessages(persisted, validated);
@@ -1550,6 +1574,7 @@ export class AgentRuntime {
     let isFinalized = false;
     const finalization = createPrivateDeferred<void>();
     return {
+      slots,
       messages: persisted.length > 0 ? persisted : committedInputMessages,
       addMessage: (message) => {
         const persistedMessage = prepareTrustedPlatformPolicyMessageForPersistence(message);
@@ -1949,7 +1974,7 @@ export class AgentRuntime {
           );
         }
         await turnPersistence.commit();
-        return response;
+        return await turnPersistence.captureSlots(response);
       }).catch(async (error) => {
         // A cancellation keeps the relay's neutral default: only a real
         // failure hands the relay the sanitized provider cause.
@@ -2320,6 +2345,7 @@ export class AgentRuntime {
               );
             }
             await turnPersistence.commit();
+            response = await turnPersistence.captureSlots(response);
             throwIfAborted(terminalCompleted ? callerAbortSignal : streamAbortSignal);
             if (
               response.text.length > 0 &&

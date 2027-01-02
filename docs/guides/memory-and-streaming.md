@@ -116,6 +116,55 @@ Response-cache middleware skips stateful agents. Each turn must use the current
 conversation and persist its assistant reply. Stateless agents can reuse cached
 responses.
 
+### Share selected values across conversations
+
+Use `memory.slots` to share a preference without sharing the conversation.
+Create a fresh agent for each conversation and reuse the provider. Choose the
+scope in trusted application code. Every caller of that agent can use values
+in its scope. The scope type (`user`, `team`, `channel`, or `project`) and key
+together identify the stored values.
+
+```ts
+import { createEphemeralAgent, InMemorySlotProvider } from "veryfront/agent";
+
+const provider = new InMemorySlotProvider();
+const scope = { type: "team", key: "design" } as const;
+
+function startConversation() {
+  return createEphemeralAgent({
+    system: "Use the team's saved report format when available.",
+    memory: {
+      type: "conversation",
+      slots: {
+        provider,
+        scope,
+        capture: ({ input }) =>
+          input === "Use bullet points"
+            ? { name: "format", value: "bullet points" }
+            : undefined,
+      },
+    },
+  });
+}
+
+await startConversation().generate({ input: "Use bullet points" });
+await startConversation().generate({ input: "Summarize the design review" });
+await provider.delete(scope, "format");
+```
+
+Before inference, `generate()` and `stream()` include the values from
+`provider.list(scope)` as user-level data. After a successful turn, `capture`
+receives the final user input text and the reply text as `input` and `output`.
+Return a named value to write or `undefined` to keep the current values.
+Omit `capture` for read-only access. Omit `slots` or set `memory.enabled` to
+`false` to disable both hooks.
+
+`InMemorySlotProvider` keeps values in one process for the lifetime of the
+provider. Use `provider.read(scope, name)` to read a value and
+`provider.write(scope, { name, value })` to set or replace it.
+`clearMemory()` clears conversation history. Use `provider.delete(scope, name)`
+to remove a slot.
+
 ### Validate conversation history
 
 Load conversation history on the server for the signed-in user. Validate new input before adding it with `getMemory().add()`, and keep user input separate from stored assistant and tool messages.
