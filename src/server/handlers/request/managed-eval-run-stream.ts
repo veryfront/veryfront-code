@@ -2,7 +2,11 @@ import { API_CLIENT_ERROR } from "#veryfront/errors";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { CanonicalRunStreamFrame } from "#veryfront/runs/target/client.ts";
 import { getRunEventEnvelopeSchema } from "#veryfront/run-events/envelope.ts";
-import { MAX_SSE_FRAME_CHARS, normalizeNewlines } from "#veryfront/utils/sse-frames.ts";
+import {
+  MAX_SSE_FRAME_CHARS,
+  normalizeNewlines,
+  pendingSseSeparatorLength,
+} from "#veryfront/utils/sse-frames.ts";
 
 /**
  * One `RunStreamFrame` as the Runs API publishes it. The five base fields are required and
@@ -79,9 +83,12 @@ export function adaptManagedEvalRunStream(response: Response): Response {
             controller.enqueue(encoder.encode(unpackFrame(buffer.slice(0, separator.index))));
             buffer = buffer.slice(separator.index + separator[0].length);
           }
-          if (buffer.length > MAX_SSE_FRAME_CHARS) invalidFrame();
+          if (buffer.length - pendingSseSeparatorLength(buffer) > MAX_SSE_FRAME_CHARS) {
+            invalidFrame();
+          }
         },
         flush(controller) {
+          if (buffer.length > MAX_SSE_FRAME_CHARS) invalidFrame();
           if (buffer.trim()) controller.enqueue(encoder.encode(unpackFrame(buffer)));
         },
       }),
