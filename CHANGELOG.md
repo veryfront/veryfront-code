@@ -6,7 +6,9 @@ versions are listed at
 
 ## Unreleased
 
-- Public API checks reject partial stability lists. Every export of a stable entry point is promised.
+### Changed: Every export of a stable entry point is promised
+
+Public API checks reject partial stability lists.
 
 ### Breaking: `veryfront/skill` and `veryfront/tool` export only promised names
 

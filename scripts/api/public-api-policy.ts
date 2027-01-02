@@ -126,7 +126,6 @@ export function demotions(
         detail: `The status is now ${after?.status ?? "missing"}, was stable.`,
         digest: after?.status ?? REMOVED,
       });
-      continue;
     }
   }
   return breaks;
@@ -163,12 +162,11 @@ export function stableEntries(policy: PublicApiPolicy): string[] {
 export function isStable(
   policy: PublicApiPolicy,
   entry: string,
-  _name: string | undefined,
 ): boolean {
   return policy.entries[entry]?.status === "stable";
 }
 
-/** Only promises made by a released version constrain that version. */
+/** Read the promises recorded in a release, including partial lists. */
 export function isReleasedStable(
   policy: ReleasedPublicApiPolicy,
   entry: string,
@@ -181,16 +179,15 @@ export function isReleasedStable(
   return !value.unstableExports?.includes(name);
 }
 
-/** Preserve release promises while adopting whole-entry stability. */
+/** Guard new promises immediately and retain released promises after a demotion. */
 export function isGuardedExport(
   current: PublicApiPolicy,
   released: ReleasedPublicApiPolicy | undefined,
   entry: string,
   name: string | undefined,
 ): boolean {
-  return released?.entries[entry]?.status === "stable"
-    ? isReleasedStable(released, entry, name)
-    : isStable(current, entry, name);
+  return isStable(current, entry) ||
+    (released !== undefined && isReleasedStable(released, entry, name));
 }
 
 export function breakKey({ entry, name, kind }: PublicBreak): string {

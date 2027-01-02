@@ -1,6 +1,8 @@
-import { assertEquals, assertThrows } from "#std/assert";
-import { describe, it } from "#std/testing/bdd";
+import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import { comparePublicTypes, packageTree } from "./compare-public-types.ts";
 import {
+  breakKey,
   contractTestBreaks,
   demotions,
   isGuardedExport,
@@ -13,8 +15,6 @@ import {
   type ReleasedPublicApiPolicy,
   unreleasedApprovals,
 } from "./public-api-policy.ts";
-
-import { comparePublicTypes, packageTree } from "./compare-public-types.ts";
 
 const removed: PublicBreak = {
   entry: "./tool",
@@ -174,16 +174,16 @@ describe("public API policy", () => {
     const before: ReleasedPublicApiPolicy = {
       entries: { "./a": { status: "stable", stableExports: ["kept"] } },
     };
-    assertEquals(isStable(next, "./a", "newName"), true);
-    assertEquals(isStable(next, "./missing", "newName"), false);
+    assertEquals(isStable(next, "./a"), true);
+    assertEquals(isStable(next, "./missing"), false);
     assertEquals(isReleasedStable(before, "./a", "oldUnpromised"), false);
     assertEquals(isReleasedStable(before, "./a", "kept"), true);
     assertEquals(demotions(before, next), []);
   });
 
-  it("compares only historical promises, then guards all names after the next release", () => {
+  it("guards newly promised names and matches removal approvals before release", () => {
     const current: PublicApiPolicy = {
-      entries: { "./a": { status: "stable" } },
+      entries: { "./tool": { status: "stable" } },
     };
     const tree = (source: string) =>
       packageTree(
@@ -192,7 +192,7 @@ describe("public API policy", () => {
             "/package.json",
             JSON.stringify({
               version: "0.1.0",
-              exports: { "./a": { types: "./entry.d.ts" } },
+              exports: { "./tool": { types: "./entry.d.ts" } },
             }),
           ],
           ["/entry.d.ts", source],
@@ -200,27 +200,43 @@ describe("public API policy", () => {
       );
     for (
       const partial of [{ stableExports: ["kept"] }, {
-        unstableExports: ["helper"],
+        unstableExports: ["tool"],
       }]
     ) {
       const released: ReleasedPublicApiPolicy = {
-        entries: { "./a": { status: "stable", ...partial } },
+        entries: { "./tool": { status: "stable", ...partial } },
       };
       const compare = (source: string) =>
         comparePublicTypes(
-          tree("export declare const kept: 1; export declare const helper: 1;"),
+          tree("export declare const kept: 1; export declare const tool: 1;"),
           tree(source),
-          ["./a"],
+          ["./tool"],
           (entry, name) => isGuardedExport(current, released, entry, name),
-        ).breaks.map(({ name, kind }) => [name, kind]);
-      assertEquals(compare("export declare const kept: 1;"), []);
-      assertEquals(compare("export declare const helper: 1;"), [[
-        "kept",
-        "export-removed",
-      ]]);
+        ).breaks;
+      const removals = compare("export declare const kept: 1;");
+      const versions = { previous: "0.1.0", next: "0.1.1" };
+      assertEquals(judge(removals, [], versions).unapproved.map(breakKey), [
+        key,
+      ]);
+      const verdict = judge(removals, [approval], versions);
+      assertEquals(verdict.approved.map(breakKey), [key]);
+      assertEquals(verdict.unusedApprovals, []);
+      assertEquals(
+        compare("export declare const kept: 1; export declare const tool: 2;")
+          .map(breakKey),
+        ["./tool#tool changed"],
+      );
+      assertEquals(compare("export declare const tool: 1;").map(breakKey), [
+        "./tool#kept export-removed",
+      ]);
+      const demoted: PublicApiPolicy = {
+        entries: { "./tool": { status: "beta" } },
+      };
+      assertEquals(isGuardedExport(demoted, released, "./tool", "kept"), true);
+      assertEquals(isGuardedExport(demoted, released, "./tool", "tool"), false);
     }
-    assertEquals(isGuardedExport(current, current, "./a", "helper"), true);
-    assertEquals(isGuardedExport(current, undefined, "./a", "helper"), true);
+    assertEquals(isGuardedExport(current, current, "./tool", "tool"), true);
+    assertEquals(isGuardedExport(current, undefined, "./tool", "tool"), true);
   });
 
   it("needs a reason, and names approvals that match nothing", () => {
