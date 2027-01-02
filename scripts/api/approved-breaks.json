@@ -460,5 +460,26 @@
       "./provider#VeryfrontCloudProviderId export-removed": "removed",
       "./provider#VeryfrontCloudRuntimeModelId export-removed": "removed"
     }
+  },
+  {
+    "reason": "Optional memory slots extend MemoryConfig. AgentConfig and the workflow declarations reference it through the agent type.",
+    "migration": "None. Existing agents and workflows keep their memory settings.",
+    "compatible": true,
+    "breaks": [
+      "./agent#AgentConfig changed",
+      "./agent#MemoryConfig changed",
+      "./workflow#StepOptions changed",
+      "./workflow#toolStep changed",
+      "src/workflow/executor/step-executor#StepExecutorConfig changed",
+      "src/workflow/types#StepNodeConfig changed"
+    ],
+    "digests": {
+      "./agent#AgentConfig changed": "68d090ec55b7",
+      "./agent#MemoryConfig changed": "ba30dcfdeaf6",
+      "./workflow#StepOptions changed": "183eba2eeac5",
+      "./workflow#toolStep changed": "b040d6e986ca",
+      "src/workflow/executor/step-executor#StepExecutorConfig changed": "b74b7883bf40",
+      "src/workflow/types#StepNodeConfig changed": "08592f83e0fe"
+    }
   }
 ]
