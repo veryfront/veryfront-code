@@ -127,6 +127,23 @@ describe("turn persistence", () => {
     }
   });
 
+  it("preserves non-Error validation rejections on subsequent persistence", async () => {
+    for (
+      const reason of [undefined, null, "validation failure", Object.freeze({ rejected: true })]
+    ) {
+      const f = fixture();
+      registerTurnProviderRequestValidator(f.context, () => Promise.reject(reason));
+      assertStrictEquals(
+        await assertRejects(() => f.persistence.validateProviderRequest("system", f.input)),
+        reason,
+      );
+      assertStrictEquals(await assertRejects(() => f.persistence.persist()), reason);
+      assertEquals(f.persistence.validationState(), "rejected");
+      assertEquals(f.calls.length, 0);
+      await f.persistence.finalize();
+    }
+  });
+
   for (const failure of ["addMessage", "prepareTerminalDispatch", "commit"] as const) {
     it(`preserves ${failure} failure and finalizes without repeating the write`, async () => {
       const f = fixture(failure);

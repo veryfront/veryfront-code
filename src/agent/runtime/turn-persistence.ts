@@ -19,6 +19,10 @@ export type PrepareTurnMessages = (
   finalized: Promise<void>;
 }>;
 
+async function rejectTurn(error: unknown): Promise<never> {
+  throw error;
+}
+
 export function createTurnPersistence(
   inputMessages: Message[],
   context: AgentContext,
@@ -76,7 +80,7 @@ export function createTurnPersistence(
   const persistence = {
     persisted: false,
     persist: (): Promise<Message[]> => {
-      if (rejection) return Promise.reject(rejection.error);
+      if (rejection) return rejectTurn(rejection.error);
       persistence.persisted = true;
       transaction ??= prepareTurnMessages(
         resolveValidatedTurnInput(context.input, inputMessages),
