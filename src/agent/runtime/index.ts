@@ -1,4 +1,8 @@
 import {
+  applyAgentWriteFinalResponseGuard,
+  didReloadProjectAgentWriteTool,
+} from "./agent-write-response-guard.ts";
+import {
   AGENT_WRITE_FINAL_RESPONSE_EXCLUDED_TOOL_NAMES,
   assembleRuntimeStepRequest,
   resolveStepToolSchemaOptions,
@@ -502,18 +506,13 @@ import {
 import {
   createToolExposureCheckpoint,
   createToolExposureState,
-  createToolSearchDefinition,
   isProxyDirectToolDefinition,
   TOOL_CALL_TOOL_NAME,
   TOOL_SEARCH_TOOL_NAME,
   type ToolExposureCheckpoint,
   type ToolExposurePlan,
 } from "./tool-exposure.ts";
-import {
-  executeFrameworkToolSearch,
-  type FrameworkToolSearchResult,
-  readToolSearchArg,
-} from "./framework-tool-search.ts";
+import { executeFrameworkToolSearch, readToolSearchArg } from "./framework-tool-search.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import {
   type PermanentToolFailureRecord,
@@ -767,67 +766,6 @@ function buildStreamFinishUsage(
 function getResponseFinishReason(response: AgentResponse): string | undefined {
   const finishReason = response.metadata?.finishReason;
   return typeof finishReason === "string" && finishReason.length > 0 ? finishReason : undefined;
-}
-
-const agentWriteArraySort = Array.prototype.sort;
-const agentWriteApply = Reflect.apply;
-
-function didReloadProjectAgentWriteTool(result: FrameworkToolSearchResult): boolean {
-  if (result.loadedCount === 0) return false;
-  return somePrivateArray(
-    result.matches as readonly { name: string; status: string }[],
-    (match) => match.status === "loaded" && shouldHideProjectToolAfterAgentWriteSuccess(match.name),
-  );
-}
-
-function compareToolNames(left: { name: string }, right: { name: string }): number {
-  return left.name < right.name ? -1 : left.name > right.name ? 1 : 0;
-}
-
-function applyAgentWriteFinalResponseGuard(
-  plan: ToolExposurePlan,
-  options: { reloadable: boolean },
-): ToolExposurePlan {
-  const keep = (tool: { name: string }) => !shouldHideProjectToolAfterAgentWriteSuccess(tool.name);
-  for (const toolName of plan.loadedToolNames) {
-    if (shouldHideProjectToolAfterAgentWriteSuccess(toolName)) {
-      plan.loadedToolNames.delete(toolName);
-    }
-  }
-  if (options.reloadable) {
-    const guardedTools = filterPrivateArray(plan.authorized, (tool) => !keep(tool));
-    const visible = filterPrivateArray(plan.visible, keep);
-    const deferredByName = createPrivateMap<string, ToolExposurePlan["deferred"][number]>();
-    const deferredTools = concatPrivateArrays(plan.deferred, guardedTools);
-    for (let index = 0; index < deferredTools.length; index++) {
-      const tool = deferredTools[index]!;
-      deferredByName.set(tool.name, tool);
-    }
-    if (
-      guardedTools.length > 0 &&
-      !somePrivateArray(visible, (tool) => tool.name === TOOL_SEARCH_TOOL_NAME)
-    ) {
-      pushPrivateArray(visible, createToolSearchDefinition());
-    }
-    return {
-      ...plan,
-      bootstrapToolNames: createPrivateSet(
-        [...(plan.bootstrapToolNames ?? [])].filter((name) =>
-          !shouldHideProjectToolAfterAgentWriteSuccess(name)
-        ),
-      ),
-      visible: agentWriteApply(agentWriteArraySort, visible, [compareToolNames]),
-      deferred: agentWriteApply(agentWriteArraySort, [...deferredByName.values()], [
-        compareToolNames,
-      ]),
-    };
-  }
-  return {
-    ...plan,
-    authorized: filterPrivateArray(plan.authorized, keep),
-    visible: filterPrivateArray(plan.visible, keep),
-    deferred: filterPrivateArray(plan.deferred, keep),
-  };
 }
 
 function parseToolResultJson(result: string): unknown {
