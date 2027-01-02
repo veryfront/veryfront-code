@@ -1,5 +1,5 @@
 import { isAbsolute, relative, sep } from "node:path";
-import { defineError } from "veryfront/errors";
+import { defineError, INVALID_ARGUMENT } from "veryfront/errors";
 import type { Sandbox } from "veryfront/sandbox";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import { createArgParser } from "#cli/shared/args";
@@ -26,6 +26,32 @@ export const parseSandboxArgs = createArgParser(lazySchema(options), {
   timeout: { keys: ["timeout"], type: "number" },
   sandbox: { keys: ["sandbox"], type: "string" },
 }, { rejectUnknown: true });
+
+const sshOptions = defineSchema((v) =>
+  v.object({
+    sandbox: v.string().uuid().optional(),
+  })
+);
+export const parseSandboxSshArgs = createArgParser(lazySchema(sshOptions), {
+  sandbox: { keys: ["sandbox"], type: "string" },
+}, { rejectUnknown: true });
+
+export function sshForwardOptions(forwards: unknown): string[] {
+  if (forwards === undefined) return [];
+  const options = ["-o", "ExitOnForwardFailure=yes"];
+  for (const spec of Array.isArray(forwards) ? forwards : [forwards]) {
+    const ports = typeof spec === "string" ? /^(\d{1,5}):(\d{1,5})$/.exec(spec) : null;
+    const local = Number(ports?.[1]);
+    const remote = Number(ports?.[2]);
+    if (!ports || local < 1 || local > 65535 || remote < 1 || remote > 65535) {
+      throw INVALID_ARGUMENT.create({
+        detail: "Use -L <local>:<remote> with port numbers from 1 to 65535.",
+      });
+    }
+    options.push("-L", `127.0.0.1:${local}:127.0.0.1:${remote}`);
+  }
+  return options;
+}
 
 interface Target {
   id: string;

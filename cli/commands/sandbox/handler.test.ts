@@ -69,3 +69,100 @@ describe("sandbox run", () => {
     assertEquals(args.sandbox, "target");
   });
 });
+
+describe("sandbox ssh", () => {
+  it("names the expected form for malformed local forwards before selecting a sandbox", async () => {
+    for (
+      const flags of [
+        ["-L"],
+        ["-L", ""],
+        ["-L", "3000"],
+        ["-L", "3000:localhost:3000"],
+        ["-L", "0:80"],
+        ["-L", "80:0"],
+        ["-L", "65536:1"],
+        ["-L", "1:65536"],
+        ["-L", "-1:3000"],
+        ["-L", "80:1e2"],
+        ["-L", "80:8080 "],
+        ["-L", "bad", "-L", "80:8080"],
+        ["-L", "80:8080", "-L"],
+      ]
+    ) {
+      const args = parseCliArgs(["sandbox", "ssh", ...flags]);
+      await assertRejects(() => handleSandboxCommand(args), Error, "-L <local>:<remote>");
+    }
+  });
+
+  it("expands a single local and remote port pair for OpenSSH", async () => {
+    const sessions: string[][] = [];
+    await handleSandboxCommand(
+      parseCliArgs(["sandbox", "ssh", "-L", "3000:3000"]),
+      (_, options) => {
+        sessions.push(options);
+        return Promise.resolve();
+      },
+    );
+    assertEquals(sessions, [[
+      "-o",
+      "ExitOnForwardFailure=yes",
+      "-L",
+      "127.0.0.1:3000:127.0.0.1:3000",
+    ]]);
+  });
+
+  it("rejects run options, extra arguments, and arbitrary SSH options", async () => {
+    for (
+      const flags of [["--timeout", "45"], ["--", "echo"], ["-R", "8080:80"], ["--sandbox", ".."]]
+    ) {
+      const args = parseCliArgs(["sandbox", "ssh", "-L", "3000:80", ...flags]);
+      await assertRejects(() => handleSandboxCommand(args), Error, "sandbox ssh");
+    }
+  });
+
+  it("passes loopback forwards to one SSH session, keeping local and remote ports distinct", async () => {
+    const id = "b9cbb80c-e3b7-4e15-95ae-27cc409137d7";
+    const args = parseCliArgs([
+      "sandbox",
+      "ssh",
+      "--sandbox",
+      id,
+      "-L",
+      "3000:8080",
+      "-L",
+      "65535:1",
+    ]);
+    const sessions: unknown[] = [];
+    await handleSandboxCommand(args, (sandbox, options) => {
+      sessions.push({ sandbox, options });
+      return Promise.resolve();
+    });
+    assertEquals(sessions, [{
+      sandbox: id,
+      options: [
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-L",
+        "127.0.0.1:3000:127.0.0.1:8080",
+        "-L",
+        "127.0.0.1:65535:127.0.0.1:1",
+      ],
+    }]);
+  });
+
+  it("leaves a plain SSH session unchanged", async () => {
+    const sessions: string[][] = [];
+    await handleSandboxCommand(parseCliArgs(["sandbox", "ssh"]), (_, options) => {
+      sessions.push(options);
+      return Promise.resolve();
+    });
+    assertEquals(sessions, [[]]);
+  });
+
+  it("keeps local forwarding separate from sandbox run flags and remote arguments", async () => {
+    const args = parseCliArgs(["sandbox", "run", "-L", "3000:80", "--", "echo"]);
+    await assertRejects(() => handleSandboxCommand(args), Error, "Unknown option -L");
+    const remote = parseCliArgs(["sandbox", "run", "--", "curl", "-L", "example.test"]);
+    assertEquals(remote._, ["sandbox", "run", "--", "curl", "-L", "example.test"]);
+  });
+});
