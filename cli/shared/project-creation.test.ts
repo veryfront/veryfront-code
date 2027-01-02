@@ -114,7 +114,7 @@ describe("createProject", () => {
     }
   });
 
-  it("starts every template with one address for each page", async () => {
+  it("starts every template with one address for each page and with page code on the server", async () => {
     const parentDir = await makeTempDir({ prefix: "veryfront-create-normalize-url-" });
 
     try {
@@ -127,6 +127,7 @@ describe("createProject", () => {
         assertEquals(await findHostedConfigIncompatibility(source, "veryfront.config.ts"), null);
         const config = await getConfig(result.projectDir, await runtime.get());
         assertEquals(config.middleware?.normalizeUrl, true, template);
+        assertEquals(config.experimental?.rsc, true, template);
       }
     } finally {
       await remove(parentDir, { recursive: true }).catch(() => {});
@@ -149,6 +150,7 @@ describe("createProject", () => {
       assertEquals(code, 0, new TextDecoder().decode(stderr));
       assertEquals(JSON.parse(new TextDecoder().decode(stdout)), {
         middleware: { normalizeUrl: true },
+        experimental: { rsc: true },
       });
     } finally {
       await remove(parentDir, { recursive: true }).catch(() => {});

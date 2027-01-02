@@ -6,7 +6,7 @@ This is a Veryfront project. Veryfront is a framework for building and running A
 
 Use these folders as runtime boundaries. Create folders only when the feature needs them.
 
-- `app/`: pages, layouts, route handlers, and user-facing API routes.
+- `app/`: pages, layouts, route handlers, and user-facing API routes. With `experimental.rsc: true` in `veryfront.config.ts`, page code stays on the server: start a file with `"use client"` when it uses state, effects, or event handlers, and keep secrets out of those files and everything they import.
 - `agents/`: model reasoning and tool use.
 - `tools/`: callable capabilities for agents and workflows.
 - `workflows/`: multi-step coordination.

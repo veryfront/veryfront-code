@@ -83,9 +83,11 @@ export const DEFAULT_INCLUDES = [
   // them, and a compiled binary can only load the modules it embeds.
   "src/index.client.ts",
   "src/index.ts",
+  "src/eval/index.ts",
   "src/integrations/index.ts",
   "src/mcp/index.ts",
   "src/oauth/index.ts",
+  "src/provider/index.ts",
   "src/schedule/index.ts",
   "src/security/index.ts",
   "src/skill/index.ts",

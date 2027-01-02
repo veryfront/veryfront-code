@@ -45,9 +45,15 @@ export function sanitizeProfile(
 
 export function summarizeProfile(profile: CpuProfile) {
   const own = new Map<number, number>();
+  // A delta is the time before its sample, so each function ran until the next
+  // one. The first delta is profiler startup, which no function spent.
+  let remaining = profile.endTime - profile.startTime -
+    (profile.timeDeltas[0] ?? 0);
   for (let i = 0; i < profile.samples.length; i++) {
     const id = profile.samples[i]!;
-    own.set(id, (own.get(id) ?? 0) + (profile.timeDeltas[i] ?? 0) / 1000);
+    const spent = profile.timeDeltas[i + 1] ?? Math.max(0, remaining);
+    remaining -= spent;
+    own.set(id, (own.get(id) ?? 0) + spent / 1000);
   }
   const totals = new Map<number, number>();
   const nodes = new Map(profile.nodes.map((node) => [node.id, node]));
@@ -87,20 +93,34 @@ export function summarizeProfile(profile: CpuProfile) {
   };
 }
 
+/** Middle value, or the mean of the middle two. Values may be negative. */
+export function median(values: number[]): number {
+  if (!values.length) throw new Error("A median needs measurements");
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2
+    ? sorted[middle]!
+    : (sorted[middle - 1]! + sorted[middle]!) / 2;
+}
+
 export function summarizeRuns(values: number[]) {
   if (!values.length || values.some((v) => !Number.isFinite(v) || v < 0)) {
     throw new Error("Measurements must contain finite non-negative values");
   }
   const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
   return {
-    median: sorted.length % 2
-      ? sorted[middle]!
-      : (sorted[middle - 1]! + sorted[middle]!) / 2,
+    median: median(sorted),
     min: sorted[0]!,
     max: sorted.at(-1)!,
     samples: sorted.length,
   };
+}
+
+/** Nearest-rank percentile. */
+export function percentile(values: number[], percent: number): number {
+  if (!values.length) throw new Error("A percentile needs measurements");
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.max(0, Math.ceil(sorted.length * percent / 100) - 1)]!;
 }
 
 export function compare(before: number, after: number) {

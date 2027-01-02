@@ -20,14 +20,19 @@ import { agent as createAgent } from "#veryfront/agent/factory.ts";
 import { isNativeRunEventName } from "#veryfront/agent/ag-ui/native-run-events.ts";
 import { agUiSseEventTypes } from "#veryfront/agent/ag-ui/sse-parser.ts";
 import { getAgent } from "#veryfront/agent/composition/index.ts";
+import { getAgentRequestCalls, registerAgentRequestCalls } from "#veryfront/agent/request-calls.ts";
 import { resolveVisibleRegistryTool } from "#veryfront/agent/runtime/tool-helpers.ts";
+import { getEdgeConfigSchema, getMemoryConfigSchema } from "#veryfront/agent/schemas/index.ts";
 import type { Agent, AgentConfig, AgentSystem } from "#veryfront/agent/types.ts";
 import type { Prompt } from "#veryfront/prompt";
 import { prompt as createPrompt } from "#veryfront/prompt/factory.ts";
 import { resource as createResource } from "#veryfront/resource/factory.ts";
 import type { Resource } from "#veryfront/resource";
 import { defineSchema, type JsonValue } from "#veryfront/schemas/index.ts";
-import type { WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
+import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import { nameEnclosingToolCall } from "#veryfront/integrations/integration-transport.ts";
+import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
+import type { NameToolCall, WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
 import { markWorkerAgentRefusal, setAgentStartCheck } from "./worker-agent-refusal.ts";
 import { confirmToolStart } from "#veryfront/tool/approval-start-gate.ts";
 import { isToolVisibleTo } from "#veryfront/tool/executor.ts";
@@ -36,6 +41,9 @@ import { toolRegistry } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
 import { captureExecutorProjectCallContext } from "./executor-project-context.ts";
 import { createAgentHostService } from "./worker-agent-host-service.ts";
+import { limitWorkerMcpListing } from "#veryfront/agent/runtime/listing-limits.ts";
+import { getWorkerAgentMcpServersSchema } from "./worker-agent-mcp-servers.ts";
+import { createWorkerAgentSandbox, getWorkerAgentSandboxSchema } from "./worker-agent-sandbox.ts";
 import { createProjectApiServices } from "./worker-agent-project-services.ts";
 import {
   AGENT_TOOL_DATA_EVENT_SERVICE,
@@ -44,6 +52,8 @@ import {
   getWorkerPlatformCallSchema,
   getWorkerPromptRenderResultSchema,
   getWorkerResourceReadResultSchema,
+  getWorkerSystemPromptResultSchema,
+  getWorkerSystemPromptSchema,
   type WorkerAgentModuleDescription,
   type WorkerAgentToolContext,
   type WorkerAgentToolDescription,
@@ -53,7 +63,12 @@ import {
 /** Runs one request against the project module that discovery is loading. */
 export type RunWorkerAgentWork = (
   work: WorkerAgentWorkInput,
-  options?: { signal?: AbortSignal; hostServices?: WorkerHostServices; offline?: boolean },
+  options?: {
+    signal?: AbortSignal;
+    hostServices?: WorkerHostServices;
+    nameToolCall?: NameToolCall;
+    offline?: boolean;
+  },
 ) => Promise<unknown>;
 
 type ModuleItem = WorkerAgentModuleDescription["items"][number];
@@ -98,6 +113,7 @@ const SUPPORTED_AGENT_SETTINGS: ReadonlySet<string> = new Set(
     "delegates",
     "providerTools",
     "maxSteps",
+    "maxStepOutputTokens",
     // Read by the workflow steps that run the agent, which ask the server for one of them.
     "answers",
     "temperature",
@@ -114,6 +130,26 @@ const SUPPORTED_AGENT_SETTINGS: ReadonlySet<string> = new Set(
     "version",
   ] satisfies (keyof RuntimeAgentConfig | "version")[],
 );
+
+const getProjectContextSchema = defineSchema((v) =>
+  v.object({ projectId: v.string(), branchId: v.string().nullable().optional() })
+);
+const getEnvironmentContextSchema = defineSchema((v) => v.string());
+
+/** Supported settings that take effect only in the form given here. Any other form is refused. */
+const CHECKED_AGENT_SETTINGS = {
+  memory: getMemoryConfigSchema,
+  edge: getEdgeConfigSchema,
+  projectContext: getProjectContextSchema,
+  environmentContext: getEnvironmentContextSchema,
+  // An empty list turns the default servers off, so it differs from no list.
+  mcpServers: getWorkerAgentMcpServersSchema,
+  sandbox: getWorkerAgentSandboxSchema,
+} satisfies { [Key in keyof AgentConfig]?: unknown };
+
+function isCheckedSetting(key: string): key is keyof typeof CHECKED_AGENT_SETTINGS {
+  return Object.hasOwn(CHECKED_AGENT_SETTINGS, key);
+}
 
 function readUnsupported(value: Agent | Tool): readonly string[] {
   return (value as { [UNSUPPORTED]?: readonly string[] })[UNSUPPORTED] ?? [];
@@ -220,6 +256,7 @@ function createToolStandIn(
         const approved = description.approval !== undefined;
         await confirmToolStart(description.id ?? source.exportName, approved, context);
         const offline = context !== undefined && Object.hasOwn(context, TOOL_TEST);
+        const inToolCall = AsyncLocalStorage.snapshot();
         const output = await run({
           op: "call-tool",
           ...source,
@@ -230,6 +267,7 @@ function createToolStandIn(
           signal: readSignal(context),
           offline,
           hostServices: createToolHostServices(context, offline),
+          nameToolCall: (target) => inToolCall(() => nameEnclosingToolCall(target)),
         });
         return (output as { result?: unknown }).result;
       },
@@ -349,13 +387,32 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
   const config: Omit<Partial<AgentConfig>, "outputSchema"> & Record<string, unknown> = {};
   for (const [key, value] of Object.entries(description.config)) {
     if (SUPPORTED_AGENT_SETTINGS.has(key)) config[key] = value;
-    // An empty list asks for nothing.
-    else if (!Array.isArray(value) || value.length > 0) unsupported.push(key);
+    else if (isCheckedSetting(key)) {
+      const checked = CHECKED_AGENT_SETTINGS[key]().safeParse(value);
+      if (!checked.success) unsupported.push(key);
+      else if (key === "sandbox") config.sandbox = createWorkerAgentSandbox(checked.data);
+      else Object.assign(config, { [key]: checked.data });
+      if (key === "mcpServers") config.mcpServers?.forEach(limitWorkerMcpListing);
+    } else if (!Array.isArray(value) || value.length > 0) {
+      // An empty list of any other setting asks for nothing.
+      unsupported.push(key);
+    }
   }
   if (description.systemFunction) {
     config.system = async () => {
-      const output = await run({ op: "resolve-system", exportName });
-      return (output as { system: AgentSystem }).system;
+      const output = getWorkerSystemPromptResultSchema().safeParse(
+        await run({ op: "resolve-system", exportName }),
+      );
+      if (!output.success) throw INVALID_ARGUMENT.create({ detail: "Invalid system prompt" });
+      const value = output.data.system ?? null;
+      // The size check is cheaper than the schema, so it goes first.
+      const bounded = snapshotBoundedJsonValue(value);
+      if (!bounded.success) {
+        throw INVALID_ARGUMENT.create({ detail: "The system prompt exceeds the size limit" });
+      }
+      const system = getWorkerSystemPromptSchema().nullable().safeParse(bounded.value);
+      if (!system.success) throw INVALID_ARGUMENT.create({ detail: "Invalid system prompt" });
+      return system.data as AgentSystem;
     };
   }
   if (unsupported.length > 0) {
@@ -401,6 +458,15 @@ export function checkAgentWhenStarted(agent: Agent): void {
     stream: checked(stream),
     respond: checked(respond),
   });
+  // Steps and requests start an agent with memory through these instead.
+  const calls = getAgentRequestCalls(agent);
+  if (calls) {
+    registerAgentRequestCalls(agent, {
+      hasMemory: calls.hasMemory,
+      generate: checked(calls.generate),
+      stream: checked(calls.stream),
+    });
+  }
 }
 
 function createStandIn(

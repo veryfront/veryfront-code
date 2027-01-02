@@ -588,7 +588,9 @@ no longer needed.
 
 ## Direct model resolution
 
-For cases outside the agent system:
+Outside an agent, pass a full model ID to `resolveModel`. For the AI Gateway,
+include the `veryfront-cloud/` prefix. Choose an ID from the
+[AI Gateway model list](#call-the-ai-gateway-from-other-clients).
 
 ```ts
 import { resolveModel } from "veryfront/provider";

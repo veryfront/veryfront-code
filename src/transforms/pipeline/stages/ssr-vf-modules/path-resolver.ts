@@ -11,6 +11,7 @@ import { rendererLogger as logger } from "#veryfront/utils";
 import {
   isPublicFrameworkSourceKey,
   isSafeFrameworkSourceKey,
+  prefersEmbeddedFrameworkSources,
   resolveRelativeFrameworkSourceImport,
 } from "#veryfront/platform/compat/framework-source-resolver.ts";
 import { isWithinDirectory } from "#veryfront/utils/path-utils.ts";
@@ -28,7 +29,6 @@ import {
   getFrameworkLookups,
   LOG_PREFIX,
 } from "./constants.ts";
-import { isCompiledBinary } from "#veryfront/utils/platform.ts";
 
 export async function tryReadWithExtensions(
   fs: ReturnType<typeof createFileSystem>,
@@ -217,7 +217,7 @@ export async function resolveVeryfrontSourcePath(
 export async function resolveRootBundledExtensionSourcePath(
   specifier: string,
   existsFn: (path: string) => Promise<boolean> = exists,
-  compiled = isCompiledBinary(),
+  compiled = prefersEmbeddedFrameworkSources(),
 ): Promise<string | null> {
   const entry = Object.hasOwn(ROOT_BUNDLED_EXTENSION_SOURCES, specifier)
     ? ROOT_BUNDLED_EXTENSION_SOURCES[specifier]

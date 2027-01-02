@@ -6,6 +6,7 @@ import {
   FRAMEWORK_SRC_DIR,
   getFrameworkSourceLookupDirs,
   isPublicFrameworkSourceKey,
+  prefersEmbeddedFrameworkSources,
   resolveFrameworkSourcePath,
   resolveRelativeFrameworkSourceImport,
 } from "./framework-source-resolver.ts";
@@ -81,6 +82,19 @@ describe("platform/compat/framework-source-resolver", () => {
     ]);
   });
 
+  it("prefers embedded sources in the npm package and live sources in a checkout", () => {
+    for (
+      const [moduleUrl, expected] of [
+        ["file:///app/node_modules/veryfront/esm/src/platform/compat/resolver.js", true],
+        [
+          "file:///app/node_modules/veryfront/esm/dist/framework-src/platform/resolver.js.src",
+          true,
+        ],
+        ["file:///checkout/src/platform/compat/resolver.ts", false],
+      ] as const
+    ) assertEquals(prefersEmbeddedFrameworkSources(moduleUrl), expected);
+  });
+
   it("prefers the embedded counterpart for compiled-binary relative imports", async () => {
     const livePath = `${FRAMEWORK_SRC_DIR}/react/runtime/core.ts`;
     const embeddedPath = `${FRAMEWORK_EMBEDDED_SRC_DIR}/react/runtime/core.ts.src`;
@@ -121,6 +135,21 @@ describe("platform/compat/framework-source-resolver", () => {
       const result = await resolveRelativeFrameworkSourceImport(
         `../../${helper}`,
         `${packageRoot}/src/html/client-head-manager.js`,
+        {
+          exists: (path) => Promise.resolve(path === helperPath),
+        },
+      );
+
+      assertEquals(result, helperPath);
+    });
+
+    it(`resolves published runtime helper ${helper} from an embedded source`, async () => {
+      const packageRoot = "/package/esm";
+      const helperPath = `${packageRoot}/${helper}`;
+
+      const result = await resolveRelativeFrameworkSourceImport(
+        `../../${helper}`,
+        `${packageRoot}/dist/framework-src/html/client-head-manager.js.src`,
         {
           exists: (path) => Promise.resolve(path === helperPath),
         },

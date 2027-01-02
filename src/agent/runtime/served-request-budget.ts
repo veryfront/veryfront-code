@@ -178,6 +178,7 @@ export async function fitRuntimeStepRequestToServedBudget<
   providerOptions: unknown;
   responseFormat: unknown;
   requestedOutputTokens: number;
+  maxStepOutputTokens?: number;
   explicitOutputTokens: boolean;
   additionalOutputTokens: number;
   toolExposureState: ToolExposureState;
@@ -198,9 +199,18 @@ export async function fitRuntimeStepRequestToServedBudget<
    */
   commitToolExposure: () => Promise<void>;
 }> {
-  const servedLimit = unlimitedServedAdmissions.has(input.turnAdmission)
+  const modelLimit = unlimitedServedAdmissions.has(input.turnAdmission)
     ? undefined
     : readServedModelLimit(input.languageModel, input.model);
+  const ceiling = input.maxStepOutputTokens;
+  const servedLimit = ceiling === undefined ? modelLimit : {
+    ...modelLimit,
+    output: modelLimit?.output === undefined ? ceiling : Math.min(modelLimit.output, ceiling),
+  };
+  const requestedOutputTokens = ceiling === undefined ? input.requestedOutputTokens : Math.min(
+    input.requestedOutputTokens,
+    Math.max(1, ceiling - input.additionalOutputTokens),
+  );
   let modelMessages = projectOversizedAttachments(input.modelMessages, servedLimit?.context);
   let plan = input.plan;
   let commitToolExposure = async () => {};
@@ -216,7 +226,8 @@ export async function fitRuntimeStepRequestToServedBudget<
     tools: request.runtimeTools,
     responseFormat: input.responseFormat,
     limit: servedLimit,
-    requestedOutputTokens: input.requestedOutputTokens,
+    authoredOutputLimit: ceiling !== undefined && ceiling === servedLimit?.output,
+    requestedOutputTokens,
     explicitOutputTokens: input.explicitOutputTokens,
     additionalOutputTokens: input.additionalOutputTokens,
   });

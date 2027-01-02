@@ -731,6 +731,103 @@ describe("final model request budget", () => {
     assertEquals(model.calls[0]?.maxOutputTokens, 128_000);
   });
 
+  for (const mode of ["generate", "stream"] as const) {
+    it(`caps configured model step output in ${mode}, including caller overrides`, async () => {
+      const model = servedModel(mode, 200_000, [
+        { text: "acknowledged" },
+        { text: "acknowledged" },
+        { text: "acknowledged" },
+      ], 128_000);
+      const config = {
+        maxStepOutputTokens: 16_384,
+        model: model.modelId,
+        system: "Answer the request",
+        maxSteps: 1,
+        skills: false,
+        tools: {},
+      };
+      for (const override of [undefined, 32_000, 1_000]) {
+        const runtime = new AgentRuntime(`bounded-${mode}`, config, {
+          resolveModelRuntime: () => model,
+        });
+        if (mode === "generate") {
+          await runtime.generate("Write a reply", undefined, undefined, override);
+        } else {
+          const stream = await runtime.stream(
+            [{ id: "user", role: "user", parts: [{ type: "text", text: "Write a reply" }] }],
+            undefined,
+            undefined,
+            undefined,
+            override,
+          );
+          await new Response(stream).text();
+        }
+      }
+      assertEquals(model.calls.map((call) => call.maxOutputTokens), [16_384, 16_384, 1_000]);
+    });
+  }
+
+  it("honors a configured ceiling when the model has no served limits", async () => {
+    const model = scriptedModel([{ text: "acknowledged" }], {
+      modelId: "openai/gpt-5.4",
+      provider: "openai",
+    });
+    const runtime = new AgentRuntime("bounded-no-catalog", {
+      model: model.modelId,
+      system: "Answer the request",
+      maxSteps: 1,
+      skills: false,
+      tools: {},
+      maxStepOutputTokens: 512,
+      resolveModelTransport: () => ({ model }),
+    });
+    await runtime.generate("Write a reply");
+    assertEquals(model.calls[0]?.maxOutputTokens, 512);
+  });
+
+  it("names the authored limit when additive thinking leaves no output tokens", async () => {
+    const model = scriptedModel([{ text: "unexpected" }], {
+      modelId: "anthropic/claude-haiku-4-5",
+      provider: "anthropic",
+    });
+    const runtime = new AgentRuntime("bounded-thinking", {
+      model: model.modelId,
+      system: "Answer",
+      skills: false,
+      tools: {},
+      maxStepOutputTokens: 2_000,
+      resolveModelTransport: () => ({
+        model,
+        reasoning: { enabled: true, budgetTokens: 2_000 },
+      }),
+    });
+    await assertRejects(() => runtime.generate("Plan"), VeryfrontError, "maxStepOutputTokens");
+    assertEquals(model.callCount, 0);
+  });
+
+  it("rolls back a turn when a native output override violates an authored ceiling", async () => {
+    const model = scriptedModel([{ text: "unexpected" }], {
+      modelId: "anthropic/claude-haiku-4-5",
+      provider: "anthropic",
+    });
+    const runtime = new AgentRuntime("bounded-native", {
+      model: model.modelId,
+      system: "Answer the request",
+      maxSteps: 1,
+      skills: false,
+      tools: {},
+      memory: { type: "buffer", maxMessages: 10 },
+      maxStepOutputTokens: 512,
+      resolveModelTransport: () => ({
+        model,
+        providerOptions: { anthropic: { max_tokens: 1024 } },
+      }),
+    });
+    await assertRejects(() => runtime.generate("Rejected output request"), VeryfrontError);
+    assertEquals(model.callCount, 0);
+    assertEquals(await runtime.getMemory().getMessages(), []);
+  });
+
   it("caps implicit output to the served deployment and keeps the user request", async () => {
     __setVeryfrontCloudCatalogForTests({
       models: [{

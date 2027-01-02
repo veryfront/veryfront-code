@@ -1,4 +1,5 @@
 import { sealPlatformRemoteMCPToolSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
+import { recordServedProjects } from "#veryfront/agent/runtime/host-project.ts";
 import type { ManagedAgentBrokerIngressOptions } from "#veryfront/agent/service/managed-broker-ingress.ts";
 import type { HostedHttpIngressOptions } from "./isolated-http/hosted-http-ingress.ts";
 import {
@@ -451,6 +452,10 @@ export function startProductionServerWithDependencies(
         const operatorGrant = isHostProjectExecutionOverrideEnabled();
         // Read before discovery can run project code, then fixed for the process.
         const dedicatedProjectId = readHostDedicatedProjectId();
+        // `veryfront start` serves the developer's own projects, so it counts as neither.
+        if (isolatedRuntimeGrant || !localCliProxyMode) {
+          recordServedProjects(isolatedRuntimeGrant ? "one" : "many");
+        }
         const projectAssignment = readHostProjectAssignment(
           bootstrap.config.fs?.veryfront?.proxyMode === true,
         );

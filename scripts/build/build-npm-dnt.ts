@@ -28,6 +28,7 @@ import {
 	readDenoConfigSet,
 } from "./npm-dependency-sources.ts";
 import { buildExtensionPackages } from "./build-npm-extension-packages.ts";
+import { bundleNpmFramework, verifyNpmFrameworkBundle } from "./npm-framework-bundle.ts";
 import {
 	patchDntArgvPolyfill,
 	patchDntCryptoShim,
@@ -417,6 +418,15 @@ await buildExtensionPackages({
 });
 
 await verifyNpmRealDenoPaths("./npm/esm");
+// Runs after the extension packages are built: their imports decide which
+// framework modules must stay as files.
+await bundleNpmFramework({
+	packageDirectory: "./npm",
+	exports: denoJson.exports,
+	extensionDirectories: STANDARD_ROOT_NPM_EXTENSION_DIRECTORIES.map((extensionDirectory) =>
+		`./npm/extensions/${extensionDirectory}`
+	),
+});
 await verifyNpmRootImportLifecycle();
 
 async function verifyNpmRootImportLifecycle(): Promise<void> {
@@ -425,6 +435,7 @@ async function verifyNpmRootImportLifecycle(): Promise<void> {
 	});
 	try {
 		await installBuiltNpmLifecycleConsumer(consumerDirectory);
+		await verifyNpmFrameworkBundle(`${consumerDirectory}/node_modules/veryfront`);
 		await runNpmRootImportLifecycleProbe(consumerDirectory);
 	} finally {
 		await Deno.remove(consumerDirectory, { recursive: true }).catch(() => undefined);
@@ -495,11 +506,13 @@ for (const [specifier, name] of [
   ["veryfront", "sanitizeData"],
   ["veryfront/index.client", "sanitizeData"],
   ["veryfront/agent", "bootstrapConversationAgentRun"],
+  ["veryfront/eval", "discoverEvals"],
   ["veryfront/integrations", "executeRemoteIntegrationTool"],
   ["veryfront/mcp", "getMCPRegistry"],
   ["veryfront/skill", "parseSkillFrontmatter"],
   ["veryfront/tool", "isToolVisibleTo"],
   ["veryfront/oauth", "OAuthTokensSchema"],
+  ["veryfront/provider", "resolveVeryfrontCloudModelId"],
   ["veryfront/schedule", "discoverSchedules"],
   ["veryfront/security", "validatePathSync"],
   ["veryfront/task", "deriveTaskId"],

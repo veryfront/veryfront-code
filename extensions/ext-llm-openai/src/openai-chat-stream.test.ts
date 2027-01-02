@@ -44,6 +44,40 @@ function data(payload: unknown): string {
 }
 
 describe("ext-llm-openai/openai-chat-stream", () => {
+  it("allows capped chat streams to report length with pending tool input and usage", async () => {
+    const input = data({
+      choices: [{
+        delta: {
+          tool_calls: [{
+            index: 0,
+            id: "a",
+            type: "function",
+            function: { name: "write", arguments: "{" },
+          }],
+        },
+        finish_reason: "length",
+      }],
+      usage: { completion_tokens: 10 },
+    });
+    await assertRejects(() => collectParts(streamFromText(input)), ProviderStreamProtocolError);
+    const parts = [];
+    for await (
+      const part of streamOpenAICompatibleParts(streamFromText(input), {
+        recoverTruncatedToolInputs: true,
+      })
+    ) parts.push(part);
+    assertEquals(parts.map((p) => (p as { type: string }).type), [
+      "tool-input-start",
+      "tool-input-delta",
+      "finish",
+    ]);
+    assertEquals(parts.at(-1), {
+      type: "finish",
+      finishReason: "length",
+      usage: { outputTokens: 10, totalTokens: 10 },
+    });
+  });
+
   it("retains only allowlisted streamed rejection diagnostics through nested telemetry", async () => {
     for (const known of [true, false]) {
       const fields = {

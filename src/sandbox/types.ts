@@ -64,6 +64,8 @@ export interface CommandResult {
   stdoutTruncated?: boolean;
   /** Whether standard error was cut short. Omitted when the sandbox does not report it. */
   stderrTruncated?: boolean;
+  /** Workspace usage at or above the warning threshold, when reported. */
+  workspaceWarning?: string;
 }
 
 /** Streaming event emitted during command execution. */
@@ -71,6 +73,8 @@ export interface CommandStreamEvent {
   type: "stdout" | "stderr" | "exit" | "error";
   data?: string;
   exitCode?: number;
+  /** Workspace usage warning attached to the exit event, when reported. */
+  workspaceWarning?: string;
 }
 
 /** Status of an async background command. */
@@ -101,6 +105,8 @@ export interface BackgroundCommandOutput extends BackgroundCommand {
   stderr: string;
   stdoutTruncated: boolean;
   stderrTruncated: boolean;
+  /** Workspace usage at or above the warning threshold, when reported. */
+  workspaceWarning?: string;
 }
 
 /** A sandbox summary returned by list. */

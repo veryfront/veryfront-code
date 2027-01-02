@@ -1,4 +1,4 @@
-import { dirname, join, resolve } from "#veryfront/compat/path/index.ts";
+import { dirname, join, relative, resolve } from "#veryfront/compat/path/index.ts";
 import type { FileInfo } from "#veryfront/platform/adapters/base.ts";
 import { isWithinDirectory } from "#veryfront/utils/path-utils.ts";
 import { isCompiledBinary } from "#veryfront/utils/platform.ts";
@@ -132,9 +132,34 @@ export interface ResolveRelativeFrameworkSourceImportOptions {
   compiled?: boolean;
 }
 
+/**
+ * The `src/` path that an embedded source was copied from. Other paths are
+ * returned unchanged. Relative imports that leave the source tree, such as
+ * those of the published runtime helpers, are written against this path.
+ */
+export function getOriginalFrameworkSourcePath(path: string): string {
+  const root = getFrameworkRoot(path);
+  if (!root) return path;
+  const embeddedDir = join(root, "dist", "framework-src");
+  if (!isWithinDirectory(embeddedDir, path)) return path;
+  return join(root, "src", relative(embeddedDir, path).replace(/\.src$/, ""));
+}
+
+/**
+ * Whether embedded sources win over the files under `src/`.
+ *
+ * Compiled binaries and the npm package ship pristine sources in
+ * `dist/framework-src`. Their `src/` files can be rewritten or point into a
+ * bundle, so they are not valid transform input. Source checkouts keep `src/`
+ * first, so stale generated assets cannot shadow local edits.
+ */
+export function prefersEmbeddedFrameworkSources(moduleUrl: string = import.meta.url): boolean {
+  return isCompiledBinary() || /\.js(?:\.src)?$/.test(new URL(moduleUrl).pathname);
+}
+
 export function getFrameworkSourceLookupDirs(
   extraLookupDirs: string[] = [],
-  compiled = isCompiledBinary(),
+  compiled = prefersEmbeddedFrameworkSources(),
 ): string[] {
   const seen = new Set<string>();
   const runtimeDirs = compiled
@@ -156,7 +181,7 @@ export function isFrameworkSourcePath(path: string): boolean {
 
 function expandFrameworkCandidatePaths(
   candidatePath: string,
-  compiled = isCompiledBinary(),
+  compiled = prefersEmbeddedFrameworkSources(),
 ): string[] {
   const candidateRoot = getFrameworkRoot(candidatePath);
   const candidateSrcDir = candidateRoot ? join(candidateRoot, "src") : FRAMEWORK_SRC_DIR;
@@ -283,12 +308,16 @@ export async function resolveRelativeFrameworkSourceImport(
 
   const extensions = options.extensions ?? DEFAULT_FRAMEWORK_SOURCE_EXTENSIONS;
   const basePath = resolve(dirname(fromSourcePath), specifier);
+  const originalBasePath = resolve(
+    dirname(getOriginalFrameworkSourcePath(fromSourcePath)),
+    specifier,
+  );
   const isPublishedRuntimeHelper = PUBLISHED_RUNTIME_HELPERS.some(
-    (helper) => basePath === join(candidateRoot, helper),
+    (helper) => originalBasePath === join(candidateRoot, helper),
   );
   if (!isWithinDirectory(containingTree, basePath) && !isPublishedRuntimeHelper) return null;
   if (isPublishedRuntimeHelper) {
-    return await findExistingFrameworkCandidate(basePath, options);
+    return await findExistingFrameworkCandidate(originalBasePath, options);
   }
 
   if (/\.(tsx?|jsx?|mjs)$/.test(specifier)) {

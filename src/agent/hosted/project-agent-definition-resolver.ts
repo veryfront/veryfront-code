@@ -25,7 +25,7 @@
  * - `allowed_models` is carried as `allowedModels`; hosted child execution
  *   rejects an `invoke_agent.model` override outside a non-empty list.
  * - `parallel_tool_calls` (boolean) maps to `parallelToolCalls`.
- * - `security` is not a document field, so it is read from the agent's source.
+ * - `security` and `maxStepOutputTokens` are read from the agent source.
  * - `delegates` and `mcp_servers` are not part of the REST document today. A
  *   document that sets either fails closed: the child cannot honor them.
  * - `security_enabled`, `avatar_url` and `skill_resolution` do not change what
@@ -36,10 +36,11 @@
  * on behalf of an environment-target run fails closed instead of reading the
  * project's current source.
  */
+import { agentLogger } from "#veryfront/utils/logger/index.ts";
 import { warnAboutAgentSecurityOnce } from "#veryfront/agent/agent-security-config.ts";
 import {
   parseRuntimeAgentMarkdownDefinition,
-  parseRuntimeAgentMarkdownSecurity,
+  parseRuntimeAgentMarkdownSourceFields,
   type RuntimeAgentMarkdownDefinition,
 } from "../runtime/agent-definition.ts";
 import { createVeryfrontApiRequestUrlResolver } from "#veryfront/platform/adapters/veryfront-api-url.ts";
@@ -248,42 +249,36 @@ function hasMarkdownSource(document: Record<string, unknown>): boolean {
   return readString(document, "source_path")?.toLowerCase().endsWith(".md") === true;
 }
 
-/**
- * Read the authored `security` setting. Code cannot be evaluated here, so an
- * agent whose code names the streaming option is masked, whatever its value.
- */
-function readSourceSecurity(
+/** Preserve the document's tool selection and read only settings absent from the API. */
+function sourceFields(
   document: Record<string, unknown>,
   agentId: string,
   projectId: string | undefined,
-): RuntimeAgentMarkdownDefinition["security"] {
+): Pick<RuntimeAgentMarkdownDefinition, "security" | "maxStepOutputTokens"> {
   const source = readOwn(document, "source");
-  if (typeof source !== "string") return undefined;
+  if (typeof source !== "string") return {};
   if (!hasMarkdownSource(document)) {
+    if (/\bmaxStepOutputTokens\b/.test(source)) {
+      agentLogger.warn(
+        `Agent "${agentId}" mentions maxStepOutputTokens in code. The saved child agent cannot read this limit. Set max-step-output-tokens in Markdown to apply it.`,
+      );
+    }
+    // Code cannot be evaluated here. Mask any agent that names the streaming option.
     return source.includes("filterStreamedPII")
-      ? { output: { filterStreamedPII: true } }
-      : undefined;
+      ? { security: { output: { filterStreamedPII: true } } }
+      : {};
   }
   try {
-    return parseRuntimeAgentMarkdownSecurity(agentId, source, projectId);
+    return parseRuntimeAgentMarkdownSourceFields(agentId, source, projectId);
   } catch (error) {
     throw unsupportedSource(
       agentId,
       document,
-      `its "security" setting cannot be read (${
+      `its Markdown settings cannot be read (${
         error instanceof Error ? error.message : String(error)
       }).`,
     );
   }
-}
-
-function securityField(
-  document: Record<string, unknown>,
-  agentId: string,
-  projectId: string | undefined,
-): Pick<RuntimeAgentMarkdownDefinition, "security"> {
-  const security = readSourceSecurity(document, agentId, projectId);
-  return security === undefined ? {} : { security };
 }
 
 /**
@@ -344,7 +339,7 @@ export function toRuntimeAgentDefinitionFromAgentDocument(
     ...(temperature === undefined ? {} : { temperature }),
     ...(maxSteps === undefined ? {} : { maxSteps }),
     ...(typeof parallelToolCalls === "boolean" ? { parallelToolCalls } : {}),
-    ...securityField(document, expectedAgentId, projectId),
+    ...sourceFields(document, expectedAgentId, projectId),
     ...(isRecord(thinking) && typeof thinking.enabled === "boolean"
       ? {
         thinking: {

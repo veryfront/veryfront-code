@@ -64,6 +64,7 @@
     "@opentelemetry/sdk-node": "npm:@opentelemetry/sdk-node@0.223.2",
     "@opentelemetry/sdk-trace-base": "npm:@opentelemetry/sdk-trace-base@2.12.1",
     "@opentelemetry/exporter-trace-otlp-http": "npm:@opentelemetry/exporter-trace-otlp-http@0.223.2",
+    "@opentelemetry/otlp-exporter-base/node-http": "npm:@opentelemetry/otlp-exporter-base@0.223.2/node-http",
     "@opentelemetry/otlp-transformer": "npm:@opentelemetry/otlp-transformer@0.223.2",
     "@opentelemetry/resources": "npm:@opentelemetry/resources@2.12.1",
     "@opentelemetry/semantic-conventions": "npm:@opentelemetry/semantic-conventions@1.43.0",

@@ -29,6 +29,7 @@ import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
 import { registerModelProvider } from "#veryfront/provider";
+import { generateAgentRequest } from "#veryfront/agent/factory.ts";
 import { assertWorkerAgentSupported } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
 import { isAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
 import {
@@ -543,6 +544,46 @@ describe("agent tools in the project worker", () => {
     assertEquals(result.token, null);
     assert(!(result.context as string[]).includes("authToken"));
     assertEquals((globalThis as Record<string, unknown>).__vfProjectCodeRan, undefined);
+  });
+
+  it("runs an agent with plain settings and keeps its requests apart", async () => {
+    const { agents } = await discover(createSharedServerContext({
+      "agents/plain.ts": `
+        import { agent } from "veryfront/agent";
+        export default agent({
+          id: "plain",
+          model: "isolated-tools/scripted",
+          system: "Test agent.",
+          skills: false,
+          memory: { type: "conversation", maxMessages: 50 },
+          mcpServers: [],
+          edge: { enabled: true, maxSteps: 3 },
+          environmentContext: "Region: north",
+        });
+      `,
+    }));
+    const plain = agents.get("plain")!;
+    assertEquals(plain.config.mcpServers, []);
+    const model = scriptedModel(
+      Array.from({ length: 4 }, () => ({ text: "Noted." })),
+      { modelId: "isolated-tools/scripted" },
+    );
+    registerModelProvider("isolated-tools", () => model);
+    await inRun(async () => {
+      assertWorkerAgentSupported(plain);
+      await plain.generate({ input: "direct one" });
+      await plain.generate({ input: "direct two" });
+      await generateAgentRequest(plain, { input: "request one" });
+      await generateAgentRequest(plain, { input: "request two" });
+    });
+    const inputs = ["direct one", "direct two", "request one", "request two"];
+    assertEquals(
+      model.calls.map(({ prompt }) =>
+        inputs.filter((input) => JSON.stringify(prompt).includes(input))
+      ),
+      [["direct one"], ["direct one", "direct two"], ["request one"], ["request two"]],
+    );
+    assertStringIncludes(model.systemPrompts()[0]!, "Region: north");
   });
 
   it("names the run and the tool on what the project's code prints", async () => {

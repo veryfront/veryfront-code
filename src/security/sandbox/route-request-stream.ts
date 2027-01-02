@@ -114,6 +114,10 @@ export class RouteRequestStream {
     this.detachSignal = () => signal.removeEventListener("abort", onAbort);
   }
 
+  get isCancelled(): boolean {
+    return this.cancelReason !== undefined;
+  }
+
   /**
    * Take one worker message addressed to this request. Returns false for a
    * message of the buffered protocol (a whole result, an error, a handoff)

@@ -18,13 +18,26 @@ export const STARTER_CONFIG_FILE = "veryfront.config.ts";
 export const STARTER_CONFIG_SOURCE = `export default {
   // Give root middleware one address for each page, so a check on /admin also covers /admin/.
   middleware: { normalizeUrl: true },
+  // Keep page code on the server. Files that start with "use client" also run in the browser.
+  experimental: { rsc: true },
 };
 `;
+
+/** Configs that earlier versions generated. Projects still have them, so keep every one. */
+const EARLIER_STARTER_CONFIG_SOURCES: readonly string[] = [
+  `export default {
+  // Give root middleware one address for each page, so a check on /admin also covers /admin/.
+  middleware: { normalizeUrl: true },
+};
+`,
+];
 
 /** Root middleware files, in the order the server looks for them. */
 export const ROOT_MIDDLEWARE_FILES = ["middleware.ts", "middleware.js", "middleware.mjs"] as const;
 
-/** Whether a config is still the generated one, whatever line endings Git gave it. */
+/** Whether a config is still a generated one, whatever line endings Git gave it. */
 export function isStarterConfig(source: string): boolean {
-  return source.replaceAll("\r\n", "\n") === STARTER_CONFIG_SOURCE;
+  const normalized = source.replaceAll("\r\n", "\n");
+  return normalized === STARTER_CONFIG_SOURCE ||
+    EARLIER_STARTER_CONFIG_SOURCES.includes(normalized);
 }

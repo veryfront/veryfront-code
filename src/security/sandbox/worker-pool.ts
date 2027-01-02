@@ -147,6 +147,7 @@ import {
   ISOLATED_API_PREPARATION_UNSUPPORTED_REASON,
 } from "./isolation-capability.ts";
 import type {
+  NameToolCall,
   PreparedReactRenderer,
   PreparedWorkerModule,
   ProjectWorkKind,
@@ -694,6 +695,8 @@ export interface WorkerExecuteOptions {
    * Each service must act only on what the request's project owns.
    */
   hostServices?: WorkerHostServices;
+  /** Names the tool call this request runs. Only used in a worker that runs nothing else. */
+  nameToolCall?: NameToolCall;
   /**
    * Makes a page render provisional: the caller decides later whether its
    * result counts, and may repeat it elsewhere. It never waits for a worker,
@@ -1633,7 +1636,7 @@ export class WorkerPool {
             entry,
             request,
             signal,
-            options.hostServices,
+            options,
             options.waitForStop,
             queuedAt,
             provisional,
@@ -1701,6 +1704,17 @@ export class WorkerPool {
       });
     }
     if (entry?.starting !== undefined) throw new WorkerStartingError(entry.starting);
+  }
+
+  /**
+   * Whether a provisional render finds its worker started. Only a forecast:
+   * the worker can end before the render asks for it.
+   */
+  hasStartedWorkerForProvisional(callerId: string): boolean {
+    const key = this.requestWorkerKey(`${callerId}${PROVISIONAL_KEY_SUFFIX}`, "render");
+    const entry = this.pool.get(key);
+    return entry !== undefined && entry.starting === undefined && !entry.retirementRequested &&
+      !this.isTerminal(entry) && !this.shouldRecycle(entry);
   }
 
   /** Whether the worker answers. One that does not is retired, unless something else ended it. */
@@ -3237,7 +3251,7 @@ export class WorkerPool {
     entry: PoolEntry,
     request: WorkerRequest,
     signal: AbortSignal | undefined,
-    hostServices?: WorkerHostServices,
+    { hostServices, nameToolCall }: WorkerExecuteOptions = {},
     waitForStop = false,
     queuedAt?: number,
     provisional?: ProvisionalRender,
@@ -3268,6 +3282,7 @@ export class WorkerPool {
     const run = () => {
       const pending = entry.worker.execute(admitModules(request, entry), {
         hostServices,
+        nameToolCall,
         ...(provisional ? { provisional } : {}),
         ...(workerCancels
           ? {
@@ -4180,6 +4195,14 @@ function getHostPoolLimits(maxPoolSize: number): Partial<WorkerPoolLimitConfig> 
 
 /** Lazy singleton — created on first use when isolation is enabled */
 let _pool: WorkerPool | null = null;
+
+/**
+ * Whether a provisional render will probably find its worker started. Asking
+ * creates no pool, whose timers would keep running.
+ */
+export function isProvisionalWorkerStarted(callerId: string): boolean {
+  return _pool?.hasStartedWorkerForProvisional(callerId) === true;
+}
 
 export function getWorkerPool(): WorkerPool {
   if (!_pool) {

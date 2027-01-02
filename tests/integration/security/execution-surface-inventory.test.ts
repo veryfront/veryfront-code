@@ -158,6 +158,10 @@ const GUARDED_SURFACES: Record<
     surface: "Local development middleware",
     guards: 1,
   },
+  "src/server/dev-server/server.ts": {
+    surface: "Platform tools of a server for one project",
+    guards: 1,
+  },
   "src/server/handlers/preview/markdown-preview.handler.ts": {
     surface: "Markdown preview",
     guards: 1,

@@ -35,6 +35,7 @@ the task against an application checkout.
 | `build-npm-dnt.ts`               | `build:npm` | Builds the root npm package via dnt and emits generated extension packages |
 | `build-npm-extension-packages.ts` | `build:npm` | Builds publishable npm packages declared by first-party extension manifests |
 | `npm-extension-prebundle.ts` | `build:npm` | Bundles the npm dependencies of extension packages that load during CLI startup |
+| `npm-framework-bundle.ts` | `build:npm` | Bundles the framework modules that load during CLI startup and keeps their sources for transforms |
 
 `deno task build:npm` writes the root package to `npm/` and first-party
 extension packages to `npm/extensions/<extension-name>/`. The root `veryfront`

@@ -60,6 +60,7 @@ async function collectParts(
     providerLabel?: string;
     webSearchToolName?: string;
     preserveRawOutputItems?: boolean;
+    recoverTruncatedToolInputs?: boolean;
   },
 ): Promise<unknown[]> {
   const parts: unknown[] = [];
@@ -1989,6 +1990,109 @@ describe("ext-llm-openai/openai-responses-stream", () => {
       ProviderRequestError,
       "done marker arrived before a terminal response event",
     );
+  });
+
+  it("isolates invalid completed arguments from valid sibling calls and replay", async () => {
+    const bad = { id: "fc_bad", type: "function_call", call_id: "bad", name: "lookup" };
+    const good = { ...bad, id: "fc_good", call_id: "good" };
+    const valid = { ...good, arguments: '{"id":1}' };
+    for (const args of ["", "null", '{"id":']) {
+      const parts = await collectParts(
+        streamFromText([
+          data({ type: "response.output_item.added", item: bad }),
+          data({
+            type: "response.output_item.done",
+            item: { ...bad, status: "completed", arguments: args },
+          }),
+          data({ type: "response.output_item.added", item: good }),
+          data({ type: "response.output_item.done", item: valid }),
+          data({ type: "response.completed", response: { status: "completed" } }),
+        ].join("")),
+        { preserveRawOutputItems: true },
+      );
+      assertEquals(parts.filter((p) => (p as { type: string }).type === "tool-call"), [
+        { type: "tool-call", toolCallId: "good", toolName: "lookup", input: valid.arguments },
+      ]);
+      assertEquals(parts.at(-1), {
+        type: "finish",
+        finishReason: { unified: "tool-calls", raw: "completed" },
+        providerMetadata: {
+          openai: {
+            rawResponseOutputItems: [{ ...bad, status: "completed", arguments: "{}" }, valid],
+          },
+        },
+      });
+    }
+  });
+
+  it("handles invalid arguments consistently when the done item omits status", async () => {
+    const call = { id: "fc_1", type: "function_call", call_id: "call_1", name: "lookup" };
+    for (const args of ["", "{"]) {
+      const parts = await collectParts(streamFromText([
+        data({ type: "response.output_item.added", item: call }),
+        data({ type: "response.output_item.done", item: { ...call, arguments: args } }),
+        data({ type: "response.completed", response: { status: "completed" } }),
+      ].join("")));
+      assertEquals(parts.filter((p) => (p as { type: string }).type === "tool-result").length, 1);
+    }
+  });
+
+  it("only recovers unfinished local calls for an opted-in max output terminal", async () => {
+    const call = { id: "fc_1", type: "function_call", call_id: "call_1", name: "lookup" };
+    const stream = (reason: string) =>
+      streamFromText([
+        data({ type: "response.output_item.added", item: call }),
+        data({ type: "response.function_call_arguments.delta", item_id: call.id, delta: "{" }),
+        data({
+          type: "response.incomplete",
+          response: { status: "incomplete", incomplete_details: { reason } },
+        }),
+      ].join(""));
+    const context = { recoverTruncatedToolInputs: true, preserveRawOutputItems: true };
+    await assertRejects(
+      () => collectParts(stream("content_filter"), context),
+      ProviderStreamProtocolError,
+    );
+    await assertRejects(
+      () => collectParts(stream("max_output_tokens")),
+      ProviderStreamProtocolError,
+    );
+    const parts = await collectParts(stream("max_output_tokens"), context);
+    assertEquals(parts.map((p) => (p as { type: string }).type), [
+      "tool-input-start",
+      "tool-input-delta",
+      "tool-result",
+      "finish",
+    ]);
+    assertEquals(parts.at(-1), {
+      type: "finish",
+      finishReason: { unified: "tool-calls", raw: "incomplete" },
+      providerMetadata: {
+        openai: { rawResponseOutputItems: [{ ...call, status: "incomplete", arguments: "{}" }] },
+      },
+    });
+  });
+
+  it("rejects conflicting deltas and incomplete calls even with malformed JSON", async () => {
+    const call = { id: "fc_1", type: "function_call", call_id: "call_1", name: "lookup" };
+    for (
+      const [status, delta, issue] of [
+        ["completed", "{}", "completed function call arguments disagreed with streamed deltas"],
+        ["incomplete", "{", "function call arguments were not valid JSON object text"],
+      ] as const
+    ) {
+      await assertRejects(
+        () =>
+          collectParts(streamFromText([
+            data({ type: "response.output_item.added", item: call }),
+            data({ type: "response.function_call_arguments.delta", item_id: call.id, delta }),
+            data({ type: "response.output_item.done", item: { ...call, status, arguments: "{" } }),
+            data({ type: "response.completed", response: { status: "completed" } }),
+          ].join(""))),
+        ProviderStreamProtocolError,
+        issue,
+      );
+    }
   });
 
   it("rejects ambiguous function-call and output-index identities", async () => {

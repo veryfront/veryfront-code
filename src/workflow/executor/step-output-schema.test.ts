@@ -240,16 +240,86 @@ describe("a workflow agent step with an outputSchema", () => {
     assertEquals(twice.model.callCount, 2);
   });
 
-  it("checks a cached reply that another schema accepted", async () => {
+  it("separates cached replies by outputSchema, including on retry", async () => {
     const cache = cacheMiddleware({ strategy: "memory" });
-    const { model, agent: cachedAgent } = writer([{ text: MATCHING }], { middleware: [cache] });
-    const ask = (outputSchema: AgentOutputSchema) =>
-      run(step("write", { agent: cachedAgent, input: "Write", outputSchema }));
+    const { model, agent: cachedAgent } = writer([
+      { text: MATCHING },
+      { text: MANGLED },
+      { text: '{"title":"Ready"}' },
+    ], { middleware: [cache] });
+    const ask = (outputSchema: AgentOutputSchema, maxAttempts = 1) =>
+      run(step("write", {
+        agent: cachedAgent,
+        input: "Write",
+        outputSchema,
+        retry: { maxAttempts, initialDelay: 1 },
+      }));
     try {
-      assertEquals((await ask(getReportSchema())).success, true);
-      const other = defineSchema((v) => v.object({ title: v.string() }))();
-      assertRefused(await ask(other), "the reply failed validation");
+      const report = getReportSchema();
+      assertEquals((await ask(report)).success, true);
+      assertEquals((await ask(report)).success, true);
       assertEquals(model.callCount, 1);
+      const other = defineSchema((v) => v.object({ title: v.string() }))();
+      const result = await ask(other, 2);
+      assertEquals(objectOf(result), { title: "Ready" }, result.error);
+      assertEquals(model.callCount, 3);
+      assertEquals(objectOf(await ask(other)), { title: "Ready" });
+      assertEquals(model.callCount, 3);
+    } finally {
+      cache.destroy();
+    }
+  });
+
+  it("separates schema transforms and unconstrained replies with a custom cache key", async () => {
+    const cache = cacheMiddleware({ strategy: "memory", keyGenerator: () => "same-prompt" });
+    const { model, agent } = writer([
+      { text: MATCHING },
+      { text: MATCHING },
+      { text: MATCHING },
+    ], { middleware: [cache] });
+    const first = defineSchema((v) =>
+      v.object({ included: v.array(v.number()) }).transform(() => ({ label: "first" }))
+    )();
+    const second = defineSchema((v) =>
+      v.object({ included: v.array(v.number()) }).transform(() => ({ label: "second" }))
+    )();
+    try {
+      await agent.generate({ input: "Write" });
+      assertEquals((await agent.generate({ input: "Write", outputSchema: first })).object, {
+        label: "first",
+      });
+      assertEquals((await agent.generate({ input: "Write", outputSchema: second })).object, {
+        label: "second",
+      });
+      assertEquals((await agent.generate({ input: "Write", outputSchema: first })).object, {
+        label: "first",
+      });
+      assertEquals(model.callCount, 3);
+    } finally {
+      cache.destroy();
+    }
+  });
+
+  it("separates mutated JSON Schema documents in the cache", async () => {
+    const cache = cacheMiddleware({ strategy: "memory" });
+    const { model, agent } = writer([
+      { text: '{"label":"first"}' },
+      { text: '{"label":"second"}' },
+    ], { middleware: [cache] });
+    const schema = {
+      type: "object" as const,
+      properties: { label: { type: "string" as const, const: "first" } },
+      required: ["label"],
+    };
+    try {
+      assertEquals((await agent.generate({ input: "Write", outputSchema: schema })).object, {
+        label: "first",
+      });
+      schema.properties.label.const = "second";
+      assertEquals((await agent.generate({ input: "Write", outputSchema: schema })).object, {
+        label: "second",
+      });
+      assertEquals(model.callCount, 2);
     } finally {
       cache.destroy();
     }
@@ -300,6 +370,31 @@ describe("a workflow agent step with an outputSchema", () => {
     assertEquals(outcome.nodeStates.write?.output, write.output);
   });
 
+  it("refuses an older excerpt from an agent with its own outputSchema", async () => {
+    const { agent, model } = writer([{ text: MATCHING }], { outputSchema: getReportSchema() });
+    const data = {
+      captureStatus: "partial",
+      reasons: ["array_truncated"],
+      value: { included: [12137, "[truncated 89900 items]"] },
+    };
+    const replay = (output: unknown): StepExecutorConfig => ({
+      agentRegistry: { get: () => agent },
+      runAgentNode: () => Promise.resolve({ success: true, output, executionTime: 0 }),
+    });
+    for (const target of [agent, agent.id]) {
+      const node = step("write", { agent: target });
+      const result = await run(node, replay({ text: MATCHING, data, object: data }));
+      assertEquals([result.success, result.output], [false, undefined]);
+      assertStringIncludes(
+        result.error ?? "",
+        'The agent of step "write" finished before this run resumed, but the value its outputSchema accepted was not stored in full',
+      );
+      const whole = { text: MATCHING, data: { included: [12137, 12136] } };
+      assertEquals((await run(node, replay(whole))).output, whole);
+    }
+    assertEquals(model.callCount, 0);
+  });
+
   it("does not complete from a stored result without a value", async () => {
     const node = (outputSchema?: AgentOutputSchema) =>
       step("write", { agent: writer([{ text: MATCHING }]).agent, outputSchema });
@@ -336,6 +431,29 @@ describe("a step outputSchema whose project code runs in another process", () =>
     assert(Array.isArray(built.steps));
     return built.steps[0]!;
   }
+
+  it("reuses replies for the same remote declaration and checks each invocation", async () => {
+    const cache = cacheMiddleware({ strategy: "memory" });
+    const { model, agent } = writer([{ text: MATCHING }, { text: MATCHING }], {
+      middleware: [cache],
+    });
+    let revision = 1;
+    const versioned = defineSchema((v) =>
+      v.object({ included: v.array(v.number()).transform(() => revision) })
+    )();
+    try {
+      const node = await remoteStep(agent, versioned);
+      assertEquals(objectOf(await run(node)), { included: 1 });
+      revision = 2;
+      assertEquals(objectOf(await run(node)), { included: 2 });
+      assertEquals(model.callCount, 1);
+      const other = await remoteStep(agent, getReportSchema());
+      assertEquals(objectOf(await run(other)), { included: [12137, 12136] });
+      assertEquals(model.callCount, 2);
+    } finally {
+      cache.destroy();
+    }
+  });
 
   it("sends its document to the model and returns what the schema returned", async () => {
     const { model, agent } = writer([{ text: MATCHING }]);
@@ -382,7 +500,10 @@ describe("a step outputSchema whose project code runs in another process", () =>
     } as unknown as JsonSchema;
     const { model, agent } = writer([{ text: "{}" }]);
     const node = step("write", { agent, outputSchema });
-    assertEquals((await run(node)).success, false);
+    const result = await run(node);
+    assertEquals(result.success, false);
+    assertStringIncludes(result.error ?? "", 'Agent "writer"');
+    assertStringIncludes(result.error ?? "", 'step "write"');
     assertEquals(model.callCount, 0);
     const error = await assertRejects(
       () =>

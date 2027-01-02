@@ -2,6 +2,7 @@ import {
   readEmbeddingCallDescriptor,
   selectRunEventAppendEndpoint,
 } from "#veryfront/runtime/embedding-model-call-context.ts";
+import { JSON_VALUE_MAX_SERIALIZED_BYTES } from "#veryfront/schemas/json-value.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { privateByteLength } from "#veryfront/security/private-bytes.ts";
 import { encodePrivateText } from "#veryfront/security/private-text.ts";
@@ -1684,6 +1685,9 @@ export class ControlPlaneResponseError extends VeryfrontError {
   }
 }
 
+// Each output node consumes at least one byte. Allow the envelope, status and final text too.
+const TERMINAL_BODY_MAX_NODES = JSON_VALUE_MAX_SERIALIZED_BYTES + 3;
+
 async function controlPlaneJson<T>(input: {
   authToken: string;
   url: string;
@@ -1711,7 +1715,17 @@ async function controlPlaneJson<T>(input: {
         "Content-Type": "application/json",
         ...input.headers,
       },
-      ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
+      ...(input.body !== undefined
+        ? {
+          body: privateJsonStringify(
+            input.body,
+            null,
+            undefined,
+            TERMINAL_BODY_MAX_NODES,
+            TERMINAL_BODY_MAX_NODES,
+          ),
+        }
+        : {}),
       signal: timedAbort.signal,
     });
 

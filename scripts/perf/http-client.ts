@@ -1,9 +1,11 @@
 import { encodeMessage, readMessages } from "./protocol.ts";
+import { percentile } from "./report.ts";
 
 if (Deno.args[0] === "--check-only") Deno.exit(0);
 
-const [origin, scenario, durationText] = Deno.args;
+const [origin, scenario, durationText, concurrencyText] = Deno.args;
 const durationMs = Number(durationText);
+const concurrency = Number(concurrencyText);
 const api = scenario === "http-api";
 const cached = scenario === "http-cached";
 const dev = scenario === "http-dev";
@@ -44,14 +46,18 @@ async function work(expectWarmCache = true) {
   checksum = (checksum + body.length) >>> 0;
 }
 
+/** Run one request loop per concurrent client until the time is up. */
 async function exercise(ms: number) {
   const started = performance.now();
-  let operations = 0;
-  do {
-    await work();
-    operations++;
-  } while (performance.now() - started < ms);
-  return { operations, elapsedMs: performance.now() - started };
+  const requestMs: number[] = [];
+  await Promise.all(Array.from({ length: concurrency }, async () => {
+    do {
+      const requestStarted = performance.now();
+      await work();
+      requestMs.push(performance.now() - requestStarted);
+    } while (performance.now() - started < ms);
+  }));
+  return { requestMs, elapsedMs: performance.now() - started };
 }
 
 const firstStart = performance.now();
@@ -62,12 +68,15 @@ await Deno.stdout.write(encodeMessage({ stage: "ready" }));
 for await (const command of readMessages(Deno.stdin.readable)) {
   if (command.stage === "measure") {
     cacheHits = 0;
-    const measured = await exercise(durationMs);
+    const { requestMs, elapsedMs } = await exercise(durationMs);
     await Deno.stdout.write(encodeMessage({
       stage: "measured",
       measurement: {
-        ...measured,
-        msPerOperation: measured.elapsedMs / measured.operations,
+        operations: requestMs.length,
+        elapsedMs,
+        msPerOperation: elapsedMs / requestMs.length,
+        requestP50Ms: percentile(requestMs, 50),
+        requestP95Ms: percentile(requestMs, 95),
         firstOperationMs,
         checksum,
         cacheHits,

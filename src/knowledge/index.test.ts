@@ -527,6 +527,21 @@ describe("knowledge", () => {
     });
   });
 
+  it("matches BOM-prefixed metadata without quoting it as document text", async () => {
+    await withTempDir(async (projectDir) => {
+      await mkdir(join(projectDir, "knowledge"), { recursive: true });
+      const file = join(projectDir, "knowledge", "guide.md");
+      const source = "\uFEFF---\r\ntype: note\r\ntitle: Escalation\r\n---\r\nBody only.";
+      await writeTextFile(file, source);
+
+      const result = await searchKnowledge({ query: "escalation" }, { projectDir });
+      assertEquals(result.mode, "search");
+      assertEquals(result.data[0]?.matched_fields, ["title"]);
+      assertEquals(result.data[0]?.passages, undefined);
+      assertEquals(await Deno.readFile(file), new TextEncoder().encode(source));
+    });
+  });
+
   it("returns document-text passages, without content, for a local body-only match", async () => {
     await withTempDir(async (projectDir) => {
       await mkdir(join(projectDir, "knowledge"), { recursive: true });
@@ -1449,7 +1464,7 @@ describe("knowledge", () => {
                 version_id: "version-1",
                 path: "knowledge/login-troubleshooting.md",
                 content: [
-                  "---",
+                  "\uFEFF---",
                   "type: runbook",
                   "title: Login troubleshooting",
                   "description: Diagnose SSO failures after releases.",

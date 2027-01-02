@@ -1117,6 +1117,40 @@ describe("DeployProject", () => {
     });
   });
 
+  it("needs browser modules only for pages that run in the browser", async () => {
+    const rscConfig = {
+      path: "veryfront.config.ts",
+      content: "export default { experimental: { rsc: true } };\n",
+    };
+    const serverPage = { "/": { modules: [], css: [] } };
+    for (
+      const { files, routes, missing } of [
+        { files: [rscConfig], routes: serverPage, missing: null },
+        { files: [rscConfig], routes: {}, missing: "Missing routes: /" },
+        { files: [], routes: serverPage, missing: "Missing routes: /" },
+      ]
+    ) {
+      await withDeployEnv(async () => {
+        const project = await createPushedProject(files);
+        const controlPlane = new InMemoryDeployControlPlane();
+        controlPlane.releaseFiles = project.files;
+        const manifest = readyManifest(routes);
+        controlPlane.manifestResponses = [{
+          ...manifest,
+          manifest: { ...manifest.manifest!, modules: {} },
+        }];
+        try {
+          const deploy = () => executeApply(project.projectDir, controlPlane);
+          if (missing) await assertRejects(deploy, Error, missing);
+          else await deploy();
+          assertEquals(controlPlane.createdDeployments.length, missing ? 0 : 1);
+        } finally {
+          await Deno.remove(project.projectDir, { recursive: true });
+        }
+      });
+    }
+  });
+
   it("rejects ready manifests that do not cover the page route", async () => {
     await withDeployEnv(async () => {
       const { projectDir } = await createPushedProject();
@@ -4334,6 +4368,27 @@ describe("release asset manifest", () => {
         }),
       Error,
       "Missing routes: /",
+    );
+  });
+
+  it("still needs modules for browser pages next to pages that stay on the server", async () => {
+    const controlPlane = helperControlPlane({
+      getReleaseAssetManifest: () =>
+        Promise.resolve(
+          readyManifest({ "/": { modules: [], css: [] }, "/chat": { modules: [], css: [] } }),
+        ),
+    });
+
+    await assertRejects(
+      () =>
+        waitForReleaseAssetManifest(controlPlane, PROJECT_SLUG, "release-1", {
+          expectedRoutes: ["/", "/chat"],
+          serverOnlyRoutes: new Set(["/"]),
+          pollIntervalMs: 100,
+          timeoutMs: 100,
+        }),
+      Error,
+      "Missing routes: /chat.",
     );
   });
 

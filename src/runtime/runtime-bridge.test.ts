@@ -25,6 +25,7 @@ import {
 import { resolveRuntimeExecutionErrorEvent } from "#veryfront/agent/runtime/chat-stream-handler.ts";
 import {
   DEFAULT_PROVIDER_STREAM_IDLE_TIMEOUT_MS,
+  ProviderOutputTruncatedError,
   ProviderQuotaError,
   ProviderRequestError,
   requestStream,
@@ -140,6 +141,42 @@ function bindTestRuntimeObservationWriter(input: {
 }
 
 describe("runtime-bridge", () => {
+  it("recovers a typed provider truncation only for a capped pending input", async () => {
+    const model = createStreamModel("anthropic", "model", () => {
+      let started = false;
+      return Promise.resolve({
+        stream: new ReadableStream({
+          pull(controller) {
+            if (!started) {
+              started = true;
+              controller.enqueue({ type: "tool-input-start", id: "a", toolName: "write" });
+              return;
+            }
+            controller.error(
+              new ProviderOutputTruncatedError({
+                provider: "anthropic",
+                status: 200,
+                retryable: false,
+                message: "truncated",
+              }),
+            );
+          },
+        }),
+      });
+    });
+    const options = { model, messages: [], tools: { write: { inputSchema: { jsonSchema: {} } } } };
+    await assertRejects(() => collectAsync(streamText(options).fullStream));
+    const parts = await collectAsync(
+      streamText({ ...options, maxStepOutputTokens: 16384 }).fullStream,
+    );
+    assertEquals(parts.map((p) => (p as { type: string }).type), [
+      "tool-input-start",
+      "tool-result",
+      "finish",
+    ]);
+    assertEquals(parts.at(-1), { type: "finish", finishReason: "tool-calls" });
+  });
+
   it("copies request and result arrays without consulting their own iterators", async () => {
     let reads = 0;
     const messages = [{ role: "user" as const, content: "synthetic private request" }];

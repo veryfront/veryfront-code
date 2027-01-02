@@ -1,6 +1,7 @@
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import {
   concatPrivateArrays,
+  everyPrivateArray,
   filterPrivateArray,
   mapPrivateArray,
   pushPrivateArray,
@@ -379,9 +380,10 @@ function reduceNonTextProtocolEvent(
         id: event.toolCallId,
         name: event.toolName,
         phase: "input_rejected",
-        inputText: prior?.inputText ?? "",
-        inputDeltas: prior?.inputDeltas ?? [],
         rejectionReason: event.reason,
+        ...(event.errorText !== undefined
+          ? { inputText: "{}", inputDeltas: [], error: event.errorText }
+          : { inputText: prior?.inputText ?? "", inputDeltas: prior?.inputDeltas ?? [] }),
       });
       syncToolSnapshot(state, "awaiting_tool_input");
       emit({ class: "semantic", event });
@@ -456,12 +458,13 @@ function reduceNonTextProtocolEvent(
         (tool) => tool.phase === "input_rejected" && tool.providerExecuted !== true,
       );
       const phaseBeforeFinish = state.snapshot.phase;
-      // Unavailable calls were deliberately suppressed, not malformed. Match
-      // the legacy recovery turn without making any rejected tool executable.
-      const recoverUnavailable = recoverUnavailableToolCalls && rejectedLocal.length > 0 &&
-        !somePrivateArray(rejectedLocal, (tool) => tool.rejectionReason !== "unavailable");
+      // Hand terminal input errors back to the model without committing a tool call.
+      const recoverRejected = rejectedLocal.length > 0 &&
+        everyPrivateArray(rejectedLocal, (tool) =>
+          tool.error !== undefined ||
+          (recoverUnavailableToolCalls && tool.rejectionReason === "unavailable"));
       const terminalPhase = event.finishReason === "tool-calls" &&
-          (readyLocal.length > 0 || recoverUnavailable)
+          (readyLocal.length > 0 || recoverRejected)
         ? "tool_handoff" as const
         : event.finishReason === "tool-calls"
         ? "failed" as const

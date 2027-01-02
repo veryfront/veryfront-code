@@ -181,6 +181,109 @@ Affected exports
 - `./workflow#WorkflowRunObservedState export-removed`
 - `./workflow#WorkflowRunUpdate export-removed`
 
+### Breaking: `veryfront/provider` exports only the model registry and runtime types
+
+Replace imports of the 18 names below before you upgrade. Hosted projects
+can still import them.
+
+- Pass a full `provider/model` ID to `resolveModel`. To select the AI Gateway,
+  use `veryfront-cloud/provider/model`. Use a string for the model ID.
+- To find available models and the default deployment, use the
+  [AI Gateway model list](docs/guides/providers.md#call-the-ai-gateway-from-other-clients).
+  Omit the agent's model to use its default.
+- To prepare a runtime before streaming, replace `await ensureModelReady(model, signal)`
+  with `await model.prepare?.(signal)`.
+- The internal routing and thinking option helpers have no public replacement.
+
+Affected exports
+
+- `./provider#DEFAULT_VERYFRONT_CLOUD_MODEL_ID export-removed`
+- `./provider#ensureModelReady export-removed`
+- `./provider#getVeryfrontCloudProviderFromModelId export-removed`
+- `./provider#loadVeryfrontCloudModelCatalog export-removed`
+- `./provider#normalizeVeryfrontCloudModelId export-removed`
+- `./provider#resolveHostedVeryfrontCloudModelId export-removed`
+- `./provider#resolveVeryfrontCloudDefaultModelId export-removed`
+- `./provider#resolveVeryfrontCloudGatewayModelId export-removed`
+- `./provider#resolveVeryfrontCloudModelId export-removed`
+- `./provider#resolveVeryfrontCloudModelThinking export-removed`
+- `./provider#resolveVeryfrontCloudReasoningOption export-removed`
+- `./provider#resolveVeryfrontCloudThinkingProviderOptions export-removed`
+- `./provider#tryGetVeryfrontCloudProviderFromModelId export-removed`
+- `./provider#VERYFRONT_CLOUD_MODEL_PREFIX export-removed`
+- `./provider#VeryfrontCloudModelId export-removed`
+- `./provider#VeryfrontCloudModelThinkingConfig export-removed`
+- `./provider#VeryfrontCloudProviderId export-removed`
+- `./provider#VeryfrontCloudRuntimeModelId export-removed`
+
+### Added: Sandbox command results report workspace warnings
+
+`CommandResult`, `CommandStreamEvent` and `BackgroundCommandOutput` carry the
+optional `workspaceWarning` field when the sandbox reports high disk usage.
+Existing code and typed test fixtures need no changes.
+
+Affected exports
+
+- `./sandbox#BackgroundCommandOutput changed`
+- `./sandbox#CommandResult changed`
+- `./sandbox#CommandStreamEvent changed`
+
+### Breaking: `veryfront/eval` exports only supported eval APIs
+
+Replace imports of the 27 names below before you upgrade. Hosted projects
+can still import them. You can now rely on `isEvalDefinition` to check a
+loaded definition and `summarizeEvalRecords` to recalculate report totals.
+
+- Run `veryfront eval --list` to find eval IDs. In application code, import
+  your definition directly and pass it to `runEval`.
+- Use `runEval` to generate the run ID and dataset metadata. If you call
+  `createEvalReport` directly, supply a unique string for `runId`. You can
+  omit `dataset`. Read the schema version from the report.
+  Read provenance from `report.metadata?.provenance` when available.
+  Use `compareEvalModelReports` for comparison data and format it yourself.
+- Edit definitions in Studio or in the source file. The Studio document
+  types, patch types and schema builders have no public replacement.
+
+Affected exports
+
+- `./eval#createEvalDatasetMetadata export-removed`
+- `./eval#createEvalModelComparisonMarkdown export-removed`
+- `./eval#createEvalRunId export-removed`
+- `./eval#createEvalRunProvenance export-removed`
+- `./eval#createEvalSourceDocument export-removed`
+- `./eval#CreateEvalSourceDocumentOptions export-removed`
+- `./eval#deriveEvalId export-removed`
+- `./eval#DiscoveredEval export-removed`
+- `./eval#discoverEvals export-removed`
+- `./eval#EVAL_REPORT_SCHEMA_VERSION export-removed`
+- `./eval#EvalDiscoveryOptions export-removed`
+- `./eval#EvalDiscoveryResult export-removed`
+- `./eval#EvalEditableField export-removed`
+- `./eval#EvalRun export-removed`
+- `./eval#EvalSourceDocument export-removed`
+- `./eval#EvalSourcePatch export-removed`
+- `./eval#EvalSourceReference export-removed`
+- `./eval#EvalStudioCapability export-removed`
+- `./eval#findEvalById export-removed`
+- `./eval#getEvalEditableFieldSchema export-removed`
+- `./eval#getEvalRunSchema export-removed`
+- `./eval#getEvalSourceDocumentSchema export-removed`
+- `./eval#getEvalSourcePatchSchema export-removed`
+- `./eval#getEvalSourceReferenceSchema export-removed`
+- `./eval#getEvalStudioCapabilitySchema export-removed`
+- `./eval#getEvalTargetKindSchema export-removed`
+- `./eval#resolveEvalRunProvenance export-removed`
+
+### Added: Agents can limit output per model call
+
+Set `maxStepOutputTokens` in TypeScript or `max-step-output-tokens` in Markdown
+to cap each model call, including any thinking tokens the provider adds.
+Existing agents keep their current limits without any changes.
+
+Affected exports
+
+- `./agent#AgentConfig changed` (new optional property)
+
 ### Added: Workflow agent steps accept an `outputSchema`
 
 `step()` and `agentStep()` accept an optional `outputSchema`. A reply that does

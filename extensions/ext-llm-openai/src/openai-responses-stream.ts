@@ -96,6 +96,7 @@ type OpenAIResponsesStreamContext = {
   providerLabel?: string;
   webSearchToolName?: string;
   preserveRawOutputItems?: boolean;
+  recoverTruncatedToolInputs?: boolean;
 };
 
 export const MAX_OPENAI_STREAM_MESSAGE_SNAPSHOT_BYTES = 8 * 1024 * 1024;
@@ -171,15 +172,17 @@ function mergeOpenAIResponsesUsage(
   return merged && Object.keys(merged).length > 0 ? merged : undefined;
 }
 
-function assertFunctionCallInput(
+function readFunctionCallInput(
   state: OpenAIResponsesStreamFunctionCallState,
   context: OpenAIResponsesStreamContext,
-): string {
+  status: unknown,
+): string | undefined {
   const argumentsText = joinOpenAIStreamToolArguments(state.argumentChunks);
-  if (!state.toolCallId || !state.name || !argumentsText) {
+  if (!state.toolCallId || !state.name || (!argumentsText && status === "incomplete")) {
     throw invalidOpenAIResponsesStream(context, "function call was incomplete");
   }
   if (!isJsonObjectText(argumentsText)) {
+    if (status !== "incomplete") return undefined;
     throw invalidOpenAIResponsesStream(
       context,
       "function call arguments were not valid JSON object text",
@@ -303,6 +306,8 @@ export async function* streamOpenAIResponsesParts(
   let finishReason: string | { unified: string; raw: string } | null = null;
   let usage: RuntimeUsage | undefined;
   let reasoningCounter = 0;
+  let sawInvalidArguments = false;
+  const truncatedCalls: { toolCallId: string; toolName: string }[] = [];
   let sawTerminalEvent = false;
   let sawFailedTerminalEvent = false;
   let sawDone = false;
@@ -311,6 +316,20 @@ export async function* streamOpenAIResponsesParts(
   let retainedRawOutputBytes = 0;
   let outputItemOrder = 0;
   const textEncoder = new TextEncoder();
+
+  function retainTruncatedCall(state: OpenAIResponsesStreamFunctionCallState) {
+    truncatedCalls.push({ toolCallId: state.toolCallId, toolName: state.name });
+    retainCompletedOutputItem(outputItems.get(state.id)!, {
+      id: state.id,
+      type: "function_call",
+      call_id: state.toolCallId,
+      name: state.name,
+      status: "incomplete",
+      arguments: "{}",
+    });
+    functionCalls.delete(state.id);
+    outputItems.delete(state.id);
+  }
 
   function readEventItem(
     record: Record<string, unknown>,
@@ -1613,7 +1632,32 @@ export async function* streamOpenAIResponsesParts(
           appendFunctionCallArgument(state, item.arguments);
         }
         state.argumentsDone = true;
-        const input = assertFunctionCallInput(state, context);
+        if (context.recoverTruncatedToolInputs && item.status === "incomplete") {
+          // A parseable prefix is still unsafe to execute. The terminal event
+          // distinguishes an output limit from a refusal or protocol failure.
+          retainTruncatedCall(state);
+          return;
+        }
+        const input = readFunctionCallInput(state, context, item.status);
+        if (input === undefined) {
+          // Keep the call ID for replay, but never dispatch a substitute input.
+          sawInvalidArguments = true;
+          retainCompletedOutputItem(outputItem, { ...item, arguments: "{}" });
+          functionCalls.delete(itemId);
+          outputItems.delete(itemId);
+          yield {
+            type: "tool-result",
+            toolCallId: state.toolCallId,
+            toolName: state.name,
+            providerExecuted: false,
+            result: {
+              type: "invalid-tool-input",
+              error: "Invalid tool arguments. Retry the call with a valid JSON object.",
+            },
+            isError: true,
+          };
+          return;
+        }
         if (!state.emittedStart) {
           yield {
             type: "tool-input-start",
@@ -1753,13 +1797,18 @@ export async function* streamOpenAIResponsesParts(
     }
 
     if (isOpenAIResponsesTerminalEventType(type)) {
+      const responseRecord = readRecord(record.response);
+      const outputLimit = context.recoverTruncatedToolInputs && type === "response.incomplete" &&
+        readRecord(responseRecord?.incomplete_details)?.reason === "max_output_tokens";
+      if (outputLimit && outputItems.size === functionCalls.size) {
+        for (const state of functionCalls.values()) retainTruncatedCall(state);
+      }
       if (outputItems.size > 0) {
         throw invalidOpenAIResponsesStream(
           context,
           "terminal response arrived with unfinished output items",
         );
       }
-      const responseRecord = readRecord(record.response);
       if (!responseRecord || typeof responseRecord.status !== "string") {
         throw invalidOpenAIResponsesStream(context, "terminal response status was missing");
       }
@@ -1779,6 +1828,29 @@ export async function* streamOpenAIResponsesParts(
         responseRecord.status,
         responseRecord.incomplete_details,
       );
+      // A local error result needs a model turn even when no executable call remains.
+      if (sawInvalidArguments && type === "response.completed") {
+        finishReason = { unified: "tool-calls", raw: "completed" };
+      }
+      if (truncatedCalls.length) {
+        if (!outputLimit) {
+          throw invalidOpenAIResponsesStream(context, "function call was incomplete");
+        }
+        for (const call of truncatedCalls) {
+          yield {
+            type: "tool-result",
+            ...call,
+            providerExecuted: false,
+            isError: true,
+            result: {
+              type: "invalid-tool-input",
+              error:
+                "Tool input reached the step output limit. Retry with a smaller command or split the input across calls.",
+            },
+          };
+        }
+        finishReason = { unified: "tool-calls", raw: "incomplete" };
+      }
       usage = mergeOpenAIResponsesUsage(usage, record);
       sawTerminalEvent = true;
       sawFailedTerminalEvent = type === "response.failed";

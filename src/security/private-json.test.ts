@@ -98,6 +98,17 @@ describe("private JSON serialization", () => {
     }
   });
 
+  it("retains the default depth limit and permits a larger bounded depth", () => {
+    const raw = "[".repeat(512) + "0" + "]".repeat(512);
+    const value = JSON.parse(raw);
+    assertThrows(() => privateJsonStringify(value), TypeError);
+    assertThrows(() => privateJsonStringify(value, null, undefined, 2000, 511), TypeError);
+    assertEquals(privateJsonStringify(value, null, undefined, 2000, 512), raw);
+    for (const depth of [-1, Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
+      assertThrows(() => privateJsonStringify({}, null, undefined, 2000, depth), TypeError);
+    }
+  });
+
   it("rejects cycles and bigint values", () => {
     const value: { self?: unknown } = {};
     value.self = value;

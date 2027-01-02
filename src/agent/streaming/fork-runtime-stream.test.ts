@@ -377,6 +377,7 @@ describe("agent/fork-runtime-stream", () => {
       projectId: "project-1",
       model: "model-1",
       maxSteps: 4,
+      maxStepOutputTokens: 1024,
       prompt: "Do the work.",
       forkToolNames: ["create_file"],
       runtimeTools: {},
@@ -401,6 +402,7 @@ describe("agent/fork-runtime-stream", () => {
 
     assertEquals(parts, [{ type: "text-delta", text: "Done." }]);
     assertEquals(capturedInputs.length, 1);
+    assertEquals(capturedInputs[0]?.maxStepOutputTokens, 1024);
     assertEquals(capturedInputs[0]?.system, "Base instructions. Tools: create_file");
     assertEquals(capturedInputs[0]?.messages.at(-1)?.parts, [
       { type: "text", text: "Do the work." },
