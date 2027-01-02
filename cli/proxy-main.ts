@@ -30,7 +30,9 @@ import { runStandaloneProxyRuntime } from "./commands/serve/proxy-runtime.ts";
 // source checkouts and fails inside the compiled binary.
 import "../extensions/ext-auth-jwt/src/index.ts";
 import "../extensions/ext-cache-redis/src/index.ts";
-import "../extensions/ext-observability-opentelemetry/src/index.ts";
+// Only the exporter: the extension root also pulls in the Node SDK and every
+// auto-instrumentation, which the proxy never starts.
+import "../extensions/ext-observability-opentelemetry/src/tracing-exporter.ts";
 import "../extensions/ext-observability-sentry/src/index.ts";
 import "../extensions/ext-redis/src/index.ts";
 import "../extensions/ext-schema-zod/src/index.ts";

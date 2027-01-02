@@ -1224,9 +1224,13 @@ describe("npm supply-chain policy", () => {
   });
 
   it("lazy-loads OpenTelemetry dependencies for npm CLI startup", async () => {
-    const source = await Deno.readTextFile(
-      "extensions/ext-observability-opentelemetry/src/index.ts",
-    );
+    const source = (await Promise.all(
+      ["index.ts", "node-telemetry.ts", "tracing-exporter.ts"].map((file) =>
+        Deno.readTextFile(
+          `extensions/ext-observability-opentelemetry/src/${file}`,
+        )
+      ),
+    )).join("\n");
     const optionalOpenTelemetryPackages = [
       "@opentelemetry/api",
       "@opentelemetry/auto-instrumentations-node",

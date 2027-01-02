@@ -45,6 +45,7 @@ import { proxyLogger } from "./logger.ts";
 
 const TRACING_EXTENSION_SOURCE_DIRECTORY = "ext-observability-opentelemetry";
 const TRACING_EXTENSION_PACKAGE = "@veryfront/ext-observability-opentelemetry";
+const TRACING_EXTENSION_ENTRY = "tracing-exporter";
 
 let initialized = false;
 let tracer: Tracer | null = null;
@@ -105,6 +106,7 @@ async function loadTracingExporter(): Promise<TracingExporter | null> {
     const mod = await importFirstPartyExtensionModule<TracingExporterModule>(
       TRACING_EXTENSION_SOURCE_DIRECTORY,
       TRACING_EXTENSION_PACKAGE,
+      { sourceEntry: TRACING_EXTENSION_ENTRY, packageSubpath: TRACING_EXTENSION_ENTRY },
     );
     if (typeof mod.OtlpTracingExporter !== "function") {
       proxyLogger.warn(
@@ -116,12 +118,13 @@ async function loadTracingExporter(): Promise<TracingExporter | null> {
   } catch (error) {
     if (
       isMissingFirstPartyExtensionModule(error, [
-        `extensions/${TRACING_EXTENSION_SOURCE_DIRECTORY}/src/index`,
+        `extensions/${TRACING_EXTENSION_SOURCE_DIRECTORY}/src/${TRACING_EXTENSION_ENTRY}`,
+        `${TRACING_EXTENSION_PACKAGE}/${TRACING_EXTENSION_ENTRY}`,
         TRACING_EXTENSION_PACKAGE,
       ])
     ) {
       proxyLogger.warn(
-        `[otel] Tracing disabled: ${TRACING_EXTENSION_PACKAGE} is not installed; install it alongside veryfront to export traces`,
+        `[otel] Tracing disabled: ${TRACING_EXTENSION_PACKAGE} is missing or outdated; install the version that matches veryfront to export traces`,
       );
       return null;
     }
