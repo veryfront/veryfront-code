@@ -287,12 +287,11 @@ async function requestJson<T>(
   }
 
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
+    // The host can forward this error to project code. Only the status is public.
+    await response.body?.cancel().catch(() => {});
     throw INVALID_ARGUMENT.create({
       context: { upstreamStatus: response.status },
-      detail: `Veryfront Cloud RAG request failed (${response.status} ${response.statusText}): ${
-        body || path
-      }`,
+      detail: `Veryfront Cloud RAG request failed (${response.status}).`,
     });
   }
 

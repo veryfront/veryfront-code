@@ -147,6 +147,20 @@ describe("cloud RAG store for hosted project workers", () => {
     }
   });
 
+  it("keeps upstream response details out of worker errors", async () => {
+    await withMockFetch(() =>
+      Promise.resolve(
+        new Response("private response", {
+          status: 503,
+          statusText: "private reason",
+        }),
+      ), async () => {
+      const result = await inProject(hostedService)(call({}, "listDocuments"));
+      assert(!result.ok);
+      assertEquals(result.error.detail, "Veryfront Cloud RAG request failed (503).");
+    });
+  });
+
   it("never uses the host's own token, project or cloud context", async () => {
     for (const [name, value] of Object.entries(HOST_ENV)) setEnv(name, value);
     const api = createFakeCloudRagApi({ matches: MATCHES });
