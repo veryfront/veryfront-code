@@ -9,6 +9,25 @@ const { entries } = JSON.parse(
 
 /** Helpers that the package does not promise, and that hosted projects can still import. */
 const UNPROMISED: Record<string, readonly string[]> = {
+  eval: [
+    "EVAL_REPORT_SCHEMA_VERSION",
+    "createEvalDatasetMetadata",
+    "createEvalModelComparisonMarkdown",
+    "createEvalRunId",
+    "createEvalRunProvenance",
+    "createEvalSourceDocument",
+    "deriveEvalId",
+    "discoverEvals",
+    "findEvalById",
+    "getEvalEditableFieldSchema",
+    "getEvalRunSchema",
+    "getEvalSourceDocumentSchema",
+    "getEvalSourcePatchSchema",
+    "getEvalSourceReferenceSchema",
+    "getEvalStudioCapabilitySchema",
+    "getEvalTargetKindSchema",
+    "resolveEvalRunProvenance",
+  ],
   integrations: [
     "createIntegrationErrorContext",
     "EnvVarSchema",
@@ -103,6 +122,14 @@ const UNPROMISED: Record<string, readonly string[]> = {
 };
 
 describe("entry points that export only promised names", () => {
+  it("veryfront/eval supports checking definitions and summarizing saved records", async () => {
+    const { isEvalDefinition, summarizeEvalRecords } = await import(
+      new URL(exports["./eval"], root).href
+    );
+    assertEquals(isEvalDefinition(null), false);
+    assertEquals(summarizeEvalRecords([]).records, 0);
+  });
+
   for (const [name, unpromised] of Object.entries(UNPROMISED)) {
     it(`veryfront/${name} keeps its helpers out of the package`, async () => {
       assertEquals(entries[`./${name}`], { status: "stable" });

@@ -14,7 +14,6 @@ import type { Agent, AgentResponse } from "veryfront/agent";
 import { getEnvironmentConfig, type VeryfrontConfig } from "veryfront/config";
 import type { ToolExecutionContext, ToolSet } from "veryfront/tool";
 import type {
-  DiscoveredEval,
   EvalAgentAdapterContext,
   EvalDefinition,
   EvalGateFailureSummary,
@@ -38,7 +37,8 @@ import {
   type EvalReportExportRedaction,
 } from "veryfront/extensions/eval";
 import { createLLMProviderRegistry, LLMProviderRegistryName } from "veryfront/extensions/llm";
-import { exportEvalReport, resolveEvalRunProvenance, runEval } from "veryfront/eval";
+import { exportEvalReport, runEval } from "veryfront/eval";
+import { type DiscoveredEval, resolveEvalRunProvenance } from "veryfront/internal/eval";
 import { getVeryfrontCloudBootstrap } from "../../../src/platform/cloud/resolver.ts";
 import {
   getCurrentVeryfrontCloudContext,

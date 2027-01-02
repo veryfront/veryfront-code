@@ -22,8 +22,6 @@ import { type Agent, agent as createAgent, type AgentResponse } from "veryfront/
 import { defineSchema } from "veryfront/schemas";
 import {
   datasets,
-  type DiscoveredEval,
-  EVAL_REPORT_SCHEMA_VERSION,
   evalAgent,
   evalDataset,
   type EvalDefinition,
@@ -32,6 +30,7 @@ import {
   metrics,
   runEval,
 } from "veryfront/eval";
+import { type DiscoveredEval, EVAL_REPORT_SCHEMA_VERSION } from "veryfront/internal/eval";
 import { createEvalReportExporterRegistry } from "veryfront/extensions/eval";
 import type { ModelRuntime } from "veryfront/provider";
 import {
