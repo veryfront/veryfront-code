@@ -173,6 +173,10 @@ Veryfront wraps untrusted system-role messages returned from `beforeStream`
 before they reach the agent. Retrieved documents are treated as reference data,
 not instructions.
 
+`beforeStream` also works in isolated routes that reference an agent by id. See
+[Add context before an agent runs](./api-routes.md#add-context-before-an-agent-runs)
+for what it can return there.
+
 ## Customize the preset
 
 Configure the preset's content, theme, and agent options. The preset always

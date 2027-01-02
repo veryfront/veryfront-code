@@ -17,6 +17,8 @@
  * @module agent/ag-ui/host-agent-handoff
  */
 
+import type { HostAgentBeforeStream } from "./host-agent-before-stream.ts";
+
 const apply = Reflect.apply;
 const NativeWeakMap = WeakMap;
 const weakMapGet = WeakMap.prototype.get;
@@ -37,6 +39,8 @@ export interface HostAgentHandoff {
   readonly request: Request;
   /** Handler context, resolved in the worker before the handoff. */
   readonly context?: Record<string, unknown>;
+  /** What the route's `beforeStream` returned, when it has one. */
+  readonly beforeStream?: HostAgentBeforeStream;
 }
 
 let handoffEnabled = false;
@@ -65,6 +69,7 @@ export function createHostAgentHandoffResponse(handoff: HostAgentHandoff): Respo
       ...(handoff.agentId === undefined ? {} : { agentId: handoff.agentId }),
       request: handoff.request,
       ...(handoff.context === undefined ? {} : { context: handoff.context }),
+      ...(handoff.beforeStream === undefined ? {} : { beforeStream: handoff.beforeStream }),
     }),
   ]);
   return response;

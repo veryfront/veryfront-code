@@ -72,6 +72,10 @@ import { requireActiveSourceIntegrationPolicy } from "#veryfront/integrations/so
 import { runWithRagStoreProjectDir } from "#veryfront/embedding/host-rag-store.ts";
 import { PROJECT_MCP_DISCOVERY_SERVICE } from "#veryfront/mcp/worker-registry-protocol.ts";
 import { createProjectHostServices } from "#veryfront/embedding/project-host-services.ts";
+import {
+  type HostAgentBeforeStream,
+  parseHostAgentBeforeStream,
+} from "#veryfront/agent/ag-ui/host-agent-before-stream.ts";
 import { withHostAgentModelService } from "#veryfront/agent/hosted/worker-model-host.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import {
@@ -1084,15 +1088,29 @@ function runInProjectDir<T>(projectDir: string | undefined, fn: () => T): T {
 async function runAgentHandoffOnHost(
   snapshot: AgentHandoffSnapshot,
   clientRequest: Request,
+  selectHookContext: SelectHookContext,
 ): Promise<Response> {
-  const { createAgUiHandler } = await import("#veryfront/agent/ag-ui/handler.ts");
-  const options = snapshot.context === undefined ? undefined : { context: snapshot.context };
+  const { createHandedOffAgUiHandler } = await import("#veryfront/agent/ag-ui/handler.ts");
+  const { beforeStream } = snapshot;
   // A route that named no agent is answered by the same unbound handler on the
   // host, so the app's agent resolves against the host's registry and an id the
   // app does not offer is refused there too.
-  const handler = snapshot.agentId === undefined
-    ? createAgUiHandler(options)
-    : createAgUiHandler(snapshot.agentId, options);
+  const handler = createHandedOffAgUiHandler(
+    snapshot.agentId,
+    {
+      ...(snapshot.context === undefined ? {} : { context: snapshot.context }),
+      // The route's own hook ran in the worker. The host applies what it returned.
+      ...(beforeStream === undefined ? {} : {
+        beforeStream: ({ context }) => ({
+          prepend: beforeStream.prepend,
+          append: beforeStream.append,
+          replaceMessages: beforeStream.replaceMessages,
+          context: beforeStream.context && selectHookContext(beforeStream.context, context),
+        }),
+      }),
+    },
+    beforeStream,
+  );
   // The host rebuilt this request from the worker's fields; it answers for the client request.
   inheritLocalAdmission(clientRequest, snapshot.request);
   return await handler(snapshot.request);
@@ -1123,6 +1141,18 @@ function selectRouteContext(
   return typeof userId === "string" ? { userId } : undefined;
 }
 
+/** The run's context after `beforeStream` returned `returned` in place of `current`. */
+type SelectHookContext = (
+  returned: Record<string, unknown>,
+  current: Record<string, unknown>,
+) => Record<string, unknown>;
+
+/** Like `selectRouteContext`: the hook sets or removes the route's user and nothing else. */
+const selectUserOfHookContext: SelectHookContext = (returned, current) => {
+  const { userId: _, ...serverContext } = current;
+  return { ...serverContext, ...selectRouteContext(returned) };
+};
+
 /** Run a handed-back agent request on the host, or refuse it before running it. */
 async function answerAgentHandoff(
   handoff: WorkerAgentHandoffResponse,
@@ -1140,10 +1170,14 @@ async function answerAgentHandoff(
     : "This runtime does not run a project's agents for an API route";
   if (refusal === undefined) {
     // Only a server that may run the project's code itself takes the route's whole context.
-    const context = prepareAgentHandoff === agentsAlreadyRegistered
-      ? snapshot.context
-      : selectRouteContext(snapshot.context);
-    return await runAgentHandoffOnHost({ ...snapshot, context }, clientRequest);
+    if (prepareAgentHandoff === agentsAlreadyRegistered) {
+      return await runAgentHandoffOnHost(snapshot, clientRequest, (returned) => returned);
+    }
+    return await runAgentHandoffOnHost(
+      { ...snapshot, context: selectRouteContext(snapshot.context) },
+      clientRequest,
+      selectUserOfHookContext,
+    );
   }
   const refused = createErrorResponseFromDefinition(PROJECT_EXECUTION_UNAVAILABLE, {
     detail: refusal,
@@ -1159,6 +1193,7 @@ interface AgentHandoffSnapshot {
   agentId?: string;
   request: Request;
   context?: Record<string, unknown>;
+  beforeStream?: HostAgentBeforeStream;
 }
 
 function snapshotAgentHandoff(
@@ -1183,12 +1218,19 @@ function snapshotAgentHandoff(
   const context = dataField(descriptors, "context");
   if (context !== undefined && !getDataDescriptors(context)) return null;
 
+  const rawBeforeStream = dataField(descriptors, "beforeStream");
+  const beforeStream = rawBeforeStream === undefined
+    ? undefined
+    : parseHostAgentBeforeStream(rawBeforeStream);
+  if (rawBeforeStream !== undefined && !beforeStream) return null;
+
   const request = snapshotAgentHandoffRequest(dataField(descriptors, "request"), signal);
   if (!request) return null;
   return {
     ...(agentId === undefined ? {} : { agentId }),
     request,
     ...(context === undefined ? {} : { context: context as Record<string, unknown> }),
+    ...(beforeStream === undefined ? {} : { beforeStream }),
   };
 }
 
