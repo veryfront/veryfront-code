@@ -256,20 +256,22 @@ it("proxy binary embeds only the runtime-resolved proxy entrypoint", async () =>
     "proxy entrypoint must not dynamically re-import its runtime",
   );
   for (
-    const extension of [
-      "ext-auth-jwt",
-      "ext-cache-redis",
-      "ext-redis",
-      "ext-observability-opentelemetry",
-      "ext-observability-sentry",
+    const [extension, entry = "index"] of [
+      ["ext-auth-jwt"],
+      ["ext-cache-redis"],
+      ["ext-redis"],
+      // Only the exporter entry: the extension root also registers the Node SDK
+      // provider, which the proxy never starts.
+      ["ext-observability-opentelemetry", "tracing-exporter"],
+      ["ext-observability-sentry"],
       // Anchors the SchemaValidator the proxy needs to verify control-plane
       // dispatch signatures. It is reached only through a dynamic first-party
       // import, which `deno compile` cannot trace.
-      "ext-schema-zod",
+      ["ext-schema-zod"],
     ]
   ) {
     const extensionImportIndex = entrypoint.indexOf(
-      `../extensions/${extension}/src/index.ts`,
+      `../extensions/${extension}/src/${entry}.ts`,
     );
     assertEquals(
       extensionImportIndex >= 0,
@@ -287,7 +289,15 @@ it("proxy binary embeds only the runtime-resolved proxy entrypoint", async () =>
     await Deno.readTextFile("scripts/build/proxy-deno.lock"),
   ) as { npm?: Record<string, unknown> };
   const packages = Object.keys(lock.npm ?? {});
-  for (const unrelated of ["@huggingface/transformers", "esbuild", "sharp"]) {
+  for (
+    const unrelated of [
+      "@huggingface/transformers",
+      "@opentelemetry/auto-instrumentations-node",
+      "@opentelemetry/sdk-node",
+      "esbuild",
+      "sharp",
+    ]
+  ) {
     assertEquals(
       packages.some((name) =>
         name === unrelated || name.startsWith(`${unrelated}@`)
