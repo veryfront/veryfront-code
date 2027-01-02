@@ -9,7 +9,8 @@ import {
 
 export async function recallMemorySlots(config: MemorySlotsConfig, messages: Message[]) {
   const { provider, capture } = config;
-  const scope = { ...config.scope };
+  const { type, key } = config.scope;
+  const scope = { type, key };
   const last = messages.at(-1);
   const input = last && isGenuineUserTurnMessage(last) ? getTextFromParts(last.parts) : "";
   const slots = await provider.list(scope);

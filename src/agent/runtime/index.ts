@@ -1327,7 +1327,7 @@ export class AgentRuntime {
     addMessage: (message: Message) => Promise<void>;
     prepareTerminalDispatch: () => Promise<void>;
     commit: () => Promise<void>;
-    captureSlots: (response: AgentResponse) => Promise<AgentResponse>;
+    captureSlots: (response: AgentResponse, signal?: AbortSignal) => Promise<AgentResponse>;
     finalize: () => Promise<void>;
     validationState: () => "pending" | "accepted" | "rejected";
     validateProviderRequest: TurnProviderRequestAdmission;
@@ -1388,10 +1388,10 @@ export class AgentRuntime {
         return chainPrivatePromise(transaction, ({ messages }) => messages);
       },
       commit,
-      captureSlots: async (response: AgentResponse) => {
+      captureSlots: async (response: AgentResponse, signal?: AbortSignal) => {
         const slots = (await transaction)?.slots;
         if (!slots) return response;
-        if (response.status === "completed" && !abortSignal?.aborted) {
+        if (response.status === "completed" && !signal?.aborted) {
           await runProjectAgentCode(() => slots.capture(response.text));
         }
         // Clients may replay the response transcript as the next turn's history.
@@ -1974,7 +1974,7 @@ export class AgentRuntime {
           );
         }
         await turnPersistence.commit();
-        return await turnPersistence.captureSlots(response);
+        return await turnPersistence.captureSlots(response, callerSignal);
       }).catch(async (error) => {
         // A cancellation keeps the relay's neutral default: only a real
         // failure hands the relay the sanitized provider cause.
@@ -2345,7 +2345,10 @@ export class AgentRuntime {
               );
             }
             await turnPersistence.commit();
-            response = await turnPersistence.captureSlots(response);
+            response = await turnPersistence.captureSlots(
+              response,
+              terminalCompleted ? callerSignal : streamAbortSignal,
+            );
             throwIfAborted(terminalCompleted ? callerAbortSignal : streamAbortSignal);
             if (
               response.text.length > 0 &&

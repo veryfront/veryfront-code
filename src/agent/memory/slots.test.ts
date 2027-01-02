@@ -71,6 +71,27 @@ describe("memory slots", () => {
     assertEquals(prompts[2]!.includes("bullets"), false);
   });
 
+  it("preserves scope keys exposed by getters across conversations", async () => {
+    class Team {
+      readonly type = "team";
+      constructor(private readonly id: string) {}
+      get key() {
+        return this.id;
+      }
+    }
+    const provider = new InMemorySlotProvider();
+    const prompts: string[] = [];
+    await conversation({
+      provider,
+      scope: new Team("design"),
+      capture: () => ({ name: "format", value: "bullets" }),
+    }, prompts).generate({ input: "Set the format" });
+    await conversation({ provider, scope: new Team("support") }, prompts)
+      .generate({ input: "Format the report" });
+    assertEquals(prompts[1]!.includes("bullets"), false);
+    assertEquals(await provider.read(scope, "format"), "bullets");
+  });
+
   it("separates scope types with the same key and updates only one named value", async () => {
     const provider = new InMemorySlotProvider();
     for (const type of ["user", "team", "channel", "project"] as const) {
