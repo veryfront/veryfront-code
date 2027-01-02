@@ -68,10 +68,8 @@ export function testMemorySlotProvider(
       ].map((name) => ({ name, value: name }));
       for (const slot of slots) await provider.write(scope, slot);
       for (const { name, value } of slots) assertEquals(await provider.read(scope, name), value);
-      assertEquals(
-        await listByName(provider),
-        slots.sort((a, b) => a.name < b.name ? -1 : 1),
-      );
+      slots.sort((a, b) => a.name < b.name ? -1 : 1);
+      assertEquals(await listByName(provider), slots);
       for (const { name } of slots) await provider.delete(scope, name);
       assertEquals(await provider.list(scope), []);
     });
