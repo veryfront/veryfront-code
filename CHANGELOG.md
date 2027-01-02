@@ -6,6 +6,11 @@ versions are listed at
 
 ## Unreleased
 
+### Fixed: Server and proxy spans group build files by directory
+
+Files under `/_vf/css/` and `/_vf/assets/` now share one span name per directory.
+The exact path remains on `http.target`.
+
 ### Added: Share named memory slots across agent conversations
 
 Set `memory.slots` with a provider and scope to recall selected values across

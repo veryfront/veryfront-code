@@ -12,7 +12,7 @@ import { controlPlaneRunRouteTemplate } from "#veryfront/channels/control-plane-
 import type { Span } from "./api-shim.ts";
 
 /** Framework asset trees: every build adds files below them, none is a page. */
-const ASSET_TREE = /^\/(_vf_modules|_veryfront)\/./u;
+const ASSET_TREE = /^\/(_vf_modules|_veryfront|_vf\/(?:css|assets))\/./u;
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const LONG_NUMBER = /^\d{5,}$/u;
