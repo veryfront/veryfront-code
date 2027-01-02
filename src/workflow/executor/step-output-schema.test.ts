@@ -429,6 +429,31 @@ describe("a step outputSchema whose project code runs in another process", () =>
     });
   }
 
+  it("limits the check of a stored reply to the step's timeout", async () => {
+    const invoker = await WorkflowInvoker.create({
+      id: "report",
+      steps: [step("write", { agent: "writer", timeout: 5, outputSchema: getReportSchema() })],
+    });
+    let stopped = false;
+    const built = await createHostWorkflowDefinition(
+      invoker.description,
+      (_request, { signal }) =>
+        new Promise((_, reject) => {
+          signal?.addEventListener("abort", () => {
+            stopped = true;
+            reject(new Error("The check was stopped"));
+          }, { once: true });
+        }),
+    );
+    assert(Array.isArray(built.steps));
+    const result = await run(built.steps[0]!, {
+      runAgentNode: () =>
+        Promise.resolve({ success: true, output: { text: MATCHING }, executionTime: 0 }),
+    });
+    assertEquals([result.success, stopped], [false, true]);
+    assertStringIncludes(result.error ?? "", 'Step "write" timed out after 5ms');
+  });
+
   it("keeps the schema when a steps function builds the step", async () => {
     const invoker = await WorkflowInvoker.create({
       id: "report",

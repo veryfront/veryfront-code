@@ -386,12 +386,18 @@ export class StepExecutor {
             });
             // A result without an execution here comes from a child run that finished earlier.
             if (!entered && result.success && config.outputSchema !== undefined) {
-              const output = await restoreStepSchemaOutput({
-                nodeId: node.id,
-                agentId,
-                outputSchema: config.outputSchema,
-                signal: abortSignal,
-              }, result.output);
+              const { outputSchema } = config;
+              const output = await this.executeWithTimeout(
+                (signal) =>
+                  restoreStepSchemaOutput(
+                    { nodeId: node.id, agentId, outputSchema, signal },
+                    result.output,
+                  ),
+                timeout,
+                node.id,
+                abortSignal,
+                runId,
+              );
               return { kind: "wrapped" as const, result: { ...result, output } };
             }
             return { kind: "wrapped" as const, result };
