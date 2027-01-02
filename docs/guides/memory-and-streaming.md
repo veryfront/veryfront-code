@@ -139,9 +139,7 @@ function startConversation() {
         provider,
         scope,
         capture: ({ input }) =>
-          input === "Use bullet points"
-            ? { name: "format", value: "bullet points" }
-            : undefined,
+          input === "Use bullet points" ? { name: "format", value: "bullet points" } : undefined,
       },
     },
   });
@@ -295,8 +293,8 @@ Agent configuration currently supports `conversation`, `buffer`, and
 `summary` memory. These stores belong to one agent runtime instance. Do not use
 `memory: { type: "redis" }`: the agent configuration schema does not wire that
 type into `agent()` memory construction, so it is rejected at validation. The
-`RedisMemory` class and `createRedisMemory()` remain available from
-`veryfront/agent` for programmatic use. For multi-instance deployments, keep a
+`RedisMemory` class is available from `@veryfront/ext-redis` for programmatic
+use. For multi-instance deployments, keep a
 conversation on one runtime instance, construct a Redis-backed memory manually,
 or persist and restore the conversation outside the agent.
 

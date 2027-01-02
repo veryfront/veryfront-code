@@ -84,6 +84,27 @@ function memoryKey(agentId: string, userId = "anonymous"): string {
 }
 
 describe("agent/memory/redis", () => {
+  it("prefers lowercase call for ioredis clients with sendCommand and a key prefix", async () => {
+    const fake = createFakeRedis();
+    const prefix = "app:";
+    const client: RedisClient = {
+      ...fake,
+      get: (key) => fake.get(prefix + key),
+      sendCommand: () => {
+        throw new TypeError("ioredis sendCommand requires a Command object");
+      },
+      call(command, script, count, key, ...args) {
+        assertEquals(command, "eval");
+        assertEquals(count, "1");
+        return fake.eval!(script!, { keys: [prefix + key], arguments: args });
+      },
+    };
+    const memory = new RedisMemory<Msg>("prefixed", { type: "redis", client });
+    const message = msg("user", "hello");
+    await memory.add(message);
+    assertEquals(await memory.getMessages(), [message]);
+  });
+
   it("round-trips messages through add() and getMessages()", async () => {
     const client = createFakeRedis();
     const memory = new RedisMemory<Msg>("agent-1", { type: "redis", client });
