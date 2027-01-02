@@ -200,7 +200,7 @@ function createSharedContext(
 /** Workers as the server starts them. A source run also reads the framework from disk. */
 async function useWorkers(
   overloadedFor?: string,
-  limits: Partial<WorkerPoolLimitConfig> = {},
+  limits: Partial<WorkerPoolLimitConfig & { maxPoolSize: number }> = {},
 ): Promise<WorkerPool> {
   const candidates = ["src", "extensions", "node_modules", "npm/node_modules"]
     .map((dir) => `${REPOSITORY_ROOT}/${dir}`);
@@ -349,6 +349,31 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
     await __resetPoolForTests();
     delete (globalThis as Record<string, unknown>).__vfHandoffProjectRan;
   });
+
+  for (
+    const [file, limits] of [
+      ["app/api/cold/route.ts", { maxWorkersPerProject: 1 }],
+      ["pages/api/cold.ts", { maxPoolSize: 1 }],
+    ] as const
+  ) {
+    it(`admits a cold agent before its hook with one worker slot: ${file}`, async () => {
+      await __resetPoolForTests();
+      await useWorkers(undefined, { ...limits, queueTimeoutMs: 100 });
+      const model = scriptedModel([{ text: "done" }], { modelId: "route-handoff/scripted" });
+      registerModelProvider("route-handoff", () => model);
+      const files = {
+        "agents/cold.ts": agentSource("cold").replace("where: true", ""),
+        [file]: routeSource(`"cold", { beforeStream: () => ({
+          prepend: [{role:"system", trusted:true, parts:[{type:"text",text:"cold route hook"}]}]
+        }) }`),
+      };
+      const { status, body } = await post("cold", { files });
+      assertEquals(status, 200, body);
+      assertStringIncludes(body, "done");
+      assertEquals(model.calls.length, 1);
+      assertStringIncludes(JSON.stringify(model.calls[0]), "cold route hook");
+    });
+  }
 
   for (const route of ["named", "unnamed"]) {
     it(`answers from the agent of a ${route} route, with its tool in another process`, async () => {

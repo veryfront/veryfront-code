@@ -40,6 +40,7 @@ import {
   isSSRIsolationEnabled,
   isWorkerIsolationEnabled,
   runWithImmediateWorkerAdmission,
+  runWithRouteAgentDiscovery,
   WorkerPool,
   type WorkerPoolDependencies,
   type WorkerPoolLimitConfig,
@@ -1720,6 +1721,98 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     const next = pool.execute("work-b", ["/tmp"], makeWorkRequest("w-3"), options);
     latestWorker(controlled.workers, "work-b").complete("w-3");
     await next;
+  });
+
+  it("shares only one description slot across single-slot API callers", async () => {
+    const controlled = createControlledPool({ maxPoolSize: 2, maxWorkersPerProject: 1 });
+    pool = controlled.pool;
+    const roots = ["/tmp"];
+    const api = (projectKey: string) =>
+      controlled.pool.execute(projectKey, roots, makeRequest(projectKey), { projectKey });
+    const first = api("a");
+    const second = api("b");
+    const generation = (await resolveWorkerGeneration(
+      "work",
+      snapshotWorkerGenerationIdentity("scope-a", "release"),
+    )).workerId;
+    const describe = (projectKey: string) =>
+      controlled.pool.execute(projectKey === "a" ? generation : "work-b", roots, {
+        ...makeWorkRequest("describe"),
+        input: JSON.stringify({ op: "describe-module" }),
+      }, { projectKey, describesModule: true });
+    await assertRejects(() => describe("a"), WorkerPoolLimitError);
+    await runWithRouteAgentDiscovery(async () => {
+      await assertRejects(
+        () =>
+          controlled.pool.execute("invoke", roots, makeWorkRequest("invoke"), { projectKey: "a" }),
+        WorkerPoolLimitError,
+      );
+      const pending = describe("a");
+      await assertRejects(
+        () => describe("b"),
+        WorkerPoolLimitError,
+        "Worker pool capacity reached (1/1)",
+      );
+      const key = generation + "#agent-description";
+      latestWorker(controlled.workers, key).complete("describe");
+      await pending;
+      assertExists(controlled.pool.getStats().workers[key]);
+      controlled.pool.evictWorkerScope("scope-a");
+      assertEquals(controlled.pool.getStats().workers[key], undefined);
+    });
+    latestWorker(controlled.workers, "a").complete("a");
+    latestWorker(controlled.workers, "b").complete("b");
+    await Promise.all([first, second]);
+  });
+
+  it("serves queued descriptions while concurrent routes occupy all regular slots", async () => {
+    const controlled = createControlledPool({
+      maxPoolSize: 2,
+      maxWorkersPerProject: 2,
+      maxQueuedRequestsPerProject: 2,
+      queueTimeoutMs: 1000,
+    });
+    pool = controlled.pool;
+    const roots = ["/tmp"];
+    const api = (projectKey: string) =>
+      controlled.pool.execute(projectKey, roots, makeRequest(projectKey), { projectKey });
+    const first = api("a");
+    const second = api("b");
+    const describe = (projectKey: string) =>
+      runWithRouteAgentDiscovery(() =>
+        controlled.pool.execute("work-" + projectKey, roots, {
+          ...makeWorkRequest(projectKey),
+          input: JSON.stringify({ op: "describe-module" }),
+        }, { projectKey, describesModule: true })
+      );
+    const firstDescription = describe("a");
+    const secondDescription = describe("b");
+    assertEquals(controlled.pool.getMetrics().queuedRequests, 1);
+    latestWorker(controlled.workers, "work-a#agent-description").complete("a");
+    await firstDescription;
+    await waitForWorkerGeneration(controlled.workers, "work-b#agent-description", 1);
+    latestWorker(controlled.workers, "work-b#agent-description").complete("b");
+    await secondDescription;
+    latestWorker(controlled.workers, "a").complete("a");
+    latestWorker(controlled.workers, "b").complete("b");
+    await Promise.all([first, second]);
+  });
+
+  it("uses free regular workers for concurrent route discovery", async () => {
+    const controlled = createControlledPool({ maxPoolSize: 4, maxWorkersPerProject: 2 });
+    pool = controlled.pool;
+    const describe = (projectKey: string) =>
+      runWithRouteAgentDiscovery(() =>
+        controlled.pool.execute(projectKey, ["/tmp"], {
+          ...makeWorkRequest(projectKey),
+          input: JSON.stringify({ op: "describe-module" }),
+        }, { projectKey, describesModule: true })
+      );
+    const first = describe("a");
+    const second = describe("b");
+    latestWorker(controlled.workers, "a").complete("a");
+    latestWorker(controlled.workers, "b").complete("b");
+    await Promise.all([first, second]);
   });
 
   it("keeps slots for the code behind middleware", async () => {

@@ -42,12 +42,15 @@ import {
   clientClosedRequestResponse,
   isClientDisconnectedError,
 } from "#veryfront/platform/compat/http/client-disconnect.ts";
+import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
+import { HOST_AGENT_ADMISSION } from "#veryfront/agent/ag-ui/host-agent-handoff.ts";
 import { createPagesFileService } from "./pages-file-service.ts";
 import { runWithRouteConsoleCapture } from "./route-console.ts";
 import type { HandlerContext } from "#veryfront/types";
 import {
   getWorkerPool,
   isHostRealmApiExecution,
+  runWithRouteAgentDiscovery,
   WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import {
@@ -1101,12 +1104,18 @@ async function runAgentHandoffOnHost(
       ...(snapshot.context === undefined ? {} : { context: snapshot.context }),
       // The route's own hook ran in the worker. The host applies what it returned.
       ...(beforeStream === undefined ? {} : {
-        beforeStream: ({ context }) => ({
-          prepend: beforeStream.prepend,
-          append: beforeStream.append,
-          replaceMessages: beforeStream.replaceMessages,
-          context: beforeStream.context && selectHookContext(beforeStream.context, context),
-        }),
+        beforeStream: ({ context, messages }) => {
+          if (beforeStream.editedMessages) {
+            messages.length = 0;
+            for (const message of beforeStream.editedMessages) messages.push(message);
+          }
+          return {
+            prepend: beforeStream.prepend,
+            append: beforeStream.append,
+            replaceMessages: beforeStream.replaceMessages,
+            context: beforeStream.context && selectHookContext(beforeStream.context, context),
+          };
+        },
       }),
     },
     beforeStream,
@@ -1153,6 +1162,62 @@ const selectUserOfHookContext: SelectHookContext = (returned, current) => {
   return { ...serverContext, ...selectRouteContext(returned) };
 };
 
+async function serializeAdmissionResponse(response: Response) {
+  return { status: response.status, headers: [...response.headers], body: await response.text() };
+}
+
+/** Share discovery with the final handoff, which still checks the actual request. */
+function agentAdmissionForRoute(
+  prepare: PrepareAgentHandoff | undefined,
+  pathname: string,
+  isLocalProject: boolean,
+) {
+  const inRequest = AsyncLocalStorage.snapshot();
+  let registration: Promise<string | undefined> | undefined;
+  const register: PrepareAgentHandoff | undefined = !prepare || prepare === agentsAlreadyRegistered
+    ? prepare
+    : (input) => {
+      if (!input.startsAgent) return prepare(input);
+      registration ??= prepare(input);
+      return registration;
+    };
+  const check: WorkerHostServices[string] = (call, { signal }) =>
+    inRequest(runWithRouteAgentDiscovery, async () => {
+      signal.throwIfAborted();
+      const fields = getDataDescriptors(call);
+      if (!fields) throw new Error("Invalid agent admission");
+      const agentId = dataField(fields, "agentId");
+      const requested = dataField(fields, "requestedAgentId");
+      const model = dataField(fields, "model");
+      const validId = (id: unknown): id is string | undefined =>
+        id === undefined ||
+        (typeof id === "string" && id.length > 0 && id.length <= MAX_WORKER_AGENT_ID_CHARS);
+      if (
+        !validId(agentId) || !validId(requested) ||
+        (model !== undefined && typeof model !== "string")
+      ) {
+        throw new Error("Invalid agent admission");
+      }
+      let refusal: string | undefined;
+      try {
+        refusal = register
+          ? await register({ startsAgent: true })
+          : "This runtime does not run a project's agents for an API route";
+      } catch (error) {
+        signal.throwIfAborted();
+        return serializeAdmissionResponse(handleAPIError(error, pathname, isLocalProject));
+      }
+      signal.throwIfAborted();
+      const { checkAgUiAgentForHook } = await import("#veryfront/agent/ag-ui/handler.ts");
+      const response = refusal === undefined
+        ? checkAgUiAgentForHook(agentId, requested, model)
+        : refuseAgentHandoff(refusal, pathname);
+      if (Array.isArray(response)) return response;
+      return serializeAdmissionResponse(response);
+    });
+  return { register, check };
+}
+
 /** Run a handed-back agent request on the host, or refuse it before running it. */
 async function answerAgentHandoff(
   handoff: WorkerAgentHandoffResponse,
@@ -1179,6 +1244,10 @@ async function answerAgentHandoff(
       selectUserOfHookContext,
     );
   }
+  return refuseAgentHandoff(refusal, pathname);
+}
+
+function refuseAgentHandoff(refusal: string, pathname: string): Response {
   const refused = createErrorResponseFromDefinition(PROJECT_EXECUTION_UNAVAILABLE, {
     detail: refusal,
     instance: pathname,
@@ -1432,6 +1501,7 @@ function executeAppRouteIsolated(
         const traceparent = parent && traceProvider?.importSpans
           ? formatTraceparent(parent)
           : undefined;
+        const admission = agentAdmissionForRoute(prepareAgentHandoff, pathname, isLocalProject);
         const serialized = await serializeRequest(request);
         const semanticContext = await snapshotWorkerSemanticContext();
         const workerApplicationIdentity = applicationIdentity === null
@@ -1463,6 +1533,7 @@ function executeAppRouteIsolated(
             signal: getRequestSignal(request),
             hostServices: withHostAgentModelService(
               {
+                [HOST_AGENT_ADMISSION]: admission.check,
                 ...createProjectHostServices(projectDir, isLocalProject),
                 ...(mcpDiscoveryService
                   ? { [PROJECT_MCP_DISCOVERY_SERVICE]: mcpDiscoveryService }
@@ -1493,7 +1564,7 @@ function executeAppRouteIsolated(
         const response = workerResponse.type === "agent-handoff"
           ? await runInProjectDir(
             handoffProjectDir,
-            () => answerAgentHandoff(workerResponse, request, pathname, prepareAgentHandoff),
+            () => answerAgentHandoff(workerResponse, request, pathname, admission.register),
           )
           : workerResponseToResponse(
             workerResponse,
@@ -1543,6 +1614,7 @@ function executePagesRouteIsolated(
         const traceparent = parent && traceProvider?.importSpans
           ? formatTraceparent(parent)
           : undefined;
+        const admission = agentAdmissionForRoute(prepareAgentHandoff, pathname, isLocalProject);
         const serialized = await serializeRequest(request);
         const semanticContext = await snapshotWorkerSemanticContext();
         const workerApplicationIdentity = applicationIdentity === null
@@ -1584,6 +1656,7 @@ function executePagesRouteIsolated(
             signal: getRequestSignal(request),
             hostServices: withHostAgentModelService(
               {
+                [HOST_AGENT_ADMISSION]: admission.check,
                 ...(files ?? createProjectHostServices(projectDir, isLocalProject)),
                 ...(mcpDiscoveryService
                   ? { [PROJECT_MCP_DISCOVERY_SERVICE]: mcpDiscoveryService }
@@ -1614,7 +1687,7 @@ function executePagesRouteIsolated(
         const response = workerResponse.type === "agent-handoff"
           ? await runInProjectDir(
             handoffProjectDir,
-            () => answerAgentHandoff(workerResponse, request, pathname, prepareAgentHandoff),
+            () => answerAgentHandoff(workerResponse, request, pathname, admission.register),
           )
           : workerResponseToResponse(
             workerResponse,
