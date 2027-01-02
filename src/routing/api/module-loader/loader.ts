@@ -40,6 +40,8 @@ import { createHTTPPlugin, ESM_SH_REMOTE_TARGET } from "./esbuild-plugin.ts";
 import {
   createDependencyStorePlugin,
   DEPENDENCY_NAMESPACE,
+  hostStoredDependencyError,
+  isHostStoredDependencyError,
   isPackageInstalled,
 } from "./dependency-store-plugin.ts";
 import { isUnexportedFrameworkImport } from "#veryfront/transforms/shared/unexported-framework-import.ts";
@@ -226,6 +228,9 @@ export function loadHandlerModule(options: LoadHostModuleOptions): Promise<APIRo
           `Failed to load API handler ${projectModuleLabel(modulePath, projectDir)}:`,
           { reason: errorMsg },
         );
+        if (isHostStoredDependencyError(error)) {
+          throw hostStoredDependencyError(`Failed to load API handler: ${errorMsg}`);
+        }
         throw wrapApiBuildError(`Failed to load API handler: ${errorMsg}`, error);
       }
     },
@@ -2823,6 +2828,9 @@ export function buildFailure(
   const message = `[API] handler build failed: ${
     formatBuildDiagnostic(errors[0], projectDir, workingDir)
   }`;
+  if (isHostStoredDependencyError(errors[0]?.detail)) {
+    return hostStoredDependencyError(message);
+  }
   // The bundler wraps plugin errors. A position in the importing file alone
   // cannot establish that its contents caused the failure.
   if (errors.length > 0 && errors.every(({ detail }) => isProjectSourceRejection(detail))) {
@@ -3326,6 +3334,7 @@ async function buildTranspiledModuleSourceUncached(options: {
               ? { installedNamespace: "vf-installed-dependency" }
               : {}),
             declaredDependencies: allDeps,
+            hostExecution: frameworkLinkage === "host",
             linkZod: linkStoredDependencies,
             ...(!linkStoredDependencies ? { packages: new Set(["react", "react-dom"]) } : {}),
             allowedHosts,
