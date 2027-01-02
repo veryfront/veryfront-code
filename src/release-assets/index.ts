@@ -86,3 +86,4 @@ export {
   resolveManifestRoutePreloadUrls,
 } from "./html-consumption.ts";
 export { routeForPage } from "./route-path.ts";
+export { hasUseClientDirective } from "#veryfront/rendering/rsc/page-island.ts";
