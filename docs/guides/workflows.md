@@ -311,12 +311,13 @@ reply.
 - A tool step cannot have one.
 - An agent with `cacheMiddleware` can answer from its cache, also on a `retry`. The
   step checks that answer too, and fails when it was given for another schema.
-- When a run resumes after the agent has finished, the step gets the same checked
-  value again. Veryfront does not ask the agent or run the schema again. This needs
-  a checked value that is plain JSON and at most 1 MiB together with the reply text.
-  Otherwise the step fails when the run resumes, and you start a new run. The same
-  happens to an object with exactly the fields `captureStatus`, `reasons` and
-  `value`, which Veryfront uses to mark a shortened value.
+- When a run resumes, a finished step keeps its checked value. Veryfront does not
+  ask the agent or run the schema again. Return plain JSON from the schema, as for
+  any step output.
+- If the run stopped after the agent finished but before the step was saved,
+  Veryfront reads the value from the agent's own run. The step then fails, and you
+  start a new run, when the value is not plain JSON, is over 1 MiB together with the
+  reply text, or has exactly the fields `captureStatus`, `reasons` and `value`.
 
 Veryfront checks the reply after the agent's tools have run, so a failed step does
 not undo what they did. Veryfront does not ask the agent again unless you set
