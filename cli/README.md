@@ -88,7 +88,9 @@ Sign in with `veryfront login`. In a Git checkout linked to a project with one r
 
 The CLI sends changed regular files from the Git root, including uncommitted changes and untracked files. Git ignore rules apply even to tracked files. Symbolic links and submodule contents stay local. Each checkout has a separate remote folder. The CLI caches hashes outside the checkout and removes previously synced files from the sandbox when you delete or ignore them locally.
 
-The command runs at the remote checkout root. The API requests a 30-second timeout by default. The command can run longer. Your terminal receives stdout, stderr and the exit code. Use `veryfront sandbox run -- sh -c 'pwd && ls'` for shell expressions. Remote changes stay in the sandbox. If a local file replaces a directory that still contains remote-only files, move those files before running the command again.
+The command runs in the same relative folder as in your local checkout. For example, if you run `veryfront sandbox run -- pwd` from `packages/foo`, the path ends in `/repo/packages/foo`. If that folder is missing in the sandbox, the CLI stops. Run from a folder that contains a synced file or from the Git root.
+
+The API requests a 30-second timeout by default. The command can run longer. Your terminal receives stdout, stderr and the exit code. Use `veryfront sandbox run -- sh -c 'pwd && ls'` for shell expressions. Remote changes stay in the sandbox. If a local file replaces a directory that still contains remote-only files, move those files before running the command again.
 
 ## Adding a New Command
 

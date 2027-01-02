@@ -11,15 +11,57 @@ function api(response: unknown) {
   );
 }
 
+const checkout = { root: "/project", cwd: "/project", remote: "checkout/repo" };
+
 describe("sandbox command", () => {
+  it("runs in the matching package directory and quotes the whole path", async () => {
+    for (
+      const [cwd, expected] of [
+        ["/project/packages/foo", "cd 'checkout/repo/packages/foo'"],
+        ["/project/a b/it's", "cd 'checkout/repo/a b/it'\\''s'"],
+      ] as const
+    ) {
+      await runRemoteCommand(
+        {
+          async *streamCommand(command: string) {
+            assertStringIncludes(command, expected);
+            assertStringIncludes(command, "exec -- 'pwd'");
+            yield { type: "exit", exitCode: 0 };
+          },
+        },
+        { ...checkout, cwd },
+        ["pwd"],
+        () => {},
+      );
+    }
+  });
+
+  it("rejects a working directory outside the checkout before streaming", async () => {
+    await assertRejects(
+      () =>
+        runRemoteCommand(
+          {
+            async *streamCommand() {
+              yield { type: "exit", exitCode: 0 };
+            },
+          },
+          { ...checkout, cwd: "/project-other" },
+          ["pwd"],
+          () => {},
+        ),
+      Error,
+      "inside the Git checkout",
+    );
+  });
+
   it("streams both channels in order and returns the command's exit code", async () => {
     const output: string[] = [];
     const code = await runRemoteCommand(
       {
         async *streamCommand(command: string) {
-          assertStringIncludes(
+          assertEquals(
             command,
-            "cd 'checkout' && exec -- 'sh' '-c' 'cat changed.txt; exit 3'",
+            "cd 'checkout/repo' && exec -- 'sh' '-c' 'cat changed.txt; exit 3'",
           );
           yield { type: "stdout", data: "uncommitted" };
           assertEquals(output, ["stdout:uncommitted"]);
@@ -27,7 +69,7 @@ describe("sandbox command", () => {
           yield { type: "exit", exitCode: 3, workspaceWarning: "Low disk space" };
         },
       },
-      "checkout",
+      checkout,
       ["sh", "-c", "cat changed.txt; exit 3"],
       (channel, data) => output.push(channel + ":" + data),
     );
@@ -43,7 +85,7 @@ describe("sandbox command", () => {
             if (message) yield { type: "error", data: message };
           },
         },
-        "checkout",
+        checkout,
         ["tool"],
         () => {},
       );

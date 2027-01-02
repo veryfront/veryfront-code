@@ -1,3 +1,4 @@
+import { isAbsolute, relative, sep } from "node:path";
 import { defineError } from "veryfront/errors";
 import type { Sandbox } from "veryfront/sandbox";
 import { defineSchema, lazySchema } from "veryfront/schemas";
@@ -66,11 +67,20 @@ export function quote(value: string): string {
 
 export async function runRemoteCommand(
   sandbox: Pick<Sandbox, "streamCommand">,
-  directory: string,
+  checkout: { root: string; cwd: string; remote: string },
   argv: string[],
   write: (channel: "stdout" | "stderr", data: string) => void,
 ): Promise<number> {
-  const command = `cd ${quote(directory)} && exec -- ${argv.map(quote).join(" ")}`;
+  const path = relative(checkout.root, checkout.cwd);
+  if (isAbsolute(path) || path === ".." || path.startsWith(".." + sep)) {
+    throw sandboxError("Run the command inside the Git checkout.");
+  }
+  const subfolder = path.split(sep).join("/");
+  const exec = `exec -- ${argv.map(quote).join(" ")}`;
+  const command = subfolder
+    ? `CDPATH= cd ${quote(checkout.remote + "/" + subfolder)} 2>/dev/null || ` +
+      `{ echo 'Cannot enter this folder in the sandbox. Make sure it contains a synced file.' >&2; exit 1; }; ${exec}`
+    : `cd ${quote(checkout.remote)} && ${exec}`;
   for await (const event of sandbox.streamCommand(command)) {
     if (event.type === "stdout" || event.type === "stderr") {
       write(event.type, event.data ?? "");

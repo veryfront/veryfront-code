@@ -4,6 +4,7 @@ import { exists, makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
 import { mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { runCommand } from "#cli/process-command";
+import { runRemoteCommand } from "../../../../cli/commands/sandbox/command.ts";
 import { repositoryRoot, syncCheckout } from "../../../../cli/commands/sandbox/sync.ts";
 
 function fixture(remote: string) {
@@ -55,6 +56,30 @@ async function withCheckout(
 }
 
 describe("sandbox Git sync", () => {
+  it("stops with sync guidance instead of running in the root for an empty folder", () =>
+    withCheckout(async (root, _remote, _cache, sync, sandbox) => {
+      const cwd = join(root, "empty");
+      await mkdir(cwd);
+      await writeFile(join(root, "tracked.txt"), "root");
+      const output = { stdout: "", stderr: "" };
+      const code = await runRemoteCommand(
+        {
+          async *streamCommand(command: string) {
+            const result = await sandbox.runCommand(command);
+            yield { type: "stdout", data: result.stdout };
+            yield { type: "stderr", data: result.stderr };
+            yield { type: "exit", exitCode: result.exitCode };
+          },
+        },
+        { root, cwd, remote: await sync() },
+        ["pwd"],
+        (channel, data) => output[channel] += data,
+      );
+      assertEquals(code, 1);
+      assertEquals(output.stdout, "");
+      assert(output.stderr.includes("synced file"));
+    }));
+
   it("removes deleted and newly ignored inputs after losing the cache", () =>
     withCheckout(async (root, remote, cache, sync) => {
       await writeFile(join(root, "gone"), "old");
