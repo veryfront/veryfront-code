@@ -13,7 +13,6 @@
 // Capture host-environment primordials before any project module is imported.
 import "#veryfront/platform/compat/process/env.ts";
 import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
-import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 import "#veryfront/observability/index.ts";
 import { createWorkerTraceRecorder } from "#veryfront/observability/tracing/worker-trace-recorder.ts";
 
@@ -26,7 +25,6 @@ import type {
   InspectApiRouteMethodsRequest,
   IsolatedHeadRegistration,
   PreparedWorkerModule,
-  ProjectWorkEnvironment,
   ProjectWorkKind,
   RenderSSRRequest,
   RunWorkRequest,
@@ -66,11 +64,8 @@ import {
   MAX_WORKER_HOST_CALL_NAME_CHARS,
   MAX_WORKER_REQUEST_ID_CHARS,
   MAX_WORKER_ROUTE_STREAM_FRAME_BYTES,
-  MAX_WORKER_SSR_CHUNK_BYTES,
-  MAX_WORKER_SSR_OUTPUT_BYTES,
   MAX_WORKER_SSR_OUTPUT_CHUNKS,
   PAGES_FILE_SERVICE,
-  PROJECT_WORK_KINDS,
 } from "./worker-types.ts";
 import {
   type InstalledWorkerEgressGuardOptions,
@@ -106,8 +101,6 @@ import {
   createAppRouteMethodNotAllowed,
   createPagesRouteMethodNotAllowed,
 } from "#veryfront/routing/api/method-validator.ts";
-import { snapshotThrowableDiagnostic } from "#veryfront/errors/safe-diagnostics.ts";
-import { IMPORT_RESOLUTION_ERROR, INITIALIZATION_ERROR } from "#veryfront/errors/internal.ts";
 import {
   type IsolatedSsrRenderer,
   validateIsolatedSsrRendererModuleUrl,
@@ -151,11 +144,9 @@ import {
 import {
   byteLengthOf,
   createNullPrototypeRecord,
-  type DataRecord,
   defineDataProperty,
   encodeUtf8,
   freezeObject,
-  includesExpectedKey,
   invalidWorkerRequest,
   MAX_WORKER_URL_CHARS,
   MAX_WORKER_VALUE_CHARS,
@@ -164,21 +155,12 @@ import {
   requirePlainDataRecord,
   requireRecordShape,
   requireString,
-  snapshotOptionalString,
 } from "./worker-request-validation.ts";
-import {
-  snapshotRequiredSourceIntegrationPolicy,
-  snapshotWorkerSkillCatalogField,
-} from "./worker-policy-catalog.ts";
 import { snapshotDataResultForBoundary } from "./worker-data-snapshot.ts";
 
 import {
   copyUint8Array,
-  MAX_SAFE_INTEGER,
   prevalidateWorkerRequestApplicationIdentity,
-  snapshotConsoleLevelMask,
-  snapshotPreparedWorkerModule,
-  snapshotProjectEnv,
 } from "./worker-request-fields.ts";
 import {
   loadModule,
@@ -204,6 +186,18 @@ import {
   snapshotPagesRouteWorkerRequest,
   snapshotRouteMethodsWorkerRequest,
 } from "./worker-route-data-request.ts";
+
+import { snapshotRunWorkRequest } from "./worker-work-request.ts";
+import {
+  consumeSSRByteStream,
+  copyTightSSRFrame,
+  type FixedUint8View,
+  frameBuffer,
+  inspectFixedUint8View,
+  WORKER_SSR_OUTPUT_BYTE_LIMIT_ERROR,
+  WORKER_SSR_OUTPUT_CHUNK_LIMIT_ERROR,
+} from "./worker-stream-frames.ts";
+import { initializeIsolatedSsrRenderer } from "./worker-ssr-renderer.ts";
 
 import { serializeError } from "./worker-error-serialization.ts";
 export { sanitizeWorkerDataModuleStack, serializeError } from "./worker-error-serialization.ts";
@@ -231,10 +225,7 @@ const eventCurrentTargetGetter = getOwnPropertyDescriptor(Event.prototype, "curr
 const eventIsTrustedGetter = getOwnPropertyDescriptor(Event.prototype, "isTrusted")?.get;
 const eventPreventDefault = Event.prototype.preventDefault;
 const messageEventDataGetter = getOwnPropertyDescriptor(MessageEvent.prototype, "data")?.get;
-const getPrototypeOf = Object.getPrototypeOf;
 const objectEntries = Object.entries;
-const objectKeys = Object.keys;
-const ownKeys = Reflect.ownKeys;
 const isArray = Array.isArray;
 const NativeDate = Date;
 const NativeAbortController = AbortController;
@@ -255,27 +246,6 @@ const NativeTypeError = TypeError;
 const NativeUint8Array = Uint8Array;
 const NativeURL = URL;
 const NativeURLSearchParams = URLSearchParams;
-const objectPrototype = Object.prototype;
-const uint8ArrayPrototype = NativeUint8Array.prototype;
-const typedArrayPrototype = getPrototypeOf(uint8ArrayPrototype);
-const typedArrayBufferGetter = typedArrayPrototype
-  ? getOwnPropertyDescriptor(typedArrayPrototype, "buffer")?.get
-  : undefined;
-const typedArrayByteLengthGetter = typedArrayPrototype
-  ? getOwnPropertyDescriptor(typedArrayPrototype, "byteLength")?.get
-  : undefined;
-const typedArrayByteOffsetGetter = typedArrayPrototype
-  ? getOwnPropertyDescriptor(typedArrayPrototype, "byteOffset")?.get
-  : undefined;
-const arrayBufferPrototype = ArrayBuffer.prototype;
-const arrayBufferByteLengthGetter = getOwnPropertyDescriptor(
-  arrayBufferPrototype,
-  "byteLength",
-)?.get;
-const arrayBufferResizableGetter = getOwnPropertyDescriptor(
-  arrayBufferPrototype,
-  "resizable",
-)?.get;
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
 const decodeText = TextDecoder.prototype.decode;
 const setBytes = NativeUint8Array.prototype.set;
@@ -598,238 +568,17 @@ let isolatedSsrRendererModuleUrl: string | null = null;
 let reactModuleUrl: string | null = null;
 let isolatedSsrRendererPromise: Promise<Readonly<IsolatedSsrRenderer>> | null = null;
 
-function rendererBoundaryError(stage: "import" | "initialization", cause: unknown): Error {
-  const diagnostic = snapshotThrowableDiagnostic(cause);
-  const message = diagnostic
-    ? `Isolated SSR renderer extension ${stage} failed: ${diagnostic}`
-    : `Isolated SSR renderer extension ${stage} failed`;
-  return (stage === "import" ? IMPORT_RESOLUTION_ERROR : INITIALIZATION_ERROR).create({
-    message,
-    cause: diagnostic || "Unknown error",
-  });
-}
-
-function snapshotIsolatedSsrRenderer(value: unknown): Readonly<IsolatedSsrRenderer> {
-  if (
-    value === null ||
-    typeof value !== "object" ||
-    isProxy(value) ||
-    isArray(value)
-  ) {
-    throw new NativeTypeError("Isolated SSR renderer factory must return a plain object");
-  }
-  const prototype = getPrototypeOf(value);
-  if (prototype !== objectPrototype && prototype !== null) {
-    throw new NativeTypeError("Isolated SSR renderer factory must return a plain object");
-  }
-
-  const renderer = value as Record<string, unknown>;
-  const keys = objectKeys(renderer);
-  const reflectedKeys = ownKeys(renderer);
-  const hasReact = includesExpectedKey(keys, "react");
-  const expectedKeyCount = hasReact ? 3 : 2;
-  if (
-    keys.length !== expectedKeyCount ||
-    reflectedKeys.length !== expectedKeyCount ||
-    !includesExpectedKey(keys, "createElement") ||
-    !includesExpectedKey(keys, "renderToReadableStream")
-  ) {
-    throw new NativeTypeError(
-      'Isolated SSR renderer must contain only "createElement", "renderToReadableStream" and an optional "react"',
-    );
-  }
-
-  const createElementDescriptor = getOwnPropertyDescriptor(renderer, "createElement");
-  const renderDescriptor = getOwnPropertyDescriptor(renderer, "renderToReadableStream");
-  if (
-    !createElementDescriptor?.enumerable ||
-    !("value" in createElementDescriptor) ||
-    typeof createElementDescriptor.value !== "function" ||
-    isProxy(createElementDescriptor.value)
-  ) {
-    throw new NativeTypeError(
-      "Isolated SSR renderer createElement must be a non-proxy function data property",
-    );
-  }
-  if (
-    !renderDescriptor?.enumerable ||
-    !("value" in renderDescriptor) ||
-    typeof renderDescriptor.value !== "function" ||
-    isProxy(renderDescriptor.value)
-  ) {
-    throw new NativeTypeError(
-      "Isolated SSR renderer renderToReadableStream must be a non-proxy function data property",
-    );
-  }
-
-  let react: unknown;
-  if (hasReact) {
-    const reactDescriptor = getOwnPropertyDescriptor(renderer, "react");
-    react = reactDescriptor && "value" in reactDescriptor ? reactDescriptor.value : undefined;
-    if (
-      !reactDescriptor?.enumerable ||
-      react === null ||
-      typeof react !== "object" ||
-      isProxy(react) ||
-      typeof (getOwnPropertyDescriptor(react, "createElement")?.value) !== "function"
-    ) {
-      throw new NativeTypeError(
-        "Isolated SSR renderer react must be a non-proxy React namespace data property",
-      );
-    }
-  }
-
-  return objectFreeze({
-    createElement: createElementDescriptor.value as IsolatedSsrRenderer["createElement"],
-    renderToReadableStream: renderDescriptor.value as IsolatedSsrRenderer["renderToReadableStream"],
-    ...(hasReact ? { react } : {}),
-  });
-}
-
-/** The renderer of the React that the host prepared. It loads before any project module. */
-async function initializeReactRenderer(moduleUrl: string): Promise<Readonly<IsolatedSsrRenderer>> {
-  try {
-    const { createReactSsrRendererFactory } = await import(
-      "#veryfront/extensions/rendering/react-ssr-renderer.ts"
-    );
-    const modules = await withImportContextReset(moduleUrl, (address) => import(address));
-    return snapshotIsolatedSsrRenderer(createReactSsrRendererFactory(modules)());
-  } catch (cause) {
-    throw rendererBoundaryError("import", cause);
-  }
-}
-
-async function initializeIsolatedSsrRenderer(): Promise<Readonly<IsolatedSsrRenderer>> {
-  if (reactModuleUrl !== null) return await initializeReactRenderer(reactModuleUrl);
-  const moduleUrl = isolatedSsrRendererModuleUrl;
-  if (moduleUrl === null) {
-    throw new NativeError(
-      "Missing isolated SSR renderer extension. Install and register @veryfront/ext-react-ssr",
-    );
-  }
-
-  let rendererModule: unknown;
-  try {
-    rendererModule = await withImportContextReset(moduleUrl, (address) => import(address));
-  } catch (cause) {
-    throw rendererBoundaryError("import", cause);
-  }
-
-  if (
-    rendererModule === null ||
-    typeof rendererModule !== "object" ||
-    isProxy(rendererModule)
-  ) {
-    throw new NativeTypeError("Isolated SSR renderer extension must export a module object");
-  }
-  const moduleRecord = rendererModule as Record<string, unknown>;
-  const moduleKeys = objectKeys(moduleRecord);
-  const moduleReflectedKeys = ownKeys(moduleRecord);
-  if (
-    moduleKeys.length !== 1 ||
-    moduleKeys[0] !== "createIsolatedSsrRenderer" ||
-    moduleReflectedKeys.length !== 2 ||
-    moduleReflectedKeys[0] !== "createIsolatedSsrRenderer" ||
-    moduleReflectedKeys[1] !== Symbol.toStringTag
-  ) {
-    throw new NativeTypeError(
-      'Isolated SSR renderer extension must export only "createIsolatedSsrRenderer"',
-    );
-  }
-  const factoryDescriptor = getOwnPropertyDescriptor(
-    moduleRecord,
-    "createIsolatedSsrRenderer",
-  );
-  if (
-    !factoryDescriptor?.enumerable ||
-    !("value" in factoryDescriptor) ||
-    typeof factoryDescriptor.value !== "function" ||
-    isProxy(factoryDescriptor.value)
-  ) {
-    throw new NativeTypeError(
-      "Isolated SSR renderer extension factory must be a non-proxy function data property",
-    );
-  }
-
-  let renderer: unknown;
-  try {
-    renderer = apply(factoryDescriptor.value, undefined, []);
-  } catch (cause) {
-    throw rendererBoundaryError("initialization", cause);
-  }
-  return snapshotIsolatedSsrRenderer(renderer);
-}
-
 function getIsolatedSsrRenderer(): Promise<Readonly<IsolatedSsrRenderer>> {
-  isolatedSsrRendererPromise ??= initializeIsolatedSsrRenderer();
+  isolatedSsrRendererPromise ??= initializeIsolatedSsrRenderer({
+    reactModuleUrl,
+    isolatedSsrRendererModuleUrl,
+  });
   return isolatedSsrRendererPromise;
 }
 
 // ---------------------------------------------------------------------------
 // Trusted Control-Channel Request Snapshots
 // ---------------------------------------------------------------------------
-
-function snapshotWorkEnvironment(value: unknown): ProjectWorkEnvironment {
-  const record = requireRecordShape(
-    value,
-    [],
-    ["projectId", "projectSlug", "environmentId"],
-    "environment",
-  );
-  const read = (key: keyof ProjectWorkEnvironment): string | undefined =>
-    snapshotOptionalString(record, key, MAX_WORKER_REQUEST_ID_CHARS);
-  const projectId = read("projectId");
-  const projectSlug = read("projectSlug");
-  const environmentId = read("environmentId");
-  return {
-    ...(projectId === undefined ? {} : { projectId }),
-    ...(projectSlug === undefined ? {} : { projectSlug }),
-    ...(environmentId === undefined ? {} : { environmentId }),
-  };
-}
-
-function snapshotWorkKind(value: unknown): ProjectWorkKind {
-  for (let index = 0; index < PROJECT_WORK_KINDS.length; index++) {
-    if (value === PROJECT_WORK_KINDS[index]) return PROJECT_WORK_KINDS[index]!;
-  }
-  return invalidWorkerRequest("kind");
-}
-
-function snapshotRunWorkRequest(cloned: unknown, envelope: DataRecord): RunWorkRequest {
-  const sourceIntegrationPolicy = snapshotRequiredSourceIntegrationPolicy(envelope);
-  const request = requireRecordShape(
-    cloned,
-    ["type", "id", "kind", "module", "input", "timeoutMs", "sourceIntegrationPolicy"],
-    ["projectEnv", "environment", "skills", "consoleLevelMask"],
-    "payload",
-  );
-  const kind = snapshotWorkKind(readDataProperty(request, "kind"));
-  const input = requireString(readDataProperty(request, "input"), "input", MAX_SAFE_INTEGER);
-  if (byteLengthOf(encodeUtf8(input)) > MAX_PROJECT_WORK_JSON_BYTES) {
-    return invalidWorkerRequest("input");
-  }
-  const timeoutMs = readDataProperty(request, "timeoutMs");
-  if (typeof timeoutMs !== "number" || !numberIsSafeInteger(timeoutMs) || timeoutMs <= 0) {
-    return invalidWorkerRequest("timeoutMs");
-  }
-  const projectEnv = readOptionalDataProperty(request, "projectEnv");
-  const environment = readOptionalDataProperty(request, "environment");
-  return {
-    type: "run-work",
-    id: requireString(readDataProperty(request, "id"), "id", MAX_WORKER_REQUEST_ID_CHARS, false),
-    kind,
-    module: snapshotPreparedWorkerModule(readDataProperty(request, "module")),
-    input,
-    timeoutMs,
-    sourceIntegrationPolicy,
-    projectEnv: snapshotProjectEnv(projectEnv.present ? projectEnv.value : undefined),
-    ...(environment.present && environment.value !== undefined
-      ? { environment: snapshotWorkEnvironment(environment.value) }
-      : {}),
-    ...snapshotWorkerSkillCatalogField(request),
-    consoleLevelMask: snapshotConsoleLevelMask(request),
-  };
-}
 
 /**
  * Synchronously detach and validate one control-port request before it can be
@@ -912,13 +661,6 @@ async function serializeResponse(
 // ---------------------------------------------------------------------------
 // SSR Stream Credits
 // ---------------------------------------------------------------------------
-
-const WORKER_SSR_OUTPUT_BYTE_LIMIT_ERROR = new NativeError(
-  "Isolated SSR output exceeded its byte boundary",
-);
-const WORKER_SSR_OUTPUT_CHUNK_LIMIT_ERROR = new NativeError(
-  "Isolated SSR output exceeded its chunk boundary",
-);
 
 function closeForSSRProtocolViolation(): void {
   try {
@@ -1459,105 +1201,6 @@ async function handleRenderSSR(
   );
 }
 
-interface FixedUint8View {
-  readonly buffer: ArrayBuffer;
-  readonly byteOffset: number;
-  readonly byteLength: number;
-}
-
-function inspectFixedUint8View(value: unknown): FixedUint8View {
-  if (
-    value === null ||
-    typeof value !== "object" ||
-    isProxy(value) ||
-    getPrototypeOf(value) !== uint8ArrayPrototype ||
-    !typedArrayBufferGetter ||
-    !typedArrayByteLengthGetter ||
-    !typedArrayByteOffsetGetter ||
-    !arrayBufferByteLengthGetter
-  ) {
-    throw new NativeTypeError("SSR renderer emitted a non-native byte chunk");
-  }
-
-  const buffer = apply(typedArrayBufferGetter, value, []) as unknown;
-  if (
-    buffer === null ||
-    typeof buffer !== "object" ||
-    getPrototypeOf(buffer) !== arrayBufferPrototype
-  ) {
-    throw new NativeTypeError("SSR renderer emitted a shared byte chunk");
-  }
-  if (
-    arrayBufferResizableGetter &&
-    apply(arrayBufferResizableGetter, buffer, []) === true
-  ) {
-    throw new NativeTypeError("SSR renderer emitted a resizable byte chunk");
-  }
-
-  const byteOffset = apply(typedArrayByteOffsetGetter, value, []) as number;
-  const byteLength = apply(typedArrayByteLengthGetter, value, []) as number;
-  const bufferByteLength = apply(arrayBufferByteLengthGetter, buffer, []) as number;
-  if (
-    !numberIsSafeInteger(byteOffset) ||
-    !numberIsSafeInteger(byteLength) ||
-    byteOffset < 0 ||
-    byteLength < 0 ||
-    byteOffset > bufferByteLength ||
-    byteLength > bufferByteLength - byteOffset
-  ) {
-    throw new NativeTypeError("SSR renderer emitted an invalid byte view");
-  }
-  return {
-    buffer: buffer as ArrayBuffer,
-    byteOffset,
-    byteLength,
-  };
-}
-
-function copyTightSSRFrame(
-  source: FixedUint8View,
-  relativeOffset: number,
-  byteLength: number,
-): Uint8Array {
-  if (
-    byteLength <= 0 ||
-    byteLength > MAX_WORKER_SSR_CHUNK_BYTES ||
-    relativeOffset < 0 ||
-    relativeOffset > source.byteLength ||
-    byteLength > source.byteLength - relativeOffset
-  ) {
-    throw new NativeTypeError("Invalid isolated SSR frame slice");
-  }
-  const sourceSlice = new NativeUint8Array(
-    source.buffer,
-    source.byteOffset + relativeOffset,
-    byteLength,
-  );
-  const frame = new NativeUint8Array(byteLength);
-  apply(setBytes, frame, [sourceSlice]);
-
-  const frameBuffer = typedArrayBufferGetter
-    ? apply(typedArrayBufferGetter, frame, []) as ArrayBuffer
-    : undefined;
-  const frameOffset = typedArrayByteOffsetGetter
-    ? apply(typedArrayByteOffsetGetter, frame, []) as number
-    : -1;
-  const frameBufferBytes = frameBuffer && arrayBufferByteLengthGetter
-    ? apply(arrayBufferByteLengthGetter, frameBuffer, []) as number
-    : -1;
-  if (
-    !frameBuffer ||
-    getPrototypeOf(frameBuffer) !== arrayBufferPrototype ||
-    frameOffset !== 0 ||
-    frameBufferBytes !== byteLength ||
-    (arrayBufferResizableGetter &&
-      apply(arrayBufferResizableGetter, frameBuffer, []) === true)
-  ) {
-    throw new NativeError("Unable to allocate a fixed isolated SSR frame");
-  }
-  return frame;
-}
-
 async function sendStreamFrame(
   execution: SSRExecutionContext,
   frame: Uint8Array,
@@ -1566,7 +1209,7 @@ async function sendStreamFrame(
   const nextSequence = sequence + 1;
   const credit = waitForStreamCredit(execution, nextSequence);
   try {
-    const buffer = apply(typedArrayBufferGetter!, frame, []) as ArrayBuffer;
+    const buffer = frameBuffer(frame);
     const message: WorkerStreamFrame = {
       type: "stream-frame",
       id: execution.id,
@@ -1582,85 +1225,6 @@ async function sendStreamFrame(
     throw error;
   }
   await credit;
-}
-
-/**
- * Bound framework-owned SSR retention after the renderer yields each source chunk.
- *
- * This worker shares a process with the renderer and project code. Either may
- * therefore allocate a large value before the framework can observe,
- * split, account, cancel, or release it. A hard pre-allocation memory boundary
- * requires process/container isolation rather than a same-process Worker.
- */
-async function consumeSSRByteStream(
-  stream: ReadableStream<Uint8Array>,
-  onFrame: (frame: Uint8Array) => Promise<void> | void,
-): Promise<number> {
-  const reader = apply(
-    readableStreamGetReader,
-    stream,
-    [],
-  ) as ReadableStreamDefaultReader<Uint8Array>;
-  let completed = false;
-  let outputBytes = 0;
-  let outputFrames = 0;
-  let sourceChunks = 0;
-
-  try {
-    while (true) {
-      const { done, value } = await apply(
-        readableStreamReaderRead,
-        reader,
-        [],
-      ) as ReadableStreamReadResult<Uint8Array>;
-      if (done) {
-        completed = true;
-        return outputBytes;
-      }
-
-      sourceChunks += 1;
-      if (sourceChunks > MAX_WORKER_SSR_OUTPUT_CHUNKS) {
-        throw WORKER_SSR_OUTPUT_CHUNK_LIMIT_ERROR;
-      }
-      const source = inspectFixedUint8View(value);
-      if (source.byteLength > MAX_WORKER_SSR_OUTPUT_BYTES - outputBytes) {
-        throw WORKER_SSR_OUTPUT_BYTE_LIMIT_ERROR;
-      }
-      outputBytes += source.byteLength;
-
-      let offset = 0;
-      while (offset < source.byteLength) {
-        outputFrames += 1;
-        if (outputFrames > MAX_WORKER_SSR_OUTPUT_CHUNKS) {
-          throw WORKER_SSR_OUTPUT_CHUNK_LIMIT_ERROR;
-        }
-        const frameBytes = Math.min(
-          MAX_WORKER_SSR_CHUNK_BYTES,
-          source.byteLength - offset,
-        );
-        const frame = copyTightSSRFrame(source, offset, frameBytes);
-        await onFrame(frame);
-        offset += frameBytes;
-      }
-    }
-  } finally {
-    if (!completed) {
-      try {
-        await (apply(
-          readableStreamReaderCancel,
-          reader,
-          ["Isolated SSR rendering stopped"],
-        ) as Promise<void>);
-      } catch {
-        // The worker request failure remains authoritative.
-      }
-    }
-    try {
-      apply(readableStreamReaderReleaseLock, reader, []);
-    } catch {
-      // The worker request failure remains authoritative.
-    }
-  }
 }
 
 /**
@@ -2061,7 +1625,7 @@ async function sendRouteStreamChunk(
       chunk: frame,
     };
     state.sequence += 1;
-    sendControlMessage(message, [apply(typedArrayBufferGetter!, frame, []) as ArrayBuffer]);
+    sendControlMessage(message, [frameBuffer(frame)]);
     offset += frameBytes;
   }
 }

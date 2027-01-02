@@ -572,7 +572,9 @@ export function normalizeExtensionPackageJson(input: {
   const dependencies: Record<string, string> = {};
   for (const [name, version] of Object.entries(pkg.dependencies ?? {})) {
     if (name.startsWith("@deno/shim-")) {
-      dependencies[name] = version;
+      // Pin DNT's range to the root package's exact version, so an install
+      // shares one copy and startup loads it once.
+      dependencies[name] = version.replace(/^[\^~]/, "");
     }
   }
   for (

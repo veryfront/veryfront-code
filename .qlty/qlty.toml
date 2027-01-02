@@ -139,3 +139,10 @@ match.file_patterns = [
   "**/__fixtures__/**",
 ]
 set.ignored = true
+
+# Package-target validation enumerates percent-encoded path segments explicitly
+# so it can reject traversal and node_modules without decoding user input.
+[[triage]]
+match.rules = ["radarlint-js:typescript:S5843"]
+match.file_patterns = ["src/config/loader-package-target.ts"]
+set.ignored = true

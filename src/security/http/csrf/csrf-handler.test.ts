@@ -1,6 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  __resetLogRecordEmitterForTests,
+  __subscribeLogRecordEmitter,
+} from "#veryfront/utils/logger/logger.ts";
 import { CsrfHandler } from "./csrf-handler.ts";
 import { generateCsrfToken } from "../../csrf/helpers.ts";
 import { deriveSecurityContext } from "../config.ts";
@@ -485,6 +489,38 @@ describe("security/http/csrf/csrf-handler", () => {
       );
       assertEquals(body.includes("csrfMutationHeaders"), false);
       assertEquals(body.includes("security.csrf"), false);
+    });
+
+    it("tells the operator once how to satisfy the check, without configuration detail", async () => {
+      const ctx = createCtx();
+      ctx.securityConfig = deriveSecurityContext(
+        { security: { csrf: { cookieName: "my_csrf", headerName: "x-my-csrf" } } },
+        { productionDefaults: true },
+      ).securityConfig;
+      const reporting = new CsrfHandler();
+      const messages: string[] = [];
+      __resetLogRecordEmitterForTests();
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+        if (entry.level === "warn") messages.push(entry.message);
+      });
+      try {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await reporting.handle(
+            new Request("https://acme.example.test/api/private-path", { method: "POST" }),
+            ctx,
+          );
+        }
+      } finally {
+        unsubscribe();
+        __resetLogRecordEmitterForTests();
+      }
+      assertEquals(messages.length, 1);
+      for (const hint of ["csrfMutationHeaders", "Authorization header", "excludePaths"]) {
+        assertEquals(messages[0]?.includes(hint), true, hint);
+      }
+      for (const detail of ["my_csrf", "x-my-csrf", "private-path"]) {
+        assertEquals(messages[0]?.includes(detail), false, detail);
+      }
     });
 
     it("names the issued HTTP cookie, configured header and helper in the local 403 body", async () => {

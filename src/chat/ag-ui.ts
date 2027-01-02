@@ -24,6 +24,7 @@ import {
   isCommentOnlySseFrame,
   MAX_SSE_FRAME_CHARS,
   normalizeNewlines,
+  pendingSseSeparatorLength,
   splitSseFrames,
 } from "#veryfront/utils/sse-frames.ts";
 import type { ChatUiMessage, ChatUiMessagePart } from "./types.ts";
@@ -1396,7 +1397,7 @@ export function decodeAgUiSseChunk(
   const normalized = normalizeNewlines(completeInput);
   const { frames, remainder } = splitSseFrames(normalized);
   const nextRemainder = `${remainder}${hasTrailingCarriageReturn ? "\r" : ""}`;
-  if (nextRemainder.length > state.maxFrameChars) {
+  if (remainder.length - pendingSseSeparatorLength(remainder) > state.maxFrameChars) {
     state.remainder = "";
     throw new RangeError(
       `AG-UI SSE maximum frame size of ${state.maxFrameChars} characters exceeded`,

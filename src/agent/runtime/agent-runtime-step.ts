@@ -462,6 +462,7 @@ export async function prepareAgentRuntimeStep(
   const toolExposureState = input.toolExposureState ?? createToolExposureState();
   if (input.toolExposureCheckpoint) {
     const restoredState = restoreToolExposureState(input.toolExposureCheckpoint, tools);
+    toolExposureState.restoredToolNames = [...restoredState.loadedToolNames];
     toolExposureState.loadedToolNames.clear();
     for (const toolName of restoredState.loadedToolNames) {
       toolExposureState.loadedToolNames.add(toolName);

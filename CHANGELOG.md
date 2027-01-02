@@ -121,7 +121,11 @@ Affected exports
 - `./tool#traceHostTools export-removed`
 - `./tool#TraceHostToolsOptions export-removed`
 
-### Breaking: Seven entry points export only promised names
+## 0.1.1302 - 2027-01-02
+
+### Breaking
+
+#### Seven entry points export only promised names
 
 `veryfront/chat`, `veryfront/integrations`, `veryfront/mcp`, `veryfront/oauth`,
 `veryfront/schedule`, `veryfront/task` and `veryfront/webhook` no longer export
@@ -219,6 +223,32 @@ Affected exports
 - `./webhook#prepareWebhookInvocation export-removed`
 - `./webhook#WebhookDiscoveryOptions export-removed`
 - `./webhook#WebhookDiscoveryResult export-removed`
+
+### Changed
+
+#### Six partial updates use PATCH
+
+`updateAgent`, `updateTool`, `updatePrompt`, `updateSkill`,
+`updateProjectResource` and `updateUploadGrant` now send PATCH. Their arguments
+and return types stay the same. `updateUploadGrants` still uses PUT to replace
+the full list.
+
+If you use a custom transport or proxy, allow PATCH for these routes and check
+your retry policy. With retries enabled, the default transport retries PATCH
+only on 429 unless the request has an idempotency key or is marked safe to
+replay. `createApiConfig` keeps automatic retries disabled.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed` (declaration order only)
+
+#### `createAgUiHandler` streams frames that AG-UI clients can read
+
+Each frame now carries the AG-UI `type` and the fields the protocol requires.
+SSE `event:` names stay the same, and Veryfront chat hooks need no change. Check
+code that parses the raw stream: in `ToolCallResult`, `content` is now always a
+string, with JSON for a structured result. `RuntimeEventRecorded` now has the
+`type` value `CUSTOM` and its earlier type as `name`.
 
 ## 0.1.1301 - 2027-01-01
 
@@ -574,20 +604,20 @@ Approved breaks:
 Update imports from `veryfront/oauth` to use these names. The old names have
 no aliases. Service IDs, scopes, routes and token storage are unchanged.
 
-| Old name | New name |
-| --- | --- |
-| `calendarConfig` | `googleCalendarConfig` |
-| `driveConfig` | `googleDriveConfig` |
-| `sheetsConfig` | `googleSheetsConfig` |
-| `docsGoogleConfig` | `googleDocsConfig` |
-| `gmailConfig` | `googleGmailConfig` |
-| `outlookConfig` | `microsoftOutlookConfig` |
-| `teamsConfig` | `microsoftTeamsConfig` |
-| `oneDriveConfig` | `microsoftOneDriveConfig` |
+| Old name           | New name                    |
+| ------------------ | --------------------------- |
+| `calendarConfig`   | `googleCalendarConfig`      |
+| `driveConfig`      | `googleDriveConfig`         |
+| `sheetsConfig`     | `googleSheetsConfig`        |
+| `docsGoogleConfig` | `googleDocsConfig`          |
+| `gmailConfig`      | `googleGmailConfig`         |
+| `outlookConfig`    | `microsoftOutlookConfig`    |
+| `teamsConfig`      | `microsoftTeamsConfig`      |
+| `oneDriveConfig`   | `microsoftOneDriveConfig`   |
 | `sharePointConfig` | `microsoftSharePointConfig` |
-| `jiraConfig` | `atlassianJiraConfig` |
+| `jiraConfig`       | `atlassianJiraConfig`       |
 | `confluenceConfig` | `atlassianConfluenceConfig` |
-| `bitbucketConfig` | `atlassianBitbucketConfig` |
+| `bitbucketConfig`  | `atlassianBitbucketConfig`  |
 
 `veryfront/index.client` remains available for browser and SSR consumers.
 

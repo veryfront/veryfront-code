@@ -197,7 +197,7 @@ export function loadHandlerModule(options: LoadHostModuleOptions): Promise<APIRo
       try {
         const module = await getProjectBuildLimiter().run(
           buildProjectKey(projectDir),
-          ({ analyze }) =>
+          ({ analyze, signal }) =>
             loadModule({
               modulePath,
               projectDir,
@@ -206,6 +206,7 @@ export function loadHandlerModule(options: LoadHostModuleOptions): Promise<APIRo
               config,
               allowHostTypeScriptConfigReads: true,
               analyze,
+              signal,
             }),
         );
         return extractAPIRouteHandlers(module);
@@ -444,7 +445,7 @@ function buildGivingWay(
   signal: AbortSignal,
 ): Promise<BuiltModule> {
   const wait = () => giveWay(signal);
-  return build(withGiveWay(analyze, wait), takeTurns(wait));
+  return build(withGiveWay(analyze, wait), signal, takeTurns(wait));
 }
 
 function prepareWorkerModule(
@@ -498,7 +499,7 @@ function prepareWorkerModule(
             ({ analyze, signal }) =>
               waitForOthers
                 ? buildGivingWay(build, analyze, waitForOthers, signal)
-                : build(analyze),
+                : build(analyze, signal),
             startedAt,
           ));
         // Not part of the build: requests with and without an environment share one.
@@ -579,6 +580,8 @@ interface ModuleLoadOptions {
   decoratorOptions?: TypeScriptDecoratorOptions;
   allowHostTypeScriptConfigReads: boolean;
   analyze: SourceAnalyzer;
+  /** Aborts when the build runs out of time. */
+  signal: AbortSignal;
 }
 
 async function loadModule(args: ModuleLoadOptions): Promise<APIRoute> {
@@ -2708,6 +2711,7 @@ async function loadAndTranspileModule(options: ModuleLoadOptions): Promise<APIRo
     decoratorOptions,
     allowHostTypeScriptConfigReads,
     analyze,
+    signal,
   } = options;
   const source = await buildTranspiledModuleSource({
     modulePath,
@@ -2717,7 +2721,7 @@ async function loadAndTranspileModule(options: ModuleLoadOptions): Promise<APIRo
     resolvedDecoratorOptions: decoratorOptions,
     allowHostTypeScriptConfigReads,
     frameworkLinkage: "host",
-  }, (build) => build(analyze));
+  }, (build) => build(analyze, signal));
   return await loadModuleFromCode(
     source,
     fs,
@@ -2892,6 +2896,7 @@ function buildTranspiledModuleSourceUncached(options: {
         acceptVariableKeys: acceptVariableKeys &&
           await isProjectOwnFile(sourceSnapshot, resolvedPath),
       }).catch(recordProjectRejection(sourceSnapshot, resolvedPath));
+      sourceSnapshot.readAhead(importedProjectFiles(sourceScan, resolvedPath, projectDir));
       await validateBundledLocalWorkerEntries({
         sourceSnapshot,
         projectDir,
@@ -2941,6 +2946,7 @@ function buildTranspiledModuleSourceUncached(options: {
             },
           ),
         }).catch(recordProjectRejection(sourceSnapshot, filePath));
+        sourceSnapshot.readAhead(importedProjectFiles(scan, filePath, projectDir));
         await validateBundledLocalWorkerEntries({
           sourceSnapshot,
           projectDir,
@@ -3367,7 +3373,11 @@ async function transpiledModuleSourceKey(
   return `${scope[0]}${REUSE_KEY_SEPARATOR}${digest}`;
 }
 
-type ModuleBuild = (analyze: SourceAnalyzer, takeTurn?: TakeTurn) => Promise<BuiltModule>;
+type ModuleBuild = (
+  analyze: SourceAnalyzer,
+  signal: AbortSignal,
+  takeTurn?: TakeTurn,
+) => Promise<BuiltModule>;
 /**
  * Runs a build in a place of its project, or refuses to start it. Its limit
  * counts from `startedAt`, when the request for the module began.
@@ -3542,9 +3552,9 @@ async function startSharedBuild(options: {
   const kept = keep();
 
   try {
-    const result = await runBuild((analyze, takeTurn) => {
+    const result = await runBuild((analyze, signal, takeTurn) => {
       began = true;
-      const work = build(analyze, takeTurn);
+      const work = build(analyze, signal, takeTurn);
       work.then(resolve, fail);
       return work;
     }, startedAt);
@@ -3714,11 +3724,12 @@ async function buildTranspiledModuleSource(
   const scope = reusable || isPage && options.lasting
     ? reusedBuildScope(options, isPage)
     : undefined;
-  const build = async (analyze: SourceAnalyzer, takeTurn?: TakeTurn) => {
+  const build: ModuleBuild = async (analyze, signal, takeTurn) => {
     const readClock = startWorkClock(options.waits);
     return await buildFromSnapshot(
       await createProjectSourceSnapshot(options.projectDir, options.adapter, {
         maxFileBytes: options.background ? MAX_WORKER_MODULE_SOURCE_BYTES : undefined,
+        signal,
       }),
       async (sourceSnapshot) => {
         const stylesheets: CSSImportReference[] = [];
@@ -3771,6 +3782,8 @@ async function buildFromSnapshot(
     return await build(sourceSnapshot);
   } catch (error) {
     throw sourceSnapshot.hasFailedRead() ? markUnreadableSource(error) : error;
+  } finally {
+    sourceSnapshot.stopReadingAhead();
   }
 }
 
@@ -3789,6 +3802,34 @@ async function importedFile<T extends { path: string }>(
     /* expected: loading this path fails with the same error */
     return imported;
   }
+}
+
+const MODULE_ENDINGS = new Set([...FILE_EXTENSIONS, ".json", ".md", ".mdx"]);
+
+/**
+ * The paths a module's relative and `@/` imports name. The bundler resolves a
+ * module's imports one after another, and each one reads the file it names, so
+ * a hosted project's files are read ahead together. Stylesheets and assets are
+ * left out.
+ */
+function importedProjectFiles(
+  scan: ValidatedModuleScan,
+  filePath: string,
+  projectDir: string,
+): string[] {
+  const root = pathHelper.resolve(projectDir);
+  const folder = pathHelper.dirname(filePath);
+  const paths: string[] = [];
+  for (const specifier of scan.specifiers) {
+    const isAlias = specifier.startsWith("@/");
+    if (!isAlias && !specifier.startsWith("./") && !specifier.startsWith("../")) continue;
+    const modulePath = modulePathOfSpecifier(isAlias ? specifier.slice(2) : specifier);
+    const path = pathHelper.resolve(isAlias ? root : folder, modulePath);
+    const ending = pathHelper.extname(path);
+    if (ending !== "" && !MODULE_ENDINGS.has(ending)) continue;
+    if (isWithinDirectory(root, path)) paths.push(path);
+  }
+  return paths;
 }
 
 async function readFileWithExtensions(

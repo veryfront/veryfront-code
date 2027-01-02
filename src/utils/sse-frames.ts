@@ -22,3 +22,27 @@ export function isCommentOnlySseFrame(raw: string): boolean {
     .split("\n")
     .every((line) => line.trim().length === 0 || line.trimStart().startsWith(":"));
 }
+
+/** Hold a trailing CR until the next chunk or EOF disambiguates it. */
+export function normalizeSseChunk(
+  text: string,
+  done: boolean,
+  state: { pendingCR: boolean },
+): string {
+  if (state.pendingCR) {
+    text = "\r" + text;
+    state.pendingCR = false;
+  }
+  if (!done && text.endsWith("\r")) {
+    text = text.slice(0, -1);
+    state.pendingCR = true;
+  }
+  return normalizeNewlines(text);
+}
+
+/** Exclude only a possible blank-line delimiter until the next chunk settles it. */
+export function pendingSseSeparatorLength(buffer: string): number {
+  if (buffer.endsWith("\r\n\r")) return 3;
+  if (buffer.endsWith("\r\n")) return 2;
+  return buffer.endsWith("\n") || buffer.endsWith("\r") ? 1 : 0;
+}

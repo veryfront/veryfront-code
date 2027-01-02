@@ -239,7 +239,7 @@ Keep a select and its options in the same client component if the options need i
 
 When a server page fails, a client-marked `error.tsx` can handle interactions independently. It receives a generic error in the browser. Call `reset()` to request a fresh server render.
 
-With RSC disabled, a server page does not hydrate its own client boundaries. Use a client page for whole-page interactivity in that mode.
+With RSC disabled, the browser can read the code of every App Router page and of the files it imports. Load private data in `getServerData`. A server page does not hydrate its own client boundaries. Use a client page for whole-page interactivity in that mode.
 
 Layout rendering now always uses the secure ESM path. If an existing
 configuration contains `experimental.esmLayouts: false`, remove that setting;

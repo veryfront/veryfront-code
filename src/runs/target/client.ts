@@ -21,6 +21,7 @@ import {
   isCommentOnlySseFrame,
   MAX_SSE_FRAME_CHARS,
   normalizeNewlines,
+  pendingSseSeparatorLength,
   splitSseFrames,
 } from "#veryfront/utils/sse-frames.ts";
 import { copyResponseBodyChunk, InvalidResponseBodyError } from "#veryfront/utils/response-body.ts";
@@ -454,10 +455,13 @@ async function* readFrames(
 ): AsyncGenerator<RunStreamFrame> {
   if (!response.body) return;
   let remainder = "";
-  function* complete(input: string): Generator<RunStreamFrame> {
+  function* complete(input: string, done = false): Generator<RunStreamFrame> {
     const split = splitSseFrames(normalizeNewlines(input));
     remainder = split.remainder;
-    if ([remainder, ...split.frames].some((raw) => raw.length > MAX_SSE_FRAME_CHARS)) {
+    if (
+      remainder.length - (done ? 0 : pendingSseSeparatorLength(remainder)) > MAX_SSE_FRAME_CHARS ||
+      split.frames.some((raw) => raw.length > MAX_SSE_FRAME_CHARS)
+    ) {
       throw API_CLIENT_ERROR.create({
         detail: `${operationId} sent an event-stream frame over ${MAX_SSE_FRAME_CHARS} characters`,
         status: 502,
@@ -477,7 +481,7 @@ async function* readFrames(
     if (held) remainder += "\r";
   }
   // At the end of the body a trailing CR is a line end in its own right.
-  yield* complete(remainder);
+  yield* complete(remainder, true);
 }
 
 /** Parse one SSE frame; a frame without data yields nothing. */

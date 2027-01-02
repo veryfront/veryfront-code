@@ -32,6 +32,7 @@ export {
   contentTypeForExtension,
   isAllowedReleaseAssetContentType,
   isValidContentHash,
+  LOCAL_RELEASE_ASSET_MANIFEST_PATH,
   RELEASE_ASSET_BASE_PATH,
   RELEASE_ASSET_CONTENT_TYPE_ALLOWLIST,
   RELEASE_ASSET_CONTENT_TYPES,

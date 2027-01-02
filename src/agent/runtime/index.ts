@@ -1,3 +1,20 @@
+import {
+  buildGeneratedAssistantMessage,
+  buildStreamFinishUsage,
+  getResponseFinishReason,
+  observeGeneratedAgentOutputSchemaRejection,
+  reconcileSuppressedProviderMetadata,
+} from "./generated-response.ts";
+import {
+  applyAgentWriteFinalResponseGuard,
+  didReloadProjectAgentWriteTool,
+} from "./agent-write-response-guard.ts";
+import {
+  AGENT_WRITE_FINAL_RESPONSE_EXCLUDED_TOOL_NAMES,
+  assembleRuntimeStepRequest,
+  resolveStepToolSchemaOptions,
+  shouldHideProjectToolAfterAgentWriteSuccess,
+} from "./step-request.ts";
 import { proxyInputGuidance, proxyUnknownToolGuidance } from "./tool-proxy-guidance.ts";
 import {
   cloneMessageForCommit,
@@ -102,7 +119,6 @@ import { privateJsonParse, privateJsonStringify } from "#veryfront/security/priv
 import {
   createPrivateReadableStream,
   enqueuePrivateStream,
-  getPrivateStreamReader,
 } from "#veryfront/security/private-stream.ts";
 
 import { chainPrivatePromise, createPrivateDeferred } from "#veryfront/security/private-promise.ts";
@@ -156,7 +172,6 @@ import {
   withSpan,
 } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { setActiveSpanAttributes as setOtelActiveSpanAttributes } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { convertToTextGenerationRuntimeRequestMessages } from "./text-generation-runtime-message-converter.ts";
 import { recordOversizedAttachmentsOnRefusal } from "./oversized-attachments.ts";
 import {
   attachProviderMetadata,
@@ -301,7 +316,6 @@ import {
   getRuntimeSourceIntegrationPolicy,
   getRuntimeToolExposureCheckpoint,
   getRuntimeToolExposureCheckpointPersister,
-  getRuntimeToolSchemaTarget,
   isRuntimeToolExposureCheckpointPersistenceRequired,
   type ProviderReplayInvokeAgentToolName,
   resolveRuntimeToolLoading,
@@ -309,14 +323,11 @@ import {
 } from "./runtime-tool-config.ts";
 import {
   assertToolResultReaderNameAvailable,
-  canExposeToolResultReader,
   createActiveToolResultContext,
-  getRequiredRuntimeToolNames,
   getToolResultReaderReservedSlots,
   shouldBlockToolResultReadName,
   shouldHandleToolResultRead,
   toolResultReaderUnavailableError,
-  withToolResultReaderTool,
 } from "./tool-result-reader-exposure.ts";
 import {
   collectGeneratedParallelInvokeAgentToolCalls,
@@ -326,34 +337,13 @@ import {
   streamedSameTurnSkillDelegationOrder,
 } from "./parallel-delegation-calls.ts";
 
-const IntrinsicArrayFilter = Array.prototype.filter;
 const IntrinsicArraySome = Array.prototype.some;
-const IntrinsicSet = Set;
-const IntrinsicSetAdd = Set.prototype.add;
 const IntrinsicSetHas = Set.prototype.has;
 
 function intrinsicArraySome<T>(values: readonly T[], predicate: (value: T) => unknown): boolean {
   return IntrinsicReflectApply(IntrinsicArraySome, values, [predicate]) as boolean;
 }
 
-function collectVisibleToolNames(tools: readonly { name: string }[]): Set<string> {
-  const names = new IntrinsicSet<string>();
-  for (let index = 0; index < tools.length; index++) {
-    const tool = tools[index];
-    if (tool !== undefined) IntrinsicReflectApply(IntrinsicSetAdd, names, [tool.name]);
-  }
-  return names;
-}
-
-function filterVisibleProviderTools(
-  providerTools: readonly string[],
-  visibleToolNames: ReadonlySet<string>,
-): string[] {
-  return IntrinsicReflectApply(IntrinsicArrayFilter, providerTools, [
-    (toolName: string) =>
-      IntrinsicReflectApply(IntrinsicSetHas, visibleToolNames, [toolName]) as boolean,
-  ]) as string[];
-}
 import {
   applyProviderReplayCheckpointsToMessages,
   captureProviderReplayCheckpoint,
@@ -374,19 +364,12 @@ import {
   prepareTracedAgentRuntimeStep,
   resolveStepToolChoice,
   startsUserTurn,
-  withIntegrationToolDiscoveryStatus,
 } from "./agent-runtime-step.ts";
 import {
   buildStreamedAssistantMessage,
   isPersistedReasoningPart,
 } from "./streamed-assistant-message.ts";
-import {
-  type DeferredToolSummary,
-  flattenSystemInstructions,
-  hasRuntimeToolInventory,
-  withDeferredToolGroups,
-  withRuntimeToolInventory,
-} from "./tool-inventory.ts";
+import { flattenSystemInstructions } from "./tool-inventory.ts";
 import {
   type AgentRunRuntimeContext,
   captureAgentRunRuntimeContext,
@@ -523,27 +506,16 @@ import { createProjectRunInferenceModelResolver } from "./project-run-inference-
 import { resolveHostManagedModel } from "./host-model-resolver.ts";
 import { buildRuntimeUsageTraceAttributes, type RuntimeUsageTraceInput } from "./trace-usage.ts";
 import {
-  pickDefinedUsageFields,
-  RUNTIME_USAGE_OPTIONAL_TAIL_FIELDS,
-} from "#veryfront/provider/runtime-usage.ts";
-import {
   createToolExposureCheckpoint,
   createToolExposureState,
-  createToolSearchDefinition,
   isProxyDirectToolDefinition,
   TOOL_CALL_TOOL_NAME,
   TOOL_SEARCH_TOOL_NAME,
   type ToolExposureCheckpoint,
   type ToolExposurePlan,
 } from "./tool-exposure.ts";
-import { startupModelTools } from "./startup-model-tools.ts";
-import {
-  executeFrameworkToolSearch,
-  type FrameworkToolSearchResult,
-  readToolSearchArg,
-} from "./framework-tool-search.ts";
+import { executeFrameworkToolSearch, readToolSearchArg } from "./framework-tool-search.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
-import type { ToolResultContext } from "./tool-result-context.ts";
 import {
   type PermanentToolFailureRecord,
   permanentToolFailureRecordFor,
@@ -560,10 +532,6 @@ import {
   type TurnProviderRequestAdmission,
 } from "./served-request-budget.ts";
 import { resolveAdditiveReasoningOutputTokens } from "#veryfront/runtime/model-call-context-request.ts";
-import {
-  readVeryfrontCloudModelFacts,
-  type VeryfrontCloudSurfaceId,
-} from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import { createAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
 import { GET_TOOL_RESULT_TOOL_NAME, readToolResultContext } from "./tool-result-context-tools.ts";
 
@@ -576,7 +544,6 @@ const ObjectGetOwnPropertyDescriptors = Object.getOwnPropertyDescriptors;
 const ObjectGetPrototypeOf = Object.getPrototypeOf;
 const ObjectSetPrototypeOf = Object.setPrototypeOf;
 const ObjectHasOwn = Object.hasOwn;
-const ObjectKeys = Object.keys;
 const ObjectValues = Object.values;
 const WeakMapGet = IntrinsicWeakMap.prototype.get;
 const WeakMapSet = IntrinsicWeakMap.prototype.set;
@@ -593,162 +560,10 @@ type DeferredRecoveryOutput =
   | { kind: "sse"; chunk: Uint8Array; isTextEvent: boolean }
   | { kind: "callback"; chunk: string };
 
-const OUTPUT_SCHEMA_REJECTION_ERROR_EVENT = {
-  type: "error",
-  error: "Agent output failed outputSchema validation",
-  code: "AGENT_OUTPUT_SCHEMA_VALIDATION_FAILED",
-} as const;
-
-async function observeGeneratedAgentOutputSchemaFailure(): Promise<void> {
-  const encoder = new PrivateTextEncoder();
-  const stream = observeRuntimeStream(createPrivateReadableStream<Uint8Array>({
-    start(controller) {
-      sendSSE(controller, encoder, OUTPUT_SCHEMA_REJECTION_ERROR_EVENT);
-      closeSSEStream(controller);
-    },
-  }));
-  const reader = getPrivateStreamReader(stream);
-  try {
-    while (!(await reader.read()).done) {
-      // Drain the synthetic stream so observeRuntimeStream mirrors the error event.
-    }
-  } finally {
-    reader.releaseLock();
-  }
-}
-
-async function observeGeneratedAgentOutputSchemaRejection(
-  messageId: string,
-  response: RuntimeGenerateTextResult,
-): Promise<void> {
-  await observeGeneratedAgentTurn(messageId, response);
-  await observeGeneratedAgentOutputSchemaFailure();
-}
-
-function buildGeneratedAssistantMessage(
-  response: RuntimeGenerateTextResult,
-  metadata: { id: string; timestamp: number },
-): Message {
-  const parts: MessagePart[] = [];
-  if (response.text) pushPrivateArray(parts, { type: "text", text: response.text });
-  const responseToolCalls = response.toolCalls ?? [];
-  for (let index = 0; index < responseToolCalls.length; index++) {
-    if (!ObjectHasOwn(responseToolCalls, index)) continue;
-    const toolCall = responseToolCalls[index]!;
-    pushPrivateArray(parts, {
-      type: `tool-${toolCall.toolName}`,
-      toolCallId: toolCall.toolCallId,
-      toolName: toolCall.toolName,
-      args: toolCall.input as Record<string, unknown>,
-    });
-  }
-  return attachProviderMetadata({
-    ...metadata,
-    role: "assistant",
-    parts,
-  }, response.providerMetadata);
-}
-
 function isFrameworkToolSearch(toolName: string, plan: ToolExposurePlan): boolean {
   return toolName === TOOL_SEARCH_TOOL_NAME &&
     isToolVisibleForStep(toolName, plan) &&
     !intrinsicArraySome(plan.authorized, (tool) => tool.name === toolName);
-}
-
-/**
- * The model and wire surface whose provider tool rules apply this step. A
- * built Veryfront Cloud model's own facts win; a model runtime without them
- * (an executor proxy) uses the target trusted preparation resolved only for
- * the same effective model. Per-request overrides keep their own provider rules.
- */
-function resolveStepToolSchemaOptions(
-  config: AgentConfig,
-  languageModel: ModelRuntime,
-  effectiveModel: string,
-): { toolSchemaModel?: string; wireSurface?: VeryfrontCloudSurfaceId } {
-  const surface = readVeryfrontCloudModelFacts(languageModel)?.surface;
-  if (surface !== undefined) return { wireSurface: surface };
-  const target = getRuntimeToolSchemaTarget(config);
-  if (target?.model === undefined || target.model !== effectiveModel) return {};
-  return target.wireSurface === undefined
-    ? { toolSchemaModel: target.model }
-    : { toolSchemaModel: target.model, wireSurface: target.wireSurface };
-}
-
-type RuntimeStepRequestInput = {
-  messages: Message[];
-  plan: ToolExposurePlan;
-  toolResultContext: ToolResultContext | undefined;
-  supportsToolCalling: boolean;
-  agentWriteFinalResponseToolGuardEnabled: boolean;
-  providerTools: Parameters<typeof filterVisibleProviderTools>[0];
-  model: string;
-  languageModel: ModelRuntime;
-  /** Provider tool-schema rules for this step's model and wire surface. */
-  toolSchemaOptions: ReturnType<typeof resolveStepToolSchemaOptions>;
-  broadCatalog: boolean;
-  baseSystemPrompt: Parameters<typeof synchronizeRuntimeToolInventory>[0];
-  integrationToolDiscovery: Parameters<typeof withIntegrationToolDiscoveryStatus>[1];
-  runRuntimeContext: Parameters<typeof withAgentRunRuntimeContext>[1];
-  /** Authored startup tools provider schema capping must keep. */
-  bootstrapToolNames: readonly string[];
-};
-
-/** Assemble the exact provider request one model step would send for a plan and messages. */
-function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
-  const exposeToolResultReader = canExposeToolResultReader({
-    plan: input.plan,
-    context: input.toolResultContext,
-  });
-  const tools = withToolResultReaderTool(input.plan.visible, exposeToolResultReader);
-  const visibleToolNames = collectVisibleToolNames(tools);
-  const stepProviderTools = input.supportsToolCalling &&
-      !input.agentWriteFinalResponseToolGuardEnabled
-    ? filterVisibleProviderTools(input.providerTools, visibleToolNames)
-    : [];
-  const modelTools = startupModelTools(tools, input.plan.bootstrapToolNames);
-  const runtimeTools = convertToolsToRuntimeTools(modelTools, {
-    model: input.model,
-    ...input.toolSchemaOptions,
-    providerTools: stepProviderTools,
-    requiredToolNames: getRequiredRuntimeToolNames(
-      exposeToolResultReader,
-      input.bootstrapToolNames,
-    ),
-  });
-  const deferred = input.agentWriteFinalResponseToolGuardEnabled
-    ? filterPrivateArray(
-      input.plan.deferred,
-      (tool) => shouldHideProjectToolAfterAgentWriteSuccess(tool.name),
-    )
-    : input.plan.deferred;
-  const systemPrompt = withIntegrationToolDiscoveryStatus(
-    synchronizeRuntimeToolInventory(input.baseSystemPrompt, runtimeTools, deferred, {
-      proxy: input.plan.proxy,
-    }),
-    input.integrationToolDiscovery,
-  );
-  // A standalone agent has no hosted inventory. Add its map to this request only
-  // so the next step rebuilds it from the tools that are still deferred.
-  const providerPrompt = input.broadCatalog && runtimeTools &&
-      ObjectHasOwn(runtimeTools, TOOL_SEARCH_TOOL_NAME) &&
-      !hasRuntimeToolInventory(input.baseSystemPrompt)
-    ? withDeferredToolGroups(systemPrompt, deferred, ObjectKeys(runtimeTools), {
-      proxy: input.plan.proxy,
-    })
-    : systemPrompt;
-  return {
-    tools,
-    runtimeTools,
-    systemPrompt,
-    providerSystemPrompt: withAgentRunRuntimeContext(providerPrompt, input.runRuntimeContext),
-    // A server-local runtime fetches attachments from this machine, where a
-    // loopback or private-network URL resolves; only a remote provider needs
-    // the URL to be reachable from the internet.
-    providerMessages: convertToTextGenerationRuntimeRequestMessages(input.messages, {
-      requireInternetReachableAttachments: !isLocalModelRuntime(input.languageModel),
-    }),
-  };
 }
 
 function toolNotVisibleError(toolName: string): string {
@@ -877,114 +692,6 @@ function proxyToolTarget(name: string, args: Record<string, unknown>, plan: Tool
     !IntrinsicReflectApply(IntrinsicSetHas, plan.loadedToolNames, [target])
   ) return undefined;
   return { name: target, input: input as Record<string, unknown>, definition };
-}
-
-function buildStreamFinishUsage(
-  usage: AgentResponse["usage"],
-): Record<string, unknown> | undefined {
-  if (!usage) {
-    return undefined;
-  }
-
-  return {
-    inputTokens: usage.promptTokens,
-    outputTokens: usage.completionTokens,
-    totalTokens: usage.totalTokens,
-    ...pickDefinedUsageFields(usage, RUNTIME_USAGE_OPTIONAL_TAIL_FIELDS),
-  };
-}
-
-function getResponseFinishReason(response: AgentResponse): string | undefined {
-  const finishReason = response.metadata?.finishReason;
-  return typeof finishReason === "string" && finishReason.length > 0 ? finishReason : undefined;
-}
-
-const agentWriteArraySort = Array.prototype.sort;
-const agentWriteApply = Reflect.apply;
-
-const AGENT_WRITE_FINAL_RESPONSE_EXCLUDED_TOOL_NAMES = createPrivateSet([
-  "create_agent",
-  "update_agent",
-]);
-
-function shouldHideProjectToolAfterAgentWriteSuccess(toolName: string): boolean {
-  return AGENT_WRITE_FINAL_RESPONSE_EXCLUDED_TOOL_NAMES.has(toolName);
-}
-
-function didReloadProjectAgentWriteTool(result: FrameworkToolSearchResult): boolean {
-  if (result.loadedCount === 0) return false;
-  return somePrivateArray(
-    result.matches as readonly { name: string; status: string }[],
-    (match) => match.status === "loaded" && shouldHideProjectToolAfterAgentWriteSuccess(match.name),
-  );
-}
-
-function compareToolNames(left: { name: string }, right: { name: string }): number {
-  return left.name < right.name ? -1 : left.name > right.name ? 1 : 0;
-}
-
-function applyAgentWriteFinalResponseGuard(
-  plan: ToolExposurePlan,
-  options: { reloadable: boolean },
-): ToolExposurePlan {
-  const keep = (tool: { name: string }) => !shouldHideProjectToolAfterAgentWriteSuccess(tool.name);
-  for (const toolName of plan.loadedToolNames) {
-    if (shouldHideProjectToolAfterAgentWriteSuccess(toolName)) {
-      plan.loadedToolNames.delete(toolName);
-    }
-  }
-  if (options.reloadable) {
-    const guardedTools = filterPrivateArray(plan.authorized, (tool) => !keep(tool));
-    const visible = filterPrivateArray(plan.visible, keep);
-    const deferredByName = createPrivateMap<string, ToolExposurePlan["deferred"][number]>();
-    const deferredTools = concatPrivateArrays(plan.deferred, guardedTools);
-    for (let index = 0; index < deferredTools.length; index++) {
-      const tool = deferredTools[index]!;
-      deferredByName.set(tool.name, tool);
-    }
-    if (
-      guardedTools.length > 0 &&
-      !somePrivateArray(visible, (tool) => tool.name === TOOL_SEARCH_TOOL_NAME)
-    ) {
-      pushPrivateArray(visible, createToolSearchDefinition());
-    }
-    return {
-      ...plan,
-      bootstrapToolNames: createPrivateSet(
-        [...(plan.bootstrapToolNames ?? [])].filter((name) =>
-          !shouldHideProjectToolAfterAgentWriteSuccess(name)
-        ),
-      ),
-      visible: agentWriteApply(agentWriteArraySort, visible, [compareToolNames]),
-      deferred: agentWriteApply(agentWriteArraySort, [...deferredByName.values()], [
-        compareToolNames,
-      ]),
-    };
-  }
-  return {
-    ...plan,
-    authorized: filterPrivateArray(plan.authorized, keep),
-    visible: filterPrivateArray(plan.visible, keep),
-    deferred: filterPrivateArray(plan.deferred, keep),
-  };
-}
-
-function synchronizeRuntimeToolInventory(
-  systemPrompt: AgentSystem,
-  runtimeTools: Record<string, unknown> | undefined,
-  deferredTools: readonly DeferredToolSummary[] = [],
-  options: { proxy?: boolean } = {},
-): AgentSystem {
-  if (!hasRuntimeToolInventory(systemPrompt)) {
-    return systemPrompt;
-  }
-  const instructions = withRuntimeToolInventory(
-    systemPrompt,
-    Object.keys(runtimeTools ?? {}).sort(compareStrings),
-    deferredTools,
-    options,
-  );
-  return typeof systemPrompt === "string" ? flattenSystemInstructions(instructions) : instructions;
 }
 
 function parseToolResultJson(result: string): unknown {
@@ -6387,52 +6094,3 @@ const agentRuntimePrivateMethodNames = [
   "resolveMaxOutputTokens",
 ] as const;
 const agentRuntimePrivateMethods = ObjectGetOwnPropertyDescriptors(AgentRuntime.prototype);
-
-type ProviderMetadataReconciler = (input: {
-  providerMetadata: Record<string, unknown>;
-  suppressedToolCalls: readonly { id: string; name: string }[];
-  abortSignal?: AbortSignal;
-}) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined>;
-
-async function reconcileSuppressedProviderMetadata(
-  modelRuntime: ModelRuntime,
-  providerMetadata: Record<string, unknown> | undefined,
-  suppressedToolCalls: readonly { id: string; name: string }[],
-  hasSurvivingToolCalls: boolean,
-  abortSignal?: AbortSignal,
-): Promise<Record<string, unknown> | undefined> {
-  throwIfAborted(abortSignal);
-  if (providerMetadata === undefined || suppressedToolCalls.length === 0) {
-    return providerMetadata;
-  }
-
-  const reconcile = modelRuntime._reconcileProviderMetadata;
-  if (typeof reconcile !== "function") {
-    return undefined;
-  }
-
-  const reconciled = await (reconcile as ProviderMetadataReconciler).call(modelRuntime, {
-    providerMetadata,
-    suppressedToolCalls,
-    abortSignal,
-  });
-  throwIfAborted(abortSignal);
-  if (reconciled === undefined) {
-    if (!hasSurvivingToolCalls) {
-      return undefined;
-    }
-    throw new TypeError(
-      "Model runtime did not preserve provider metadata for surviving tool calls",
-    );
-  }
-  if (
-    reconciled === null ||
-    typeof reconciled !== "object" ||
-    ArrayIsArray(reconciled)
-  ) {
-    throw new TypeError(
-      "Model runtime returned invalid provider metadata after suppressing a tool call",
-    );
-  }
-  return reconciled;
-}

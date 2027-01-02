@@ -70,6 +70,8 @@ const headers = csrfMutationHeaders("/api/cases", {
 
 `excludePaths` takes canonical absolute paths. A listed path and everything under it skips the check, except `/`, which matches only the root path. This is what a third-party webhook receiver needs, because the sender holds no cookie of yours.
 
+A deployed server answers a failed check with a short 403 that gives no details. The first time it happens, the server log explains how a client can pass the check.
+
 On plain-HTTP LAN development origins, browsers reject `Secure` `__Host-`
 cookies. Veryfront therefore derives an origin-scoped
 `vf_csrf_http_<encoded-origin-and-config>` token name and advertises it through

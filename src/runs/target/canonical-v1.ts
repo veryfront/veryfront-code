@@ -20,7 +20,7 @@ import type {
   RunReadPageV1,
   StreamMemberV1,
 } from "#veryfront/events/canonical-v1/index.ts";
-import { normalizeNewlines } from "#veryfront/utils/sse-frames.ts";
+import { normalizeSseChunk, pendingSseSeparatorLength } from "#veryfront/utils/sse-frames.ts";
 import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 import { CANONICAL_V1_MAX_MEMBER_BYTES } from "#veryfront/events/canonical-v1/limits.ts";
 
@@ -371,22 +371,6 @@ async function decodeCanonicalSseFrame(frame: string): Promise<StreamMemberV1 | 
   return member;
 }
 
-function normalizeCanonicalChunk(
-  text: string,
-  done: boolean,
-  state: { pendingCR: boolean },
-): string {
-  if (state.pendingCR) {
-    text = "\r" + text;
-    state.pendingCR = false;
-  }
-  if (!done && text.endsWith("\r")) {
-    text = text.slice(0, -1);
-    state.pendingCR = true;
-  }
-  return normalizeNewlines(text);
-}
-
 function assertCanonicalFrameSize(bytes: number): void {
   if (bytes > MAX_CANONICAL_SSE_FRAME_BYTES) {
     throw new TypeError("canonical-v1 SSE frame is too large");
@@ -407,7 +391,7 @@ async function* readCanonicalMembers(
     while (true) {
       signal?.throwIfAborted();
       const chunk = await reader.read();
-      const normalized = normalizeCanonicalChunk(chunk.value ?? "", chunk.done, normalization);
+      const normalized = normalizeSseChunk(chunk.value ?? "", chunk.done, normalization);
       buffer += normalized;
       bufferBytes += utf8ByteLength(normalized);
       let end: number;
@@ -422,7 +406,7 @@ async function* readCanonicalMembers(
         signal?.throwIfAborted();
         if (member !== undefined) yield member;
       }
-      assertCanonicalFrameSize(bufferBytes);
+      assertCanonicalFrameSize(bufferBytes - (chunk.done ? 0 : pendingSseSeparatorLength(buffer)));
       if (chunk.done) {
         if (buffer.trim()) throw new TypeError("Incomplete canonical-v1 SSE frame");
         break;

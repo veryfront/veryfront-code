@@ -1,3 +1,11 @@
+import {
+  CONFIG_PACKAGE_TARGET_INVALID,
+  CONFIG_PACKAGE_TARGET_INVALID_CONFIG,
+  CONFIG_PACKAGE_TARGET_NO_MATCH,
+  type ConfigPackageTarget,
+  configPackageTarget,
+  isValidConfigPackageTargetString,
+} from "./loader-package-target.ts";
 import type { VeryfrontConfig } from "./schemas/index.ts";
 import { validateVeryfrontConfig } from "./schemas/index.ts";
 import {
@@ -21,8 +29,6 @@ import {
 import { isBun, isDenoCompiled, isNode } from "#veryfront/platform/compat/runtime.ts";
 import { isProxyWithoutHooks } from "#veryfront/platform/compat/error-introspection.ts";
 import { serverLogger } from "#veryfront/utils/logger/logger.ts";
-import { sanitizeUrlCredentials } from "#veryfront/utils/logger/redact.ts";
-import { isValidServerExternalPackageName } from "./server-external-packages.ts";
 import { buildConfigCacheKey, type VirtualConfigSourceContext } from "#veryfront/cache/keys.ts";
 import { createFileSystem, isNotFoundError, realPath } from "#veryfront/platform/compat/fs.ts";
 import {
@@ -51,7 +57,6 @@ import { MLFLOW_EXTENSION_IMPORT } from "#veryfront/extensions/first-party-defau
 import { importFirstPartyExtensionModule } from "#veryfront/extensions/first-party-import.ts";
 import { ensureDefaultBundlerContracts } from "#veryfront/extensions/bundler/defaults.ts";
 import { parseBarePackageSpecifier } from "#veryfront/transforms/shared/package-specifier.ts";
-import { NODE_BUILTINS } from "#veryfront/transforms/import-rewriter/node-builtins.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { VERYFRONT_CONFIG_SHIM_SOURCE, VERYFRONT_CONFIG_SHIM_URL } from "./config-shim.ts";
 import {
@@ -103,7 +108,6 @@ import {
   IntrinsicURL,
   IntrinsicWeakMap,
   IntrinsicWeakSet,
-  isIntrinsicError,
   JSONParse,
   JSONStringify,
   mapClear,
@@ -141,10 +145,8 @@ import {
   StringPrototypeIndexOf,
   StringPrototypeReplaceAll,
   StringPrototypeSlice,
-  StringPrototypeSplit,
   StringPrototypeStartsWith,
   StringPrototypeToLowerCase,
-  StringPrototypeTrim,
   stringSlice,
   stringStartsWith,
   SymbolSpecies,
@@ -159,11 +161,8 @@ import {
   bunConfigHasTopLevelAwait,
   type ConfigParseOnlyParser,
 } from "./loader-bun-top-level-await.ts";
-import {
-  CONTROL_CHARACTERS,
-  replaceMatchesWithCapturedExec,
-  summarizeConfigLoadCause,
-} from "./loader-cause-summary.ts";
+import { rewriteDynamicProjectConfigImports } from "./loader-bun-dynamic-imports.ts";
+import { summarizeConfigLoadCause } from "./loader-cause-summary.ts";
 
 import { nodeConfigPackageConditions } from "./loader-node-conditions.ts";
 import {
@@ -176,7 +175,12 @@ import {
   selectProjectPackageExport,
   selectProjectPackageImport,
 } from "./loader-package-exports.ts";
-import { isBunResolveMessageAccessorObject } from "./loader-bun-resolve-message.ts";
+import {
+  isMissingProjectModuleResolutionError,
+  isNodeBuiltinPackageName,
+  missingPackageName,
+  unresolvedConfigDependency,
+} from "./loader-missing-dependency.ts";
 import {
   declaresBunWorkspaceMembers,
   isBunWorkspaceMemberDirectory,
@@ -277,16 +281,11 @@ const intrinsicUrlProtocolGetter = urlProtocolGetter as () => string;
 const HOSTED_CONFIG_TEXT_DECODER_OPTIONS = createHostedConfigTextDecoderOptions();
 const ABORT_LISTENER_OPTIONS = createAbortListenerOptions();
 const SAFE_PROMISE_SPECIES_HOLDER = createSafePromiseSpeciesHolder();
-const NODE_BUILTIN_PACKAGE_NAMES: ReadonlySet<string> = new IntrinsicSet(NODE_BUILTINS);
 const CONFIG_BUNDLE_RESOLVE_PLUGIN_DATA = ObjectFreeze({});
 const CONFIG_BUNDLE_ENTRY_NAMESPACE = "veryfront-config-entry";
 const CONFIG_BUNDLE_ENTRY_SPECIFIER = "veryfront:project-config-entry";
 const CONFIG_BUNDLE_SHIM_NAMESPACE = "veryfront-config-shim";
 const CONFIG_BUNDLE_REQUIRE_NAMESPACE = "veryfront-config-require";
-
-function isNodeBuiltinPackageName(specifier: string): boolean {
-  return ReflectApply(SetPrototypeHas, NODE_BUILTIN_PACKAGE_NAMES, [specifier]) as boolean;
-}
 
 function isFrozen(value: object): boolean {
   return ReflectApply(ObjectIsFrozen, Object, [value]) as boolean;
@@ -1738,266 +1737,6 @@ function configLoadFailureDetail(configFile: string, error: unknown): string {
 }
 
 /**
- * Return an installable package root from a resolution failure.
- * Files, aliases, URI schemes, built-ins, reserved names, and subpaths are not
- * actionable installation targets and return `undefined`.
- */
-function missingPackageName(specifier: string): string | undefined {
-  const hasNpmPrefix = ReflectApply(StringPrototypeStartsWith, specifier, ["npm:"]) as boolean;
-  const hasJsrPrefix = ReflectApply(StringPrototypeStartsWith, specifier, ["jsr:"]) as boolean;
-  const hasRuntimePrefix = hasNpmPrefix || hasJsrPrefix;
-  const bare = hasRuntimePrefix
-    ? ReflectApply(StringPrototypeSlice, specifier, [4]) as string
-    : specifier;
-  if (bare.length === 0) return undefined;
-  if (ReflectApply(RegExpPrototypeExec, /^[./\\#]/, [bare]) !== null) return undefined;
-  if (ReflectApply(StringPrototypeIncludes, bare, ["\\"]) as boolean) return undefined;
-  if (ReflectApply(RegExpPrototypeExec, /^[a-zA-Z][a-zA-Z0-9+.-]*:/, [bare]) !== null) {
-    return undefined;
-  }
-
-  const parsed = parseBarePackageSpecifier(bare);
-  if (parsed === null) return undefined;
-
-  // Plain specifiers with versions are invalid Node and Bun import syntax.
-  if (!hasRuntimePrefix && parsed.version !== null) return undefined;
-
-  // A missing subpath does not prove that the package root is absent.
-  if (parsed.subpath !== null) return undefined;
-  if (
-    !hasRuntimePrefix &&
-    isNodeBuiltinPackageName(parsed.packageName)
-  ) {
-    return undefined;
-  }
-  if (
-    hasJsrPrefix
-      ? !isValidServerExternalPackageName(parsed.packageName)
-      : !isInstallableLegacyNpmPackageName(parsed.packageName)
-  ) {
-    return undefined;
-  }
-  const lowercasePackageName = ReflectApply(
-    StringPrototypeToLowerCase,
-    parsed.packageName,
-    [],
-  ) as string;
-  if (lowercasePackageName === "node_modules" || lowercasePackageName === "favicon.ico") {
-    return undefined;
-  }
-
-  const replaced = replaceMatchesWithCapturedExec(
-    sanitizeUrlCredentials(parsed.packageName),
-    CONTROL_CHARACTERS,
-    " ",
-  );
-  const clean = ReflectApply(StringPrototypeTrim, replaced, []) as string;
-  if (clean.length === 0) return undefined;
-  return clean;
-}
-
-const LEGACY_NPM_PACKAGE_NAME_PATTERN =
-  /^(?:[A-Za-z0-9-][A-Za-z0-9._-]*|@[A-Za-z0-9._-]+\/[A-Za-z0-9_-][A-Za-z0-9._-]*)$/;
-const MAX_LEGACY_NPM_PACKAGE_NAME_LENGTH = 214;
-
-/** Accept existing npm names without broadening server-external configuration. */
-function isInstallableLegacyNpmPackageName(packageName: string): boolean {
-  return packageName.length <= MAX_LEGACY_NPM_PACKAGE_NAME_LENGTH &&
-    ReflectApply(
-        RegExpPrototypeExec,
-        LEGACY_NPM_PACKAGE_NAME_PATTERN,
-        [packageName],
-      ) !== null;
-}
-
-/** Bound wrapped and cyclic cause traversal. */
-const MAX_CONFIG_LOAD_CAUSE_DEPTH = 8;
-const BUN_RESOLVE_MESSAGE_MODULE_NOT_FOUND_CODE = "ERR_MODULE_NOT_FOUND";
-
-function readAccessorString(
-  value: RuntimeReflectionRecord,
-  key: PropertyKey,
-): string | undefined {
-  let accessorValue: unknown;
-  try {
-    accessorValue = reflectGet(value, key);
-  } catch {
-    return undefined;
-  }
-  return typeof accessorValue === "string" ? accessorValue : undefined;
-}
-
-function missingPackageNameFromBunResolveMessageObject(
-  value: RuntimeReflectionRecord,
-): string | undefined {
-  const ownCode = readOwnDataString(value, "code");
-  const ownMessage = readOwnDataString(value, "message");
-  const hasBunResolveMessageAccessors = ownCode === undefined || ownMessage === undefined
-    ? isBunResolveMessageAccessorObject(value)
-    : false;
-  const code = ownCode ??
-    (hasBunResolveMessageAccessors ? readAccessorString(value, "code") : undefined);
-  if (code !== BUN_RESOLVE_MESSAGE_MODULE_NOT_FOUND_CODE) return undefined;
-  const message = ownMessage ??
-    (hasBunResolveMessageAccessors ? readAccessorString(value, "message") : undefined);
-  if (message === undefined) return undefined;
-  const specifier = reportedMissingSpecifier(message);
-  return specifier === undefined ? undefined : missingPackageName(specifier);
-}
-
-/**
- * Name the package a config module imports that the runtime cannot resolve.
- *
- * A config file whose imports do not resolve is not a malformed config file:
- * the remedy is installing dependencies, not editing syntax. Classifying it as
- * a parse error sends the reader to inspect a file that is fine, while the
- * detail line already carries the real cause.
- *
- * Returns `undefined` for resolution failures an install cannot fix -- an
- * unknown subpath of a package that *is* installed resolves the package and
- * rejects the export, and its reported specifier (`./config`) is not bare, so
- * it stays with the parse-error family.
- */
-function unresolvedConfigDependency(error: unknown): string | undefined {
-  let current: unknown = error;
-  // Captured WeakSet, like the rest of this module: a trusted config can replace
-  // `globalThis.Set` or poison its prototype before throwing, and a cycle guard
-  // that invoked project code would leak that exception in place of the
-  // classification. The walker only tracks objects, so a WeakSet fits.
-  const seen = new IntrinsicWeakSet<object>();
-  for (let depth = 0; depth < MAX_CONFIG_LOAD_CAUSE_DEPTH; depth += 1) {
-    if (typeof current !== "object" || current === null) return undefined;
-    if (weakSetHas(seen, current)) return undefined;
-    weakSetAdd(seen, current);
-    if (!isIntrinsicError(current)) {
-      return missingPackageNameFromBunResolveMessageObject(
-        current as RuntimeReflectionRecord,
-      );
-    }
-    let message: string | undefined;
-    try {
-      message = typeof current.message === "string" ? current.message : undefined;
-    } catch {
-      message = undefined;
-    }
-    const specifier = message === undefined ? undefined : reportedMissingSpecifier(message);
-    const packageName = specifier === undefined ? undefined : missingPackageName(specifier);
-    if (packageName !== undefined) return packageName;
-    // `cause` on a config-thrown error can be a getter that throws. Reading it
-    // defensively, as the sibling `errorChain` does, keeps a hostile accessor
-    // from escaping in place of the classification.
-    try {
-      current = current.cause;
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
-}
-
-/**
- * The specifier a runtime says it could not resolve, or `undefined`.
- *
- * Anchored on purpose: a config author's own `Setup failed: Module not found
- * "db"` quotes a resolver phrase without being one, and classifying it as a
- * missing dependency would hand that reader the wrong remedy.
- *
- * Deno appends an ANSI-coloured `hint:` line and an `at <location>` line to its
- * resolution errors, so the real message is three lines where the pattern
- * expects one. The first line is retried rather than the anchors loosened.
- *
- * These formats are also recognised, for a different purpose, by
- * `reportedMissingSpecifier` in `src/extensions/first-party-import.ts`. That
- * module is a published export path whose generated API reference is
- * CI-checked, so its matcher is deliberately not exported; a runtime whose
- * phrasing changes needs updating in both places.
- */
-function reportedMissingSpecifier(message: string): string | undefined {
-  const firstLine = firstLineIfOnlyRuntimeTrailerFollows(message);
-  const candidateCount = firstLine === undefined ? 1 : 2;
-
-  for (let candidateIndex = 0; candidateIndex < candidateCount; candidateIndex += 1) {
-    const line = candidateIndex === 0 ? message : firstLine ?? message;
-    for (
-      let patternIndex = 0;
-      patternIndex < MISSING_SPECIFIER_PATTERNS.length;
-      patternIndex += 1
-    ) {
-      const pattern = MISSING_SPECIFIER_PATTERNS[patternIndex]!;
-      // Captured intrinsics, like the rest of this module: a trusted config
-      // executes in the shared host realm and can poison `String.prototype`
-      // before throwing, and a classifier that threw would leave the caller
-      // with the poisoned result instead of a VeryfrontError.
-      const match = ReflectApply(RegExpPrototypeExec, pattern, [line]) as
-        | RegExpExecArray
-        | null;
-      if (match?.[1] !== undefined) return match[1];
-    }
-  }
-  return undefined;
-}
-
-/**
- * What an ANSI SGR sequence leaves behind once its ESC is gone.
- *
- * Deno colours its hint and location lines. Stripping the escape with the
- * existing {@link CONTROL_CHARACTERS} pass leaves `[36m`-shaped residue, which
- * would otherwise sit between the indent and the keyword and defeat the trailer
- * test below. Written without the control character itself so the regex stays
- * within `no-control-regex`; it only ever gates that test, never the specifier
- * that gets extracted.
- */
-const SGR_RESIDUE = /\[[0-9;]*m/g;
-
-/** The only Deno trailers this classifier may discard after a resolution error. */
-const RUNTIME_TRAILER_LINE =
-  /^\s*(?:hint:\s+(?:If you want to use (?:the npm|a JSR) package, try running `deno add (?:npm|jsr):[^`]+`|try running `deno add`)|at\s+(?:file|https?|npm|jsr):\S+:\d+:\d+)$/;
-
-/**
- * The first line, but only when every line after it is a runtime trailer.
- *
- * Deno appends a `hint:` line and an `at <location>` line to its resolution
- * errors, so the real message is three lines where the patterns expect one.
- * Retrying on the first line unconditionally would defeat the end anchor for
- * *any* multi-line message: `new Error("Cannot find module 'db'\ninitialization
- * failed")` is an application error, and matching its first line would answer
- * an uninstalled dependency for it. Requiring the remainder to be trailers
- * keeps the anchor meaningful for everything else.
- */
-function firstLineIfOnlyRuntimeTrailerFollows(message: string): string | undefined {
-  const lines = ReflectApply(StringPrototypeSplit, message, ["\n"]) as string[];
-  if (lines.length < 2) return undefined;
-  for (let index = 1; index < lines.length; index += 1) {
-    const stripped = replaceMatchesWithCapturedExec(lines[index]!, CONTROL_CHARACTERS, "");
-    const line = replaceMatchesWithCapturedExec(stripped, SGR_RESIDUE, "");
-    if ((ReflectApply(StringPrototypeTrim, line, []) as string).length === 0) continue;
-    if (ReflectApply(RegExpPrototypeExec, RUNTIME_TRAILER_LINE, [line]) === null) {
-      return undefined;
-    }
-  }
-  return lines[0];
-}
-
-/** Anchored resolution-failure formats, per runtime. */
-const MISSING_SPECIFIER_PATTERNS: readonly RegExp[] = [
-  // Node (`imported from <path>`) and Bun (`from '<path>'`, sometimes prefixed
-  // `ResolveMessage:`). The importer suffix is required so ordinary application
-  // errors like `Cannot find module 'db'` do not masquerade as resolver output.
-  /^(?:ResolveMessage:\s+)?(?:Cannot find package|Cannot find module)\s+["']([^"']+)["']\s+(?:imported\s+from\s+(?:file:|https?:|npm:|jsr:|\/|[A-Za-z]:|\\\\).+|from\s+["'](?:file:|https?:|npm:|jsr:|\/|[A-Za-z]:|\\\\)[^"']+["'])$/,
-  // Deno's complete single-line form.
-  /^Module not found\s+["']([^"']+)["']\.$/,
-  // Deno, when the importer resolves out of the global npm cache.
-  /^Could not find package\s+["']([^"']+)["']\s+from referrer\s+["'][^"']+["'](?:\s+\([^()]*\))?\.?$/,
-  // Deno, for a specifier no import map or node_modules entry claims.
-  /^Import\s+["']([^"']+)["']\s+not a dependency(?: and not in import map)?(?:\s+from\s+\S.*)?$/,
-  /^Unable to resolve\s+["']([^"']+)["'](?:\s+from\s+\S.*)?$/,
-  // Node CommonJS. Legitimately multi-line, so it is matched against the whole
-  // message; the trailing lines are part of the pattern rather than noise after
-  // it, which is why the first-line retry must not be what handles this form.
-  /^Cannot find module\s+["']([^"']+)["']\nRequire stack:(?:\n- [^\r\n]+)+$/,
-];
-
-/**
  * Build the error for a config module that failed to load.
  *
  * Split from the throw sites so every path that loads a config module -- local
@@ -2345,7 +2084,7 @@ async function resolveProjectPackageImport( // NOSONAR: staged package resolutio
     return undefined;
   }
   if (
-    ReflectApply(SetPrototypeHas, NODE_BUILTIN_PACKAGE_NAMES, [parsed.packageName]) as boolean
+    isNodeBuiltinPackageName(parsed.packageName)
   ) {
     return undefined;
   }
@@ -2468,7 +2207,7 @@ async function createProjectConfigImportResolver(
     }
     if (
       stringIncludes(specifier, "/") &&
-      ReflectApply(SetPrototypeHas, NODE_BUILTIN_PACKAGE_NAMES, [specifier]) as boolean
+      isNodeBuiltinPackageName(specifier)
     ) {
       return `node:${specifier}`;
     }
@@ -2564,22 +2303,6 @@ export async function rewriteProjectConfigImports( // NOSONAR: source rewrite co
   return rewritten;
 }
 
-/** A resolution failure an install could fix, as opposed to a present package rejecting the import. */
-function isMissingProjectModuleResolutionError(error: unknown): boolean {
-  if (typeof error !== "object" || error === null) return false;
-  const record = error as RuntimeReflectionRecord;
-  const code = readOwnDataString(record, "code");
-  if (
-    code === "MODULE_NOT_FOUND" || code === BUN_RESOLVE_MESSAGE_MODULE_NOT_FOUND_CODE
-  ) {
-    return true;
-  }
-  const message = readOwnDataString(record, "message");
-  return message !== undefined &&
-    (stringStartsWith(message, "Cannot find module") ||
-      stringStartsWith(message, "Cannot find package"));
-}
-
 function unresolvedProjectConfigImportModuleUrl(
   specifier: string,
   error: unknown,
@@ -2621,112 +2344,6 @@ export async function rewriteProjectConfigImportsFromProject(
     unresolvedProjectConfigImportModuleUrl,
     observeResolvedSpecifier,
   );
-}
-
-function rewriteDynamicConfigImportRanges(
-  source: string,
-  observerKey: string,
-  argumentOpeningCounts: Map<number, number>,
-  argumentClosingCounts: Map<number, number>,
-  importOpeningCounts: Map<number, number>,
-  importClosingCounts: Map<number, number>,
-): string {
-  // Insert wrappers against offsets in the original source. Dynamic imports
-  // can nest, so rewriting one expression first would invalidate the lexer's
-  // range for its containing import even when records are visited in reverse.
-  let rewritten = "";
-  let sourceOffset = 0;
-  for (let position = 0; position <= source.length; position++) {
-    const argumentOpeningCount = mapGet(argumentOpeningCounts, position) ?? 0;
-    const argumentClosingCount = mapGet(argumentClosingCounts, position) ?? 0;
-    const importOpeningCount = mapGet(importOpeningCounts, position) ?? 0;
-    const importClosingCount = mapGet(importClosingCounts, position) ?? 0;
-    if (
-      argumentOpeningCount === 0 && argumentClosingCount === 0 &&
-      importOpeningCount === 0 && importClosingCount === 0
-    ) continue;
-    rewritten += stringSlice(source, sourceOffset, position);
-    for (let index = 0; index < importClosingCount; index++) rewritten += ")";
-    for (let index = 0; index < argumentClosingCount; index++) rewritten += ")";
-    for (let index = 0; index < importOpeningCount; index++) {
-      rewritten += `${observerKey}.settle(`;
-    }
-    for (let index = 0; index < argumentOpeningCount; index++) {
-      rewritten += `${observerKey}.resolve(`;
-    }
-    sourceOffset = position;
-  }
-  rewritten += stringSlice(source, sourceOffset);
-
-  return rewritten;
-}
-
-async function rewriteDynamicProjectConfigImports(
-  source: string,
-  observerKey: string,
-): Promise<string> {
-  const lexer = await getConfigModuleLexer();
-  await lexer.init?.();
-
-  const imports = lexer.parse(source);
-  const argumentOpeningCounts = new IntrinsicMap<number, number>();
-  const argumentClosingCounts = new IntrinsicMap<number, number>();
-  const importOpeningCounts = new IntrinsicMap<number, number>();
-  const importClosingCounts = new IntrinsicMap<number, number>();
-  let hasDynamicImport = false;
-  for (let index = 0; index < imports.length; index++) { // NOSONAR: lexer result traversal must not invoke project-controlled iterators.
-    const imported = imports[index];
-    if (!imported || imported.d < 0) continue;
-    hasDynamicImport = true;
-    mapSet(
-      argumentOpeningCounts,
-      imported.s,
-      (mapGet(argumentOpeningCounts, imported.s) ?? 0) + 1,
-    );
-    mapSet(
-      argumentClosingCounts,
-      imported.e,
-      (mapGet(argumentClosingCounts, imported.e) ?? 0) + 1,
-    );
-    mapSet(
-      importOpeningCounts,
-      imported.ss,
-      (mapGet(importOpeningCounts, imported.ss) ?? 0) + 1,
-    );
-    mapSet(
-      importClosingCounts,
-      imported.se,
-      (mapGet(importClosingCounts, imported.se) ?? 0) + 1,
-    );
-  }
-  if (!hasDynamicImport) return source;
-
-  const rewritten = rewriteDynamicConfigImportRanges(
-    source,
-    observerKey,
-    argumentOpeningCounts,
-    argumentClosingCounts,
-    importOpeningCounts,
-    importClosingCounts,
-  );
-
-  // The generated import binding is chosen absent from the authored source,
-  // and its data module reads the real host global in its own lexical scope.
-  // Authored declarations named `globalThis`, `Function`, or `eval` therefore
-  // cannot shadow the observer reference used by the rewritten config.
-  const serializedObserverKey = ReflectApply(JSONStringify, JSON, [observerKey]) as string;
-  const bridgeSource = `export default globalThis[${serializedObserverKey}];\n`;
-  const bridgeUrl = `data:text/javascript,${ReflectApply(EncodeURIComponent, undefined, [
-    bridgeSource,
-  ]) as string}`;
-  const bridgeImport = `import ${observerKey} from ${ReflectApply(JSONStringify, JSON, [
-    bridgeUrl,
-  ]) as string};\n`;
-  if (!stringStartsWith(rewritten, "#!")) return bridgeImport + rewritten;
-  const hashbangEnd = stringIndexOf(rewritten, "\n");
-  if (hashbangEnd < 0) return `${rewritten}\n${bridgeImport}`;
-  return stringSlice(rewritten, 0, hashbangEnd + 1) + bridgeImport +
-    stringSlice(rewritten, hashbangEnd + 1);
 }
 
 /** @internal */
@@ -2993,56 +2610,6 @@ function prependConfigRuntimeResolver(
 
 type ConfigBundlerBuild = (options: BundleOptions) => Promise<BundleResult>;
 
-const CONFIG_PACKAGE_TARGET_NO_MATCH = Symbol("config-package-target-no-match");
-const CONFIG_PACKAGE_TARGET_INVALID = Symbol("config-package-target-invalid");
-const CONFIG_PACKAGE_TARGET_INVALID_CONFIG = Symbol("config-package-target-invalid-config");
-const CONFIG_PACKAGE_TARGET_URL_SCHEME = /^[A-Za-z][A-Za-z\d+.-]*:/;
-const CONFIG_PACKAGE_INTEGER_INDEX_KEY = /^(?:0|[1-9]\d{0,9})$/;
-const CONFIG_PACKAGE_TARGET_ENCODED_SEPARATOR = /%2f|%5c/i;
-const CONFIG_PACKAGE_TARGET_INVALID_SEGMENT =
-  /(^|\\|\/)((\.|%2e)(\.|%2e)?|(n|%6e|%4e)(o|%6f|%4f)(d|%64|%44)(e|%65|%45)(_|%5f)(m|%6d|%4d)(o|%6f|%4f)(d|%64|%44)(u|%75|%55)(l|%6c|%4c)(e|%65|%45)(s|%73|%53))(\\|\/|$)/i;
-
-type ConfigPackageTarget =
-  | string
-  | null
-  | typeof CONFIG_PACKAGE_TARGET_NO_MATCH
-  | typeof CONFIG_PACKAGE_TARGET_INVALID
-  | typeof CONFIG_PACKAGE_TARGET_INVALID_CONFIG;
-
-function isConfigPackageIntegerIndexKey(key: string): boolean {
-  if (
-    ReflectApply(RegExpPrototypeExec, CONFIG_PACKAGE_INTEGER_INDEX_KEY, [key]) === null
-  ) return false;
-  return key.length < 10 || (key.length === 10 && key < "4294967295");
-}
-
-function configPackageSuffixIndex(queryIndex: number, fragmentIndex: number): number {
-  if (queryIndex < 0) return fragmentIndex;
-  if (fragmentIndex < 0) return queryIndex;
-  if (queryIndex < fragmentIndex) return queryIndex;
-  return fragmentIndex;
-}
-
-function isValidConfigPackageTargetString(target: string): boolean {
-  const queryIndex = ReflectApply(StringPrototypeIndexOf, target, ["?"]) as number;
-  const fragmentIndex = ReflectApply(StringPrototypeIndexOf, target, ["#"]) as number;
-  const suffixIndex = configPackageSuffixIndex(queryIndex, fragmentIndex);
-  const targetPath = suffixIndex < 0
-    ? target
-    : ReflectApply(StringPrototypeSlice, target, [0, suffixIndex]) as string;
-  if (ReflectApply(RegExpPrototypeExec, CONFIG_PACKAGE_TARGET_ENCODED_SEPARATOR, [targetPath])) {
-    return false;
-  }
-  if (ReflectApply(StringPrototypeStartsWith, target, ["./"]) as boolean) {
-    return ReflectApply(RegExpPrototypeExec, CONFIG_PACKAGE_TARGET_INVALID_SEGMENT, [
-      ReflectApply(StringPrototypeSlice, target, [2]) as string,
-    ]) === null;
-  }
-  return !(ReflectApply(StringPrototypeStartsWith, target, ["../"]) as boolean) &&
-    !(ReflectApply(StringPrototypeStartsWith, target, ["/"]) as boolean) &&
-    ReflectApply(RegExpPrototypeExec, CONFIG_PACKAGE_TARGET_URL_SCHEME, [target]) === null;
-}
-
 const CONFIG_NODE_IMPORT_CONDITIONS = freezeObject(
   nodeConfigPackageConditions(
     CapturedNodeExecArgv,
@@ -3073,79 +2640,7 @@ export {
   __getNodeConfigPackageConditionsForTests,
 } from "./loader-node-conditions.ts";
 
-function isConfigPackageConditionActive(
-  condition: string,
-  conditions: readonly string[],
-): boolean {
-  if (condition === "default") return true;
-  for (let index = 0; index < conditions.length; index += 1) {
-    if (conditions[index] === condition) return true;
-  }
-  return false;
-}
-
-function configPackageArrayTarget(
-  entry: readonly unknown[],
-  conditions: readonly string[],
-): ConfigPackageTarget {
-  if (entry.length === 0) return null;
-  let fallback: ConfigPackageTarget = CONFIG_PACKAGE_TARGET_NO_MATCH;
-  for (let index = 0; index < entry.length; index += 1) {
-    const target = configPackageTarget(entry[index], conditions);
-    if (target === CONFIG_PACKAGE_TARGET_NO_MATCH) continue;
-    if (target === CONFIG_PACKAGE_TARGET_INVALID_CONFIG) return target;
-    if (target === CONFIG_PACKAGE_TARGET_INVALID || target === null) {
-      fallback = target;
-      continue;
-    }
-    return target;
-  }
-  return fallback;
-}
-
-function hasConfigPackageIntegerIndex(keys: readonly PropertyKey[]): boolean {
-  for (const key of keys) {
-    if (typeof key === "string" && isConfigPackageIntegerIndexKey(key)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function configPackageTarget(
-  entry: unknown,
-  conditions: readonly string[] = CONFIG_NODE_IMPORT_CONDITIONS,
-): ConfigPackageTarget {
-  if (typeof entry === "string") {
-    return isValidConfigPackageTargetString(entry) ? entry : CONFIG_PACKAGE_TARGET_INVALID;
-  }
-  if (entry === null) return null;
-  if (ArrayIsArray(entry)) {
-    return configPackageArrayTarget(entry, conditions);
-  }
-  if (typeof entry !== "object") return CONFIG_PACKAGE_TARGET_INVALID;
-  const keys = ReflectOwnKeys(entry);
-  if (hasConfigPackageIntegerIndex(keys)) return CONFIG_PACKAGE_TARGET_INVALID_CONFIG;
-  for (const key of keys) {
-    if (typeof key !== "string" || !isConfigPackageConditionActive(key, conditions)) {
-      continue;
-    }
-    const descriptor = ObjectGetOwnPropertyDescriptor(entry, key);
-    if (!descriptor || !("value" in descriptor)) continue;
-    const target = configPackageTarget(descriptor.value, conditions);
-    if (target !== CONFIG_PACKAGE_TARGET_NO_MATCH) return target;
-  }
-  return CONFIG_PACKAGE_TARGET_NO_MATCH;
-}
-
-/** @internal */
-export function __resolveNodeConfigPackageTargetForTests(
-  entry: unknown,
-  conditions: readonly string[],
-): string | null {
-  const target = configPackageTarget(entry, conditions);
-  return typeof target === "string" ? target : null;
-}
+export { __resolveNodeConfigPackageTargetForTests } from "./loader-package-target.ts";
 
 interface ConfigPackageScope {
   readonly directory: string;
@@ -4717,7 +4212,11 @@ async function importFreshBunAsyncConfig(
               fs,
             ),
         );
-        const observed = await rewriteDynamicProjectConfigImports(rewritten, observerKey);
+        const observed = await rewriteDynamicProjectConfigImports(
+          rewritten,
+          observerKey,
+          getConfigModuleLexer,
+        );
         return observed;
       },
     ) as object;
@@ -4759,7 +4258,7 @@ export function __rewriteComputedDynamicProjectConfigImportsForTests(
   source: string,
   observerKey: string,
 ): Promise<string> {
-  return rewriteDynamicProjectConfigImports(source, observerKey);
+  return rewriteDynamicProjectConfigImports(source, observerKey, getConfigModuleLexer);
 }
 
 function isPathWithinDirectory(directory: string, candidate: string): boolean {

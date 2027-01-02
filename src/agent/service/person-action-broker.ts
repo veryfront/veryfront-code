@@ -45,6 +45,7 @@ import {
   type DelegatedApprovalClock,
   type DelegatedApprovalOutcome,
   type DelegatedApprovalStatusRead,
+  denialComment,
   parseInstantMs,
   UUID_PATTERN,
   waitForDelegatedApproval,
@@ -330,7 +331,7 @@ function approvalToolOutcome(outcome: DelegatedApprovalOutcome): PersonActionOut
         code: "refused",
         status: 403,
         reason: "The person denied this request. Nothing was changed. " +
-          "Do not ask again or try to do it another way.",
+          "Do not ask again or try to do it another way." + denialComment(outcome.result),
       };
     case "expired":
       return {
@@ -584,7 +585,7 @@ async function settleDelegatedApproval(
         code: "refused",
         status: 403,
         reason: "The person denied this request. Nothing was sent. " +
-          "Do not ask again or try to do it another way.",
+          "Do not ask again or try to do it another way." + denialComment(outcome.result),
       };
     case "expired":
       return {

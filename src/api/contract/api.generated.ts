@@ -1237,11 +1237,7 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /**
-     * Update upload grant
-     * @description Grant one user read, write or admin access to an upload or folder, or change that grant, and leave the other grants unchanged; on a private path, grants decide who besides project admins can open it. Requires project.uploads.admin.
-     */
-    put: operations["updateUploadGrant"];
+    put?: never;
     post?: never;
     /**
      * Delete upload grant
@@ -1250,7 +1246,11 @@ export interface paths {
     delete: operations["deleteUploadGrant"];
     options?: never;
     head?: never;
-    patch?: never;
+    /**
+     * Update upload grant
+     * @description Grant one user read, write or admin access to an upload or folder, or change that grant, and leave the other grants unchanged; on a private path, grants decide who besides project admins can open it. Requires project.uploads.admin.
+     */
+    patch: operations["updateUploadGrant"];
     trace?: never;
   };
   "/projects/{project_reference}/uploads/visibility/{upload_path}": {
@@ -1481,11 +1481,7 @@ export interface paths {
      * @description Read the editable source of one agent, including its instructions and configuration as written, before changing it; returns the agent source. Requires project.agents.read.
      */
     get: operations["getAgentSource"];
-    /**
-     * Update agent
-     * @description Change the configuration or instructions of an agent in the source of a project or a branch, sending the fields to change or a str_replace edit; returns the updated agent. Requires project.agents.write.
-     */
-    put: operations["updateAgent"];
+    put?: never;
     post?: never;
     /**
      * Delete agent
@@ -1494,7 +1490,11 @@ export interface paths {
     delete: operations["deleteAgent"];
     options?: never;
     head?: never;
-    patch?: never;
+    /**
+     * Update agent
+     * @description Change the configuration or instructions of an agent in the source of a project or a branch, sending the fields to change or a str_replace edit; returns the updated agent. Requires project.agents.write.
+     */
+    patch: operations["updateAgent"];
     trace?: never;
   };
   "/projects/{project_reference}/agents/{agent_id}/avatar": {
@@ -2313,11 +2313,7 @@ export interface paths {
      * @description Read one prompt by its ID to inspect its name and description; returns the prompt. Requires project.agents.read.
      */
     get: operations["getPrompt"];
-    /**
-     * Update prompt
-     * @description Replace the content and description of a structured prompt, where REST and GraphQL clear an omitted description and the MCP tool keeps it; returns the updated prompt source document. Requires project.agents.write.
-     */
-    put: operations["updatePrompt"];
+    put?: never;
     post?: never;
     /**
      * Delete prompt
@@ -2326,7 +2322,11 @@ export interface paths {
     delete: operations["deletePrompt"];
     options?: never;
     head?: never;
-    patch?: never;
+    /**
+     * Update prompt
+     * @description Replace the content and description of a structured prompt, where REST and GraphQL clear an omitted description and the MCP tool keeps it; returns the updated prompt source document. Requires project.agents.write.
+     */
+    patch: operations["updatePrompt"];
     trace?: never;
   };
   "/projects/{project_reference}/prompts/{prompt_id}/source": {
@@ -2385,11 +2385,7 @@ export interface paths {
      * @description Read one project tool by its ID to inspect its input and output schemas; returns the tool. Requires project.agents.read.
      */
     get: operations["getTool"];
-    /**
-     * Update tool
-     * @description Replace the description of a structured project tool, where REST and GraphQL clear an omitted description and the MCP tool keeps it; returns the updated tool source document. Requires project.agents.write.
-     */
-    put: operations["updateTool"];
+    put?: never;
     post?: never;
     /**
      * Delete tool
@@ -2398,7 +2394,11 @@ export interface paths {
     delete: operations["deleteTool"];
     options?: never;
     head?: never;
-    patch?: never;
+    /**
+     * Update tool
+     * @description Replace the description of a structured project tool, where REST and GraphQL clear an omitted description and the MCP tool keeps it; returns the updated tool source document. Requires project.agents.write.
+     */
+    patch: operations["updateTool"];
     trace?: never;
   };
   "/projects/{project_reference}/tools/{tool_id}/source": {
@@ -2457,11 +2457,7 @@ export interface paths {
      * @description Read one skill by its ID to inspect its description and the tools it may call; returns the skill. Requires project.agents.read.
      */
     get: operations["getSkill"];
-    /**
-     * Update skill
-     * @description Change the description, allowed tools or instructions of a structured skill, where omitted tools and instructions keep their values; returns the updated skill source document. Requires project.agents.write.
-     */
-    put: operations["updateSkill"];
+    put?: never;
     post?: never;
     /**
      * Delete skill
@@ -2470,7 +2466,11 @@ export interface paths {
     delete: operations["deleteSkill"];
     options?: never;
     head?: never;
-    patch?: never;
+    /**
+     * Update skill
+     * @description Change the description, allowed tools or instructions of a structured skill, where omitted tools and instructions keep their values; returns the updated skill source document. Requires project.agents.write.
+     */
+    patch: operations["updateSkill"];
     trace?: never;
   };
   "/projects/{project_reference}/skills/{skill_id}/source": {
@@ -2529,11 +2529,7 @@ export interface paths {
      * @description Read one project resource by its ID to inspect its URI pattern, title and description; returns the project resource. Requires project.resources.read.
      */
     get: operations["getProjectResource"];
-    /**
-     * Update project resource
-     * @description Change the pattern, description or title of a structured project resource, where an omitted field keeps its value; returns the updated project resource source document. Requires project.files.write.
-     */
-    put: operations["updateProjectResource"];
+    put?: never;
     post?: never;
     /**
      * Delete project resource
@@ -2542,7 +2538,11 @@ export interface paths {
     delete: operations["deleteProjectResource"];
     options?: never;
     head?: never;
-    patch?: never;
+    /**
+     * Update project resource
+     * @description Change the pattern, description or title of a structured project resource, where an omitted field keeps its value; returns the updated project resource source document. Requires project.files.write.
+     */
+    patch: operations["updateProjectResource"];
     trace?: never;
   };
   "/projects/{project_reference}/resources/{resource_id}/source": {
@@ -33607,6 +33607,78 @@ export interface operations {
       };
     };
   };
+  deleteUploadGrant: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project slug, UUID, or domain that identifies the project. */
+        project_reference: components["parameters"]["ProjectReference"];
+        /** @description Private path from which the recipient grant is removed. Requires path administration. Upload UUID or double-URL-encoded project-relative file path or applicable folder prefix. */
+        upload_path: string;
+        /** @description Recipient user UUID whose grant is revoked */
+        user_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Grant removed. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["OkResponse"];
+        };
+      };
+      /** @description Invalid recipient UUID or path encoding, or no applicable visibility target */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Authentication is required */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Admin access required. API keys also require delete scope. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Project or grant not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   updateUploadGrant: {
     parameters: {
       query?: never;
@@ -33700,78 +33772,6 @@ export interface operations {
       };
       /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
       503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
-  deleteUploadGrant: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        /** @description Project slug, UUID, or domain that identifies the project. */
-        project_reference: components["parameters"]["ProjectReference"];
-        /** @description Private path from which the recipient grant is removed. Requires path administration. Upload UUID or double-URL-encoded project-relative file path or applicable folder prefix. */
-        upload_path: string;
-        /** @description Recipient user UUID whose grant is revoked */
-        user_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Grant removed. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["OkResponse"];
-        };
-      };
-      /** @description Invalid recipient UUID or path encoding, or no applicable visibility target */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Authentication is required */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Admin access required. API keys also require delete scope. */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Project or grant not found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Server error */
-      500: {
         headers: {
           [name: string]: unknown;
         };
@@ -35520,6 +35520,96 @@ export interface operations {
       };
     };
   };
+  deleteAgent: {
+    parameters: {
+      query?: {
+        source_target_kind?: string;
+        target_branch_id?: string | null;
+      };
+      header?: never;
+      path: {
+        /** @description Project slug, UUID, or domain that identifies the project. */
+        project_reference: components["parameters"]["ProjectReference"];
+        agent_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Agent deleted */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["OkResponse"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["AgentProblem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden. API keys also require delete scope. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["AgentProblem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["AgentProblem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   updateAgent: {
     parameters: {
       query?: {
@@ -35709,96 +35799,6 @@ export interface operations {
         };
         content: {
           "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Server error */
-      500: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
-  deleteAgent: {
-    parameters: {
-      query?: {
-        source_target_kind?: string;
-        target_branch_id?: string | null;
-      };
-      header?: never;
-      path: {
-        /** @description Project slug, UUID, or domain that identifies the project. */
-        project_reference: components["parameters"]["ProjectReference"];
-        agent_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Agent deleted */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["OkResponse"];
-        };
-      };
-      /** @description Bad request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["AgentProblem"];
-        };
-      };
-      /** @description Unauthorized */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Forbidden. API keys also require delete scope. */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["AgentProblem"];
-        };
-      };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["AgentProblem"];
         };
       };
       /** @description Server error */
@@ -41985,6 +41985,79 @@ export interface operations {
       };
     };
   };
+  deletePrompt: {
+    parameters: {
+      query?: {
+        source_target_kind?: string;
+        target_branch_id?: string | null;
+      };
+      header?: never;
+      path: {
+        /** @description Project slug, UUID, or domain that identifies the project. */
+        project_reference: components["parameters"]["ProjectReference"];
+        /** @description Prompt identifier */
+        prompt_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Prompt deleted */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["OkResponse"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
+        };
+      };
+      /** @description Forbidden. API keys also require delete scope. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
+        };
+      };
+    };
+  };
   updatePrompt: {
     parameters: {
       query?: {
@@ -42054,79 +42127,6 @@ export interface operations {
         };
       };
       /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
-        };
-      };
-      /** @description Not found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
-        };
-      };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
-        };
-      };
-    };
-  };
-  deletePrompt: {
-    parameters: {
-      query?: {
-        source_target_kind?: string;
-        target_branch_id?: string | null;
-      };
-      header?: never;
-      path: {
-        /** @description Project slug, UUID, or domain that identifies the project. */
-        project_reference: components["parameters"]["ProjectReference"];
-        /** @description Prompt identifier */
-        prompt_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Prompt deleted */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["OkResponse"];
-        };
-      };
-      /** @description Bad request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
-        };
-      };
-      /** @description Unauthorized */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
-        };
-      };
-      /** @description Forbidden. API keys also require delete scope. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -42568,6 +42568,79 @@ export interface operations {
       };
     };
   };
+  deleteTool: {
+    parameters: {
+      query?: {
+        source_target_kind?: string;
+        target_branch_id?: string | null;
+      };
+      header?: never;
+      path: {
+        /** @description Project slug, UUID, or domain that identifies the project. */
+        project_reference: components["parameters"]["ProjectReference"];
+        /** @description Project-defined tool ID returned by list_tools. This lookup does not load a host executable tool contract. */
+        tool_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Tool deleted */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["OkResponse"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ToolProblem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ToolProblem"];
+        };
+      };
+      /** @description Forbidden. API keys also require delete scope. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ToolProblem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ToolProblem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ToolProblem"];
+        };
+      };
+    };
+  };
   updateTool: {
     parameters: {
       query?: {
@@ -42639,79 +42712,6 @@ export interface operations {
         };
       };
       /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["ToolProblem"];
-        };
-      };
-      /** @description Not found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["ToolProblem"];
-        };
-      };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["ToolProblem"];
-        };
-      };
-    };
-  };
-  deleteTool: {
-    parameters: {
-      query?: {
-        source_target_kind?: string;
-        target_branch_id?: string | null;
-      };
-      header?: never;
-      path: {
-        /** @description Project slug, UUID, or domain that identifies the project. */
-        project_reference: components["parameters"]["ProjectReference"];
-        /** @description Project-defined tool ID returned by list_tools. This lookup does not load a host executable tool contract. */
-        tool_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Tool deleted */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["OkResponse"];
-        };
-      };
-      /** @description Bad request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["ToolProblem"];
-        };
-      };
-      /** @description Unauthorized */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["ToolProblem"];
-        };
-      };
-      /** @description Forbidden. API keys also require delete scope. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -43079,6 +43079,79 @@ export interface operations {
       };
     };
   };
+  deleteSkill: {
+    parameters: {
+      query?: {
+        source_target_kind?: string;
+        target_branch_id?: string | null;
+      };
+      header?: never;
+      path: {
+        /** @description Project slug, UUID, or domain that identifies the project. */
+        project_reference: components["parameters"]["ProjectReference"];
+        /** @description Skill to delete. Source-only recovery files under the skill are deleted too. */
+        skill_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Deleted. Skill to delete. Source-only recovery files under the skill are deleted too. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["OkResponse"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["SkillProblem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["SkillProblem"];
+        };
+      };
+      /** @description Forbidden. API keys also require delete scope. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["SkillProblem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["SkillProblem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["SkillProblem"];
+        };
+      };
+    };
+  };
   updateSkill: {
     parameters: {
       query?: {
@@ -43136,79 +43209,6 @@ export interface operations {
         };
       };
       /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["SkillProblem"];
-        };
-      };
-      /** @description Not found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["SkillProblem"];
-        };
-      };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["SkillProblem"];
-        };
-      };
-    };
-  };
-  deleteSkill: {
-    parameters: {
-      query?: {
-        source_target_kind?: string;
-        target_branch_id?: string | null;
-      };
-      header?: never;
-      path: {
-        /** @description Project slug, UUID, or domain that identifies the project. */
-        project_reference: components["parameters"]["ProjectReference"];
-        /** @description Skill to delete. Source-only recovery files under the skill are deleted too. */
-        skill_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Deleted. Skill to delete. Source-only recovery files under the skill are deleted too. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["OkResponse"];
-        };
-      };
-      /** @description Bad request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["SkillProblem"];
-        };
-      };
-      /** @description Unauthorized */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["SkillProblem"];
-        };
-      };
-      /** @description Forbidden. API keys also require delete scope. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -43570,6 +43570,78 @@ export interface operations {
       };
     };
   };
+  deleteProjectResource: {
+    parameters: {
+      query?: {
+        source_target_kind?: string;
+        target_branch_id?: string | null;
+      };
+      header?: never;
+      path: {
+        /** @description Project slug, UUID, or domain that identifies the project. */
+        project_reference: components["parameters"]["ProjectReference"];
+        resource_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Resource deleted */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["OkResponse"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
+        };
+      };
+      /** @description Forbidden. API keys also require delete scope. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
+        };
+      };
+    };
+  };
   updateProjectResource: {
     parameters: {
       query?: {
@@ -43635,78 +43707,6 @@ export interface operations {
         };
       };
       /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
-        };
-      };
-      /** @description Not found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
-        };
-      };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
-        };
-      };
-    };
-  };
-  deleteProjectResource: {
-    parameters: {
-      query?: {
-        source_target_kind?: string;
-        target_branch_id?: string | null;
-      };
-      header?: never;
-      path: {
-        /** @description Project slug, UUID, or domain that identifies the project. */
-        project_reference: components["parameters"]["ProjectReference"];
-        resource_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Resource deleted */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["OkResponse"];
-        };
-      };
-      /** @description Bad request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
-        };
-      };
-      /** @description Unauthorized */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["PrimitiveCrudProblem"];
-        };
-      };
-      /** @description Forbidden. API keys also require delete scope. */
       403: {
         headers: {
           [name: string]: unknown;

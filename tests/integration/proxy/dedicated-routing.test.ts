@@ -1,6 +1,7 @@
 import { assertEquals, assertMatch, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { getFreePort } from "../../_helpers/utils.ts";
+import { serveLoopback, startForwardProxy, startProxyProcess } from "./proxy-process.ts";
 
 const namespace = "veryfront-server-2847395106";
 const ordinaryHost = `${namespace}.${namespace}.svc.cluster.local`;
@@ -45,11 +46,6 @@ async function loopbackPort80Refuses(): Promise<boolean> {
   } catch (error) {
     return error instanceof Deno.errors.ConnectionRefused;
   }
-}
-
-function serveLoopback(handler: (request: Request) => Response) {
-  const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen: () => {} }, handler);
-  return { server, port: (server.addr as Deno.NetAddr).port };
 }
 
 function answerControlPlane(request: Request): Response {
@@ -99,98 +95,12 @@ function answerControlPlane(request: Request): Response {
   });
 }
 
-/** Accept a connection as an HTTP forward proxy: answer, or drop it unanswered. */
-function startForwardProxy() {
-  const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
-  const seen: string[] = [];
-  const done = (async () => {
-    for await (const connection of listener) {
-      const buffer = new Uint8Array(16_384);
-      const length = await connection.read(buffer);
-      const target = new TextDecoder().decode(buffer.subarray(0, length ?? 0)).split(" ")[1] ?? "";
-      seen.push(target);
-      if (!target.includes("resetting")) {
-        await connection.write(new TextEncoder().encode(
-          "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\ndedicated",
-        ));
-      }
-      connection.close();
-    }
-  })();
-  return {
-    port: (listener.addr as Deno.NetAddr).port,
-    seen,
-    async close() {
-      listener.close();
-      await done;
-    },
-  };
-}
-
 interface RunningProxy {
   sharedRequests: string[];
   dedicatedRequests: string[];
   /** The status line of a WebSocket upgrade, read until the proxy closes the socket. */
   upgrade(domain: string): Promise<string>;
   request(domain: string, init?: RequestInit & { path?: string }): Promise<Response>;
-}
-
-async function stderrTail(stream: ReadableStream<Uint8Array>): Promise<string> {
-  const decoder = new TextDecoder();
-  let tail = "";
-  for await (const chunk of stream) {
-    tail = (tail + decoder.decode(chunk, { stream: true })).slice(-2000);
-  }
-  return (tail + decoder.decode()).slice(-2000);
-}
-
-async function waitForProxy(port: number, signal: AbortSignal): Promise<boolean> {
-  while (!signal.aborted) {
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/_proxy/ready`, { signal });
-      const body = await response.json();
-      if (response.ok && body.service === "veryfront-proxy" && body.status === "ready") {
-        return !signal.aborted;
-      }
-    } catch {
-      // The port may still be unbound or answering for a different server.
-    }
-    if (!signal.aborted) await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  return false;
-}
-
-async function startProxy(env: Record<string, string>, nextPort: typeof getFreePort) {
-  const deadline = AbortSignal.timeout(60_000);
-  for (let attempt = 1;; attempt++) {
-    const port = await nextPort();
-    const child = new Deno.Command(Deno.execPath(), {
-      args: ["run", "--no-check", "-A", "--unstable-net", "src/proxy/main.ts"],
-      env: { ...env, VERYFRONT_PROXY_URL: `http://127.0.0.1:${port}` },
-      stdout: "null",
-      stderr: "piped",
-    }).spawn();
-    const stderr = stderrTail(child.stderr);
-    const exited = new AbortController();
-    void child.status.then(() => exited.abort());
-    const stop = async () => {
-      if (!exited.signal.aborted) child.kill("SIGKILL");
-      await child.status;
-      return await stderr;
-    };
-
-    // A competing listener can accept the probe without ever answering it.
-    const signal = AbortSignal.any([deadline, exited.signal]);
-    if (await waitForProxy(port, signal)) return { port, stop };
-
-    const tail = await stop();
-    const collision = /AddrInUse|EADDRINUSE|address already in use/i.test(tail);
-    if (collision && attempt < 3 && !deadline.aborted) continue;
-    const reason = deadline.aborted ? "timed out" : `exited with code ${(await child.status).code}`;
-    throw new Error(
-      `Proxy on port ${port} ${reason} before readiness (attempt ${attempt}):\n${tail}`,
-    );
-  }
 }
 
 async function withProxy(
@@ -207,7 +117,7 @@ async function withProxy(
   });
   const forward = startForwardProxy();
   try {
-    const proxy = await startProxy({
+    const proxy = await startProxyProcess({
       VERYFRONT_PROXY_API_BASE_URL: `http://127.0.0.1:${api.port}`,
       VERYFRONT_API_INTERNAL_URL: `http://127.0.0.1:${api.port}`,
       VERYFRONT_PROXY_API_CLIENT_ID: "client",
@@ -220,7 +130,7 @@ async function withProxy(
       NODE_ENV: "test",
       CACHE_TYPE: "memory",
       LOG_LEVEL: "error",
-    }, nextPort);
+    }, { nextPort });
     try {
       await run({ sharedRequests, dedicatedRequests: forward.seen, ...proxyClient(proxy.port) });
     } finally {

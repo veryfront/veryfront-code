@@ -343,6 +343,13 @@ export default function Counter() {
 }
 ```
 
+With server components turned off, which is the default, the browser runs App Router
+pages too. Anyone who can open the page can then read its code and the code of the
+files it imports, also without `"use client"`. Keep secrets and private logic out of
+them. Load private data in [`getServerData`](./data-fetching.md), whose code stays on
+the server, or enable `experimental.rsc`. Veryfront warns when such a page is an
+`async` component, in the log of `veryfront dev` and of the project.
+
 With server components turned off, published sites and hosted Previews warn when an
 App Router page without `"use client"` calls a React state or effect hook or passes
 an event handler to an HTML element. Read the warning in your project's logs in
@@ -351,7 +358,8 @@ enable `experimental.rsc`. Veryfront reports this warning once per file and rele
 For Previews without a release, it checks again when the page source changes.
 This check reads only the page itself, so no warning does not prove that imported
 components are interactive.
-Client files, including `.client.tsx` files, and `veryfront dev` do not trigger it.
+Client files, including `.client.tsx` files, and `veryfront dev` do not trigger this
+interactivity warning.
 
 A context provider in a layout that stays on the server doesn't reach client components in the browser.
 Put it in a client component, a file that starts with `"use client"`, that wraps the components that need it. The server log warns

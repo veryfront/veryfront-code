@@ -1,9 +1,11 @@
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
-import { pushPrivateArray } from "#veryfront/security/private-array.ts";
+import { concatPrivateArrays, pushPrivateArray } from "#veryfront/security/private-array.ts";
 import type { ToolDefinition } from "#veryfront/tool";
 import { readOwnDataProperty } from "./data-property-descriptor.ts";
 import { isRuntimeProviderSchemaHiddenTool } from "./local-tool.ts";
-import { isProxyDirectToolDefinition } from "./tool-exposure.ts";
+import { createPrivateMap } from "#veryfront/security/private-map.ts";
+import type { AgentSystem } from "../types.ts";
+import { isProxyDirectToolDefinition, type ToolExposurePlan } from "./tool-exposure.ts";
 import { withToolSignatures } from "./tool-signature.ts";
 import { privateTextCharCodeAt } from "#veryfront/security/private-text.ts";
 import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
@@ -25,15 +27,54 @@ function nameOf(tool: ToolDefinition): string | undefined {
   }
 }
 
+function compactSignature(name: string, tool: ToolDefinition): string | undefined {
+  const [match] = withToolSignatures([{ name, description: "", status: "available" as const }], [
+    tool,
+  ], []);
+  return match?.signature;
+}
+
+const MAX_RESTORED_FUNCTIONS = 10;
+
+/** Keep the reminder local to the provider request and recheck availability on each step. */
+export function withRestoredProxyTools(prompt: AgentSystem, plan: ToolExposurePlan): AgentSystem {
+  const names = plan.restoredToolNames;
+  if (!plan.proxy || !names?.length) return prompt;
+  const functions = createPrivateMap<string, ToolDefinition>();
+  for (let i = 0; i < plan.deferred.length; i++) {
+    const tool = plan.deferred[i]!;
+    const name = nameOf(tool);
+    if (
+      name && plan.loadedToolNames.has(name) && !isProxyDirectToolDefinition(tool) &&
+      !isRuntimeProviderSchemaHiddenTool(tool)
+    ) {
+      functions.set(name, tool);
+    }
+  }
+  let lines = "";
+  let count = 0;
+  for (let i = names.length - 1; i >= 0 && count < MAX_RESTORED_FUNCTIONS; i--) {
+    const name = names[i]!;
+    const tool = functions.get(name);
+    if (!tool) continue;
+    lines += `\n- ${name}${compactSignature(name, tool) ?? ""}`;
+    count++;
+  }
+  if (!lines) return prompt;
+  const content =
+    `Already discovered in this conversation. You can use veryfront__tool_call with { name, input } for these functions without another search:${lines}`;
+  return typeof prompt === "string"
+    ? `${prompt}\n\n${content}`
+    : concatPrivateArrays(prompt, [{ role: "system", content }]);
+}
+
 /** Expected inputs without schema defaults, descriptions or values. */
 export function proxyInputGuidance(tool: ToolDefinition): string {
   const name = nameOf(tool);
   if (!name) return "The target input contract cannot be summarized.";
-  const [match] = withToolSignatures([{ name, description: "", status: "available" as const }], [
-    tool,
-  ], []);
-  return match?.signature
-    ? `Expected input: ${name}${match.signature}.`
+  const signature = compactSignature(name, tool);
+  return signature
+    ? `Expected input: ${name}${signature}.`
     : "The target requires its full server-side input contract; no compact signature is available.";
 }
 

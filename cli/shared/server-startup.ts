@@ -17,10 +17,10 @@ import {
 import { join } from "veryfront/internal/platform/path";
 import {
   clearReleaseAssetManifestCache,
+  LOCAL_RELEASE_ASSET_MANIFEST_PATH,
   parseReleaseAssetManifest,
   registerManifestFetcherForRelease,
 } from "veryfront/internal/release-assets";
-import { LOCAL_RELEASE_ASSET_MANIFEST_PATH } from "veryfront/build";
 import type { HostedHttpComposition } from "veryfront/internal/server/http-host";
 
 export interface StartCliProxyModeServerOptions {

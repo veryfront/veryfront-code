@@ -38,6 +38,30 @@ export function queuedOutputStreams(
   );
 }
 
+/** A standard stream that reports a failed write with an `error` event. */
+interface ErrorReportingStream {
+  on(event: "error", listener: (error: Error & { code?: string }) => void): unknown;
+}
+
+/**
+ * Keep a reader that stops early, such as `veryfront --help | head`, from
+ * crashing the command.
+ *
+ * Node reports the closed pipe as an `error` event, which ends the process when
+ * nothing listens. The command carries on instead of exiting, so a closed pipe
+ * never stops a deploy halfway. Any other stream error still throws.
+ */
+export function ignoreClosedOutputPipes(
+  streams: readonly unknown[] = queuedOutputStreams(),
+): void {
+  for (const stream of streams) {
+    if (typeof (stream as Partial<ErrorReportingStream> | undefined)?.on !== "function") continue;
+    (stream as ErrorReportingStream).on("error", (error) => {
+      if (error.code !== "EPIPE" && error.code !== "ERR_STREAM_DESTROYED") throw error;
+    });
+  }
+}
+
 let queuedOutputStreamsOverride: QueuedOutputStream[] | undefined;
 
 /**

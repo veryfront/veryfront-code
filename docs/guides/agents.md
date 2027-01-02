@@ -219,7 +219,12 @@ The model receives startup tools, `veryfront__tool_search`, and
 with `{ name, input }` through `veryfront__tool_call`; discovery does not append
 its schema to later model requests. The target still requires current authorization,
 full input validation and its existing approval rules. Undiscovered tools cannot be
-called. Discovery receipts persist across conversation runs. Provider-native tools remain direct calls because the server cannot execute them.
+called. Discovery receipts persist across conversation runs. When a run restores
+them, the model sees up to ten recently discovered functions with their current
+compact signatures when available. It can call them without another search.
+Only functions still authorized and loaded appear in this reminder. The limit
+applies to the reminder alone. Provider-native tools remain direct calls because
+the server cannot execute them.
 Proxy calls retain public arguments in conversation history and hide only the
 target's declared sensitive arguments. Local tool parsers apply defaults and
 transforms once, when the target executes.

@@ -129,6 +129,31 @@ describe("agent/hosted/delegated-user-approval callWithApproval", () => {
     );
   });
 
+  it("includes the person's denial comment without changing the refusal", async () => {
+    const { api } = fakeApi(approvalRequired, [
+      () => approvalStatus("denied", { comment: "Use a newer release." }),
+    ]);
+    const result = await callWithApproval(api, REQUEST, describeRename, call());
+    assertEquals(result, {
+      status: "not_approved",
+      outcome: "denied",
+      tool: "user_widget_rename",
+      message:
+        'The person denied renaming the widget "blue". Nothing was renamed. Do not rename it another way. Person’s comment: "Use a newer release."',
+    });
+  });
+
+  it("bounds a long denial comment and marks the truncation", async () => {
+    const { api } = fakeApi(approvalRequired, [
+      () => approvalStatus("denied", { comment: "a".repeat(500) }),
+    ]);
+    const result = await callWithApproval(api, REQUEST, describeRename, call());
+    assertEquals(
+      (result as { message?: string }).message?.endsWith(`Person’s comment: "${"a".repeat(119)}…"`),
+      true,
+    );
+  });
+
   it("ends an outcome that is not known with the described check", async () => {
     const cases: Array<[() => Response, string]> = [
       [

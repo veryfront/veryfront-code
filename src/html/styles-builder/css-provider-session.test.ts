@@ -205,9 +205,9 @@ describe("styles-builder CSS provider sessions", () => {
   });
 
   it("reports a missing optimizer once, with the steps that actually enable one", () => {
-    // `regenerateCSSByHash` acquires a session per request, so warning on every
+    // `regenerateCSSByHash` acquires a session per request, so logging on every
     // acquisition made this line the most frequent entry in a hosted project's
-    // logs -- once per render, at warn level. Say it once while the engine stays
+    // logs -- once per render. Say it once while the engine stays
     // absent, and give the whole recipe: `@veryfront/ext-css-lightning` declares
     // `activation: "explicit"`, so installing the package registers nothing on
     // its own. Only a `veryfront.config.ts` `extensions` entry activates it, and
@@ -238,7 +238,7 @@ describe("styles-builder CSS provider sessions", () => {
     const reports = records.filter((entry) => entry.message.includes("unminified CSS"));
     assertEquals(reports.length, 1);
     const report = reports[0]?.message ?? "";
-    assertEquals(reports[0]?.level, "warn");
+    assertEquals(reports[0]?.level, "info", "a new project without an optimizer is not at fault");
     assertEquals(report.includes("@veryfront/ext-css-lightning"), true);
     assertEquals(report.includes("veryfront.config.ts"), true);
     assertEquals(report.includes("extensions"), true);

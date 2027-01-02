@@ -244,6 +244,25 @@ export class CsrfHandler extends BaseHandler {
     patterns: [], // All requests
   };
 
+  private reportedDeployedRejection = false;
+
+  /**
+   * Tell the operator why an API client is refused, since the response does not.
+   *
+   * Once per handler, and without request or configuration detail: anyone who
+   * reaches the origin can cause a rejection.
+   */
+  private reportDeployedRejection(): void {
+    if (this.reportedDeployedRejection) return;
+    this.reportedDeployedRejection = true;
+    this.logWarn(
+      "Rejected a request without a valid CSRF token. Browser code must send the headers from " +
+        'csrfMutationHeaders in "veryfront/index.client". Clients that are not browsers can send ' +
+        "their token in the Authorization header and no cookies. For a route that checks its own caller, " +
+        "such as a webhook, add its path to security.csrf.excludePaths. Later rejections are not logged.",
+    );
+  }
+
   async handle(req: Request, ctx: HandlerContext): Promise<HandlerResult> {
     const csrfConfig = ctx.securityConfig?.csrf;
 
@@ -331,6 +350,7 @@ export class CsrfHandler extends BaseHandler {
       // same loopback evidence the framework's local control surfaces demand
       // keeps the diagnostic on the developer's own machine.
       const servesDeveloperDiagnostics = isLocalProject && isTrustedLocalControlRequest(req);
+      if (!servesDeveloperDiagnostics) this.reportDeployedRejection();
 
       return this.respond(
         this.createResponseBuilder(ctx)

@@ -44,6 +44,29 @@ sequenceDiagram
 4. Encoders convert runtime chunks into browser AG-UI events.
 5. Run control handlers support resume, detached start, and cancellation flows.
 
+## Wire format
+
+`createAgUiHandler` streams frames that two kinds of client can read:
+
+- Veryfront clients read the SSE `event:` name, such as `TextMessageContent`, and
+  Veryfront fields such as message `parts`.
+- AG-UI clients, such as `HttpAgent` from `@ag-ui/client`, ignore the `event:`
+  name. They read the `type` in the JSON data, such as `TEXT_MESSAGE_CONTENT`,
+  and the fields the protocol requires.
+
+[`standard-event.ts`](../../src/agent/ag-ui/standard-event.ts) adds the AG-UI
+fields to each frame. Native run events, such as `InputRequestCreated`, have no
+AG-UI event, so they carry `type: "CUSTOM"` and their stored type as `name`.
+Their fields stay beside `value`. They are not copied into it, because an input
+request carries an answer token that must appear in the stream only once.
+
+Requests accept both message forms: `parts`, or the AG-UI fields `content`,
+`toolCalls` and `toolCallId`. `threadId` is any string of 1 to 256 characters.
+Messages with the role `reasoning`, `activity` or `developer` are ignored.
+
+`createAgUiRuntimeHandler` does not use this format. It keeps the earlier frames
+and still requires a UUID as `threadId`.
+
 ## Boundaries
 
 - AG-UI is the agent UI event stream. It is not MCP JSON-RPC.

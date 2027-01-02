@@ -21,6 +21,9 @@ if (Deno.args[0] === "__veryfront_internal_scaffold_writer") {
   await exitSecureScaffoldWriterProcess();
 }
 
+const { ignoreClosedOutputPipes } = await import("./utils/exit-after-output.ts");
+ignoreClosedOutputPipes();
+
 // Set the CLI logger preset before importing modules that may log during initialization.
 const { setLoggerPreset, setLoggerStderrOnly } = await import("#cli/logger-config");
 setLoggerPreset("cli");

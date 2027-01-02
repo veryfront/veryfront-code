@@ -251,6 +251,26 @@ describe("worker-script makeProjectPathGuard", () => {
 });
 
 describe("worker-script request snapshots", () => {
+  it("dispatches project work requests and detaches their environment", () => {
+    const request = {
+      type: "run-work",
+      id: "work-request",
+      kind: "task",
+      module: { source: "export const task = {};", sha256: "a".repeat(64) },
+      input: "{}",
+      timeoutMs: 30_000,
+      environment: { projectId: "project" },
+      sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
+    };
+    const snapshot = snapshotWorkerRequest(request);
+    assert(snapshot.type === "run-work");
+    request.environment.projectId = "changed";
+    assertEquals(snapshot.environment, { projectId: "project" });
+    assertEquals(snapshot.kind, "task");
+    assertEquals(snapshot.input, "{}");
+    assertEquals(snapshot.timeoutMs, 30_000);
+  });
+
   it("preserves host console levels for both route protocols and rejects invalid masks", () => {
     for (const type of ["execute-app-route", "execute-pages-route"] as const) {
       const serialized = {

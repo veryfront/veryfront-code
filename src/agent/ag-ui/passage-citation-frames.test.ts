@@ -162,6 +162,21 @@ function withAnswerMessageId(
  * A deployed app's `app/api/ag-ui/route.ts`: `createAgUiHandler` over the agent.
  * It streams through hosted chat's message stream, so it cites as the hosted path does.
  */
+/** The app route also describes each frame to AG-UI clients. Undo that to compare the paths. */
+function withoutStandardFields({ event, payload }: Frame): Frame {
+  const { type, ...fields } = payload;
+  if (event === "ToolCallResult") {
+    const { messageId: _messageId, role: _role, content, ...rest } = fields;
+    return { event, payload: { ...rest, content: JSON.parse(content as string) } };
+  }
+  if (type === "CUSTOM" && event !== "Custom" && event !== "RuntimeEventRecorded") {
+    const { name: _name, value, ...rest } = fields;
+    assertEquals(value, null, "a native event must not repeat its fields in `value`");
+    return { event, payload: rest };
+  }
+  return { event, payload: fields };
+}
+
 async function runAgUiHandler(events: RuntimeEvent[]): Promise<Frame[]> {
   const handler = createAgUiHandler({ agent: createAgent(events) });
   const response = await handler(
@@ -177,7 +192,7 @@ async function runAgUiHandler(events: RuntimeEvent[]): Promise<Frame[]> {
     }),
   );
   assertEquals(response.status, 200);
-  return parseFrames(await response.text());
+  return parseFrames(await response.text()).map(withoutStandardFields);
 }
 
 async function runAgUiRuntimeHandler(events: RuntimeEvent[]): Promise<Frame[]> {
