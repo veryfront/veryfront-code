@@ -40,6 +40,10 @@ import extTailwindFactory from "../../extensions/ext-css-tailwind/src/index.ts";
 import extContentMdxFactory from "../../extensions/ext-content-mdx/src/index.ts";
 import { getTemplate } from "../../templates/index.ts";
 import { STARTER_TEMPLATE_NAMES } from "../../templates/types.ts";
+import {
+  resolveChatDependencyPreloadUrls,
+  resolveManifestRoutePreloadUrls,
+} from "./html-consumption.ts";
 import { createCompileProjectCss } from "./css-compile.ts";
 import { type ReleaseAssetBuildClient, runReleaseAssetBuild } from "./build-executor.ts";
 import { parseReleaseAssetManifest, type ReleaseAssetEntry } from "./manifest-schema.ts";
@@ -611,6 +615,24 @@ describe("release assets: scaffolded project build", () => {
 
       const manifest = parseReleaseAssetManifest(rec.manifest);
       assertExists(manifest);
+      if (templateName === "ai-agent") {
+        // Model the hosted import map with the starter's real framework files.
+        const chat = manifest.dependencies["veryfront/chat"];
+        assertExists(chat);
+        const hints = new Set([
+          ...resolveManifestRoutePreloadUrls(manifest, "/"),
+          ...resolveChatDependencyPreloadUrls(
+            { ...manifest, dependencyMode: "immutable" },
+            "/",
+            `/_vf/assets/${chat.contentHash}.js`,
+          ),
+        ]);
+        assertEquals(
+          jsUploads.filter(({ hash }) => !hints.has(`/_vf/assets/${hash}.js`)).length,
+          0,
+          "The starter chat must discover every published script from the HTML",
+        );
+      }
       if (declaresClientBoundary) {
         assert(
           Object.keys(manifest.modules).length > 0,

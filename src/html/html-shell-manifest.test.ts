@@ -168,6 +168,34 @@ describe("html shell release asset manifest consumption", () => {
     assertStringIncludes(result.start, `/_vf/assets/${COMPONENT_HASH}.js`);
   });
 
+  it("discovers the starter chat dependency graph in one HTML pass", async () => {
+    setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
+    const release = manifest();
+    const page = "app/page.tsx";
+    release.modules = { [page]: release.modules["pages/index.tsx"]! };
+    release.routes = { "/": { modules: [page], css: [] } };
+    const hashes = Array.from({ length: 435 }, (_, i) => i.toString(16).padStart(64, "0"));
+    for (const [i, contentHash] of hashes.entries()) {
+      const key = i === 0 ? "veryfront/chat" : `__dependencies__/chunk-${i}.js`;
+      release.dependencies[key] = { contentHash, size: 1024, contentType: "text/javascript" };
+    }
+    release.dependencies["react/jsx-runtime"] = release
+      .dependencies["__dependencies__/chunk-1.js"]!;
+    registerManifestFetcherForRelease(
+      "rel-1",
+      () => Promise.resolve({ state: "ready", manifest_version: 1, manifest: release }),
+    );
+
+    const { start } = await generateHTMLShellParts(
+      meta(),
+      prodOptions({ releaseId: "rel-1", pagePath: `/proj/${page}` }),
+    );
+    const hrefs = extractModulePreloadHrefs(start);
+    const hints = new Set(hrefs);
+    assertEquals(hashes.filter((hash) => !hints.has(`/_vf/assets/${hash}.js`)).length, 0);
+    assertEquals(hrefs.length, hints.size);
+  });
+
   it("emits the manifest CSS asset link when the manifest carries CSS", async () => {
     const CSS_HASH = "c".repeat(64);
     registerManifestFetcherForRelease("rel-1", () =>
