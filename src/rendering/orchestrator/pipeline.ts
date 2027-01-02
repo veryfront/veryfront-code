@@ -145,6 +145,7 @@ import { clearSSRModuleCacheForProject } from "#veryfront/modules/react-loader/i
 import { setupSSRGlobals } from "../ssr-globals.ts";
 import { resolveAppComponentPath } from "../layouts/utils/app-resolver.ts";
 import { isLayoutDocumentsEnabled } from "../layout-documents-setting.ts";
+import { layoutNeedsDocument } from "./layout-navigation.ts";
 import {
   type ProgressTimeoutControl,
   TimeoutError,
@@ -493,15 +494,6 @@ function throwFetchedDataError(error: Error, responseMetadata: DataResponseMetad
     throw wrapDataResponseMetadataError(error, responseMetadata);
   }
   throw error;
-}
-
-/**
- * Whether a layout renders its own <html> is known only once the page is rendered, so with
- * layout documents on every route is entered by a document load, which applies the layout's
- * head as a direct visit does.
- */
-function requiresDocument(plan: ClientPageIslandPlan | null, clientBoundaries: boolean): boolean {
-  return Boolean(plan?.loadsDocument) || clientBoundaries || isLayoutDocumentsEnabled();
 }
 
 function buildClientPageIslandOptions(pageIslandPlan: ClientPageIslandPlan | null) {
@@ -2248,6 +2240,17 @@ export class RenderPipeline {
     });
   }
 
+  private async requiresDocument(
+    plan: ClientPageIslandPlan | null,
+    clientBoundaries: boolean,
+    layouts: LayoutItem[],
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    return Boolean(plan?.loadsDocument) || clientBoundaries ||
+      (isLayoutDocumentsEnabled() &&
+        await layoutNeedsDocument(layouts, this.config.adapter.fs, signal));
+  }
+
   /** Resolve page data for SPA client-side navigation without rendering HTML. */
   async resolvePageData(slug: string, options?: RenderOptions): Promise<PageDataResponse> {
     const queryReads = new QueryReads();
@@ -2263,7 +2266,6 @@ export class RenderPipeline {
     documentState: DocumentState,
     options?: RenderOptions,
   ): Promise<boolean> {
-    if (isLayoutDocumentsEnabled()) return true;
     const { build, containers } = documentState;
     if (build && findBuildChange(build, await this.resolvePageBuild(options))) return true;
     const signal = options?.abortSignal;
@@ -2275,9 +2277,11 @@ export class RenderPipeline {
     const plan = await this.planClientPageIsland(pageInfo, nestedLayouts, options);
     const container = plan ? CLIENT_PAGE_CONTAINER : PAGE_CONTAINER;
     if (containers && !containers.includes(container)) return true;
-    return requiresDocument(
+    return await this.requiresDocument(
       plan,
       await this.usesServerClientBoundaries(pageInfo, nestedLayouts),
+      nestedLayouts,
+      signal,
     );
   }
 
@@ -2451,8 +2455,12 @@ export class RenderPipeline {
       () => this.resolvePageDataCss(slug, options, buildVersion.projectUpdated, dataResolution),
     );
 
-    const requiresFullDocumentNavigation = requiresDocument(pageIslandPlan, clientBoundaries) ||
-      undefined;
+    const requiresFullDocumentNavigation = await this.requiresDocument(
+      pageIslandPlan,
+      clientBoundaries,
+      layoutResult.nestedLayouts,
+      options.abortSignal,
+    ) || undefined;
 
     resolvePageDataLog.debug("Resolved page data", {
       slug,

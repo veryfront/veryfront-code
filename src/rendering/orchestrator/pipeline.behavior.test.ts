@@ -14,6 +14,9 @@ import {
   registerCSSImport,
 } from "#veryfront/modules/react-loader/css-import-collector.ts";
 import { FakeTime } from "#std/testing/time";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import { withEnv } from "#veryfront/testing/deno-compat.ts";
+import { LAYOUT_DOCUMENTS_ENV } from "../layout-documents-setting.ts";
 import { RenderPipeline, type RenderPipelineConfig } from "./pipeline.ts";
 import type { RenderOptions, RenderResult } from "./types.ts";
 import { isTenantBuildFailure, markBuildFailure } from "./module-loader/build-failure.ts";
@@ -2359,6 +2362,38 @@ describe("RenderPipeline behavior", () => {
     });
 
     assertEquals(pageData.releaseId, "rel-1");
+  });
+
+  it("keeps ordinary destinations eligible for middleware with layout documents on", async () => {
+    const adapter = createMockAdapter();
+    const componentPath = "/project/layouts/root.tsx";
+    const pipeline = createPipeline("/project/pages/about.tsx", {
+      isLocalProject: false,
+      adapter,
+      layoutOrchestrator: {
+        collectLayouts: async () => ({
+          layoutBundle: undefined,
+          nestedLayouts: [{ kind: "tsx", componentPath }],
+        }),
+      } as RenderPipelineConfig["layoutOrchestrator"],
+    });
+    let reads = 0;
+    const readFile = adapter.fs.readFile.bind(adapter.fs);
+    adapter.fs.readFile = (path, options) => {
+      reads++;
+      return readFile(path, options);
+    };
+    await withEnv({ [LAYOUT_DOCUMENTS_ENV]: "" }, async () => {
+      assertEquals(await pipeline.opensAsDocument("about", {}), false);
+      assertEquals(reads, 0);
+    });
+    adapter.fs.files.set(componentPath, "export default () => <main />");
+    await withEnv({ [LAYOUT_DOCUMENTS_ENV]: "1" }, async () => {
+      assertEquals(await pipeline.opensAsDocument("about", {}), false);
+      assertEquals(await pipeline.opensAsDocument("about", { containers: [] }), true);
+      adapter.fs.files.set(componentPath, "export default () => <html><body /></html>");
+      assertEquals(await pipeline.opensAsDocument("about", {}), true);
+    });
   });
 
   it("compares hosted preview content across replicas with different metadata ages", async () => {

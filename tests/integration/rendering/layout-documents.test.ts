@@ -494,11 +494,10 @@ describe("a layout that renders its own document", () => {
 });
 
 describe("page data with layout documents", () => {
-  async function pageDataNavigation(on: boolean): Promise<boolean | undefined> {
+  async function pageDataNavigation(on: boolean, layout: string): Promise<boolean | undefined> {
     return await withTestContext("layout-documents-page-data", async ({ projectDir }) => {
       const files: Record<string, string> = {
-        "app/layout.tsx":
-          "export default function RootLayout({ children }) { return <>{children}</>; }",
+        "app/layout.tsx": `export default function RootLayout({ children }) { return ${layout}; }`,
         "app/about/page.tsx": "export default function About() { return <main>About</main>; }",
       };
       for (const [path, source] of Object.entries(files)) {
@@ -517,8 +516,14 @@ describe("page data with layout documents", () => {
     });
   }
 
-  it("asks for a document navigation, since only a render shows whether a layout is a document", async () => {
-    assertEquals(await pageDataNavigation(true), true);
-    assertEquals(await pageDataNavigation(false), undefined);
+  it("keeps ordinary layouts on the same document", async () => {
+    assertEquals(await pageDataNavigation(true, "<>{children}</>"), undefined);
+    assertEquals(await pageDataNavigation(true, "<main>{children}</main>"), undefined);
+  });
+
+  it("loads the layout's document only with the setting on", async () => {
+    const layout = '<html lang="de"><body>{children}</body></html>';
+    assertEquals(await pageDataNavigation(true, layout), true);
+    assertEquals(await pageDataNavigation(false, layout), undefined);
   });
 });
