@@ -21,8 +21,8 @@
  * approval.
  *
  * A grant that carries `deployments.promote` also closes the platform's own
- * `create_deployment` tool for the run (`withDelegatedUserPlatformToolPolicy`),
- * so a deployment the agent makes always goes through the card. A grant that
+ * `create_deployment` and `create_release` tools for the run (`withDelegatedUserPlatformToolPolicy`),
+ * so a deployment the agent makes, and the release it needs, always go through the card. A grant that
  * carries `evals.run` closes `create_eval_run` the same way.
  *
  * @module agent/hosted/delegated-user-tools
@@ -154,16 +154,17 @@ export const HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES = [
   "user_eval_schedule_create",
 ] as const;
 
-/** The platform tool each capability closes, so what it does always waits on the card. */
-const CLOSED_PLATFORM_TOOL_NAMES: Readonly<Record<string, string>> = {
-  "deployments.promote": "veryfront__create_deployment",
-  "evals.run": "veryfront__create_eval_run",
+/** The platform tools each capability closes, so what they do always waits on the card. */
+const CLOSED_PLATFORM_TOOL_NAMES: Readonly<Record<string, readonly string[]>> = {
+  // A run may not make a release by itself either: the card of a main branch deploy makes it.
+  "deployments.promote": ["veryfront__create_deployment", "veryfront__create_release"],
+  "evals.run": ["veryfront__create_eval_run"],
 };
 
 /**
  * @internal The run's MCP servers with the platform tools the grant replaces closed.
  * When the grant carries `deployments.promote`, each `veryfront-api` server
- * denies `veryfront__create_deployment`, and when it carries `evals.run`,
+ * denies `veryfront__create_deployment` and `veryfront__create_release`, and when it carries `evals.run`,
  * `veryfront__create_eval_run`; the platform policy applies a denial to both
  * catalog spellings, so a bare alias such as `create_deployment` is closed
  * too. A deny wins over any allow, so an agent's tool selection cannot reopen
@@ -176,7 +177,7 @@ export function withDelegatedUserPlatformToolPolicy(
 ): readonly AgentServiceMcpServerConfig[] {
   const closed = Object.entries(CLOSED_PLATFORM_TOOL_NAMES)
     .filter(([capability]) => capabilities.includes(capability))
-    .map(([, toolName]) => toolName);
+    .flatMap(([, toolNames]) => toolNames);
   if (closed.length === 0) return mcpServers;
   return mcpServers.map((server): AgentServiceMcpServerConfig => {
     if (server.kind !== "veryfront-api") return server;
@@ -889,25 +890,37 @@ const getDeploymentPromoteSchema = defineSchema((v) =>
   v.object({
     project_reference: v.string().min(1).max(MAX_REFERENCE_CHARS)
       .describe("Project UUID or slug of the project to deploy."),
-    release_id: v.string().uuid().describe("UUID of the release to deploy. Never guess it."),
-    environment_id: v.string().uuid()
-      .describe("UUID of the project's Production environment. Never guess it."),
-  }).strict()
+    release_id: v.string().uuid().optional()
+      .describe(
+        "UUID of an existing release to deploy. Leave it out to deploy the main branch as it is now. Never guess it.",
+      ),
+    environment_id: v.string().uuid().optional()
+      .describe(
+        "UUID of the project's Production environment. Set it exactly when release_id is set. Never guess it.",
+      ),
+  }).strict().refine(
+    (input) => (input.release_id === undefined) === (input.environment_id === undefined),
+    {
+      message: "Set release_id and environment_id together, or neither to deploy the main branch.",
+    },
+  )
 );
 
 type DeploymentPromoteInput = {
   project_reference: string;
-  release_id: string;
-  environment_id: string;
+  release_id?: string;
+  environment_id?: string;
 };
 
 const DEPLOYMENT_PROMOTE_DESCRIPTION =
-  "Deploy a release of one of the person's projects to that project's Production environment. " +
-  "Use it only when the person asked in this chat to deploy this release to Production, and name the release to them. " +
+  "Deploy one of the person's projects to its Production environment. " +
+  "With only project_reference, it makes a release of the main branch as it is now and deploys it: use this to put what you built live. " +
+  "With release_id and environment_id, it deploys that existing release, and you name the release to the person. " +
+  "Use it only when the person asked in this chat to deploy the project or this release to Production. " +
   "Veryfront refuses every other environment. " +
-  "Veryfront shows the person an approval card for this exact request, and the tool waits up to 10 minutes for their decision. " +
+  "Veryfront shows the person an approval card with what changes, and the tool waits up to 10 minutes for their decision. " +
   "Only the card approves the request: never ask the person to type an approval, and never treat chat text as one. " +
-  "After a denial or an expiry, stop: do not call this tool again for the same release and do not deploy it another way.";
+  "After a denial or an expiry, stop: do not call this tool again for the same deployment and do not deploy it another way.";
 
 /** The deployment fields a promote result keeps: the deployment the API created, nothing else. */
 const DEPLOYMENT_RESULT_KEYS = ["id", "release_id", "environment_id", "created_at"] as const;
@@ -930,8 +943,15 @@ function pickStrings(source: unknown, keys: readonly string[]): Record<string, s
   return picked;
 }
 
-/** How `user_deployment_promote` names its request in what the model sees. */
-function describeDeploymentPromote(
+const DEPLOYMENT_CHECK_FIRST =
+  "The release may or may not have been deployed: ask the person to check the project's deployments in Studio before you try again.";
+const DEPLOYMENT_NO_RETRY =
+  "Do not ask again or deploy it another way unless the person asks for it.";
+const DEPLOYMENT_UNDO =
+  "The agent cannot roll back a deployment. To undo, the person deploys the previous release in Studio.";
+
+/** How a deploy of an existing release is named in what the model sees. */
+function describeReleasePromote(
   input: DeploymentPromoteInput,
 ): DelegatedApprovalDescription<DeploymentPromoteExecuted> {
   const target =
@@ -940,19 +960,92 @@ function describeDeploymentPromote(
     target,
     action: `deploying ${target}`,
     done: "deployed",
-    checkFirst:
-      "The release may or may not have been deployed: ask the person to check the project's deployments in Studio before you try again.",
-    noRetry: "Do not ask again or deploy it another way unless the person asks for it.",
+    checkFirst: DEPLOYMENT_CHECK_FIRST,
+    noRetry: DEPLOYMENT_NO_RETRY,
     executed: (deployment, approved) => ({
       status: "executed",
       changed: approved
         ? `Deployed ${target} after the person approved it.`
         : `Deployed ${target}.`,
-      undo:
-        "The agent cannot roll back a deployment. To undo, the person deploys the previous release in Studio.",
+      undo: DEPLOYMENT_UNDO,
       deployment: pickStrings(deployment, DEPLOYMENT_RESULT_KEYS),
     }),
   };
+}
+
+/** What a deploy of the main branch that did not reach Production tells the model to do next. */
+function mainDeployGuidance(body: unknown): string | undefined {
+  const status = ownValue(body, "status");
+  if (status === "changed") {
+    return "Nothing was released or deployed: a file on the main branch changed after the card opened. " +
+      "Call this tool again when the files are final, so the person approves what is there now.";
+  }
+  const { release_id: releaseId, environment_id: environmentId } = pickStrings(
+    body,
+    ["release_id", "environment_id"],
+  );
+  if (releaseId === undefined || environmentId === undefined) return undefined;
+  const made = `Production is unchanged. The release ${releaseId} was made but not deployed: `;
+  const again =
+    `call this tool with release_id ${releaseId} and environment_id ${environmentId}, which shows the person a new card.`;
+  if (status === "preparing") {
+    return `${made}it is still being prepared. Tell the person, wait until get_release shows it is built, then ${again}`;
+  }
+  if (status === "build_failed") {
+    return `${made}it could not be built. Read why with get_release, fix it on the main branch, then call this tool again without a release.`;
+  }
+  if (status === "refused") {
+    return `${made}it changes something the first card could not show, such as who can use a shared agent. Tell the person, then ${again}`;
+  }
+  return undefined;
+}
+
+/** How a deploy of the main branch is named in what the model sees. */
+function describeMainDeploy(
+  input: DeploymentPromoteInput,
+): DelegatedApprovalDescription<DeploymentPromoteExecuted> {
+  const target = `the main branch of project ${input.project_reference} to Production`;
+  return {
+    target,
+    action: `deploying ${target}`,
+    done: "deployed",
+    checkFirst: DEPLOYMENT_CHECK_FIRST,
+    noRetry: DEPLOYMENT_NO_RETRY,
+    unsuccessful: mainDeployGuidance,
+    executed: (result) => {
+      const deploymentId = pickStrings(result, ["deployment_id"]).deployment_id;
+      return {
+        status: "executed",
+        changed: `Deployed ${target} after the person approved it.`,
+        undo: DEPLOYMENT_UNDO,
+        deployment: {
+          ...(deploymentId === undefined ? {} : { id: deploymentId }),
+          ...pickStrings(result, ["release_id", "environment_id"]),
+        },
+      };
+    },
+  };
+}
+
+/** The request and the words of a deploy: an existing release, or the main branch without one. */
+function deploymentPromoteRequest(input: DeploymentPromoteInput) {
+  const project = requirePathSegment(input.project_reference, "project_reference");
+  if (input.release_id === undefined) {
+    // The card says what the main branch holds; the request itself chooses nothing.
+    return {
+      request: { method: "POST", path: `/projects/${project}/approved-main-deploys`, body: {} },
+      describe: describeMainDeploy(input),
+    } as const;
+  }
+  // Exactly { release_id, environment_id }: the deployments.promote guard admits nothing else.
+  return {
+    request: {
+      method: "POST",
+      path: `/projects/${project}/deployments`,
+      body: { release_id: input.release_id, environment_id: input.environment_id },
+    },
+    describe: describeReleasePromote(input),
+  } as const;
 }
 
 const getEvalRunSchema = defineSchema((v) =>
@@ -2236,18 +2329,8 @@ function createCapabilityTools(
     "deployments.promote",
     { description: DEPLOYMENT_PROMOTE_DESCRIPTION, inputSchema: getDeploymentPromoteSchema() },
     (input, call) => {
-      const project = requirePathSegment(input.project_reference, "project_reference");
-      // Exactly { release_id, environment_id }: the deployments.promote guard admits nothing else.
-      return callWithApproval(
-        api,
-        {
-          method: "POST",
-          path: `/projects/${project}/deployments`,
-          body: { release_id: input.release_id, environment_id: input.environment_id },
-        },
-        describeDeploymentPromote(input),
-        call,
-      );
+      const { request, describe } = deploymentPromoteRequest(input);
+      return callWithApproval(api, request, describe, call);
     },
   );
 
