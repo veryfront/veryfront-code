@@ -3,6 +3,10 @@ import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.t
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { dirname, fromFileUrl } from "#veryfront/compat/path";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import type { VeryfrontApiClient } from "#veryfront/platform/adapters/veryfront-api-client/index.ts";
+import { FileCache } from "#veryfront/platform/adapters/fs/cache/file-cache.ts";
+import { PathNormalizer } from "#veryfront/platform/adapters/fs/veryfront/path-normalizer.ts";
+import { ReadOperations } from "#veryfront/platform/adapters/fs/veryfront/read-operations.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import {
   createProjectSourceSnapshot,
@@ -239,7 +243,6 @@ describe("routing/api/module-loader/project-source-snapshot", () => {
       } = {},
     ) {
       const reads = new Map<string, PromiseWithResolvers<string>>();
-      const signals = new Map<string, AbortSignal | undefined>();
       const sized: string[] = [];
       const fs = {
         getUnderlyingAdapter: () => fs,
@@ -250,11 +253,10 @@ describe("routing/api/module-loader/project-source-snapshot", () => {
           sized.push(path);
           return { size: await (options.size?.() ?? 11), isDirectory: false };
         },
-        readFile: (path: string, { signal }: { signal?: AbortSignal } = {}) => {
+        readFile: (path: string) => {
           assertEquals(reads.has(path), false, "a file is read once");
           const read = Promise.withResolvers<string>();
           reads.set(path, read);
-          signals.set(path, signal);
           return read.promise;
         },
       };
@@ -263,7 +265,7 @@ describe("routing/api/module-loader/project-source-snapshot", () => {
         { fs } as unknown as RuntimeAdapter,
         options,
       );
-      return { snapshot, reads, signals, sized };
+      return { snapshot, reads, sized };
     }
 
     const names = (count: number) => Array.from({ length: count }, (_, i) => file(`${i}.ts`));
@@ -281,6 +283,61 @@ describe("routing/api/module-loader/project-source-snapshot", () => {
       assertEquals(reads.size, 2);
     });
 
+    it("shares its requests with another build, which can end first", async () => {
+      const requests: string[] = [];
+      const answer = Promise.withResolvers<void>();
+      const client = {
+        getRequestBranch: () => "main",
+        getPublishedFileContent: async (path: string, options?: { signal?: AbortSignal }) => {
+          requests.push(path);
+          await answer.promise;
+          options?.signal?.throwIfAborted();
+          return `content of ${path}`;
+        },
+      } as unknown as VeryfrontApiClient;
+      const readOps = new ReadOperations(
+        client,
+        new FileCache({ enabled: false, ttl: 1000, maxSize: 100 }),
+        new PathNormalizer(),
+        {
+          isProductionMode: () => true,
+          getReleaseId: () => "release-1",
+          getContentContext: () => ({
+            sourceType: "release",
+            projectSlug: "one",
+            releaseId: "release-1",
+          }),
+          isPersistentCacheInvalidated: () => false,
+          isReleaseBeingInvalidated: () => false,
+        },
+      );
+      readOps.setFileListReadyPromise(Promise.resolve());
+      let asked = 0;
+      const fs = {
+        getUnderlyingAdapter: () => fs,
+        getAdapterType: () => "test",
+        isVeryfrontAdapter: () => true,
+        isMultiProjectMode: () => false,
+        readFile: (path: string, options?: { signal?: AbortSignal }) => {
+          asked++;
+          return readOps.readTextFile(path, options);
+        },
+      };
+      const adapter = { fs } as unknown as RuntimeAdapter;
+      const ended = await createProjectSourceSnapshot(PROJECT_DIR, adapter);
+      const going = await createProjectSourceSnapshot(PROJECT_DIR, adapter);
+      const paths = names(10);
+      ended.readAhead(paths);
+      going.readAhead(paths);
+      await until(() => asked === 20 && requests.length >= 10);
+      await turn();
+      ended.stopReadingAhead();
+      answer.resolve();
+      const contents = await Promise.all(paths.map((path) => going.readTextFile(path)));
+      assertEquals(contents.length, 10);
+      assertEquals(requests.length, 10);
+    });
+
     it("gets past a file that is named very often", async () => {
       const { snapshot, reads } = await hostedSnapshot();
       snapshot.readAhead([file("a.ts")]);
@@ -295,7 +352,7 @@ describe("routing/api/module-loader/project-source-snapshot", () => {
     });
 
     it("reads a limited number of files at once, and none after the build", async () => {
-      const { snapshot, reads, signals } = await hostedSnapshot();
+      const { snapshot, reads } = await hostedSnapshot();
       snapshot.readAhead(names(50).slice(0, 20));
       snapshot.readAhead(names(50).slice(20));
       await until(() => reads.size >= 32);
@@ -304,9 +361,7 @@ describe("routing/api/module-loader/project-source-snapshot", () => {
       const [first, second] = [...reads.keys()];
       reads.get(first!)!.resolve("0");
       await until(() => reads.size === 33);
-      assertEquals(signals.get(second!)!.aborted, false);
       snapshot.stopReadingAhead();
-      assertEquals(signals.get(second!)!.aborted, true);
       reads.get(second!)!.resolve("1");
       snapshot.readAhead([file("late.ts")]);
       await turn();
@@ -380,12 +435,11 @@ describe("routing/api/module-loader/project-source-snapshot", () => {
 
     it("ends reading ahead when the build runs out of time", async () => {
       const build = new AbortController();
-      const { snapshot, reads, signals } = await hostedSnapshot({ signal: build.signal });
+      const { snapshot, reads } = await hostedSnapshot({ signal: build.signal });
       snapshot.readAhead(names(50));
       await until(() => reads.size === 32);
       build.abort();
       const [first] = [...reads.keys()];
-      assertEquals(signals.get(first!)!.aborted, true);
       reads.get(first!)!.resolve("0");
       await turn();
       assertEquals(reads.size, 32);

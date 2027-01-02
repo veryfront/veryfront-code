@@ -47,7 +47,7 @@ export interface ProjectSourceSnapshot {
    * it. Does nothing for local files.
    */
   readAhead(paths: readonly string[]): void;
-  /** Ends all reading ahead, because the build has ended. */
+  /** Starts no further read ahead, because the build has ended. */
   stopReadingAhead(): void;
   /** Whether a read failed for another reason than that no such file exists. */
   hasFailedRead(): boolean;
@@ -285,12 +285,16 @@ export async function createProjectSourceSnapshot(
     return 0;
   }
 
+  /**
+   * The signal only keeps a read from starting. Builds share their running reads,
+   * so none of them may end one.
+   */
   async function readContents(readPath: string, signal?: AbortSignal): Promise<string> {
     if (maxFileBytes !== undefined && await sizeOf(readPath, signal) > maxFileBytes) {
       throw new SourceTooLongError();
     }
     signal?.throwIfAborted();
-    return await adapter.fs.readFile(readPath, ...(signal ? [{ signal }] : []));
+    return await adapter.fs.readFile(readPath);
   }
 
   /** What was read ahead and the build has not used so far. */

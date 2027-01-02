@@ -17,6 +17,8 @@ import {
 } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 
 const projectDir = "/virtual/imports-read-together";
+const imported = Array.from({ length: 64 }, (_, index) => `file${index}`);
+const importLines = imported.map((name) => `import { ${name} } from "./${name}.ts";`).join("\n");
 const COMPONENTS = Array.from({ length: 20 }, (_, index) => `C${index}`);
 const REQUEST = {
   projectSlug: "one",
@@ -73,17 +75,17 @@ describe("integration/routing/api imports read together", () => {
           const together = Promise.withResolvers<boolean>();
           const giveUp = setTimeout(() => together.resolve(false), isHosted ? 20_000 : 0);
           let waiting = 0;
-          let unusedRead: AbortSignal | undefined;
+          let isUnusedRead = false;
           const readFile = adapter.fs.readFile.bind(adapter.fs);
           Object.assign(adapter.fs, {
             isVeryfrontAdapter: () => isHosted,
             isMultiProjectMode: () => false,
             getUnderlyingAdapter: () => adapter.fs,
             getAdapterType: () => "test",
-            readFile: async (path: string, options?: { signal?: AbortSignal }) => {
+            readFile: async (path: string) => {
               // The build drops this import, so it doesn't wait for the file.
               if (path.endsWith("/unused.ts")) {
-                unusedRead = options?.signal;
+                isUnusedRead = true;
                 return await new Promise<string>(() => {});
               }
               if (!/\/C\d+(?:\.tsx)?$/.test(path)) return await readFile(path);
@@ -98,11 +100,11 @@ describe("integration/routing/api imports read together", () => {
           );
           const areReadTogether = await together.promise;
           clearTimeout(giveUp);
-          return { source, areReadTogether, unusedRead };
+          return { source, areReadTogether, isUnusedRead };
         };
         const hosted = await build(true);
         assertEquals(hosted.areReadTogether, true);
-        assertEquals(hosted.unusedRead?.aborted, true);
+        assertEquals(hosted.isUnusedRead, true);
         // Reading ahead changes when a file is read, not what the module holds.
         assertEquals(hosted.source, (await build(false)).source);
       });
@@ -119,34 +121,40 @@ describe("integration/routing/api imports read together", () => {
       prepareRenderModule({ ...options, giveWay: () => Promise.resolve() }),
   };
   for (const [kind, prepare] of Object.entries(LIMITED)) {
-    it(`ends the reads of ${kind} when the build runs out of time`, async () => {
+    it(`starts no more reads ahead for ${kind} when the build runs out of time`, async () => {
       const adapter = createMockAdapter();
       adapter.fs.files.set(join(projectDir, "package.json"), "{}");
       adapter.fs.files.set(
         join(projectDir, "app/page.tsx"),
-        `import { first } from "./first.ts";
-import { second } from "./second.ts";
-export const getServerData = () => ({ props: { first, second } });
-export default () => <p>{first}{second}</p>;`,
+        `${importLines}
+const all = [${imported.join()}];
+export const getServerData = () => ({ props: { all } });
+export default () => <p>{all}</p>;`,
       );
-      const signals: (AbortSignal | undefined)[] = [];
+      let started: string[] = [];
+      let answer = Promise.withResolvers<void>();
       const readFile = adapter.fs.readFile.bind(adapter.fs);
       Object.assign(adapter.fs, {
         isVeryfrontAdapter: () => true,
         isMultiProjectMode: () => false,
         getUnderlyingAdapter: () => adapter.fs,
         getAdapterType: () => "test",
-        readFile: async (path: string, options?: { signal?: AbortSignal }) => {
-          if (!/\/(?:first|second)\.ts$/.test(path)) return await readFile(path);
-          signals.push(options?.signal);
-          return await new Promise<string>(() => {});
+        readFile: async (path: string) => {
+          if (!/\/file\d+\.ts$/.test(path)) return await readFile(path);
+          // Only what was read before the time was up gets an answer.
+          const isLate = started.length >= 32;
+          started.push(path);
+          await (isLate ? new Promise(() => {}) : answer.promise);
+          return "export const " + path.slice(path.lastIndexOf("/") + 1, -3) + " = 1;";
         },
       });
       // On a busy computer the time can be up before the build reads the imports.
       let buildBudgetMs = 500;
-      while (signals.length === 0) {
+      while (started.length < 32) {
         assert(buildBudgetMs < 60_000, "the build never read its imports");
         __clearTranspiledModuleSourceCacheForTests();
+        started = [];
+        answer = Promise.withResolvers<void>();
         const limiter = new ProjectBuildLimiter({ buildBudgetMs }, null);
         const previous = __setProjectBuildLimiterForTests(limiter);
         try {
@@ -165,7 +173,11 @@ export default () => <p>{first}{second}</p>;`,
         }
         buildBudgetMs *= 2;
       }
-      assertEquals(signals.map((signal) => signal?.aborted), signals.map(() => true));
+      assertEquals(started.length, 32);
+      answer.resolve();
+      for (let i = 0; i < 50; i++) await new Promise((resolve) => setTimeout(resolve, 1));
+      // The bundler may still ask for its next file, but only for one at a time.
+      assert(started.length <= 33, `${started.length} files were read`);
     });
   }
 });

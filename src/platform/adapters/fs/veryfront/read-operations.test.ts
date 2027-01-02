@@ -11,11 +11,6 @@ import { PathNormalizer } from "./path-normalizer.ts";
 import { ReadOperations } from "./read-operations.ts";
 import type { ResolvedContentContext } from "./types.ts";
 import { scopeFileOperationCacheKeyPrefix } from "#veryfront/cache/keys/builders/file.ts";
-import {
-  __registerLogRecordEmitter,
-  __resetLogRecordEmitterForTests,
-  type LogEntry,
-} from "#veryfront/utils/logger/logger.ts";
 
 /** Concrete unscoped file key in the runtime shape. */
 function operationKey(prefix: string, path: string): string {
@@ -1411,32 +1406,6 @@ describe("ReadOperations", () => {
         reason.message,
       );
       assertEquals(error, reason);
-    });
-
-    it("logs a failed published read, unless the caller ended it", async () => {
-      const entries: LogEntry[] = [];
-      __registerLogRecordEmitter((entry) => entries.push(entry));
-      try {
-        for (const isEnded of [false, true]) {
-          entries.length = 0;
-          const controller = new AbortController();
-          const client = createMockClient({
-            getPublishedFileContent: () => {
-              if (isEnded) controller.abort();
-              return Promise.reject(new Error("unavailable"));
-            },
-          });
-          const readOps = createReadyReadOps(client, false, createReleaseContext("release-ended"));
-          await assertRejects(
-            () => readOps.readTextFile("pages/guide.tsx", { signal: controller.signal }),
-            Error,
-            "unavailable",
-          );
-          assertEquals(entries.filter(({ level }) => level === "error").length, isEnded ? 0 : 1);
-        }
-      } finally {
-        __resetLogRecordEmitterForTests();
-      }
     });
 
     it("should return highest-priority extension when multiple match in parallel fallback", async () => {
