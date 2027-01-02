@@ -5,7 +5,8 @@
  * The server runs the agent loop, model calls, approvals and persistence. The
  * worker evaluates one project module per request: it describes the agents,
  * tools, resources and prompts the module exports, runs a tool call, reads a resource,
- * renders a prompt, resolves a system prompt function or calls a hook of an agent.
+ * renders a prompt, resolves a system prompt function, calls a hook of an agent
+ * or checks an answer with the output schema of an agent.
  *
  * @module agent/hosted/worker-agent-work-protocol
  */
@@ -119,6 +120,11 @@ export const getWorkerAgentWorkInputSchema = defineSchema((v) =>
       context: getWorkerAgentToolContextSchema().optional(),
     }).strict(),
     v.object({
+      op: v.literal("check-output"),
+      exportName: getNameSchema(),
+      value: v.unknown(),
+    }).strict(),
+    v.object({
       op: v.literal("read-resource"),
       exportName: getNameSchema(),
       params: getJsonValueSchema(),
@@ -188,6 +194,14 @@ export const getWorkerRuntimeStateSchema = defineSchema((v) =>
   }).strict()
 );
 export type WorkerRuntimeState = InferSchema<ReturnType<typeof getWorkerRuntimeStateSchema>>;
+
+export const getWorkerOutputCheckSchema = defineSchema((v) =>
+  v.discriminatedUnion("success", [
+    /** `data` is absent when the schema returned undefined. */
+    v.object({ success: v.literal(true), data: getJsonValueSchema().optional() }).strict(),
+    v.object({ success: v.literal(false), message: v.string() }).strict(),
+  ])
+);
 
 const getToolDescriptionSchema = defineSchema((v) => {
   const record = () => v.record(v.string(), getJsonValueSchema());

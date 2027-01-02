@@ -4,8 +4,8 @@
  * Discovery receives stand-ins instead of the project's own objects. A
  * stand-in is an ordinary agent, tool, resource or prompt built from the
  * worker's description. The server runs the agent loop, approvals and
- * persistence. Tool calls, resource reads, prompt functions and agent
- * hooks run in the worker.
+ * persistence. Tool calls, resource reads, prompt functions, agent hooks and
+ * output schemas run in the worker.
  *
  * A description is project data. It is parsed, and only settings listed here
  * take effect. An agent or tool that needs anything else is still listed, but
@@ -46,6 +46,7 @@ import { limitWorkerMcpListing } from "#veryfront/agent/runtime/listing-limits.t
 import { getWorkerAgentMcpServersSchema } from "./worker-agent-mcp-servers.ts";
 import { createWorkerAgentSandbox, getWorkerAgentSandboxSchema } from "./worker-agent-sandbox.ts";
 import { createWorkerAgentHooks, readWorkerHookState } from "./worker-agent-hooks.ts";
+import { createWorkerOutputSchema } from "./worker-agent-output.ts";
 import { createProjectApiServices } from "./worker-agent-project-services.ts";
 import {
   AGENT_TOOL_DATA_EVENT_SERVICE,
@@ -386,8 +387,12 @@ function createPromptStandIn(
 function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWork): Agent {
   const exportName = description.exportNames[0]!;
   const unsupported = [...description.unsupported];
-  // The server checks no output with a schema of the project.
-  if (description.outputSchema !== undefined) unsupported.push("outputSchema");
+  const { outputSchema } = description;
+  const checksOutput = typeof outputSchema === "object" && outputSchema !== null &&
+    !unsupported.includes("outputSchema");
+  if (outputSchema !== undefined && !checksOutput && !unsupported.includes("outputSchema")) {
+    unsupported.push("outputSchema");
+  }
   const config: Omit<Partial<AgentConfig>, "outputSchema"> & Record<string, unknown> = {};
   for (const [key, value] of Object.entries(description.config)) {
     if (SUPPORTED_AGENT_SETTINGS.has(key)) config[key] = value;
@@ -433,9 +438,11 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
       createHostServices: (context) => createToolHostServices(context, false),
     }),
   );
-  if (description.outputSchema !== undefined) {
+  if (checksOutput) {
+    config.outputSchema = createWorkerOutputSchema(outputSchema, exportName, run);
+  } else if (outputSchema !== undefined) {
     // Listings show it. A schema without a JSON form stays one that cannot be shown.
-    config.outputSchema = description.outputSchema ?? (() => undefined);
+    config.outputSchema = outputSchema ?? (() => undefined);
   }
   const inlineTools = Object.entries(description.inlineTools);
   if (inlineTools.length > 0) {

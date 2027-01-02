@@ -10,9 +10,11 @@ import type {
   ToolExecutionResultRequest,
 } from "#veryfront/agent/types.ts";
 import { clearModelProviders, registerModelProvider } from "#veryfront/provider";
+import type { JsonSchema } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { JSON_VALUE_MAX_STRING_BYTES } from "#veryfront/schemas/json-value.ts";
 import { tool } from "#veryfront/tool";
+import { generateWithStepSchema } from "#veryfront/workflow/executor/step-output-schema.ts";
 import {
   assertWorkerAgentSupported,
   loadWorkerAgentModule,
@@ -330,11 +332,13 @@ describe("agent hooks in the project worker", () => {
     assertEquals([...models.values()].map((calls) => calls.length), [2, 2]);
   });
 
-  it("stops a hook that hangs when the run is cancelled", async () => {
+  it("stops a hook and a check that hang when the run is cancelled", async () => {
+    const getSchema = defineSchema((v) => v.object({ total: v.number() }));
     for (
       const [settings, op] of [
         [{ resolveRuntimeState: () => undefined }, "call-hook"],
         [{ onToolResult: () => undefined }, "call-hook"],
+        [{ outputSchema: getSchema() }, "check-output"],
       ] as const
     ) {
       for (const [mode, start] of starts) {
@@ -348,11 +352,106 @@ describe("agent hooks in the project worker", () => {
             setTimeout(() => cancel.abort(new Error("cancelled")), 1);
           });
         });
-        script(callLookup("call-1"), { text: "not reached" });
+        script(op === "check-output" ? { text: '{"total":1}' } : callLookup("call-1"), {
+          text: "not reached",
+        });
         // A stream ends and a direct call rejects; neither waits for the hook.
         await start(standIn, { signal: cancel.signal }).catch(() => undefined);
         assertEquals([mode, ops.at(-1), cancel.signal.aborted], [mode, op, true]);
       }
     }
+  });
+});
+
+describe("agent output schemas in the project worker", () => {
+  afterEach(() => clearModelProviders());
+
+  const getTotalSchema = defineSchema((v) =>
+    v.object({
+      total: v.number().transform((total) => total * 2),
+      unit: v.string().default("EUR"),
+    })
+  );
+  const document: JsonSchema = {
+    type: "object",
+    properties: { total: { type: "number" } },
+    required: ["total"],
+  };
+
+  async function outcome(target: Agent, text: string, start = "generate") {
+    const model = script({ text });
+    const sent = () => JSON.stringify(model.calls[0]?.responseFormat);
+    if (start === "stream") {
+      const body = await (await target.stream({ input: "Go" })).toDataStreamResponse().text();
+      const events = body.split("\n").filter((line) =>
+        line.includes("message-finish") || line.includes("error")
+      );
+      return { sent: sent(), events };
+    }
+    try {
+      const { data, object, text: answer } = await target.generate({ input: "Go" });
+      return { sent: sent(), data, object, answer };
+    } catch (error) {
+      return { sent: sent(), error: (error as Error).message };
+    }
+  }
+
+  for (
+    const [name, outputSchema] of [["schema", getTotalSchema()], ["document", document]] as const
+  ) {
+    it(`gives the value and the error of a ${name} as one process does`, async () => {
+      const authored = define({ outputSchema });
+      const standIn = await loadStandIn(authored);
+      for (const text of ['{"total":2}', '{"total":"2"}', "not json"]) {
+        for (const mode of ["generate", "stream"]) {
+          const expected = await outcome(authored, text, mode);
+          assertEquals(await outcome(standIn, text, mode), expected);
+        }
+      }
+      const { data } = await outcome(standIn, '{"total":2}');
+      assertEquals(data, name === "schema" ? { total: 4, unit: "EUR" } : { total: 2 });
+    });
+  }
+
+  it("refuses a schema no run can use, and a value without a JSON form", async () => {
+    const unusable = define({ outputSchema: { type: "no-such-type" } as never });
+    await assertRejects(() => loadStandIn(unusable), Error, "outputSchema");
+
+    const getDateSchema = defineSchema((v) =>
+      v.object({ day: v.string().transform((day) => new Date(day)) })
+    );
+    const standIn = await loadStandIn(define({ outputSchema: getDateSchema() }));
+    const { error } = await outcome(standIn, '{"day":"2026-01-01"}');
+    assert(error?.includes("no JSON form"), error);
+  });
+
+  it("refuses an invalid result of the check", async () => {
+    const authored = define({ outputSchema: getTotalSchema() });
+    for (
+      const output of [{}, { success: "yes" }, { success: true, data: 1, text: "x" }, {
+        success: false,
+        message: "x".repeat(JSON_VALUE_MAX_STRING_BYTES + 1),
+      }]
+    ) {
+      const standIn = await loadStandIn(authored, [], () => Promise.resolve(output));
+      const { error } = await outcome(standIn, '{"total":2}');
+      assert(error?.includes("Invalid result of the output schema"), error);
+    }
+  });
+
+  it("uses the schema of a workflow step instead of the agent's own", async () => {
+    const works: WorkerAgentWorkInput[] = [];
+    const standIn = await loadStandIn(define({ outputSchema: getTotalSchema() }), works);
+    const getStepSchema = defineSchema((v) =>
+      v.object({ label: v.string().transform((label) => label.toUpperCase()) })
+    );
+    script({ text: '{"label":"urgent"}' }, { text: '{"total":3}' });
+    const { structured } = await generateWithStepSchema(
+      { nodeId: "rate", agentId: standIn.id, outputSchema: getStepSchema() },
+      (outputSchema) => standIn.generate({ input: "Go", outputSchema }),
+    );
+    assertEquals(structured.object, { label: "URGENT" });
+    assertEquals(works.some(({ op }) => op === "check-output"), false);
+    assertEquals((await standIn.generate({ input: "Go" })).data, { total: 6, unit: "EUR" });
   });
 });

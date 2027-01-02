@@ -696,6 +696,66 @@ describe("agent tools in the project worker", () => {
     assertEquals(model.callCount, 0);
   });
 
+  it("checks an agent's answer with its schema in the project's process", async () => {
+    const files = (factor: number) => ({
+      "agents/totals.ts": `
+        import { agent } from "veryfront/agent";
+        import { defineSchema } from "veryfront/schemas";
+        globalThis.__vfProjectCodeRan = true;
+        export default agent({
+          id: "totals",
+          model: "isolated-tools/scripted",
+          system: "Start.",
+          skills: false,
+          outputSchema: defineSchema((v) => v.object({
+            total: v.number().transform((total) => total * ${factor}),
+            unit: v.string().default("EUR"),
+          }))(),
+        });
+      `,
+    });
+    const marker = 7_315_921;
+    const authToken = fixtureCredential();
+    await checkProjectProcess(
+      { platform: PLATFORM_TOKEN, authToken },
+      [String(marker)],
+      async () => {
+        const load = async (projectId: string, factor: number) =>
+          (await inRun(
+            () => ensureProjectDiscovery(createSharedServerContext(files(factor), projectId)),
+            projectId,
+          )).agents.get("totals")!;
+        const own = await load(PROJECT_ID, 2);
+        const other = await load(OTHER_PROJECT_ID, 3);
+        let text = `{"total":${marker}}`;
+        registerModelProvider("isolated-tools", () =>
+          Object.assign(
+            scriptedModel([() => ({ text })], { modelId: "isolated-tools/scripted" }),
+            { runtimeCapabilities: { structuredOutput: true } },
+          ));
+        const answers = await Promise.all([
+          inRun(() => own.generate({ input: "Go" })),
+          inRun(() => other.generate({ input: "Go" }), OTHER_PROJECT_ID),
+        ]);
+        assertEquals(answers.map(({ data }) => data), [
+          { total: marker * 2, unit: "EUR" },
+          { total: marker * 3, unit: "EUR" },
+        ]);
+        const body = await inRun(async () =>
+          await (await own.stream({ input: "Go" })).toDataStreamResponse().text()
+        );
+        assertStringIncludes(body, `"total":${marker * 2}`);
+        text = '{"total":"none"}';
+        await assertRejects(
+          () => inRun(() => own.generate({ input: "Go" })),
+          Error,
+          'Agent "totals" returned output that failed outputSchema validation',
+        );
+      },
+    );
+    assertEquals((globalThis as Record<string, unknown>).__vfProjectCodeRan, undefined);
+  });
+
   it("names the run and the tool on what the project's code prints", async () => {
     const { agents } = await discover(createSharedServerContext());
     const lines: unknown[][] = [];

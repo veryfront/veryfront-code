@@ -1743,11 +1743,15 @@ export class AgentRuntime {
    * A per-call schema replaces the configured one; without either, the agent
    * is unconstrained.
    */
-  private resolveOutputSchema(override: unknown): ResolvedAgentOutputSchema | undefined {
+  private resolveOutputSchema(
+    override: unknown,
+    readCheckSignal: () => AbortSignal | undefined,
+  ): ResolvedAgentOutputSchema | undefined {
     return resolveAgentOutputSchema(
       override ?? this.config.outputSchema,
       this.id,
       runProjectAgentCode,
+      readCheckSignal,
     );
   }
 
@@ -1802,7 +1806,8 @@ export class AgentRuntime {
       outputSchema?: unknown;
     },
   ): Promise<AgentResponse> {
-    const outputSchema = this.resolveOutputSchema(options?.outputSchema);
+    const callerSignal = eitherSignal(readSignal(context), abortSignal);
+    const outputSchema = this.resolveOutputSchema(options?.outputSchema, () => callerSignal);
     const terminalControl = createTerminalRunControl(
       context,
       abortSignal,
@@ -2022,7 +2027,16 @@ export class AgentRuntime {
     options?: { outputSchema?: unknown },
   ): Promise<ReadableStream<Uint8Array>> {
     const callerAbortSignal = abortSignal;
-    const outputSchema = this.resolveOutputSchema(options?.outputSchema);
+    const callerSignal = eitherSignal(readSignal(context), callerAbortSignal);
+    let streamSignal: AbortSignal | undefined;
+    // A tool that ended the run also ends the stream's signal, and its answer is still checked.
+    const outputSchema = this.resolveOutputSchema(
+      options?.outputSchema,
+      () =>
+        streamSignal === undefined || isTerminalRunControlError(streamSignal.reason)
+          ? callerSignal
+          : streamSignal,
+    );
     const terminalControl = createTerminalRunControl(
       context,
       abortSignal,
@@ -2057,6 +2071,7 @@ export class AgentRuntime {
       const encoder = new PrivateTextEncoder();
       const streamAbortSignal = abortScope.signal;
       const contextSignal = readSignal(context);
+      streamSignal = eitherSignal(contextSignal, streamAbortSignal);
       const streamCacheCtx = tryGetCacheKeyContext();
       // The caller's own terminal associations, when it has any, win over
       // this invocation's, as its other fields do.

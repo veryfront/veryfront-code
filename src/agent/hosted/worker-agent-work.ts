@@ -35,6 +35,7 @@ import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { callAgentHostService, MAX_ORDINARY_HOST_CALLS } from "./worker-agent-host-service.ts";
 import { callWorkerAgentHook } from "./worker-agent-hook-work.ts";
 import { NotJsonError, toJson } from "./worker-agent-json.ts";
+import { checkWorkerAgentOutput, isUsableOutputSchema } from "./worker-agent-output-work.ts";
 import {
   AGENT_TOOL_DATA_EVENT_SERVICE,
   AGENT_TOOL_PLATFORM_CALL_SERVICE,
@@ -264,6 +265,7 @@ function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
 
   const { outputSchema } = settings;
   const declaresOutput = outputSchema !== undefined && outputSchema !== null;
+  if (declaresOutput && !isUsableOutputSchema(outputSchema)) unsupported.push("outputSchema");
 
   if (typeof settings.tools === "boolean") {
     config.tools = settings.tools;
@@ -408,6 +410,10 @@ export const runWorkerAgentWork: ProjectWorkHandler = async ({ module, input, si
         work,
         (context) => createToolContext({ approved: false, context }, signal),
       );
+    case "check-output": {
+      const { outputSchema } = getAgentExecutionConfig(findAgent(module, work.exportName).config);
+      return await checkWorkerAgentOutput(outputSchema, work.value);
+    }
     case "read-resource": {
       const resource = readExport(module, work.exportName);
       if (!isResource(resource)) {

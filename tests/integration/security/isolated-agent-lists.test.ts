@@ -609,13 +609,9 @@ describe("a project described by its own worker", () => {
       );
     const answered = await send("support");
     assertStringIncludes(JSON.stringify(answered.responseParts), "Hi Alice");
-    for (
-      const [id, setting] of [["hooked", "resolveModelTransport"], ["reporter", "outputSchema"]]
-    ) {
-      const refused = await send(id!);
-      assertStringIncludes(JSON.stringify(refused.responseParts), setting!);
-      assertEquals(refused.error, { code: "internal_error", retryable: false });
-    }
+    const refused = await send("hooked");
+    assertStringIncludes(JSON.stringify(refused.responseParts), "resolveModelTransport");
+    assertEquals(refused.error, { code: "internal_error", retryable: false });
     assertEquals(model.systemPrompts().length, 1);
 
     const files = {

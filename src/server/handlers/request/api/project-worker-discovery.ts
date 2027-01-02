@@ -89,7 +89,7 @@ export function createProjectWorkerModuleLoader(
           ...options,
           // Each of these owns its module state and background work.
           disposable: work.op === "call-tool" || work.op === "read-resource" ||
-            work.op === "render-prompt" || work.op === "call-hook",
+            work.op === "render-prompt" || work.op === "call-hook" || work.op === "check-output",
           timeoutMs: work.op === "call-tool" ? TOOL_CALL_TIMEOUT_MS : PREPARATION_TIMEOUT_MS,
         })
       ),
