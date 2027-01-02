@@ -116,7 +116,8 @@ export class RedisSlotProvider implements MemorySlotProvider {
     }]`;
     const client = this.#client;
     // ioredis also has eval(), with different arguments. Only ioredis has call().
-    if ("call" in client) return await client.call("EVAL", script, "1", key, ...args);
+    // ioredis 5 applies the client's own key prefix only to lowercase command names.
+    if ("call" in client) return await client.call("eval", script, "1", key, ...args);
     return await client.eval(script, { keys: [key], arguments: args });
   }
 }

@@ -26,14 +26,17 @@ class FakeRedis {
       this.run(script, keys, args),
   };
 
-  readonly ioredis = {
-    call: (command: string, ...args: string[]) => {
-      const [script = "", keyCount, ...rest] = args;
-      assertEquals([command, keyCount], ["EVAL", "1"]);
-      return this.run(script, rest.slice(0, 1), rest.slice(1));
-    },
-    eval: () => Promise.reject(new Error("ioredis eval() takes different arguments")),
-  };
+  /** ioredis 5 finds keys by lowercase command name, and prefixes only the keys it finds. */
+  ioredis(clientPrefix = "") {
+    return {
+      call: (command: string, ...args: string[]) => {
+        const [script = "", keyCount, key, ...rest] = args;
+        assertEquals([command.toLowerCase(), keyCount], ["eval", "1"]);
+        return this.run(script, [`${command === "eval" ? clientPrefix : ""}${key}`], rest);
+      },
+      eval: () => Promise.reject(new Error("ioredis eval() takes different arguments")),
+    };
+  }
 
   // Runs in one synchronous step, as Redis runs a script.
   private run(script: string, keys: string[], rawArgs: string[]): Promise<unknown> {
@@ -69,14 +72,14 @@ testMemorySlotProvider(
 );
 testMemorySlotProvider(
   "RedisSlotProvider with ioredis",
-  (run) => run(new RedisSlotProvider({ client: new FakeRedis().ioredis })),
+  (run) => run(new RedisSlotProvider({ client: new FakeRedis().ioredis() })),
 );
 
 describe("RedisSlotProvider", () => {
   it("shares slots between instances on the same store", async () => {
     const redis = new FakeRedis();
     const first = new RedisSlotProvider({ client: redis.nodeRedis });
-    const second = new RedisSlotProvider({ client: redis.ioredis });
+    const second = new RedisSlotProvider({ client: redis.ioredis() });
     await first.write(scope, { name: "format", value: "bullets" });
     assertEquals(await second.read(scope, "format"), "bullets");
     assertEquals(await second.list(scope), [{ name: "format", value: "bullets" }]);
@@ -96,6 +99,17 @@ describe("RedisSlotProvider", () => {
       }
     }
     assertEquals(redis.hashes.size, prefixes.length * 2);
+  });
+
+  it("keeps the key prefix of an ioredis client", async () => {
+    const redis = new FakeRedis();
+    const first = new RedisSlotProvider({ client: redis.ioredis("first:") });
+    const second = new RedisSlotProvider({ client: redis.ioredis("second:") });
+    await first.write(scope, { name: "format", value: "bullets" });
+    assertEquals(await second.list(scope), []);
+    assertEquals([...redis.hashes.keys()], [
+      'first:veryfront:agent:memory-slots:["team","design"]',
+    ]);
   });
 
   it("lists slots by name", async () => {

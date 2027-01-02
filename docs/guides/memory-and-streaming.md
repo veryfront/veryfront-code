@@ -228,6 +228,7 @@ Your application decides who shares slots:
   scope type and scope key reads and writes the same slots.
 - Set a different `keyPrefix` for each application or environment that uses the
   same Redis database. The default prefix is the same in every application.
+  An ioredis client adds its own `keyPrefix` option before this prefix.
 
 Values stay in Redis until your application deletes them. To remove all values
 of a scope, stop its conversations first, then delete each listed slot, as
@@ -244,6 +245,8 @@ keep both values. For the same slot, the last write stays.
 Redis errors reach the caller. If Redis fails before inference, the turn stops
 instead of continuing without the saved values. The Redis user needs permission
 to run `EVAL`, `HGET`, `HGETALL`, `HSET`, `HDEL`, `EXPIRE` and `PERSIST`.
+Log the error message, not the whole error object: ioredis attaches the command
+arguments, which include the slot name and value.
 
 #### Write your own provider
 
