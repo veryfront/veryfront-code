@@ -33,6 +33,7 @@ import {
   buildNativeRunEventFrame,
   buildRuntimeEventRecordedEvent,
   DELEGATED_APPROVAL_PARK_DATA_EVENT_NAME,
+  isRuntimeFramingPart,
 } from "./native-run-events.ts";
 import { isToolResultErrorOutput } from "#veryfront/tool/result.ts";
 import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
@@ -1902,7 +1903,7 @@ function mapRuntimeStreamEventToAgUiEventsUnstamped(
       return [];
     }
 
-    if (name !== "veryfront.runtime_context" && name !== DELEGATED_APPROVAL_PARK_DATA_EVENT_NAME) {
+    if (!isRuntimeFramingPart(event.type) && name !== DELEGATED_APPROVAL_PARK_DATA_EVENT_NAME) {
       state.sawVisibleOutput = true;
     }
     const value = "data" in event ? event.data : null;

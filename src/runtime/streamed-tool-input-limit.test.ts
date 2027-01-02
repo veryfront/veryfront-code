@@ -14,6 +14,21 @@ const start = { type: "tool-input-start", id: "a", toolName: "write" } as const;
 const delta = { type: "tool-input-delta", id: "a", delta: "abcd" } as const;
 
 describe("streamed tool input ceiling", () => {
+  it("reports activity from the first local fragment until the last pending input closes", () => {
+    const check = limit();
+    check(start);
+    check({ ...delta, delta: "" });
+    check({ ...delta, id: "unknown" });
+    assertEquals(check.isWriting(), false);
+    check(delta);
+    assertEquals(check.isWriting(), true);
+    check({ ...start, id: "b" });
+    check({ type: "tool-input-end", id: "a" });
+    assertEquals(check.isWriting(), true);
+    check({ type: "tool-input-end", id: "b" });
+    assertEquals(check.isWriting(), false);
+  });
+
   it("counts UTF-8 bytes across concurrent local inputs and rejects both before dispatch", () => {
     const check = limit();
     check(start);

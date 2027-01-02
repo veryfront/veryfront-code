@@ -24,8 +24,14 @@ export function createStreamedToolInputLimit(
     if (tool.type === "function") local.add(tool.name);
   }
   const pending = createPrivateMap<string, string>();
+  let writing = false;
   let needsProviderFinish = false;
   const budget = createStreamRetentionBudget();
+  function closeInput(id: string) {
+    pending.delete(id);
+    if (!pending.size) writing = false;
+  }
+
   function trackCall(part: RuntimeStreamPart) {
     switch (part?.type) {
       case "tool-input-start":
@@ -37,7 +43,7 @@ export function createStreamedToolInputLimit(
         return;
       case "tool-input-end":
         needsProviderFinish ||= requireFinish;
-        pending.delete(part.id);
+        closeInput(part.id);
         return;
       case "tool-input-available":
       case "tool-call":
@@ -46,7 +52,7 @@ export function createStreamedToolInputLimit(
         needsProviderFinish ||= requireFinish || part.providerExecuted === true ||
           !local.has(part.toolName);
         const id = part.toolCallId ?? ("id" in part ? part.id : undefined);
-        if (id !== undefined) pending.delete(id);
+        if (id !== undefined) closeInput(id);
         return;
       }
     }
@@ -78,13 +84,14 @@ export function createStreamedToolInputLimit(
     return rejected;
   }
 
-  return function check(
+  function check(
     part: RuntimeStreamPart | ProviderOutputTruncatedError,
   ): RuntimeStreamPart[] | undefined {
     if (part instanceof ProviderOutputTruncatedError) {
       return !needsProviderFinish && pending.size ? rejectPending() : undefined;
     }
     if (part?.type === "finish") {
+      writing = false;
       return part.finishReason === "length" && pending.size
         ? rejectPending(part.totalUsage)
         : undefined;
@@ -94,6 +101,7 @@ export function createStreamedToolInputLimit(
       return;
     }
     if (!pending.has(part.id)) return;
+    writing ||= Boolean(part.delta);
     if (!reserveStreamRetention(budget, part.delta, limits) && budget.bytes < limits.maxBytes) {
       return;
     }
@@ -108,5 +116,7 @@ export function createStreamedToolInputLimit(
       });
     }
     return rejectPending();
-  };
+  }
+  check.isWriting = () => writing;
+  return check;
 }

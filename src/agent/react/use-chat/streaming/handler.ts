@@ -624,7 +624,8 @@ function handleDataPart(
 }
 
 function isRenderableDataPartType(type: string): boolean {
-  return type !== "data-state-snapshot" &&
+  return type !== "data-veryfront.tool_input_activity" &&
+    type !== "data-state-snapshot" &&
     type !== "data-state-delta" &&
     type !== "data-messages-snapshot";
 }
