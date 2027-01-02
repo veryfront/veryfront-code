@@ -7,7 +7,7 @@
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 
 // Captured before project code runs, which shares these globals.
-const { entries: objectEntries, getPrototypeOf } = Object;
+const { defineProperty, entries: objectEntries, getPrototypeOf } = Object;
 const { isArray } = Array;
 const { isFinite: isFiniteNumber } = Number;
 
@@ -20,7 +20,7 @@ export class NotJsonError extends Error {}
 export function toJson(value: unknown, depth = 0): JsonValue {
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number" && isFiniteNumber(value)) return value;
-  if (value === null || typeof value !== "object" || depth > MAX_JSON_DEPTH) {
+  if (typeof value !== "object" || depth > MAX_JSON_DEPTH) {
     throw new NotJsonError();
   }
   if (isArray(value)) return value.map((entry) => toJson(entry, depth + 1));
@@ -28,7 +28,14 @@ export function toJson(value: unknown, depth = 0): JsonValue {
   if (prototype !== null && getPrototypeOf(prototype) !== null) throw new NotJsonError();
   const copy: Record<string, JsonValue> = {};
   for (const [key, entry] of objectEntries(value)) {
-    if (entry !== undefined) copy[key] = toJson(entry, depth + 1);
+    if (entry === undefined) continue;
+    // Plain assignment would drop a field named `__proto__`.
+    defineProperty(copy, key, {
+      value: toJson(entry, depth + 1),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
   }
   return copy;
 }
