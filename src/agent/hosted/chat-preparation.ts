@@ -195,6 +195,7 @@ export type HostedChatRuntimeCreationPreparationInput<TRuntimeAgentDefinition> =
     bootstrapTools?: RuntimeAgentConfig["bootstrapTools"];
     optionalBootstrapTools?: RuntimeAgentConfig["optionalBootstrapTools"];
     bootstrapSkill?: RuntimeAgentConfig["bootstrapSkill"];
+    maxStepOutputTokens?: number;
     toolResultContext?: AgentConfig["toolResultContext"];
     knowledge?: AgentConfig["knowledge"];
     knowledgeSearchFirst?: AgentConfig["knowledgeSearchFirst"];
@@ -633,6 +634,9 @@ export async function prepareHostedChatRuntimeCreationOptions<
 
   function createAgentToolOptions() {
     return {
+      ...(input.agentConfig.maxStepOutputTokens === undefined
+        ? {}
+        : { maxStepOutputTokens: input.agentConfig.maxStepOutputTokens }),
       ...(input.agentConfig.toolLoading !== undefined
         ? { toolLoading: input.agentConfig.toolLoading }
         : {}),
@@ -781,6 +785,7 @@ export async function prepareHostedChatExecution<
     bootstrapTools?: RuntimeAgentConfig["bootstrapTools"];
     optionalBootstrapTools?: RuntimeAgentConfig["optionalBootstrapTools"];
     bootstrapSkill?: RuntimeAgentConfig["bootstrapSkill"];
+    maxStepOutputTokens?: number;
     toolResultContext?: AgentConfig["toolResultContext"];
     knowledge?: AgentConfig["knowledge"];
     knowledgeSearchFirst?: AgentConfig["knowledgeSearchFirst"];

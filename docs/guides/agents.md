@@ -57,6 +57,16 @@ The file path provides the agent id. For example, `agents/support.md` registers
 `support` and can be invoked through the same project runtime and control-plane
 surfaces as `agents/support.ts`.
 
+Set `max-step-output-tokens` in a Markdown agent or `maxStepOutputTokens` in a
+TypeScript agent to cap the output of each model call. The cap includes any
+thinking tokens the provider adds to the request. Set it above that thinking
+budget to leave room for the answer. A caller can request a smaller limit. Omit
+the setting to use the usual model and provider limits.
+
+When `invoke_agent` reads a saved child agent through the API, it can read this
+limit from Markdown. It cannot evaluate TypeScript source. Use Markdown if the
+hosted service does not load the child agent locally.
+
 ### Account publication and sub-agents
 
 Use the account publication API to publish or withdraw an agent. A published
@@ -1289,6 +1299,7 @@ The agent's other starters still show.
 | `outputSchema`        | `Schema<T> \| JsonSchema`                                                                              | Constrain responses to a schema and expose the parsed value as `response.data` (`response.object` remains an alias)                                        |
 | `temperature`         | `number`                                                                                               | Sampling temperature for model generation (default: `0`)                                                                                                   |
 | `maxSteps`            | `number`                                                                                               | Max tool-call iterations per request                                                                                                                       |
+| `maxStepOutputTokens` | `number`                                                                                               | Maximum output tokens per model call                                                                                                                       |
 | `parallelToolCalls`   | `boolean`                                                                                              | Optional provider tool-call batching control; omission preserves the provider default                                                                      |
 | `memory`              | `MemoryConfig`                                                                                         | Conversation memory settings                                                                                                                               |
 | `streaming`           | `boolean`                                                                                              | Enable streaming (default: `true`)                                                                                                                         |

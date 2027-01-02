@@ -23,9 +23,11 @@ it("createRuntimeAgentFromMarkdownDefinition preserves provider-native tools", (
     instructions: "Use the configured tools.",
     model: "anthropic/claude-sonnet-4-6",
     providerTools: ["web_search", "web_fetch"],
+    maxStepOutputTokens: 16_384,
   });
 
   assertEquals(runtimeAgent.config.providerTools, ["web_search", "web_fetch"]);
+  assertEquals(runtimeAgent.config.maxStepOutputTokens, 16_384);
 });
 
 it("Markdown no-tools survives parsing, adapter, rebuild and model generation", async () => {

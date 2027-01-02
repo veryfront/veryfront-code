@@ -91,6 +91,23 @@
     }
   },
   {
+    "reason": "Agents can set an optional maxStepOutputTokens per model call. The workflow declarations reference AgentConfig through Agent and inherit the optional field.",
+    "migration": "None. Existing agents and workflow steps keep their current output limits.",
+    "compatible": true,
+    "breaks": [
+      "./agent#AgentConfig changed",
+      "./workflow#StepOptions changed",
+      "./workflow#toolStep changed",
+      "src/workflow/types#StepNodeConfig changed"
+    ],
+    "digests": {
+      "./agent#AgentConfig changed": "37d0eb82ee95",
+      "./workflow#StepOptions changed": "b521eda0fffc",
+      "./workflow#toolStep changed": "756fee5fcc8c",
+      "src/workflow/types#StepNodeConfig changed": "a9561f1f5324"
+    }
+  },
+  {
     "reason": "Keep discovery, Studio schemas and low-level reporting helpers out of the stable eval API.",
     "migration": "List definitions with veryfront eval --list. Use runEval for execution and report metadata, compareEvalModelReports for comparison data and summarizeEvalRecords for totals. Studio source documents and schema builders have no public replacement.",
     "breaks": [

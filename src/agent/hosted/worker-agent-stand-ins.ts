@@ -100,6 +100,7 @@ const SUPPORTED_AGENT_SETTINGS: ReadonlySet<string> = new Set(
     "delegates",
     "providerTools",
     "maxSteps",
+    "maxStepOutputTokens",
     // Read by the workflow steps that run the agent, which ask the server for one of them.
     "answers",
     "temperature",

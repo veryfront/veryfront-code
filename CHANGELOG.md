@@ -52,6 +52,16 @@ Affected exports
 - `./eval#getEvalTargetKindSchema export-removed`
 - `./eval#resolveEvalRunProvenance export-removed`
 
+### Added: Agents can limit output per model call
+
+Set `maxStepOutputTokens` in TypeScript or `max-step-output-tokens` in Markdown
+to cap each model call, including any thinking tokens the provider adds.
+Existing agents keep their current limits without any changes.
+
+Affected exports
+
+- `./agent#AgentConfig changed` (new optional property)
+
 ### Added: Workflow agent steps accept an `outputSchema`
 
 `step()` and `agentStep()` accept an optional `outputSchema`. A reply that does

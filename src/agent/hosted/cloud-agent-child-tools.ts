@@ -579,6 +579,9 @@ export async function resolveHostedChildAgentExecutionConfig(
       : { parallelToolCalls: agentConfig.parallelToolCalls }),
     ...(security === undefined ? {} : { security }),
     ...(agentConfig.maxSteps === undefined ? {} : { maxSteps: agentConfig.maxSteps }),
+    ...(agentConfig.maxStepOutputTokens === undefined
+      ? {}
+      : { maxStepOutputTokens: agentConfig.maxStepOutputTokens }),
     ...(thinking === undefined ? {} : { thinking }),
     ...(toolNames === undefined ? {} : { toolNames }),
     ...(agentConfig.deniedTools?.length ? { deniedToolNames: [...agentConfig.deniedTools] } : {}),
