@@ -1007,6 +1007,8 @@ export class ReadOperations {
       const is404Error = isNotFoundLikeError(error);
 
       if (!is404Error) {
+        // A caller that no longer needs the file ended this read itself.
+        if (signal?.aborted) throw error;
         logger.error("Failed to fetch published content", {
           path: normalizedPath,
           apiPath,
