@@ -203,6 +203,16 @@ export function chatBackendConformance(name: string, create: () => ChatBackendHa
       }
     });
 
+    it("keeps equal idempotency keys of two owners apart", async () => {
+      const { owner, otherOwner } = create();
+      const first = await startedRun(owner);
+      const second = await startedRun(otherOwner);
+      assert(first.conversation.id !== second.conversation.id);
+      assert(first.run.id !== second.run.id);
+      const own = await otherOwner.listConversations();
+      assertEquals(own.data.map((item) => item.id), [second.conversation.id]);
+    });
+
     it("keeps the records of an owner from another owner", async () => {
       const { owner, otherOwner } = create();
       const { conversation, message, run } = await startedRun(owner);

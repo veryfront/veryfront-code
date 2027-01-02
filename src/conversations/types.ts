@@ -174,6 +174,11 @@ export interface ListConversationsParams {
   agentId?: string;
   /** User ID of a user participant. */
   userId?: string;
+  /**
+   * User of your application. Matches conversations created with this value in
+   * `metadata.app_user_id`.
+   */
+  appUserId?: string;
   /** Case-insensitive text to find in the title. */
   search?: string;
   /** Defaults to `updated_at`. */

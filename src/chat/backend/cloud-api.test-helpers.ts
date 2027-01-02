@@ -40,11 +40,13 @@ function page(items: { id: string }[], query: URLSearchParams): Json {
   return { data, page_info: { self: from, first: null, next, prev: null } };
 }
 
-/** The fake API. `transport(owner)` authenticates as that owner. */
+/** The fake API. `transport(credential)` authenticates with that project credential. */
 export class FakeCloudChatApi {
   readonly requests: { method: string; path: string; body: Json; headers: Headers }[] = [];
   /** Answer run creation with a receipt, as for a caller that cannot read runs. */
   receiptsOnly = false;
+  /** Answer lists like an API version without the `app_user_id` filter. */
+  ignoreOwnerFilter = false;
   /** Refuse to cancel an active run, as for a run with too many active descendants. */
   cancelConflict = false;
   readonly #conversations = new Map<string, StoredConversation>();
@@ -98,8 +100,8 @@ export class FakeCloudChatApi {
     return conversation;
   }
 
-  #once<T>(key: string | null | undefined, input: unknown, act: () => T): T {
-    if (!key) return act();
+  #once<T>(key: unknown, input: unknown, act: () => T): T {
+    if (typeof key !== "string") return act();
     const serialized = JSON.stringify(input);
     const earlier = this.#keys.get(key);
     if (earlier && earlier.input !== serialized) {
@@ -132,15 +134,17 @@ export class FakeCloudChatApi {
       case "POST conversations":
         return Response.json(
           this.#once(
-            body.idempotency_key as string,
-            [owner, body],
+            body.idempotency_key && `${owner}:${body.idempotency_key as string}`,
+            body,
             () => this.#create(owner, body),
           ),
         );
       case "GET conversations": {
         // The API leaves conversations without messages out of lists.
         const own = [...this.#conversations.values()].filter((item) =>
-          item.owner === owner && item.messages.length > 0
+          item.owner === owner && item.messages.length > 0 &&
+          (this.ignoreOwnerFilter || !query.has("app_user_id") ||
+            (item.wire.metadata as Json | null)?.app_user_id === query.get("app_user_id"))
         );
         return Response.json(page(own.toReversed().map((item) => item.wire), query));
       }
@@ -206,7 +210,7 @@ export class FakeCloudChatApi {
       current_node: null,
       message_count: 0,
       last_message_at: null,
-      metadata: null,
+      metadata: body.metadata ?? null,
       created_by: owner,
       archived_at: null,
       created_at: AT,

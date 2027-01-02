@@ -82,7 +82,8 @@ export interface FollowChatRunOptions extends ChatCallOptions {
 }
 
 /**
- * Conversations and runs of one owner. Create a backend for each owner. Access to a record of
+ * Conversations and runs of one owner, such as a signed-in user. Create a backend for each
+ * owner. Access to a record of
  * another owner rejects with status 403 or 404, and lists leave it out.
  *
  * Failed calls reject with a `VeryfrontError`. Reusing an idempotency key with other input
