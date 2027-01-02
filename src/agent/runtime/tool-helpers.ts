@@ -139,6 +139,7 @@ import {
   isDelegatedPlatformSource,
   type RuntimeDefaultExposedMcpSelection,
 } from "./mcp-server-tool-sources.ts";
+import { withMcpListingScope } from "./mcp-ask-scope.ts";
 
 const trustedPlatformDefinitions = createPrivateWeakStore<object, true>();
 const platformWrapperInvocation = new AsyncLocalStorage<object>();
@@ -495,10 +496,10 @@ async function findSourceWithTool(
       async (candidate) =>
         isEligible(candidate) && await sourceHasTool(candidate, toolName, context),
     );
-  const found = await find();
+  const found = await withMcpListingScope(find);
   if (found || !catalogRefresh || catalogRefresh.done) return found;
   catalogRefresh.done = true;
-  return await withRemoteToolCatalogRefresh(find);
+  return await withRemoteToolCatalogRefresh(() => withMcpListingScope(find));
 }
 
 async function resolveTrustedPlatformSource(
@@ -911,9 +912,7 @@ async function getRemoteToolDefinitions(options?: {
   };
 
   const sources = options?.remoteToolSources ?? [];
-  for (let index = 0; index < sources.length; index++) {
-    if (!intrinsicHasOwn(sources, index)) continue;
-    const source = sources[index]!;
+  const listSource = async (source: RemoteToolSource) => {
     try {
       const sourceDefs = await source.listTools(remoteToolContext);
       const firstContributed = definitions.length;
@@ -931,7 +930,12 @@ async function getRemoteToolDefinitions(options?: {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-  }
+  };
+  await withMcpListingScope(async () => {
+    for (let index = 0; index < sources.length; index++) {
+      if (intrinsicHasOwn(sources, index)) await listSource(sources[index]!);
+    }
+  });
 
   if (options?.includeIntegrationTools === false) {
     return definitions;

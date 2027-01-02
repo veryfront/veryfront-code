@@ -143,7 +143,12 @@ const PROJECT_FILES: Record<string, string> = {
     "approved",
     `approval: { approvers: [{ kind: "role", role: "admin" }] },`,
   ),
-  "tools/decides.ts": toolSource("decides", `approval: () => "not-required",`),
+  "tools/decides.ts": toolSource(
+    "decides",
+    `approval: ({ input }) => input.query === "free"
+      ? "not-required"
+      : { approvers: [{ kind: "role", role: "admin" }] },`,
+  ),
 };
 
 function createContext(files = PROJECT_FILES): HandlerContext {
@@ -576,13 +581,16 @@ describe("a project described by its own worker", () => {
     const keyed = await runTool("keyed");
     assertEquals(keyed.body.isError, true);
     assertStringIncludes(keyed.text, "LISTED_API_KEY");
-    const decides = await runTool("decides");
-    assertEquals(decides.body.isError, true);
-    assertStringIncludes(decides.text, "approval function");
+    assertEquals((await runTool("decides")).body.isError, true);
     assertEquals((await runTool("approved")).body.isError, true);
     assertEquals((await runTool("raw", { query: "a" })).body.isError, true);
     assertEquals((await runTool("absent")).status, 404);
     assertEquals(calls(), 0);
+  });
+
+  it("runs a tool directly when its approval function needs no approval", async () => {
+    assertEquals((await runTool("decides", { query: "free" })).body.isError, false);
+    assertEquals(projectRanHere(), false);
   });
 
   it("does not repeat a tool call whose process was lost", async () => {

@@ -33,8 +33,14 @@ import { toolToProviderDefinition } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { callAgentHostService, MAX_ORDINARY_HOST_CALLS } from "./worker-agent-host-service.ts";
+import {
+  callDecidedTool,
+  decideWorkerToolApproval,
+  hasCallableApproval,
+} from "./worker-agent-approval-work.ts";
 import { callWorkerAgentHook } from "./worker-agent-hook-work.ts";
 import { NotJsonError, toJson } from "./worker-agent-json.ts";
+import { describeMcpServers, resolveWorkerMcpValues } from "./worker-agent-mcp-work.ts";
 import { checkWorkerAgentOutput, isUsableOutputSchema } from "./worker-agent-output-work.ts";
 import {
   AGENT_TOOL_DATA_EVENT_SERVICE,
@@ -63,10 +69,8 @@ refuseHostModelsForAgents(
 
 // Captured before project code runs, which shares these globals.
 const { entries: objectEntries, hasOwn } = Object;
-const { isArray } = Array;
 const { stringify } = JSON;
 const NativePromise = Promise;
-const NativeHeaders = Headers;
 
 /** Described on their own, so they never count as settings that cannot leave the process. */
 const SEPARATE_AGENT_SETTINGS: ReadonlySet<string> = new Set(["system", "tools", "outputSchema"]);
@@ -129,7 +133,8 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
   const describeRecord = (name: string, value: unknown) =>
     describeValue(name, value, unsupported) as Record<string, JsonValue> | undefined;
   let approval: Record<string, JsonValue> | undefined;
-  if (tool.approval) {
+  const decidesApproval = hasCallableApproval(tool);
+  if (tool.approval && !decidesApproval) {
     if (isPerCallToolApprovalPolicy(tool.approval)) unsupported.push("approval function");
     else approval = describeRecord("approval", tool.approval);
   }
@@ -157,6 +162,7 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
     delegatedIntegrationTools,
     actsForPerson: tool.actsForPerson && [...tool.actsForPerson],
     approval,
+    decidesApproval,
     unsupported,
   };
 }
@@ -166,32 +172,6 @@ function isFrameworkTool(name: string, value: unknown, delegates: string[] = [])
   if (typeof value !== "object") return false;
   return SERVER_TOOL_NAMES.has(name) && hasTrustedHostToolProvenance(value) ||
     delegates.some((id) => name === `${AGENT_DELEGATE_TOOL_PREFIX}${id}`);
-}
-
-/**
- * `auth` with any `Headers` object as plain pairs, so that it has a JSON form.
- * Null, which the server refuses, when a value is not set: JSON would leave it out.
- */
-function toPlainMcpAuth(auth: unknown): unknown {
-  if (!isRecord(auth)) return auth ?? null;
-  const { headers } = auth;
-  if (headers instanceof NativeHeaders) {
-    const pairs = [...headers];
-    // A `Headers` object keeps a value that is not set as this text.
-    return pairs.some(([, value]) => value === "undefined") ? null : { ...auth, headers: pairs };
-  }
-  const isSet = !isRecord(headers) ||
-    objectEntries(headers).every(([, value]) => value !== undefined);
-  return isSet ? auth : null;
-}
-
-function withPlainMcpAuth(servers: unknown): unknown {
-  if (!isArray(servers)) return servers;
-  return servers.map((server) =>
-    isRecord(server) && hasOwn(server, "auth")
-      ? { ...server, auth: toPlainMcpAuth(server.auth) }
-      : server
-  );
 }
 
 /** The agent's settings that have a JSON form, and the names of those that have none. */
@@ -205,7 +185,7 @@ function describeSettings(settings: ReturnType<typeof getAgentExecutionConfig>) 
       hooks.push(key);
       continue;
     }
-    const plain = key === "mcpServers" ? withPlainMcpAuth(value) : value;
+    const plain = key === "mcpServers" ? describeMcpServers(value) : value;
     const described = describeValue(key, plain, unsupported);
     if (described !== undefined) config[key] = described;
   }
@@ -410,6 +390,14 @@ export const runWorkerAgentWork: ProjectWorkHandler = async ({ module, input, si
         work,
         (context) => createToolContext({ approved: false, context }, signal),
       );
+    case "resolve-mcp-values": {
+      const { calls, context } = work;
+      return await resolveWorkerMcpValues(
+        getAgentExecutionConfig(findAgent(module, work.exportName).config).mcpServers,
+        calls,
+        () => context && createToolContext({ approved: false, context }, signal),
+      );
+    }
     case "check-output": {
       const { outputSchema } = getAgentExecutionConfig(findAgent(module, work.exportName).config);
       return await checkWorkerAgentOutput(outputSchema, work.value);
@@ -439,9 +427,15 @@ export const runWorkerAgentWork: ProjectWorkHandler = async ({ module, input, si
       const { success } = await compileJsonSchemaValidator(schema)(work.input);
       return { valid: success };
     }
+    case "decide-approval":
+      return await decideWorkerToolApproval(findTool(module, work), work.request, signal);
     case "call-tool": {
       const tool = findTool(module, work);
-      return { result: await tool.execute(work.input, createToolContext(work, signal)) };
+      const context = createToolContext(work, signal);
+      const result = work.decided
+        ? callDecidedTool(tool, work.input, context)
+        : tool.execute(work.input, context);
+      return { result: await result };
     }
   }
 };

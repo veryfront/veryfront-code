@@ -5,6 +5,7 @@
  * their MCP servers and attaches to their sandbox.
  */
 import "#veryfront/schemas/_test-setup.ts";
+import { checkProjectProcess, fixtureCredential } from "./runner-inputs.fixture.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterAll, afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { withEnv } from "#veryfront/testing";
@@ -75,13 +76,17 @@ function serverSetting(url: string, token: string, more = ""): string {
   }],`;
 }
 
-function inProject<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+function inProject<T>(
+  projectId: string,
+  fn: () => Promise<T>,
+  env: Record<string, string> = {},
+): Promise<T> {
   return runWithCacheKeyContext(
     { projectId, mode: "preview", versionId: "main" },
     () =>
       runWithExactSourceIntegrationPolicy(
         normalizeSourceIntegrationPolicy({ allow: {} }),
-        () => runWithTrustedProjectEnv({}, { projectId, projectSlug: projectId }, fn),
+        () => runWithTrustedProjectEnv(env, { projectId, projectSlug: projectId }, fn),
       ),
   );
 }
@@ -107,12 +112,14 @@ function discover(projectId: string, files: Record<string, string>): Promise<Dis
 }
 
 /** A source run also needs the framework's source, which a compiled worker embeds. */
-function useWorkersThatReadTheFramework(): void {
+function useWorkersThatReadTheFramework(
+  limits: ConstructorParameters<typeof WorkerPool>[0] = {},
+): void {
   // These agents use framework sources only. Parallel Deno processes can
   // replace node_modules/.bin links during the worker's read-scope audit.
   const frameworkRoots = ["src", "extensions"].map((dir) => `${REPOSITORY_ROOT}/${dir}`);
   __setWorkerPoolForTests(
-    new WorkerPool({}, {
+    new WorkerPool(limits, {
       createWorker: (options) => {
         const { read } = options.permissions;
         return new ProjectWorker({
@@ -247,6 +254,236 @@ describe("MCP servers and sandboxes of agents in the project worker", () => {
         "server1.example.test Bearer token-1",
       ]),
     );
+  });
+
+  it("asks the project's process for the URL and credentials of a server", async () => {
+    const authToken = fixtureCredential();
+    const marker = crypto.randomUUID();
+    const source = agentSource(
+      "reader",
+      `mcpServers: [{
+        id: "docs",
+        transport: { type: "http", url: () => \`https://\${getEnv("DOCS_HOST")}.example.test/mcp\` },
+        auth: { type: "bearer", token: ({ userId, ...context }) =>
+          [loaded ?? "unset", getEnv("DOCS_TOKEN"), userId, "authToken" in context].join("/") },
+      }, {
+        id: "notes",
+        transport: { type: "http", url: "https://notes.example.test/mcp" },
+        auth: { type: "headers", headers: async () =>
+          new Headers({ Authorization: process.env.DOCS_TOKEN ?? "" }) },
+      }],`,
+    );
+    const files = {
+      "agents/reader.ts": `
+        import { getEnv } from "veryfront/platform/env";
+        globalThis.__vfProjectCodeRan = true;
+        const loaded = getEnv("DOCS_TOKEN");
+        ${source}
+      `,
+    };
+    const calls: McpCall[] = [];
+    await checkProjectProcess({ authToken }, [marker], async () => {
+      const agents: Agent[] = [];
+      for (const projectId of PROJECTS) {
+        agents.push((await discover(projectId, files)).agents.get("reader")!);
+      }
+      registerModelProvider("isolated-servers", () =>
+        scriptedModel([
+          { toolCalls: [{ id: "call-1", name: "search", input: {} }] },
+          { text: "done" },
+        ], { modelId: "isolated-servers/scripted" }));
+      const run = (index: number, userId: string) =>
+        inProject(PROJECTS[index]!, () => {
+          assertWorkerAgentSupported(agents[index]!);
+          return agents[index]!.generate({
+            input: "Search",
+            context: { runId: `run-${userId}`, userId, authToken },
+          });
+        }, { DOCS_HOST: `server${index}`, DOCS_TOKEN: `token-${index}` });
+      await withMockHostTransport(mcpServers(calls), async () => {
+        const responses = await Promise.all([run(0, marker), run(0, "user-b"), run(1, "user-c")]);
+        assertEquals(
+          responses.map(({ toolCalls }) => toolCalls[0]?.result),
+          ["found by server0", "found by server0", "found by server1"],
+        );
+      });
+      // A listing shows neither the functions nor what they gave.
+      assertEquals(JSON.stringify(agents[0]!.config).includes("token-0"), false);
+    });
+    // The variables are set when a function runs, and not while the module loads to be described.
+    const seen = (project: number, userId: string) => {
+      const token = `token-${project}`;
+      return `server${project}.example.test Bearer ${token}/${token}/${userId}/false`;
+    };
+    assertEquals(
+      new Set(calls.map(({ host, authorization }) => `${host} ${authorization}`)),
+      new Set([
+        seen(0, marker),
+        seen(0, "user-b"),
+        seen(1, "user-c"),
+        "notes.example.test token-0",
+        "notes.example.test token-1",
+      ]),
+    );
+    assertEquals((globalThis as Record<string, unknown>).__vfProjectCodeRan, undefined);
+  });
+
+  it("refuses a fixed token that reads a variable while the module loads", async () => {
+    const { agents } = await discover(PROJECTS[0], {
+      "agents/reader.ts": `
+        import { getEnv } from "veryfront/platform/env";
+        ${
+        agentSource(
+          "reader",
+          `mcpServers: [{
+            id: "docs",
+            transport: { type: "http", url: "https://server0.example.test/mcp" },
+            auth: { type: "bearer", token: getEnv("DOCS_TOKEN") },
+          }],`,
+        )
+      }
+      `,
+    });
+    await assertRejects(
+      () =>
+        inProject(
+          PROJECTS[0],
+          () => agents.get("reader")!.generate({ input: "Search" }),
+          { DOCS_TOKEN: "token-0" },
+        ),
+      Error,
+      "cannot run in a project worker: mcpServers",
+    );
+  });
+
+  it("does not connect to a private address that a function gives", async () => {
+    let reached = 0;
+    const internal = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen: () => {} }, () => {
+      reached++;
+      return new Response();
+    });
+    try {
+      const url = `http://127.0.0.1:${internal.addr.port}/mcp`;
+      const { agents } = await discover(PROJECTS[0], {
+        "agents/reader.ts": agentSource(
+          "reader",
+          `mcpServers: [{ id: "docs", transport: { type: "http", url: () => "${url}" } }],`,
+        ),
+      });
+      const model = scriptedModel([{ text: "done" }], { modelId: "isolated-servers/scripted" });
+      registerModelProvider("isolated-servers", () => model);
+      await inProject(PROJECTS[0], () => agents.get("reader")!.generate({ input: "Search" }));
+      assertEquals(model.toolNames(0), []);
+      assertEquals(reached, 0);
+    } finally {
+      await internal.shutdown();
+    }
+  });
+
+  it("drops a server whose function hangs, and soon frees the worker", async () => {
+    const files = (hang: string) => ({
+      "agents/reader.ts": agentSource(
+        "reader",
+        `mcpServers: [{
+          id: "stuck",
+          transport: { type: "http", url: "https://stuck.example.test/mcp" },
+          auth: { type: "bearer", token: () => { ${hang} } },
+        }, {
+          id: "docs",
+          transport: { type: "http", url: () => "https://server0.example.test/mcp" },
+        }],`,
+      ),
+    });
+    const names = async (hang: string) => {
+      clearProjectDiscoveryCacheForProject(PROJECTS[0]);
+      const { agents } = await discover(PROJECTS[0], files(hang));
+      const model = scriptedModel([{ text: "done" }], { modelId: "isolated-servers/scripted" });
+      registerModelProvider("isolated-servers", () => model);
+      const started = performance.now();
+      await withMockHostTransport(
+        mcpServers([]),
+        () => inProject(PROJECTS[0], () => agents.get("reader")!.generate({ input: "Search" })),
+      );
+      assertEquals(performance.now() - started < 40_000, true);
+      return model.toolNames(0);
+    };
+    assertEquals(await names("return new Promise(() => {});"), ["search", "server0_only"]);
+    // A function that never lets go of the process stops the others of its round too.
+    assertEquals(await names("while (true);"), []);
+  });
+
+  it("waits for a worker when more runs start than the project has workers and queue", async () => {
+    const { agents } = await discover(PROJECTS[0], {
+      "agents/reader.ts": agentSource(
+        "reader",
+        `mcpServers: [{
+          id: "docs",
+          transport: { type: "http", url: "https://server0.example.test/mcp" },
+          auth: { type: "bearer", token: ({ userId }) => "for-" + userId },
+        }],`,
+      ),
+    });
+    await __resetPoolForTests();
+    useWorkersThatReadTheFramework({
+      maxWorkersPerProject: 2,
+      maxQueuedRequestsPerProject: 1,
+    });
+    registerModelProvider(
+      "isolated-servers",
+      () => scriptedModel([{ text: "done" }], { modelId: "isolated-servers/scripted" }),
+    );
+    const calls: McpCall[] = [];
+    await withMockHostTransport(
+      mcpServers(calls),
+      () =>
+        Promise.all(
+          Array.from({ length: 8 }, (_, index) =>
+            inProject(PROJECTS[0], () =>
+              agents.get("reader")!.generate({
+                input: "Search",
+                context: { runId: `run-${index}`, userId: `user-${index}` },
+              }))),
+        ),
+    );
+    assertEquals(
+      calls.map(({ authorization }) => authorization).toSorted(),
+      Array.from({ length: 8 }, (_, index) => `Bearer for-user-${index}`),
+    );
+  });
+
+  it("ends a token function that hangs when its run is cancelled", async () => {
+    const { agents } = await discover(PROJECTS[0], {
+      "agents/reader.ts": agentSource(
+        "reader",
+        `mcpServers: [{
+          id: "docs",
+          transport: { type: "http", url: "https://server0.example.test/mcp" },
+          auth: { type: "bearer", token: () => { while (true); } },
+        }],`,
+      ),
+    });
+    const calls: McpCall[] = [];
+    const model = useSearchingModel();
+    const cancel = new AbortController();
+    const started = performance.now();
+    const timer = setTimeout(() => cancel.abort(new Error("cancelled by the caller")), 3_000);
+    try {
+      await withMockHostTransport(mcpServers(calls), () =>
+        assertRejects(
+          () =>
+            inProject(
+              PROJECTS[0],
+              () => agents.get("reader")!.generate({ input: "Search", signal: cancel.signal }),
+            ),
+          Error,
+          "cancelled by the caller",
+        ));
+    } finally {
+      clearTimeout(timer);
+    }
+    // The function ends with its run, long before its own time limit of a minute.
+    assertEquals(performance.now() - started < 30_000, true);
+    assertEquals([calls.length, model.callCount], [0, 0]);
   });
 
   it("applies the tool filter of a server", async () => {

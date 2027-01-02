@@ -711,6 +711,11 @@ export interface WorkerExecuteOptions {
   hostServices?: WorkerHostServices;
   /** Set by the host only for a module description, never an invocation. */
   describesModule?: boolean;
+  /**
+   * Time that work has once a worker takes it. The request's `timeoutMs` then only bounds the
+   * wait for that worker, so a wait that is too long always ends as an overload.
+   */
+  runTimeoutMs?: number;
   /** Names the tool call this request runs. Only used in a worker that runs nothing else. */
   nameToolCall?: NameToolCall;
   /**
@@ -3289,7 +3294,7 @@ export class WorkerPool {
     entry: PoolEntry,
     request: WorkerRequest,
     signal: AbortSignal | undefined,
-    { hostServices, nameToolCall }: WorkerExecuteOptions = {},
+    { hostServices, nameToolCall, runTimeoutMs }: WorkerExecuteOptions = {},
     waitForStop = false,
     queuedAt?: number,
     provisional?: ProvisionalRender,
@@ -3338,7 +3343,9 @@ export class WorkerPool {
     };
     try {
       signal?.throwIfAborted();
-      if (queuedAt !== undefined && request.type === "run-work") {
+      if (runTimeoutMs !== undefined && request.type === "run-work") {
+        request = { ...request, timeoutMs: runTimeoutMs };
+      } else if (queuedAt !== undefined && request.type === "run-work") {
         const timeoutMs = request.timeoutMs - Math.max(0, Date.now() - queuedAt);
         if (timeoutMs <= 0) {
           throw new WorkerPoolLimitError("queue_timeout", "Tool deadline expired during admission");

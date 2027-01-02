@@ -114,12 +114,13 @@ function withHookState(
   return { ...context, [HOOK_STATE]: Object.fromEntries(state) };
 }
 
-interface HookOptions {
+/** How the server calls a function of an agent in the project worker. */
+export interface HookOptions {
   exportName: string;
   run: RunWorkerAgentWork;
   /** The part of a context that project code may read. */
   toContext: (context: ToolExecutionContext | undefined) => WorkerAgentToolContext;
-  /** The host services of a tool that runs with this context. */
+  /** The host services of a function that gets this context, outside a call of a tool. */
   createHostServices: (context: ToolExecutionContext | undefined) => WorkerHostServices;
 }
 
@@ -135,8 +136,7 @@ function createToolResultHook(
       context: toContext(context),
     }, {
       signal: readSignal(context),
-      // A platform operation is granted to a call of a tool, which has ended.
-      hostServices: createHostServices(context && { ...context, executePlatformTool: undefined }),
+      hostServices: createHostServices(context),
     });
   };
 }

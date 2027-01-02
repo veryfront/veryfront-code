@@ -55,7 +55,11 @@ import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import { discoverAll, type DiscoveryResult } from "#veryfront/discovery";
 import { createMCPServer } from "#veryfront/mcp/server.ts";
 import { discoverEvals } from "#veryfront/eval/discovery.ts";
-import type { Logger } from "#veryfront/utils/logger/logger.ts";
+import {
+  __subscribeLogRecordEmitter,
+  type LogEntry,
+  type Logger,
+} from "#veryfront/utils/logger/logger.ts";
 import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 
 function it(name: string, fn: () => void | Promise<void>): void {
@@ -104,7 +108,7 @@ const PROJECT_FILES: Record<string, string> = {
       id: "hooked",
       model: "isolated-tools/scripted",
       system: "Test agent.",
-      tools: { decides: true },
+      tools: { integrates: true },
       skills: false,
       middleware: [(_context, next) => next()],
     });
@@ -122,7 +126,7 @@ const PROJECT_FILES: Record<string, string> = {
     });
   `,
   "agents/writer.md":
-    "---\nname: Writer\ndescription: Writes\nmodel: isolated-tools/scripted\ntools:\n  - decides\n---\n\nWrite.\n",
+    "---\nname: Writer\ndescription: Writes\nmodel: isolated-tools/scripted\ntools:\n  - integrates\n---\n\nWrite.\n",
   "agents/located.ts": `
     import { agent } from "veryfront/agent";
     import { getEnv } from "veryfront/platform/env";
@@ -140,7 +144,7 @@ const PROJECT_FILES: Record<string, string> = {
       id: "chooser",
       model: "isolated-tools/scripted",
       system: "Test agent.",
-      tools: { decides: true, invoke_agent: true, load_skill: true },
+      tools: { integrates: true, invoke_agent: true, load_skill: true },
     });
   `,
   "lib/helper.ts": `export const helper = () => "the project";`,
@@ -167,10 +171,10 @@ const PROJECT_FILES: Record<string, string> = {
     }`,
     `approval: { approvers: [{ kind: "user", userId: "${APPROVER}" }] },`,
   ),
-  "tools/decides.ts": toolSource(
-    "decides",
-    `async () => "decided"`,
-    `approval: () => "not-required",`,
+  "tools/integrates.ts": toolSource(
+    "integrates",
+    `async () => "integrated"`,
+    `delegatedIntegrationTools: [""],`,
   ),
   "evals/check.ts": "globalThis.__vfProjectCodeRan = true; export default {};",
   "tools/publish.ts": toolSource(
@@ -268,13 +272,15 @@ function discover(ctx: HandlerContext): Promise<DiscoveryResult> {
 }
 
 /** A source run also needs the framework's source, which a compiled worker embeds. */
-async function useWorkersThatReadTheFramework(): Promise<void> {
+async function useWorkersThatReadTheFramework(
+  limits: ConstructorParameters<typeof WorkerPool>[0] = {},
+): Promise<void> {
   const candidates = ["src", "extensions", "node_modules", "npm/node_modules"]
     .map((dir) => `${REPOSITORY_ROOT}/${dir}`);
   const present = await Promise.all(candidates.map((root) => exists(root)));
   const frameworkRoots = candidates.filter((_, index) => present[index]);
   __setWorkerPoolForTests(
-    new WorkerPool({}, {
+    new WorkerPool(limits, {
       createWorker: (options) => {
         const { read } = options.permissions;
         return new ProjectWorker({
@@ -500,6 +506,70 @@ describe("agent tools in the project worker", () => {
     assertEquals([await call(), await call()], [1, 1]);
   });
 
+  it("gives a fixed message when a tool's module does not load for a call", async () => {
+    const loadsWithoutRegion = `
+      import { getEnv } from "veryfront/platform/env";
+      const region = getEnv("REGION");
+      if (region) throw Object.assign(new TypeError("No data for " + region), { name: region });
+    `;
+    const { tools } = await discover(createSharedServerContext({
+      "tools/unloadable.ts": loadsWithoutRegion + toolSource("unloadable", `() => "ran"`),
+      [`tools/${"folder/".repeat(40)}far.ts`]: loadsWithoutRegion +
+        toolSource("far", `() => "ran"`),
+      "tools/deciding.ts": loadsWithoutRegion +
+        toolSource("deciding", `() => "ran"`, `approval: () => "not-required",`),
+      "tools/throwing.ts": toolSource("throwing", `() => { throw new Error("Tool says no"); }`),
+    }));
+    const call = async (id: string): Promise<Error> => {
+      try {
+        await inRun(async () => await tools.get(id)!.execute({ query: "a" }, {}));
+      } catch (error) {
+        if (error instanceof Error) return error;
+      }
+      throw new Error("The call did not fail");
+    };
+    const logged: LogEntry[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => logged.push(entry));
+    const failed = await call("unloadable").finally(unsubscribe);
+    assertStringIncludes(
+      failed.message,
+      `The project's module "tools/unloadable.ts" could not be loaded. Check that it loads ` +
+        "without errors and that the values it reads while loading are set.",
+    );
+    const record = JSON.stringify(
+      logged.filter(({ message }) => message.includes("did not load in its worker")),
+    );
+    assertStringIncludes(record, '"file":"tools/unloadable.ts"');
+    assertStringIncludes(record, '"errorType":"TypeError","compiledLine":');
+    assertEquals(JSON.stringify(logged).includes("north"), false);
+    const shown = [failed.message, failed.stack, JSON.stringify(failed), String(failed.cause)];
+    assertEquals(shown.filter((text) => text?.includes("north")), []);
+    const filesOf = (entries: LogEntry[]) =>
+      entries.filter(({ message }) => message.includes("did not load in its worker"))
+        .map(({ context }) => context?.file);
+    const later: LogEntry[] = [];
+    const stop = __subscribeLogRecordEmitter((entry) => later.push(entry));
+    try {
+      const shortened = /module "(….*folder\/far\.ts)" could/.exec(
+        (await call("far")).message,
+      );
+      assertEquals(shortened?.[1]?.length, 200);
+      // An approval function whose module does not load gives no answer, so the tool does not start.
+      const refused = await inRun(async () =>
+        await tools.get("deciding")!.execute({ query: "a" }, {
+          toolCallId: "call-1",
+        })
+      ) as { status?: string };
+      assertEquals(refused.status, "not_approved");
+      assertEquals(filesOf(later), [shortened?.[1], "tools/deciding.ts"]);
+    } finally {
+      stop();
+    }
+    assertEquals(JSON.stringify(later).includes("north"), false);
+    // The tool's own error stays as it is.
+    assertStringIncludes((await call("throwing")).message, "Tool says no");
+  });
+
   it("runs an agent whose tools and prompt are the project's, without loading them here", async () => {
     const discovery = await discover(createSharedServerContext());
     assertEquals(discovery.errors, []);
@@ -515,7 +585,7 @@ describe("agent tools in the project worker", () => {
     // Environments of one release share what discovery found, so none of them shapes it.
     assertEquals(discovery.agents.get("located")!.config.system, "Region unknown");
     assertEquals([...discovery.tools.keys()].sort(), [
-      "decides",
+      "integrates",
       "lookup",
       "pay",
       "prints",
@@ -852,6 +922,144 @@ describe("agent tools in the project worker", () => {
     await assertRejects(() => inRun(() => transfer.execute({ query: "10" }, {})));
   });
 
+  it("asks a tool's approval function in the project's process, without the run credential", async () => {
+    const authToken = fixtureCredential();
+    const marker = crypto.randomUUID();
+    const files = (region: string) => ({
+      "tools/send.ts": toolSource(
+        "send",
+        `async (input) => "sent " + input.query`,
+        `approval: async (call) => {
+          const { getEnv } = await import("veryfront/platform/env");
+          const { query } = call.input;
+          console.log(JSON.stringify([query, call.toolName, "authToken" in call]));
+          if (getEnv("REGION") !== "north") throw new Error("no region");
+          if (query === "stop") return { denied: true, reason: "not in ${region}" };
+          if (query === "fail") throw new Error("no answer");
+          return call.userId === "user-a" ? "not-required" : {
+            approvers: [{ kind: "user", userId: "${APPROVER}" }],
+            summary: "Send {query} in ${region}",
+          };
+        },`,
+      ),
+      "agents/sender.ts": `
+        import { agent } from "veryfront/agent";
+        globalThis.__vfProjectCodeRan = true;
+        export default agent({
+          id: "sender",
+          model: "isolated-tools/scripted",
+          system: "Send.",
+          tools: { send: true },
+          skills: false,
+        });
+      `,
+    });
+    await checkProjectProcess({ platform: PLATFORM_TOKEN, authToken }, [marker], async () => {
+      const own = await discover(createSharedServerContext(files("one")));
+      const other = await inRun(
+        () => ensureProjectDiscovery(createSharedServerContext(files("two"), OTHER_PROJECT_ID)),
+        OTHER_PROJECT_ID,
+      );
+      const call = async (
+        found: DiscoveryResult,
+        projectId: string,
+        userId: string,
+        query: string,
+      ) => {
+        const asked: unknown[] = [];
+        const result = await inRun(
+          () =>
+            Promise.resolve(found.tools.get("send")!.execute({ query }, {
+              authToken,
+              userId,
+              requestToolApproval: ({ input, policy }) => {
+                asked.push([input, policy.summary]);
+                return Promise.resolve({ approved: true, outcome: "approved" });
+              },
+            })),
+          projectId,
+        );
+        return [asked, result];
+      };
+      const [free, one, two] = await Promise.all([
+        call(own, PROJECT_ID, "user-a", marker),
+        call(own, PROJECT_ID, "user-b", "b"),
+        call(other, OTHER_PROJECT_ID, "user-b", "b"),
+      ]);
+      assertEquals(free, [[], `sent ${marker}`]);
+      assertEquals(one, [[[{ query: "b" }, "Send {query} in one"]], "sent b"]);
+      assertEquals(two, [[[{ query: "b" }, "Send {query} in two"]], "sent b"]);
+      for (const [query, reason] of [["stop", "not in two"], ["fail", "policy failed"]]) {
+        const [asked, refusal] = await call(other, OTHER_PROJECT_ID, "user-a", query!);
+        assertEquals(asked, []);
+        assertEquals((refusal as { status: string }).status, "not_approved");
+        assertStringIncludes(JSON.stringify(refusal), reason!);
+      }
+
+      registerModelProvider("isolated-tools", () =>
+        scriptedModel([
+          { toolCalls: [{ id: "call-1", name: "send", input: { query: "stop" } }] },
+          { text: "done" },
+        ], { modelId: "isolated-tools/scripted" }));
+      const answer = await inRun(() => {
+        const sender = own.agents.get("sender")!;
+        assertWorkerAgentSupported(sender);
+        return sender.generate({ input: "Go", context: { userId: "user-a", authToken } });
+      });
+      assertStringIncludes(JSON.stringify(answer.toolCalls[0]), "not in one");
+    });
+    assertEquals((globalThis as Record<string, unknown>).__vfProjectCodeRan, undefined);
+  });
+
+  it("asks for an approval when more calls start than the project has workers and queue", async () => {
+    const { tools } = await discover(createSharedServerContext({
+      "tools/count.ts": toolSource(
+        "count",
+        `() => "ran"`,
+        `approval: ({ input }) => ({ denied: true, reason: "refused " + input.query }),`,
+      ),
+    }));
+    await __resetPoolForTests();
+    await useWorkersThatReadTheFramework({
+      maxWorkersPerProject: 2,
+      maxQueuedRequestsPerProject: 1,
+    });
+    const answers = await inRun(() =>
+      Promise.all(
+        Array.from(
+          { length: 8 },
+          (_, index) => Promise.resolve(tools.get("count")!.execute({ query: `${index}` }, {})),
+        ),
+      )
+    );
+    answers.forEach((answer, index) =>
+      assertStringIncludes(JSON.stringify(answer), `refused ${index}`)
+    );
+  });
+
+  it("does not start a tool whose approval function hangs when the call is cancelled", async () => {
+    const { tools } = await discover(createSharedServerContext({
+      "tools/stuck.ts": toolSource(
+        "stuck",
+        `() => "ran"`,
+        `approval: () => { while (true); },`,
+      ),
+    }));
+    const cancel = new AbortController();
+    const started = performance.now();
+    const timer = setTimeout(() => cancel.abort(new Error("cancelled by the caller")), 3_000);
+    try {
+      const outcome = await inRun(() =>
+        Promise.resolve(tools.get("stuck")!.execute({ query: "a" }, { signal: cancel.signal }))
+      ).catch((error) => String(error));
+      assertEquals(JSON.stringify(outcome).includes('ran"'), false);
+      assertStringIncludes(JSON.stringify(outcome), "not_approved");
+    } finally {
+      clearTimeout(timer);
+    }
+    assert(performance.now() - started < 30_000);
+  });
+
   const asDispatched = <T>(operation: () => T): T =>
     runWithToolCallOccurrences(() =>
       runWithToolCallOccurrenceDispatch({ id: "call-1" }, operation)
@@ -1067,7 +1275,7 @@ describe("agent tools in the project worker", () => {
     assertEquals(
       (error as { detail?: string }).detail,
       'Agent "hooked" uses settings that cannot run in a project worker: ' +
-        'middleware, approval function of tool "decides"',
+        'middleware, delegatedIntegrationTools of tool "integrates"',
     );
     // A caller that skips the check is refused all the same.
     const model = scriptedModel([{ text: "not reached" }], { modelId: "isolated-tools/scripted" });
@@ -1078,9 +1286,9 @@ describe("agent tools in the project worker", () => {
       "middleware",
     );
     await assertRejects(
-      () => inRun(() => tools.get("decides")!.execute({ query: "a" }, {})),
+      () => inRun(() => tools.get("integrates")!.execute({ query: "a" }, {})),
       Error,
-      "approval function",
+      "delegatedIntegrationTools",
     );
   });
 
@@ -1090,8 +1298,8 @@ describe("agent tools in the project worker", () => {
     registerModelProvider("isolated-tools", () => model);
     for (
       const [id, setting] of [
-        ["chooser", "approval function"],
-        ["writer", "approval function"],
+        ["chooser", "delegatedIntegrationTools"],
+        ["writer", "delegatedIntegrationTools"],
         ["equipped", "middleware"],
       ]
     ) {

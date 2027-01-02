@@ -314,6 +314,13 @@ Trigger target type not supported in local runtime.
 - **HTTP status:** 501
 - **What to do:** Use a workflow or task target for local trigger runs; agent targets require the Cloud runtime
 
+### integration-tool-call-refused
+
+Integration tool call refused.
+
+- **HTTP status:** 422
+- **What to do:** Check that the integration is connected and the project may use the tool, then retry the run
+
 ## Routing
 
 Raised while matching or handling a route.

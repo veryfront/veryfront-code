@@ -3,6 +3,7 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import type { Agent } from "#veryfront/agent";
+import type { ToolExecutionContext } from "#veryfront/tool";
 import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
 import { createRuntimeAgentStreamResponse } from "#veryfront/internal-agents/run-stream.ts";
 
@@ -80,4 +81,47 @@ describe("runtime allowlist discovery MCP session cleanup", () => {
       assertEquals(deleted, 1);
     });
   }
+
+  it("cancels restrictive discovery with the run", async () => {
+    const sessionManager = new AgentRunSessionManager();
+    let cancelled: boolean | undefined;
+    const agent = {
+      id: "remote-agent",
+      config: {
+        model: "anthropic/claude-opus-4-6",
+        system: "test",
+        mcpServers: [{
+          id: "remote",
+          transport: {
+            type: "http",
+            url: (context?: ToolExecutionContext) => {
+              sessionManager.cancelRun("cancelled-run");
+              cancelled = context?.signal?.aborted;
+              throw new Error("stopped");
+            },
+          },
+        }],
+      },
+    } as unknown as Agent;
+    const response = await createRuntimeAgentStreamResponse(
+      {
+        threadId: crypto.randomUUID(),
+        runId: "cancelled-run",
+        messages: [],
+        tools: [],
+        context: [],
+        forwardedProps: { runtimeOverrides: { toolAllowlist: ["ping"] } },
+      },
+      agent,
+      {
+        sessionManager,
+        createRuntime: () => ({
+          stream: () =>
+            Promise.resolve(new ReadableStream({ start: (controller) => controller.close() })),
+        }),
+      },
+    );
+    await response.text();
+    assertEquals(cancelled, true);
+  });
 });

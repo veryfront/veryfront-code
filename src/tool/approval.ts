@@ -721,6 +721,41 @@ export type ResolvedToolApproval =
   | { kind: "run" }
   | { kind: "refuse"; refusal: ToolApprovalRefusal };
 
+/** The full context of the call an approval function is asked about. */
+const approvalCallContexts = createPrivateWeakStore<ToolApprovalContext, ToolExecutionContext>();
+
+/**
+ * @internal The context of the call behind `request`, which may hold credentials. The function of a project gets
+ * `request` only. The host reads the rest to run that function in another process.
+ */
+export function readToolApprovalCallContext(
+  request: ToolApprovalContext,
+): ToolExecutionContext | undefined {
+  return approvalCallContexts.get(request);
+}
+
+const invalidCalls = createPrivateWeakStore<Error, true>();
+
+/**
+ * @internal Mark an error about the call itself, such as input the tool's schema rejects. The call then fails with
+ * it, as it does when the host finds the same error, and not with a refusal of the approval function.
+ */
+export function markInvalidToolCall<T extends Error>(error: T): T {
+  invalidCalls.set(error, true);
+  return error;
+}
+
+const unaskedReasons = createPrivateWeakStore<Error, string>();
+
+/**
+ * @internal Mark the error of a function that the host could not ask. The call is refused with `reason`, a sentence
+ * that the model reads.
+ */
+export function markApprovalNotAsked<T extends Error>(error: T, reason: string): T {
+  unaskedReasons.set(error, reason);
+  return error;
+}
+
 /** What an approval function sees of one call. */
 function approvalFunctionContext(
   toolName: string,
@@ -768,12 +803,16 @@ export async function resolveToolApproval(
   });
   let status: unknown;
   try {
-    status = await decide(approvalFunctionContext(toolName, input, context));
-  } catch {
-    return refuse("its approval policy failed.");
+    const request = approvalFunctionContext(toolName, input, context);
+    if (context) approvalCallContexts.set(request, context);
+    status = await decide(request);
+  } catch (error) {
+    if (error instanceof Error && invalidCalls.get(error)) throw error;
+    const reason = error instanceof Error ? unaskedReasons.get(error) : undefined;
+    return refuse(reason ?? "its approval policy failed.");
   }
   if (status === "not-required") return { kind: "run" };
-  // "required" asked the project's approvers before there was no default approver (inbox#5942).
+  // "required" asked the project's approvers before there was no default approver.
   if (status === "required") return refuse("its approval policy named no approvers.");
   if (status === null || typeof status !== "object" || isArray(status)) {
     return refuse("its approval policy gave no valid answer.");
@@ -1015,10 +1054,22 @@ function refusalMessage(
   return `The approver denied the ${toolName} call${note} It did not run.`;
 }
 
+/** Whether a parsed JSON value has a field named `__proto__`, at any depth. */
+function hasProtoField(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return false;
+  if (objectHasOwn(value, "__proto__")) return true;
+  const keys = objectKeys(value);
+  for (let index = 0; index < keys.length; index++) {
+    if (hasProtoField((value as Record<string, unknown>)[keys[index]!])) return true;
+  }
+  return false;
+}
+
 /**
  * One JSON snapshot of a gated call's arguments, read back from JSON. The checker approves this
  * value and the call runs on it, so a caller still holding the arguments cannot change them while
  * the approval is pending, and a value JSON cannot carry (-0, say) never runs as something else.
+ * A field named `__proto__` is refused.
  */
 export function snapshotToolApprovalArguments(
   toolName: string,
@@ -1033,7 +1084,14 @@ export function snapshotToolApprovalArguments(
       detail: `Tool "${toolName}" requires approval, so its arguments must be a JSON object`,
     });
   }
-  return privateJsonParse(privateJsonStringify(snapshot.value)!) as Record<string, unknown>;
+  const args = privateJsonParse(privateJsonStringify(snapshot.value)!) as Record<string, unknown>;
+  if (hasProtoField(args)) {
+    throw INVALID_ARGUMENT.create({
+      detail:
+        `Tool "${toolName}" requires approval, so its arguments cannot contain a field named "__proto__"`,
+    });
+  }
+  return args;
 }
 
 /** The one-off receiver a host runs a gated execute with; it names the call as `id`. */

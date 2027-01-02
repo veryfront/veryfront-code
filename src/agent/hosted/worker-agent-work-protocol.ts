@@ -5,7 +5,8 @@
  * The server runs the agent loop, model calls, approvals and persistence. The
  * worker evaluates one project module per request: it describes the agents,
  * tools, resources and prompts the module exports, runs a tool call, reads a resource,
- * renders a prompt, resolves a system prompt function, calls a hook of an agent
+ * renders a prompt, resolves a system prompt function, calls a hook of an agent,
+ * resolves URLs and credentials of MCP servers, asks the approval function of a tool
  * or checks an answer with the output schema of an agent.
  *
  * @module agent/hosted/worker-agent-work-protocol
@@ -103,6 +104,65 @@ export function isWorkerAgentHookName(name: string): name is WorkerAgentHookName
   return name === "onToolResult" || name === "resolveRuntimeState";
 }
 
+/** Settings of an MCP server that a function may give when the server needs them. */
+const WORKER_MCP_FIELDS = ["transport.url", "auth.token", "auth.headers"] as const;
+export type WorkerMcpField = typeof WORKER_MCP_FIELDS[number];
+
+/** The time one function has, so that one that hangs does not hold a worker for long. */
+export const MCP_FUNCTION_TIMEOUT_MS = 10_000;
+
+export function describeWorkerMcpField(field: WorkerMcpField, serverId: string): string {
+  return `The ${field} function of MCP server "${serverId}"`;
+}
+
+/** The functions of an agent's MCP servers that one request asks. */
+const getWorkerMcpCallsSchema = defineSchema((v) =>
+  v.array(
+    v.object({
+      /** Place of the server in the agent's `mcpServers`, and its id. */
+      server: v.number().int().min(0),
+      serverId: getNameSchema(),
+      field: v.enum(WORKER_MCP_FIELDS),
+    }).strict(),
+  ).min(1).max(64)
+);
+export type WorkerMcpCall = InferSchema<ReturnType<typeof getWorkerMcpCallsSchema>>[number];
+
+/** One answer for each call, in order. Each is checked on its own, so none spoils another. */
+export const getWorkerMcpAnswersSchema = defineSchema((v) =>
+  v.object({ answers: v.array(v.unknown()).max(64) }).strict()
+);
+
+/** `value` is absent when the function returned undefined. */
+export const getWorkerMcpAnswerSchema = defineSchema((v) =>
+  v.union([
+    v.object({ failure: v.enum(["missing", "failed", "timeout"]) }).strict(),
+    v.object({ value: getJsonValueSchema().optional() }).strict(),
+  ])
+);
+export type WorkerMcpAnswer = InferSchema<ReturnType<typeof getWorkerMcpAnswerSchema>>;
+
+/** What the approval function of a tool reads about one call, without the signal. */
+const getWorkerApprovalRequestSchema = defineSchema((v) => {
+  const text = () => v.string().max(1024);
+  return v.object({
+    toolName: text(),
+    /** The whole input of the call. */
+    input: getJsonValueSchema(),
+    userId: text().optional(),
+    agentId: text().optional(),
+    environmentName: text().nullable().optional(),
+  }).strict();
+});
+
+/** What the function answered, if its answer has a JSON form, or why the tool refuses the input. */
+export const getWorkerApprovalDecisionSchema = defineSchema((v) =>
+  v.union([
+    v.object({ invalidInput: v.string() }).strict(),
+    v.object({ answer: getJsonValueSchema().optional() }).strict(),
+  ])
+);
+
 /**
  * What a tool learns about its call. It names the run and never carries a
  * credential of it.
@@ -143,6 +203,12 @@ export const getWorkerAgentWorkInputSchema = defineSchema((v) =>
       context: getWorkerAgentToolContextSchema().optional(),
     }).strict(),
     v.object({
+      op: v.literal("resolve-mcp-values"),
+      exportName: getNameSchema(),
+      calls: getWorkerMcpCallsSchema(),
+      context: getWorkerAgentToolContextSchema().optional(),
+    }).strict(),
+    v.object({
       op: v.literal("check-output"),
       exportName: getNameSchema(),
       value: v.unknown(),
@@ -165,6 +231,12 @@ export const getWorkerAgentWorkInputSchema = defineSchema((v) =>
       input: getJsonValueSchema(),
     }).strict(),
     v.object({
+      op: v.literal("decide-approval"),
+      exportName: getNameSchema(),
+      inlineName: getNameSchema().optional(),
+      request: getWorkerApprovalRequestSchema(),
+    }).strict(),
+    v.object({
       op: v.literal("call-tool"),
       /** The export that holds the tool: the tool itself, or the agent that defines it. */
       exportName: getNameSchema(),
@@ -173,6 +245,8 @@ export const getWorkerAgentWorkInputSchema = defineSchema((v) =>
       input: getJsonValueSchema().optional(),
       /** The server asked for the tool's own approval and this call was approved. */
       approved: v.boolean(),
+      /** The server asked the tool's approval function about this call, and the call may run. */
+      decided: v.boolean().optional(),
       context: getWorkerAgentToolContextSchema(),
     }).strict(),
   ])
@@ -258,6 +332,8 @@ const getToolDescriptionSchema = defineSchema((v) => {
       .max(ACTS_FOR_PERSON_NAMES_MAX).optional(),
     /** The approval policy the tool declares. */
     approval: record().optional(),
+    /** The tool's approval is a function; `decide-approval` calls it. */
+    decidesApproval: v.boolean().optional(),
     /** Settings of the tool that only work in the project's process. */
     unsupported: getWorkerToolNamesSchema(),
   }).strict();
