@@ -1,6 +1,7 @@
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertStrictEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import type { createFileSystem } from "#veryfront/platform/compat/fs.ts";
+import { join } from "#veryfront/compat/path/index.ts";
+import type { FileSystem } from "#veryfront/platform/compat/fs.ts";
 import {
   containingConfigGraphRoot,
   isConfigDependencyPath,
@@ -48,24 +49,28 @@ describe("config graph paths", () => {
     ]]);
   });
 
-  it("leaves non-file imports alone and rejects credential-bearing file URLs", async () => {
+  it("leaves non-file imports alone", async () => {
     assertEquals(await resolveConfigFileUrl("package", "/project", "/project"), {
       kind: "not-file-url",
     });
+  });
+
+  it("propagates the URL parser error for credentials in a file URL", async () => {
     await assertRejects(
       () => resolveConfigFileUrl("file://user:pass@localhost/project/a.ts", "/project", "/project"),
       TypeError,
+      "Invalid URL",
     );
   });
 
   it("ignores non-source and versioned packages before inspecting links", async () => {
-    const fs = {} as ReturnType<typeof createFileSystem>;
-    for (
-      const [specifier, path] of [["package", "/project/a.json"], ["package@1", "/project/a.ts"], [
-        "",
-        "/project/a.ts",
-      ]]
-    ) {
+    const fs = {} as FileSystem;
+    const cases = [
+      ["package", "/project/a.json"],
+      ["package@1", "/project/a.ts"],
+      ["", "/project/a.ts"],
+    ] as const;
+    for (const [specifier, path] of cases) {
       assertEquals(
         await linkedWorkspaceConfigRoot(fs, specifier, "/project/config.ts", path),
         null,
@@ -76,5 +81,37 @@ describe("config graph paths", () => {
       TypeError,
       "Config package link inspection is unavailable",
     );
+  });
+
+  it("walks past missing and unlinked packages and propagates inspection errors", async () => {
+    const inspected: string[] = [];
+    const denied = new Error("Access denied");
+    const fs = {
+      lstat(path: string) {
+        inspected.push(path);
+        if (inspected.length === 1) {
+          return Promise.reject(Object.assign(new Error("Missing"), { code: "ENOENT" }));
+        }
+        if (inspected.length === 2) {
+          return Promise.resolve({
+            isDirectory: true,
+            isFile: false,
+            isSymlink: false,
+            size: 0,
+            mtime: null,
+          });
+        }
+        return Promise.reject(denied);
+      },
+    } as FileSystem;
+    const error = await assertRejects(() =>
+      linkedWorkspaceConfigRoot(fs, "pkg", "/project/src/config.ts", "/workspace/index.ts")
+    );
+    assertStrictEquals(error, denied);
+    assertEquals(inspected, [
+      join("/project/src", "node_modules", "pkg"),
+      join("/project", "node_modules", "pkg"),
+      join("/", "node_modules", "pkg"),
+    ]);
   });
 });
