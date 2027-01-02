@@ -90,6 +90,7 @@ export const EXTENSION_OWNED_DEPENDENCIES = [
 	"@opentelemetry/exporter-logs-otlp-http",
 	"@opentelemetry/exporter-metrics-otlp-http",
 	"@opentelemetry/exporter-trace-otlp-http",
+	"@opentelemetry/otlp-exporter-base",
 	"@opentelemetry/otlp-transformer",
 	"@opentelemetry/resources",
 	"@opentelemetry/sdk-logs",
