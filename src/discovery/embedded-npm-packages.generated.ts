@@ -995,6 +995,7 @@ export const PROXY_EMBEDDED_NPM_CONSTRAINTS: Readonly<Record<string, readonly st
   "@opentelemetry/exporter-logs-otlp-http": ["0.223.2"],
   "@opentelemetry/exporter-metrics-otlp-http": ["0.223.2"],
   "@opentelemetry/exporter-trace-otlp-http": ["0.223.2"],
+  "@opentelemetry/otlp-exporter-base": ["0.223.2"],
   "@opentelemetry/otlp-transformer": ["0.223.2"],
   "@opentelemetry/resources": ["2.12.1"],
   "@opentelemetry/sdk-logs": ["0.223.2"],
