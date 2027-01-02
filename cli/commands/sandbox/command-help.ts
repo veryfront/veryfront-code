@@ -23,6 +23,7 @@ export const sandboxHelp: CommandHelp = {
   ],
   notes: [
     "Run from a Git checkout. The CLI sends changed tracked and untracked files from the repository root, excluding ignored files. Each checkout has its own sandbox folder.",
+    "Root and nested .gitignore rules apply even to tracked files. Ignore .env before running a command to keep it local.",
     "The command runs in the same relative folder as in your local checkout. Run from a subfolder that contains a synced file or from the repository root.",
     "Arguments after -- go to the remote command. Output streams to your terminal and the CLI returns the remote exit code.",
   ],
