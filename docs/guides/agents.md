@@ -76,7 +76,9 @@ With a cap, chat streams report `data-veryfront.tool_input_activity` while the
 model writes local tool arguments. The `active` flag turns on with the first
 nonempty fragment and off when the batch ends. It includes no tool name, call
 ID or arguments. Conversation runs carry the flag in a `RUNTIME_EVENT_RECORDED`
-event with runtime `veryfront` and kind `tool_input_activity`.
+event with runtime `veryfront` and kind `tool_input_activity`. Clear the
+indicator when the run ends or the stream disconnects. Cancellation can
+stop delivery before the final flag arrives.
 
 When `invoke_agent` reads a saved child agent through the API, it can read this
 limit from Markdown. It cannot evaluate TypeScript source. Use Markdown if the

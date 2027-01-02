@@ -1203,6 +1203,29 @@ describe("agent/ag-ui-encoder", () => {
     );
   });
 
+  it("streams tool activity without treating it as visible assistant output", () => {
+    const state = createAgUiEncoderState({ nowMs: null, epochMs: null });
+    for (const active of [true, false]) {
+      assertEquals(
+        mapRuntimeStreamEventToAgUiEvents(state, {
+          type: "data-veryfront.tool_input_activity",
+          data: { active },
+        }),
+        [{
+          event: "RuntimeEventRecorded",
+          payload: { runtime: "veryfront", kind: "tool_input_activity", value: { active } },
+        }],
+      );
+    }
+    assertEquals(finalizeAgUiEvents(state, null), [{
+      event: "RunError",
+      payload: {
+        code: "EMPTY_ASSISTANT_OUTPUT",
+        message: "Agent run produced no assistant-visible output",
+      },
+    }]);
+  });
+
   it("does not complete a bookkeeping-only runtime context stream", () => {
     const state = createAgUiEncoderState({ nowMs: null, epochMs: null });
     mapRuntimeStreamEventToAgUiEvents(state, {

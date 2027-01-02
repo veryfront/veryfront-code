@@ -1,6 +1,7 @@
 import { isRecord } from "../../chat/conversation.ts";
 import { extractFinalStepTerminalError } from "../../chat/final-step-fallback.ts";
 import { parseProviderError } from "../../chat/provider-errors.ts";
+import { isRuntimeFramingPart } from "../ag-ui/native-run-events.ts";
 import { isPersistedReasoningPart } from "../runtime/streamed-assistant-message.ts";
 import { isStreamTimeoutError } from "../streaming/stream-outcome.ts";
 
@@ -148,11 +149,11 @@ export function shouldFailEmptyHostedFinalizedMessage(input: {
   isAborted: boolean;
   message: { parts: ReadonlyArray<unknown> };
 }): boolean {
-  // Step markers, runtime context and blank text/reasoning are framing, not an assistant response.
+  // Step markers, runtime metadata and blank text/reasoning are framing, not an assistant response.
   return !input.isAborted &&
     input.message.parts.every((part) =>
       isRecord(part) &&
-      (part.type === "data-veryfront.runtime_context" || part.type === "step-start" ||
+      (isRuntimeFramingPart(part.type) || part.type === "step-start" ||
         part.type === "step-end" ||
         (part.type === "text" && typeof part.text === "string" && part.text.trim().length === 0) ||
         (part.type === "reasoning" && !isPersistedReasoningPart({
