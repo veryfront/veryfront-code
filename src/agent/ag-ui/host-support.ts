@@ -382,10 +382,8 @@ function normalizeMessagePart(
   part: Record<string, unknown>,
   toolNamesById: ReadonlyMap<string, string> = new Map(),
 ): Message["parts"][number] | null {
-  if (
-    part.type === "text" && typeof part.text === "string" &&
-    part.text.length <= MAX_TEXT_PART_LENGTH
-  ) {
+  // The request schema limits the text. A saved reply can be longer.
+  if (part.type === "text" && typeof part.text === "string") {
     return { type: "text", text: part.text };
   }
 

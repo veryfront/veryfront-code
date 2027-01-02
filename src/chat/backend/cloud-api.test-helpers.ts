@@ -72,8 +72,15 @@ export class FakeCloudChatApi {
     };
   }
 
-  emit(runId: string): void {
-    this.#append(runId, "RUN_LOG_CAPTURED", {});
+  emit(runId: string, type = "RUN_LOG_CAPTURED", payload: Json = {}): void {
+    this.#append(runId, type, payload);
+  }
+
+  /** Store the agent's reply to the last message, as a run does. */
+  reply(conversationId: string, parts: Json[], status = "completed"): void {
+    const conversation = this.#conversations.get(conversationId)!;
+    const message = this.#message(conversation, { parts });
+    Object.assign(message, { role: "assistant", sender_type: "agent", status });
   }
 
   finish(runId: string, status: "completed" | "failed" | "cancelled"): void {
@@ -162,7 +169,7 @@ export class FakeCloudChatApi {
         const conversation = this.#conversation(id, owner);
         const key = body.idempotency_key as string;
         return Response.json(
-          this.#once(`${id}:${key}`, body, () => this.#send(conversation, body)),
+          this.#once(`${id}:${key}`, body, () => this.#message(conversation, body)),
         );
       }
       case "GET conversations/id/runs": {
@@ -221,7 +228,7 @@ export class FakeCloudChatApi {
     return wire;
   }
 
-  #send(conversation: StoredConversation, body: Json): Json {
+  #message(conversation: StoredConversation, body: Json): Json {
     const message = {
       id: crypto.randomUUID(),
       conversation_id: conversation.wire.id,

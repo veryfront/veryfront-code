@@ -32,7 +32,7 @@ import {
 import { checkAgentCanStart, isWorkerAgentRefusal } from "../hosted/worker-agent-refusal.ts";
 import type { Agent, AgentResponse, Message } from "../types.ts";
 import { readStructuredAgentOutput } from "../output-schema.ts";
-import { fromError, getErrorMessage } from "#veryfront/errors";
+import { fromError, getErrorMessage, INVALID_ARGUMENT } from "#veryfront/errors";
 import {
   AgentRuntime,
   RunAlreadyExistsError,
@@ -73,6 +73,7 @@ import {
   parseAgUiJsonBody,
 } from "./request-shared.ts";
 import { resolveAppAgent } from "./app-agent.ts";
+import { openDurableChat, type StoredChatInput } from "./durable-chat.ts";
 import { type AgUiResumeValue, buildMergedAgUiTools } from "./tool-shared.ts";
 import {
   type AgUiRuntimeRestrictions,
@@ -857,11 +858,13 @@ function devApprovalContext(
   request: Request,
   effectiveRunId: unknown,
   threadId: string,
+  signal?: AbortSignal,
 ): { requestToolApproval?: ToolApprovalGate } {
   if (typeof context.requestToolApproval === "function") return {};
   const gate = devApprovalGateFor(request, {
     runId: String(context.runId ?? effectiveRunId),
     threadId,
+    signal,
   });
   return gate ? { requestToolApproval: gate } : {};
 }
@@ -875,6 +878,7 @@ async function createAgUiDirectStreamResponse(
   beforeStream?: AgUiBeforeStream,
   onComplete?: AgUiOnComplete,
   restrictions?: AgUiRuntimeRestrictions,
+  stored?: StoredChatInput,
 ): Promise<Response> {
   const threadId = request.threadId ?? crypto.randomUUID();
   const runId = request.runId ?? generateRunId();
@@ -898,7 +902,9 @@ async function createAgUiDirectStreamResponse(
     agentName: agent.config.name ?? agent.id,
     threadId,
     messages,
-    signal: rawRequest.signal,
+    // The reply of a saved chat outlives the request that asked for it.
+    signal: stored ? new AbortController().signal : rawRequest.signal,
+    ...(stored ? { stored } : {}),
   });
   const privateRuntime = localRun ? undefined : await getRequiredPrivateApplicationInferenceRuntime(
     agent.id,
@@ -922,7 +928,13 @@ async function createAgUiDirectStreamResponse(
     const streamContext = {
       ...prepared.context,
       publishDataEvent: toolDataEvents.publishDataEvent,
-      ...devApprovalContext(prepared.context, rawRequest, prepared.effectiveRunId, threadId),
+      ...devApprovalContext(
+        prepared.context,
+        rawRequest,
+        prepared.effectiveRunId,
+        threadId,
+        stored ? localRun?.signal : undefined,
+      ),
     };
     const onFinish = (response: AgentResponse) => {
       completedResponse = response;
@@ -1201,6 +1213,16 @@ export interface AgUiHandlerOptions {
    * execution.
    */
   runtimeRestrictions?: AgUiRuntimeRestrictions;
+  /**
+   * Save the chats of this route and finish each reply even when the browser leaves. Export the
+   * handler as `POST`, `GET` and `DELETE`. Each signed-in user, or each browser without a
+   * sign-in, can reach only its own chats. The server then takes only the new user message from
+   * a request and reads the earlier ones from the saved chat.
+   *
+   * Available in `veryfront dev` with a linked project. Other servers answer HTTP 501. It
+   * cannot be combined with `beforeStream`.
+   */
+  durable?: boolean;
 }
 
 /** Public API contract for AG-UI handler config with agent. */
@@ -1234,7 +1256,10 @@ async function handOffAgUiRequestToHost(
   // An agent check runs nothing here: only the host knows whether the agent exists.
   if (isAgentCheckRequest(request)) return createHostAgentHandoffResponse({ agentId, request });
 
-  if (options?.beforeStream || options?.onComplete || options?.runtimeRestrictions) {
+  if (
+    options?.beforeStream || options?.onComplete || options?.runtimeRestrictions ||
+    options?.durable
+  ) {
     return Response.json(
       { error: HOST_AGENT_HANDOFF_UNSUPPORTED_OPTIONS },
       { status: 501 },
@@ -1281,7 +1306,7 @@ async function handOffAgUiRequestToHost(
 }
 
 const HOST_AGENT_HANDOFF_UNSUPPORTED_OPTIONS =
-  "beforeStream, onComplete, runtimeRestrictions and injected tools are not supported " +
+  "beforeStream, onComplete, runtimeRestrictions, durable and injected tools are not supported " +
   "for an agent referenced by id from an isolated API route";
 
 /**
@@ -1330,16 +1355,16 @@ async function resolveAppAgentForRequest(
 export function createAgUiHandler(
   agentId: string,
   options?: AgUiHandlerOptions,
-): (requestOrCtx: unknown) => Promise<Response>;
+): (requestOrCtx: unknown, routeContext?: unknown) => Promise<Response>;
 /** Handler for create AG-UI. */
 export function createAgUiHandler(
   config: AgUiHandlerConfigWithAgent,
   options?: AgUiHandlerOptions,
-): (requestOrCtx: unknown) => Promise<Response>;
+): (requestOrCtx: unknown, routeContext?: unknown) => Promise<Response>;
 /** Handler for create AG-UI. */
 export function createAgUiHandler(
   options?: AgUiHandlerOptions,
-): (requestOrCtx: unknown) => Promise<Response>;
+): (requestOrCtx: unknown, routeContext?: unknown) => Promise<Response>;
 /** Handler for create AG-UI. */
 export function createAgUiHandler(
   agentIdOrConfig?: string | AgUiHandlerConfigWithAgent | AgUiHandlerOptions,
@@ -1371,8 +1396,18 @@ function buildAgUiHandler(
     };
     agentIdOrConfig = undefined;
   }
+  const handlerConfig = typeof agentIdOrConfig === "object" ? agentIdOrConfig : undefined;
+  if (
+    (options?.durable || handlerConfig?.durable) &&
+    (options?.beforeStream || handlerConfig?.beforeStream)
+  ) {
+    // It could change the message after the route has stored it.
+    throw INVALID_ARGUMENT.create({
+      detail: "createAgUiHandler does not support `beforeStream` together with `durable`",
+    });
+  }
 
-  return async function POST(requestOrCtx: unknown): Promise<Response> {
+  return async function POST(requestOrCtx: unknown, routeContext?: unknown): Promise<Response> {
     let request = extractRequest(requestOrCtx);
 
     const config = typeof agentIdOrConfig === "object" && agentIdOrConfig !== null &&
@@ -1437,6 +1472,21 @@ function buildAgUiHandler(
       return Response.json({ error: "Agent not found" }, { status: 404 });
     }
 
+    if (options?.durable && applicationRequest.method !== "POST") {
+      if (!["GET", "DELETE"].includes(applicationRequest.method)) {
+        return Response.json({ error: "Method not allowed" }, {
+          status: 405,
+          headers: { Allow: "GET, POST, DELETE" },
+        });
+      }
+      try {
+        const chat = await openDurableChat(applicationRequest, routeContext ?? requestOrCtx);
+        return isResponseLike(chat) ? chat : await chat.manage(applicationRequest, agent.id);
+      } catch (error) {
+        return createAgUiRequestErrorResponse(error);
+      }
+    }
+
     try {
       checkAgentCanStart(agent);
       if (isAgentCheckRequest(applicationRequest)) {
@@ -1453,7 +1503,7 @@ function buildAgUiHandler(
       const error = getModelOverrideError(agent.config, parsed.model);
       if (error) return Response.json({ error }, { status: 403 });
 
-      if (parsed.tools.length > 0) {
+      if (parsed.tools.length > 0 && !options?.durable) {
         const rejection = checkInjectedAgUiRequest(options);
         if (rejection) return rejection;
 
@@ -1479,16 +1529,22 @@ function buildAgUiHandler(
         ? await options.context(applicationRequest)
         : options?.context ?? {};
 
-      return await createAgUiDirectStreamResponse(
-        audience,
-        agent,
-        parsed,
-        applicationRequest,
-        context,
-        options?.beforeStream,
-        options?.onComplete,
-        options?.runtimeRestrictions,
-      );
+      const agentToRun = agent;
+      const stream = (input: AgUiRequest, stored?: StoredChatInput) =>
+        createAgUiDirectStreamResponse(
+          audience,
+          agentToRun,
+          input,
+          applicationRequest,
+          context,
+          options?.beforeStream,
+          options?.onComplete,
+          options?.runtimeRestrictions,
+          stored,
+        );
+      if (!options?.durable) return await stream(parsed);
+      const chat = await openDurableChat(applicationRequest, routeContext ?? requestOrCtx);
+      return isResponseLike(chat) ? chat : await chat.send(parsed, stream);
     } catch (error) {
       return createAgUiRequestErrorResponse(error);
     }

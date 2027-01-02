@@ -69,6 +69,10 @@ import { ConversationRunEventEncoder } from "../conversation/run-events.ts";
 import { createConversationRunMirror } from "../conversation/run-mirror.ts";
 import { streamDataStreamEvents } from "../streaming/data-stream.ts";
 import type { ChatStreamEvent } from "#veryfront/chat/protocol.ts";
+import { createCloudChatBackend } from "#veryfront/chat/backend/cloud.ts";
+import { createCanonicalVeryfrontApiTransport } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
+import { signChatVisitor } from "./chat-visitor.ts";
+import type { DurableChatBackend, StoredChatInput } from "./durable-chat.ts";
 import { buildExplicitAgUiSourceTools } from "./tool-shared.ts";
 
 /** @internal Trusted CLI setup, never read from a project's environment. */
@@ -289,6 +293,8 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
       threadId: string;
       messages: Array<{ role: string; parts: unknown[] }>;
       signal: AbortSignal;
+      /** The message to answer, when the caller has stored the conversation. */
+      stored?: StoredChatInput;
     },
   ): Promise<ConnectedLocalRun> {
     if (closed) throw new Error("Veryfront local runtime is closed.");
@@ -317,6 +323,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
         input.agentId,
         input.agentName,
         input.messages,
+        input.stored,
       ]));
       input.signal.throwIfAborted();
       let pending = pendingAdmissions.get(requestIdentity);
@@ -349,7 +356,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
           throw error;
         }
       };
-      let conversationId = conversations.get(input.threadId);
+      let conversationId = input.stored?.conversationId ?? conversations.get(input.threadId);
       if (!conversationId) {
         conversationId = (await write("/conversations", {
           project_reference: options.projectId,
@@ -360,7 +367,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
         input.signal.throwIfAborted();
       }
       const lastUser = input.messages.findLast((message) => message.role === "user");
-      if (lastUser && !pending.messageMayHaveCommitted) {
+      if (lastUser && !input.stored && !pending.messageMayHaveCommitted) {
         await write(`/conversations/${conversationId}/messages`, {
           role: "user",
           parts: lastUser.parts,
@@ -388,6 +395,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
             implementation_kind: "veryfront-local",
             source_target_kind: "project",
             worker_key: workerKey,
+            ...(input.stored ? { input_message_id: input.stored.messageId } : {}),
           },
         },
       }, { "Idempotency-Key": `${admissionKey}:run` });
@@ -1018,6 +1026,33 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
   return {
     runtimeId: workerKey,
     admit,
+    /**
+     * Saved chats of one owner. Without `startRun`, which would run the agent on Cloud: the
+     * caller admits each run here instead.
+     */
+    createChatBackend(owner: string): DurableChatBackend {
+      const { startRun: _startRun, ...backend } = createCloudChatBackend({
+        // The host policy keeps the developer's token away from a `fetch` that project code set.
+        transport: createCanonicalVeryfrontApiTransport(
+          options.apiBaseUrl,
+          () => options.apiToken,
+          { maxRetries: 0, initialDelay: 0, maxDelay: 0 },
+          {},
+        ),
+        projectId: options.projectId,
+        agentId: "",
+        owner,
+      });
+      return backend;
+    },
+    /** A new login gives visitors new signatures, so they start without earlier chats. */
+    signChatVisitor: (visitorId: string) => signChatVisitor(options.apiToken, visitorId),
+    /** Stop a run of this process now. Cloud alone would reach it at the next lease renewal. */
+    async stopRun(runId: string): Promise<void> {
+      await Promise.all(
+        [...active].filter((run) => run.runId === runId).map((run) => run.finish("cancelled")),
+      );
+    },
     async dispose() {
       closed = true;
       await admissionTail;
