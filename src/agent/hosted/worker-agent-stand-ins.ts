@@ -41,6 +41,7 @@ import { toolRegistry } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
 import { captureExecutorProjectCallContext } from "./executor-project-context.ts";
 import { createAgentHostService } from "./worker-agent-host-service.ts";
+import { getWorkerAgentMcpServersSchema } from "./worker-agent-mcp-servers.ts";
 import { createProjectApiServices } from "./worker-agent-project-services.ts";
 import {
   AGENT_TOOL_DATA_EVENT_SERVICE,
@@ -132,7 +133,6 @@ const getProjectContextSchema = defineSchema((v) =>
   v.object({ projectId: v.string(), branchId: v.string().nullable().optional() })
 );
 const getEnvironmentContextSchema = defineSchema((v) => v.string());
-const getEmptyListSchema = defineSchema((v) => v.array(v.unknown()).max(0));
 
 /** Supported settings that take effect only in the form given here. Any other form is refused. */
 const CHECKED_AGENT_SETTINGS = {
@@ -141,7 +141,7 @@ const CHECKED_AGENT_SETTINGS = {
   projectContext: getProjectContextSchema,
   environmentContext: getEnvironmentContextSchema,
   // An empty list turns the default servers off, so it differs from no list.
-  mcpServers: getEmptyListSchema,
+  mcpServers: getWorkerAgentMcpServersSchema,
 } satisfies { [Key in keyof AgentConfig]?: unknown };
 
 function isCheckedSetting(key: string): key is keyof typeof CHECKED_AGENT_SETTINGS {

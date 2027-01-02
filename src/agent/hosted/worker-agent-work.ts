@@ -62,6 +62,7 @@ const { isArray } = Array;
 const { stringify } = JSON;
 const { isFinite: isFiniteNumber } = Number;
 const NativePromise = Promise;
+const NativeHeaders = Headers;
 
 const MAX_JSON_DEPTH = 64;
 /** Described on their own, so they never count as settings that cannot leave the process. */
@@ -182,13 +183,25 @@ function isFrameworkTool(name: string, value: unknown, delegates: string[] = [])
     delegates.some((id) => name === `${AGENT_DELEGATE_TOOL_PREFIX}${id}`);
 }
 
+/** The servers with any `Headers` object as plain pairs, so that it has a JSON form. */
+function withPlainMcpHeaders(servers: unknown): unknown {
+  if (!isArray(servers)) return servers;
+  return servers.map((server) => {
+    const auth = isRecord(server) && isRecord(server.auth) ? server.auth : undefined;
+    return auth?.headers instanceof NativeHeaders
+      ? { ...server, auth: { ...auth, headers: [...auth.headers] } }
+      : server;
+  });
+}
+
 /** The agent's settings that have a JSON form, and the names of those that have none. */
 function describeSettings(settings: ReturnType<typeof getAgentExecutionConfig>) {
   const config: Record<string, JsonValue> = {};
   const unsupported: string[] = [];
   for (const [key, value] of objectEntries(settings)) {
     if (value === undefined || SEPARATE_AGENT_SETTINGS.has(key)) continue;
-    const described = describeValue(key, value, unsupported);
+    const plain = key === "mcpServers" ? withPlainMcpHeaders(value) : value;
+    const described = describeValue(key, plain, unsupported);
     if (described !== undefined) config[key] = described;
   }
   return { config, unsupported };

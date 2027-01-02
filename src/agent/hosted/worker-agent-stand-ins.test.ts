@@ -5,7 +5,7 @@ import { clearModelProviders, registerModelProvider } from "#veryfront/provider"
 import { agent, generateAgentRequest, streamAgentRequest } from "#veryfront/agent/factory.ts";
 import { generateAgentInvocation } from "#veryfront/agent/request-calls.ts";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
-import type { Agent, AgentConfig } from "#veryfront/agent/types.ts";
+import type { Agent, AgentConfig, AgentMcpServerConfig } from "#veryfront/agent/types.ts";
 import type { Resource } from "#veryfront/resource";
 import type { Prompt } from "#veryfront/prompt";
 import {
@@ -13,6 +13,7 @@ import {
   JSON_VALUE_MAX_STRING_BYTES,
 } from "#veryfront/schemas/json-value.ts";
 import { createRuntimeAgentDefinitionFromAgent } from "#veryfront/agent/project/agent-runtime.ts";
+import { MAX_WORKER_MCP_SERVERS } from "./worker-agent-mcp-servers.ts";
 import { runWorkerAgentWork } from "./worker-agent-work.ts";
 import {
   assertWorkerAgentSupported,
@@ -362,7 +363,16 @@ describe("project worker plain agent settings", () => {
       ["projectContext", ["docs-project"]],
       ["environmentContext", { region: "north" }],
       ["environmentContext", []],
-      ["mcpServers", [{ kind: "veryfront-api" }]],
+      ["mcpServers", [{ kind: "veryfront-api", id: "other" }]],
+      ["mcpServers", [{ id: "docs", transport: { type: "http" } }]],
+      ["mcpServers", [{
+        id: "docs",
+        transport: { type: "stdio", url: "https://docs.example.test" },
+      }]],
+      ["mcpServers", [{
+        kind: "veryfront-api",
+        transport: { type: "http", url: "https://docs.example.test" },
+      }]],
     ] as const
   ) {
     it(`refuses ${name} set to ${JSON.stringify(value)}`, async () => {
@@ -387,6 +397,69 @@ describe("project worker plain agent settings", () => {
       );
     });
   }
+
+  it("keeps MCP servers with fixed values", async () => {
+    const http = (
+      id: string,
+      auth?: NonNullable<Extract<AgentMcpServerConfig, { transport: unknown }>["auth"]>,
+    ) => ({
+      id,
+      transport: { type: "http" as const, url: `https://${id}.example.test/mcp` },
+      ...(auth ? { auth } : {}),
+    });
+    const servers: AgentMcpServerConfig[] = [
+      http("open"),
+      http("token", { type: "bearer", token: "synthetic" }),
+      http("record", { type: "headers", headers: { "X-Key": "synthetic" } }),
+      http("pairs", { type: "headers", headers: [["X-Key", "synthetic"]] }),
+      {
+        ...http("limited"),
+        kind: "http",
+        toolPolicy: {
+          allow: ["search"],
+          deny: ["remove"],
+          approval: { tools: ["search"] },
+          approvalPolicy: { approvers: [{ kind: "role", role: "admin" }] },
+        },
+      },
+      { kind: "veryfront-api", toolPolicy: { allow: ["get_file"] } },
+      { kind: "veryfront-studio", required: false },
+    ];
+    const standIn = await loadStandIn(define({ mcpServers: servers }));
+    assertWorkerAgentSupported(standIn);
+    assertEquals(standIn.config.mcpServers, servers);
+
+    const objects = await loadStandIn(define({
+      mcpServers: [
+        http("object", { type: "headers", headers: new Headers({ "X-Key": "synthetic" }) }),
+      ],
+    }));
+    assertWorkerAgentSupported(objects);
+    assertEquals(objects.config.mcpServers, [
+      http("object", { type: "headers", headers: [["x-key", "synthetic"]] }),
+    ]);
+  });
+
+  it("refuses MCP servers with functions or more servers than the limit", async () => {
+    const url = "https://docs.example.test/mcp";
+    const transport = { type: "http" as const, url };
+    for (
+      const mcpServers of [
+        [{ id: "docs", transport: { type: "http", url: () => url } }],
+        [{ id: "docs", transport, auth: { type: "bearer", token: () => "synthetic" } }],
+        [{ id: "docs", transport, auth: { type: "headers", headers: () => ({}) } }],
+        Array.from({ length: MAX_WORKER_MCP_SERVERS + 1 }, (_, i) => ({ id: `d${i}`, transport })),
+      ] satisfies AgentMcpServerConfig[][]
+    ) {
+      const standIn = await loadStandIn(define({ mcpServers }));
+      assertEquals(Object.hasOwn(standIn.config, "mcpServers"), false);
+      await assertRejects(
+        () => standIn.generate({ input: "first" }),
+        Error,
+        "cannot run in a project worker: mcpServers",
+      );
+    }
+  });
 
   it("refuses every start of an agent with memory whose tool cannot run", async () => {
     const decides = tool({

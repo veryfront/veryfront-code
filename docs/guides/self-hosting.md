@@ -105,9 +105,16 @@ to `WORKER_STREAM_CANCEL_GRACE_MS` to finish cleanup before the worker stops.
 An agent run fails with an error that names the setting when the agent,
 one of its tools or an agent it delegates to
 uses something the worker cannot provide yet: agent hooks and middleware, a
-server in `mcpServers`, `sandbox`, `outputSchema`, a tool `approval` function or
-delegated integration tools. An empty `mcpServers` list works and turns the
-default Veryfront API tools off.
+function in `mcpServers`, `sandbox`, `outputSchema`, a tool `approval`
+function or delegated integration tools.
+
+`mcpServers` works with fixed values: the URL, headers, bearer token and
+`toolPolicy` of up to 32 servers. The host connects to them, so the rules for
+[MCP servers on a private network](./agents.md#mcp-servers-on-a-private-network)
+apply. A token that the module reads from an environment variable is missing,
+because those variables are not available while a module loads. A
+`veryfront-api` entry cannot set its own `id`. An empty list turns the default
+Veryfront API tools off.
 
 `memory`, `edge`, `projectContext` and `environmentContext` work when their
 values are valid plain data. The run fails with the same error for any other
