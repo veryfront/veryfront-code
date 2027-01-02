@@ -227,10 +227,12 @@ runs the model and the tools. These limits apply:
   fails the turn with an error. So does copying all of `context.data` while the caller
   added such a field. A copy leaves out the fields the server sets and does not send,
   without an error.
-- Changing `context.data` in place before `next()` fails the turn with an error. A
-  change made later, while `next()` runs or after it, gives no error and does not reach
-  the tools. To pass a value to later middleware, replace `context.data`. As in one
-  process, the model and the tools do not get the replacement.
+- Change the input before you call `next()`. A later change gives no error, and does not
+  reach the model or the memory.
+- Changing `context.data` in place fails the turn with an error. A change made after the
+  call of `next()` gives no error, and does not reach the tools. To pass a value to
+  later middleware, replace `context.data`. As in one process, the model and the tools
+  do not get the replacement.
 - If the host cannot take the input that middleware changed, the turn fails, also when
   the middleware catches the error of `next()`.
 - `securityMiddleware` with `input` rules is refused. Use the agent's `security`

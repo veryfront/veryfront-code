@@ -597,14 +597,16 @@ describe("agent middleware in the project worker", () => {
       });
       const results: unknown[] = [];
       for (const helper of [define(settings()), await inWorker(settings())]) {
-        const model = script({ error: new Error("model failed") });
+        const model = script(() => {
+          throw new Error("model failed");
+        });
         const { outcome, stored } = await runTurn(helper, mode, secret);
         assertStringIncludes(stored, "Redacted");
         assertEquals(stored.includes("secret"), false);
         assert(model.callCount > 0);
         results.push([outcome.includes("own"), outcome.includes('"type":"error"')]);
       }
-      assertEquals(results[1], results[0]);
+      assertEquals(results, [[true, false], [true, false]]);
     });
 
     it(`stores the input that middleware corrected after a refusal (${mode})`, async () => {
