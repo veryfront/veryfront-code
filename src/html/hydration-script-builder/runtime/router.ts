@@ -15,6 +15,7 @@ import type {
   RuntimeResponse,
 } from "./env.ts";
 import { isLocalDocumentIsland } from "./hydration-data.ts";
+import { isServerOwnedAppRouterPage } from "./renderer.ts";
 import type { RuntimeLogging } from "./shared.ts";
 import {
   getDocumentNonce,
@@ -119,7 +120,9 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   // no such root, so keep its native links and history across page changes.
   // A merged layout document has attributes, scripts and styles outside the
   // root that a soft transition would leave behind, so it is left the same way.
+  // A server-rendered App Router page has no React root to render another page into.
   let documentNavigation = isLocalDocumentIsland(deps.initialHydrationData) ||
+    isServerOwnedAppRouterPage(deps.initialHydrationData) ||
     deps.initialHydrationData.requiresFullDocumentNavigation === true;
 
   // ============================================
