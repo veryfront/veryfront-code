@@ -24,12 +24,12 @@ import {
   assertWorkerAgentSupported,
   loadWorkerAgentModule,
   type RunWorkerAgentWork,
-} from "./worker-agent-stand-ins.ts";
-import { runWorkerAgentWork } from "./worker-agent-work.ts";
+} from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
+import { runWorkerAgentWork } from "#veryfront/agent/hosted/worker-agent-work.ts";
 import {
   AGENT_SANDBOX_REQUEST_SERVICE,
   type WorkerAgentWorkInput,
-} from "./worker-agent-work-protocol.ts";
+} from "#veryfront/agent/hosted/worker-agent-work-protocol.ts";
 
 const MODEL = "hooks/model";
 
