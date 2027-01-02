@@ -177,6 +177,77 @@ provider. Use `provider.read(scope, name)` to read a value and
 `clearMemory()` clears conversation history. Use `provider.delete(scope, name)`
 to remove a slot.
 
+#### Keep slots in Redis
+
+Use `RedisSlotProvider` to keep slots after a restart and share them between
+instances. Pass a connected ioredis or node-redis client:
+
+```ts
+import { createEphemeralAgent, RedisSlotProvider } from "veryfront/agent";
+import { createClient } from "redis";
+
+const client = createClient({ url: process.env.REDIS_URL });
+client.on("error", (error) => console.error("Redis connection failed", error));
+await client.connect();
+
+const provider = new RedisSlotProvider({
+  client,
+  keyPrefix: "reports:production:memory-slots:",
+});
+
+export function startConversation(teamId: string) {
+  return createEphemeralAgent({
+    system: "Use the team's saved report format when available.",
+    memory: {
+      type: "conversation",
+      slots: {
+        provider,
+        scope: { type: "team", key: teamId },
+        capture: ({ input }) =>
+          input === "Use bullet points"
+            ? { name: "format", value: "bullet points" }
+            : undefined,
+      },
+    },
+  });
+}
+
+/** Call this when a team is removed or asks you to forget its preferences. */
+export async function forgetTeam(teamId: string) {
+  const scope = { type: "team", key: teamId } as const;
+  for (const { name } of await provider.list(scope)) {
+    await provider.delete(scope, name);
+  }
+}
+```
+
+Your application decides who shares slots:
+
+- Take the scope key from the signed-in session, never from request input. Use a
+  key that is unique across all your tenants. Every caller with the same prefix,
+  scope type and scope key reads and writes the same slots.
+- Set a different `keyPrefix` for each application or environment that uses the
+  same Redis database. The default prefix is the same in every application.
+  An ioredis client adds its own `keyPrefix` option before this prefix.
+
+Values stay in Redis until your application deletes them. To remove all values
+of a scope, stop its conversations first, then delete each listed slot, as
+`forgetTeam` does. Redis removes the key of a scope with its last slot.
+
+To expire values instead, set `ttl` to a number of seconds. The expiry applies
+to the whole scope: each write renews it for every slot in that scope, and
+reads, lists and deletes do not. Use the same `ttl` in every instance, because
+the last write sets the expiry. A write from a provider without `ttl` removes it.
+
+`list` returns slots sorted by name. Writes to different slots at the same time
+keep both values. For the same slot, the last write stays.
+
+Redis errors reach the caller. If Redis fails before inference, the turn stops
+instead of continuing without the saved values. The Redis user needs permission
+to run `EVAL`, `HGET`, `HGETALL`, `HSET`, `HDEL`, `EXPIRE` and `PERSIST`.
+Log the error message, not the whole error object: ioredis attaches the command
+arguments, which include the slot name and value.
+
 #### Write your own provider
 
 Implement `MemorySlotProvider` and pass an instance as `memory.slots.provider`.

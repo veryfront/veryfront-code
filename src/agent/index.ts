@@ -338,6 +338,9 @@ export {
   type RedisClient,
   RedisMemory,
   type RedisMemoryConfig,
+  type RedisSlotClient,
+  RedisSlotProvider,
+  type RedisSlotProviderConfig,
   SummaryMemory,
 } from "./memory/index.ts";
 

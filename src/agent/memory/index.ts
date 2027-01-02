@@ -28,6 +28,11 @@ export {
   type RedisMemoryConfig,
 } from "./redis.ts";
 export {
+  type RedisSlotClient,
+  RedisSlotProvider,
+  type RedisSlotProviderConfig,
+} from "./redis-slots.ts";
+export {
   InMemorySlotProvider,
   type MemorySlot,
   type MemorySlotProvider,

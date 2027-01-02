@@ -11,6 +11,13 @@ versions are listed at
 Files under `/_vf/css/` and `/_vf/assets/` now share one span name per directory.
 The exact path remains on `http.target`.
 
+### Added: Keep memory slots in Redis
+
+Pass a connected ioredis or node-redis client to `RedisSlotProvider` from
+`veryfront/agent` to keep `memory.slots` values after a restart and share them
+between instances. Values do not expire unless you set `ttl`, so delete them
+when you no longer need them. Existing providers need no changes.
+
 ### Changed: Hosted agent run spans use one name for every agent
 
 The span of a hosted agent run is now named `invoke_agent`. It was
