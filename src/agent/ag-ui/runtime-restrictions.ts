@@ -26,6 +26,7 @@ import {
 import { isVeryfrontCloudEnabled } from "#veryfront/platform/cloud/resolver.ts";
 import { DEFAULT_MAX_STEPS } from "#veryfront/agent/runtime/constants.ts";
 import { createAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
+import { keepMcpListLimits } from "#veryfront/agent/runtime/listing-limits.ts";
 import type { RuntimeRemoteToolConfig } from "#veryfront/agent/runtime/mcp-server-tool-sources.ts";
 import { getProviderNativeToolNames } from "#veryfront/agent/runtime/provider-native-tool-inventory.ts";
 import {
@@ -176,7 +177,7 @@ function restrictConfiguredMcpServers(
       }
     }
     policy.allow = allow;
-    restricted[restricted.length] = { ...server, toolPolicy: policy };
+    restricted[restricted.length] = keepMcpListLimits(server, { ...server, toolPolicy: policy });
   }
   return restricted;
 }
