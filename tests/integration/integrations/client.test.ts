@@ -12,6 +12,11 @@ import {
   __resetOperatorVeryfrontApiOriginsForTests,
   __runWithOutboundFetchTransportForTests,
 } from "#veryfront/security/http/outbound-fetch.ts";
+import {
+  bindToolCallStartOccurrence,
+  runWithToolCallOccurrenceDispatch,
+} from "#veryfront/runtime/tool-call-occurrence.ts";
+import { rememberRegisteredToolApproval } from "#veryfront/tool/registered-mcp-server.ts";
 import { createIntegrationClient, IntegrationApiError } from "../../../src/integrations/client.ts";
 import type {
   IntegrationClient,
@@ -138,6 +143,50 @@ describe("explicit integration client", () => {
       assertEquals(outcome, { status: "success", result: native });
     });
     assertEquals(executions, 1);
+  });
+
+  it("names the approved tool call it runs in, and only on the tool call itself", async () => {
+    const sent: Array<[path: string, enclosing: string | null]> = [];
+    const dispatch = (id: string, occurrence: string, execute: () => Promise<unknown>) => {
+      const invocation = { id };
+      bindToolCallStartOccurrence(invocation, occurrence);
+      return runWithToolCallOccurrenceDispatch(invocation, execute);
+    };
+    await withClientFetch((url, init) => {
+      const enclosing = new Headers(init?.headers).get("x-veryfront-enclosing-tool-call");
+      sent.push([new URL(String(url)).pathname, enclosing && decodeURIComponent(enclosing)]);
+      return Promise.resolve(projectOr(url, { content: [] }));
+    }, async () => {
+      let client: IntegrationClient | undefined;
+      await dispatch("call-1", "11111111-1111-4111-8111-111111111111", async () => {
+        rememberRegisteredToolApproval(
+          "send_report",
+          "call-1",
+          "22222222-2222-4222-8222-222222222222",
+        );
+        client = await createIntegrationClient(context);
+        await client.runTool("github__create_issue", {});
+      });
+      // The client outlives the call: a later call that nobody approved names none.
+      await dispatch("call-2", "33333333-3333-4333-8333-333333333333", async () => {
+        await client?.runTool("github__create_issue", {});
+      });
+      await client?.runTool("github__create_issue", {});
+    });
+    const run = "/v1/integration-tools/github__create_issue/run";
+    assertEquals(sent, [
+      ["/v1/projects/test-project", null],
+      [
+        run,
+        JSON.stringify({
+          tool_name: "send_report",
+          tool_call_id: "call-1",
+          occurrence_id: "22222222-2222-4222-8222-222222222222",
+        }),
+      ],
+      [run, null],
+      [run, null],
+    ]);
   });
 
   it("sends one argument string over 1 MiB within the request bound", async () => {

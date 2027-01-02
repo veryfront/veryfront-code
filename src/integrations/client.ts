@@ -14,6 +14,10 @@ import {
   snapshotBoundedParsedJsonValue,
 } from "#veryfront/schemas/json-value.ts";
 import { isCanonicalProjectSlug } from "#veryfront/utils/project-identity.ts";
+import {
+  type EnclosingToolCall,
+  enclosingToolCall,
+} from "#veryfront/tool/registered-mcp-server.ts";
 import { parseIntegrationToolIdentity } from "./source-policy.ts";
 import {
   createIntegrationRequestSignalScope,
@@ -388,6 +392,7 @@ export async function createIntegrationClient(
     requireProjectBinding?: boolean;
     capturePreconditions?: boolean;
     requireGenerationPrecondition?: boolean;
+    enclosingToolCall?: EnclosingToolCall | undefined;
   } = {}): Promise<IntegrationJsonObject> {
     const {
       method = "GET",
@@ -410,6 +415,7 @@ export async function createIntegrationClient(
         requestUrl: resolveUrl(path),
         token: context.authToken,
         serializedBody: body,
+        ...(options.enclosingToolCall ? { enclosingToolCall: options.enclosingToolCall } : {}),
         projectSlug: project?.slug,
         expectedProjectId: requireProjectBinding ? project?.id : undefined,
         signal: scope.signal,
@@ -827,11 +833,10 @@ export async function createIntegrationClient(
       if (new TextEncoder().encode(body).byteLength > MAX_INTEGRATION_CALL_REQUEST_BYTES) {
         throw new RangeError("Integration call request exceeds the byte limit");
       }
+      const qualifiedToolName = `${identity.integration}__${identity.toolId}`;
       const result = parseToolResult(
         await request(
-          `/integration-tools/${
-            encodeURIComponent(`${identity.integration}__${identity.toolId}`)
-          }/run`,
+          `/integration-tools/${encodeURIComponent(qualifiedToolName)}/run`,
           {
             method: "POST",
             body,
@@ -839,6 +844,7 @@ export async function createIntegrationClient(
             execution: true,
             requireProjectBinding: true,
             requireGenerationPrecondition: options.expectedConnectionGenerationId !== undefined,
+            enclosingToolCall: enclosingToolCall(qualifiedToolName),
           },
         ),
       );
