@@ -19,7 +19,7 @@ import { parseSandboxArgs, runRemoteCommand, sandboxError, selectSandbox } from 
 import { repositoryRoot, syncCheckout } from "./sync.ts";
 
 export async function handleSandboxCommand(args: ParsedArgs): Promise<void> {
-  const { sandbox: id } = parseArgsOrThrow(parseSandboxArgs, "sandbox", args);
+  const { sandbox: id, timeout } = parseArgsOrThrow(parseSandboxArgs, "sandbox", args);
   if (args._[1] !== "run" || args._[2] !== "--" || !args._[3]) {
     throw INVALID_ARGUMENT.create({ detail: "Usage: " + sandboxHelp.usage });
   }
@@ -63,6 +63,7 @@ export async function handleSandboxCommand(args: ParsedArgs): Promise<void> {
     (channel, data) => {
       (channel === "stdout" ? stdout : stderr).write(data);
     },
+    timeout,
   );
   await exitProcessAfterOutput(code);
 }
