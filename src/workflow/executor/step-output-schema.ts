@@ -19,6 +19,7 @@ import { runProjectAgentCode } from "#veryfront/agent/runtime/project-console.ts
 import type { AgentOutputSchema, AgentResponse } from "#veryfront/agent/types.ts";
 import { AGENT_ERROR, INVALID_ARGUMENT, ORCHESTRATION_ERROR } from "#veryfront/errors";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
+import { UncompilableOutputSchemaValidationError } from "#veryfront/schemas/validation-errors.ts";
 import { remoteSchemaDocuments } from "#veryfront/schemas/schema-identity.ts";
 import { callProjectFunction, isInterruptedProjectCall } from "./project-callback.ts";
 
@@ -85,6 +86,12 @@ class StepReplyChecker {
       const result = await work();
       if (!this.#unanswered) return result;
     } catch (error) {
+      if (error instanceof UncompilableOutputSchemaValidationError) {
+        throw new UncompilableOutputSchemaValidationError(
+          `Agent "${this.step.agentId}" outputSchema compilation failed for step "${this.step.nodeId}"`,
+          { cause: error },
+        );
+      }
       const rejection = outputSchemaRejectionOf(error);
       if (!this.#unanswered) {
         throw rejection ? replyError(this.step, REJECTION_REASONS[rejection]) : error;

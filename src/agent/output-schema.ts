@@ -1,3 +1,4 @@
+import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { isDeepStrictEqual } from "node:util";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 /**
@@ -64,6 +65,30 @@ export interface ResolvedAgentOutputSchema {
   readonly declaration?: unknown;
   /** Parse and validate model text, or throw naming the failure. */
   parseOutput(text: string): Promise<unknown>;
+}
+
+const contextSchemaKeys = new WeakMap<object, string>();
+const schemaIdentities = new WeakMap<object, number>();
+let nextSchemaIdentity = 0;
+
+/** Bind the effective schema to a middleware context without exposing its parser. */
+export function bindOutputSchemaCacheKey(
+  context: object,
+  schema: ResolvedAgentOutputSchema | undefined,
+): void {
+  if (!schema) return;
+  const declaration = schema.declaration;
+  let identity = 0;
+  if (typeof declaration === "object" && declaration !== null) {
+    identity = weakMapRead(schemaIdentities, declaration) ?? ++nextSchemaIdentity;
+    weakMapWrite(schemaIdentities, declaration, identity);
+  }
+  weakMapWrite(contextSchemaKeys, context, privateJsonStringify([identity, schema.responseFormat]));
+}
+
+/** The effective schema partition for a stateless response cache. */
+export function outputSchemaCacheKey(context?: object): string {
+  return context ? weakMapRead(contextSchemaKeys, context) ?? "" : "";
 }
 
 const OUTPUT_SCHEMA_PARSER = Symbol("veryfront.agent.outputSchemaParser");

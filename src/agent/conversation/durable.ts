@@ -1711,7 +1711,7 @@ async function controlPlaneJson<T>(input: {
         "Content-Type": "application/json",
         ...input.headers,
       },
-      ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
+      ...(input.body !== undefined ? { body: privateJsonStringify(input.body) } : {}),
       signal: timedAbort.signal,
     });
 

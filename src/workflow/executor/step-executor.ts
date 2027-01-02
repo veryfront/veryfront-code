@@ -162,6 +162,8 @@ export interface StepExecutorConfig {
     input: unknown;
     signal?: AbortSignal;
     execute: (signal?: AbortSignal) => Promise<StepResult>;
+    /** Check a recovered result before the wrapper records the step outcome. */
+    validateResult?: (result: StepResult) => void;
   }) => Promise<StepResult>;
   /**
    * Step lifecycle hooks. `runId` scopes the event to one run: without it a
@@ -358,6 +360,11 @@ export class StepExecutor {
               agentId,
               input: resolvedInput,
               signal: abortSignal,
+              validateResult: (result) => {
+                if (!entered && result.success && config.outputSchema !== undefined) {
+                  assertStoredStepValue(node.id, result.output);
+                }
+              },
               execute: async (signal) => {
                 if (entered) {
                   throw ORCHESTRATION_ERROR.create({

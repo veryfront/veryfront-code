@@ -246,6 +246,7 @@ import {
 } from "./provider-replay-protocol.ts";
 import {
   attachOutputSchemaParser,
+  bindOutputSchemaCacheKey,
   copyOutputSchemaParser,
   readStructuredAgentOutput,
   resolveAgentOutputSchema,
@@ -1898,6 +1899,8 @@ export class AgentRuntime {
           platform: detectPlatform(),
         };
 
+        bindOutputSchemaCacheKey(agentContext, outputSchema);
+
         // Persist only after the middleware chain accepted this turn. Committing
         // to memory first would store a rejected (hostile) message, and the next
         // benign turn would replay it to the provider without ever being
@@ -2160,6 +2163,7 @@ export class AgentRuntime {
         data: context,
         platform: detectPlatform(),
       };
+      bindOutputSchemaCacheKey(agentContext, outputSchema);
       const chain = new MiddlewareChain(this.config.middleware);
 
       // Persist only after the middleware chain accepted this turn, so a
