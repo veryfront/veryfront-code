@@ -6,31 +6,11 @@ versions are listed at
 
 ## Unreleased
 
-### Fixed: Server and proxy spans group build files by directory
+## 0.1.1303 - 2027-01-02
 
-Files under `/_vf/css/` and `/_vf/assets/` now share one span name per directory.
-The exact path remains on `http.target`.
+### Breaking
 
-### Added: Share named memory slots across agent conversations
-
-Set `memory.slots` with a provider and scope to recall selected values across
-conversations. Use `capture` to choose what to save after each completed turn.
-Existing agents and workflows need no changes.
-
-Affected exports
-
-- `./agent#AgentConfig changed`
-- `./agent#MemoryConfig changed`
-- `./workflow#StepOptions changed`
-- `./workflow#toolStep changed`
-- `src/workflow/executor/step-executor#StepExecutorConfig changed`
-- `src/workflow/types#StepNodeConfig changed`
-
-### Changed: Every export of a stable entry point is promised
-
-Public API checks reject partial stability lists.
-
-### Breaking: `veryfront/skill` and `veryfront/tool` export only promised names
+#### `veryfront/skill` and `veryfront/tool` export only promised names
 
 Framework helpers that carried a beta mark leave these two entry points.
 Replace the ones you use:
@@ -145,7 +125,7 @@ Affected exports
 - `./tool#traceHostTools export-removed`
 - `./tool#TraceHostToolsOptions export-removed`
 
-### Breaking: `veryfront/workflow` exports only promised names
+#### `veryfront/workflow` exports only promised names
 
 Framework helpers that carried a beta mark leave this entry point. Two groups
 move to beta entry points, which can change in a minor release:
@@ -205,7 +185,7 @@ Affected exports
 - `./workflow#WorkflowRunObservedState export-removed`
 - `./workflow#WorkflowRunUpdate export-removed`
 
-### Breaking: `veryfront/provider` exports only the model registry and runtime types
+#### `veryfront/provider` exports only the model registry and runtime types
 
 Replace imports of the 18 names below before you upgrade. Hosted projects
 can still import them.
@@ -240,19 +220,7 @@ Affected exports
 - `./provider#VeryfrontCloudProviderId export-removed`
 - `./provider#VeryfrontCloudRuntimeModelId export-removed`
 
-### Added: Sandbox command results report workspace warnings
-
-`CommandResult`, `CommandStreamEvent` and `BackgroundCommandOutput` carry the
-optional `workspaceWarning` field when the sandbox reports high disk usage.
-Existing code and typed test fixtures need no changes.
-
-Affected exports
-
-- `./sandbox#BackgroundCommandOutput changed`
-- `./sandbox#CommandResult changed`
-- `./sandbox#CommandStreamEvent changed`
-
-### Breaking: `veryfront/eval` exports only supported eval APIs
+#### `veryfront/eval` exports only supported eval APIs
 
 Replace imports of the 27 names below before you upgrade. Hosted projects
 can still import them. You can now rely on `isEvalDefinition` to check a
@@ -298,30 +266,7 @@ Affected exports
 - `./eval#getEvalTargetKindSchema export-removed`
 - `./eval#resolveEvalRunProvenance export-removed`
 
-### Added: Agents can limit output per model call
-
-Set `maxStepOutputTokens` in TypeScript or `max-step-output-tokens` in Markdown
-to cap each model call, including any thinking tokens the provider adds.
-Existing agents keep their current limits without any changes.
-
-Affected exports
-
-- `./agent#AgentConfig changed` (new optional property)
-
-### Added: Workflow agent steps accept an `outputSchema`
-
-`step()` and `agentStep()` accept an optional `outputSchema`. A reply that does
-not match fails that step, and the next step does not run. Existing workflows
-need no changes. See
-[Check an agent's reply](docs/guides/workflows.md#check-an-agents-reply).
-
-Affected exports
-
-- `./workflow#StepOptions changed` (new optional property)
-- `./workflow#toolStep changed` (the option is left out for tool steps)
-- `src/workflow/types#StepNodeConfig changed` (new optional property)
-
-### Breaking: `veryfront/testing` exports only promised test helpers
+#### `veryfront/testing` exports only promised test helpers
 
 Replace imports of the 34 helpers below before you upgrade. Hosted projects
 can still import them. The assertion and BDD subpaths stay the same.
@@ -372,6 +317,71 @@ Affected exports
 - `./testing#testDelay export-removed`
 - `./testing#writeFile export-removed`
 - `./testing#writeTextFile export-removed`
+
+### Added
+
+#### Share named memory slots across agent conversations
+
+Set `memory.slots` with a provider and scope to recall selected values across
+conversations. Use `capture` to choose what to save after each completed turn.
+Existing agents and workflows need no changes.
+
+Affected exports
+
+- `./agent#AgentConfig changed`
+- `./agent#MemoryConfig changed`
+- `./workflow#StepOptions changed`
+- `./workflow#toolStep changed`
+- `src/workflow/executor/step-executor#StepExecutorConfig changed`
+- `src/workflow/types#StepNodeConfig changed`
+
+#### Sandbox command results report workspace warnings
+
+`CommandResult`, `CommandStreamEvent` and `BackgroundCommandOutput` carry the
+optional `workspaceWarning` field when the sandbox reports high disk usage.
+Existing code and typed test fixtures need no changes.
+
+Affected exports
+
+- `./sandbox#BackgroundCommandOutput changed`
+- `./sandbox#CommandResult changed`
+- `./sandbox#CommandStreamEvent changed`
+
+#### Agents can limit output per model call
+
+Set `maxStepOutputTokens` in TypeScript or `max-step-output-tokens` in Markdown
+to cap each model call, including any thinking tokens the provider adds.
+Existing agents keep their current limits without any changes.
+
+Affected exports
+
+- `./agent#AgentConfig changed` (new optional property)
+
+#### Workflow agent steps accept an `outputSchema`
+
+`step()` and `agentStep()` accept an optional `outputSchema`. A reply that does
+not match fails that step, and the next step does not run. Existing workflows
+need no changes. See
+[Check an agent's reply](docs/guides/workflows.md#check-an-agents-reply).
+
+Affected exports
+
+- `./workflow#StepOptions changed` (new optional property)
+- `./workflow#toolStep changed` (the option is left out for tool steps)
+- `src/workflow/types#StepNodeConfig changed` (new optional property)
+
+### Changed
+
+#### Every export of a stable entry point is promised
+
+Public API checks reject partial stability lists.
+
+### Fixed
+
+#### Server and proxy spans group build files by directory
+
+Files under `/_vf/css/` and `/_vf/assets/` now share one span name per directory.
+The exact path remains on `http.target`.
 
 ## 0.1.1302 - 2027-01-02
 
