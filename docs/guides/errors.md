@@ -272,13 +272,6 @@ Middleware execution error.
 - **HTTP status:** 500
 - **What to do:** Check middleware function for errors
 
-### integration-tool-call-refused
-
-Integration tool call refused.
-
-- **HTTP status:** 422
-- **What to do:** Check that the integration is connected and the project may use the tool, then retry the run
-
 ### local-integration-credential-unavailable
 
 Local integration credential is unavailable.

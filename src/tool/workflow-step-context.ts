@@ -1,4 +1,4 @@
-import { INTEGRATION_TOOL_CALL_REFUSED } from "#veryfront/errors";
+import { INTEGRATION_TOOL_CALL_REFUSED } from "#veryfront/errors/integration-tool-call-refused.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import type { ToolExecutionContext } from "./types.ts";
 

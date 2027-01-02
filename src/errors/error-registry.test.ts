@@ -64,11 +64,10 @@ describe("error-registry", () => {
       assertEquals(slugs.length, uniqueSlugs.size, "Duplicate slugs detected");
     });
 
-    it("registers every integration error that crosses a process boundary", () => {
+    it("registers every local integration boundary error", () => {
       const slugs = new Set(getAllSlugs());
       for (
         const slug of [
-          "integration-tool-call-refused",
           "local-integration-config-invalid",
           "local-integration-credentials-missing",
           "local-integration-credential-unavailable",

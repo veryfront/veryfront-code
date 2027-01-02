@@ -27,12 +27,8 @@ import {
   requireHostPrivateApiHttps,
   resolveHostOwnedApiBaseUrl,
 } from "#veryfront/config/host-api-base.ts";
-import {
-  defineError,
-  INTEGRATION_TOOL_CALL_REFUSED,
-  retryWithBackoff,
-  TIMEOUT_ERROR,
-} from "#veryfront/errors";
+import { defineError, retryWithBackoff, TIMEOUT_ERROR } from "#veryfront/errors";
+import { INTEGRATION_TOOL_CALL_REFUSED } from "#veryfront/errors/integration-tool-call-refused.ts";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import { getActiveSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
