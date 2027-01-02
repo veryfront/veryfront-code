@@ -697,6 +697,102 @@ describe("agent-backed API routes in project workers", () => {
   const text = (value: string) => ({ type: "text", text: value });
   const USER_MESSAGE = { id: "user-1", role: "user", parts: [text("hello")] };
 
+  for (
+    const test of [
+      { name: "missing agent", agent: "missing", body: {}, status: 404 },
+      { name: "hidden app agent", agent: undefined, body: { agentId: "assistant" }, status: 404 },
+      {
+        name: "disallowed model",
+        agent: "assistant",
+        body: { model: "openai/gpt-4o" },
+        status: 403,
+      },
+    ]
+  ) {
+    it(`checks a ${test.name} before calling the route hook`, async () => {
+      const fake = createFakeAgent("assistant", "unused");
+      fake.agent.config = {
+        ...fake.agent.config,
+        listed: test.agent !== undefined,
+        allowedModels: ["anthropic/claude-sonnet-4-6"],
+      };
+      registerIn("project-a", fake.agent);
+      const options = { beforeStream: () => new Response("hook", { status: 429 }) };
+      const args = test.agent ? JSON.stringify(test.agent) + ", " : "";
+      const { host, worker } = await answerOnBothPaths({
+        projectId: "project-a",
+        projectDir: PROJECT_DIR,
+        routeFile: "app/api/ag-ui/route.ts",
+        workerSource: appRouteSource(
+          `createAgUiHandler(${args}{ beforeStream: () => new Response("hook", { status: 429 }) })`,
+        ),
+        hostModule: {
+          POST: test.agent ? createAgUiHandler(test.agent, options) : createAgUiHandler(options),
+        },
+      }, () => agUiRequest({ ...defaultAgUiBody(), ...test.body }));
+      assertEquals(host.status, test.status);
+      assertEquals(worker, host);
+      assertEquals(fake.messages.length, 0);
+    });
+  }
+
+  it("keeps in-place message updates on both paths", async () => {
+    const { host, worker, fake } = await runBeforeStream(
+      `({ messages, context }) => { messages[0].parts[0].text = "edited"; context.userId = "editor"; }`,
+      {
+        body: {
+          ...defaultAgUiBody(),
+          messages: [{ ...USER_MESSAGE, createdAt: "1965-01-01T00:00:00Z" }],
+        },
+      },
+    );
+    assertEquals(host.status, 200);
+    assertEquals(worker.status, host.status);
+    assertEquals(fake.messages[1], fake.messages[0]);
+    for (const context of fake.contexts) assertEquals(context?.userId, "editor");
+  });
+
+  it("keeps a single assistant message around provider tool output when editing", async () => {
+    const { host, worker, fake } = await runBeforeStream(
+      `({ messages }) => { messages[0].parts[0].text = "edited"; }`,
+      {
+        body: {
+          ...defaultAgUiBody(),
+          messages: [USER_MESSAGE, {
+            id: "history",
+            role: "assistant",
+            parts: [
+              text("before"),
+              {
+                type: "tool-web_search",
+                toolName: "web_search",
+                toolCallId: "lookup",
+                input: {},
+                state: "output-available",
+                output: "found",
+              },
+              text("after"),
+            ],
+          }],
+        },
+      },
+    );
+    assertEquals(host.status, 200);
+    assertEquals(worker, host);
+    assertEquals(fake.messages[1], fake.messages[0]);
+    assert(Array.isArray(fake.messages[1]));
+    assertEquals(fake.messages[1].length, 2);
+  });
+
+  it("keeps public tool input on both paths", async () => {
+    const { host, worker, fake } = await runBeforeStream(
+      `() => ({ append: [{ role: "assistant", parts: [{ type: "tool-read", toolName: "read", toolCallId: "c1", input: { key: "test" }, inputText: "test", providerExecuted: false, supportsDeferredResults: true }] }] })`,
+    );
+    assertEquals(host.status, 200);
+    assertEquals(worker.status, host.status);
+    assertEquals(fake.messages[1], fake.messages[0]);
+  });
+
   it("gives the agent what beforeStream retrieved in the worker, as on the host", async () => {
     // Longer than a text that a chat client may send.
     const { fake, host, worker } = await runBeforeStream(`async ({ lastUserText }) => ({
@@ -1106,7 +1202,41 @@ describe("agent handoff from a project worker", () => {
     ...fields,
   });
 
+  bddIt("retains empty tool identifiers only in existing history", () => {
+    const message = {
+      id: "history",
+      role: "assistant",
+      parts: [
+        { type: "tool-call", toolCallId: "", toolName: "", args: {} },
+      ],
+    };
+    const edited = handoff(hookResult({ editedMessages: [message] }));
+    assertEquals(
+      __snapshotAgentHandoffForTests(edited, signal)?.beforeStream?.editedMessages,
+      [message] as never,
+    );
+    assertEquals(
+      __snapshotAgentHandoffForTests(handoff(hookResult({ append: [message] })), signal),
+      null,
+    );
+  });
+
+  bddIt("accepts edits to expanded histories beyond the hook replacement limit", () => {
+    const editedMessages = Array.from(
+      { length: 1_002 },
+      (_, index) => textMessage("part", { id: String(index), role: "assistant" }),
+    );
+    const snapshot = __snapshotAgentHandoffForTests(
+      handoff(hookResult({ editedMessages })),
+      signal,
+    );
+    assertEquals(snapshot?.beforeStream?.editedMessages?.length, editedMessages.length);
+  });
+
   const invalid: Record<string, Record<string, unknown>> = {
+    "oversized edited messages": hookResult({
+      editedMessages: [textMessage("x".repeat(10 * 1024 * 1024), { id: "m" })],
+    }),
     "a beforeStream result that is no record": { beforeStream: "text" },
     "a beforeStream result without ids": { beforeStream: { prepend: [] } },
     "an invalid beforeStream run id": hookResult({ runId: "run 1" }),
@@ -1119,6 +1249,10 @@ describe("agent handoff from a project worker", () => {
     "an unknown beforeStream part": hookResult({
       prepend: [textMessage("x", { parts: [{ type: "reasoning", text: "x" }] })],
     }),
+    "a private reasoning part in an edited message": hookResult({
+      editedMessages: [textMessage("x", { id: "m", parts: [{ type: "reasoning", text: "x" }] })],
+    }),
+    "an edited message without an id": hookResult({ editedMessages: [textMessage("x")] }),
     "too many beforeStream messages": hookResult({
       prepend: Array.from({ length: 1_001 }, () => textMessage("x")),
     }),

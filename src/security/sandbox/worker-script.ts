@@ -119,6 +119,7 @@ import {
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 import {
   enableHostAgentHandoff,
+  HOST_AGENT_ADMISSION,
   type HostAgentHandoff,
   takeHostAgentHandoff,
 } from "#veryfront/agent/ag-ui/host-agent-handoff.ts";
@@ -2297,7 +2298,7 @@ async function startFromBootstrap(event: MessageEvent<InitializeEgressMessage>):
   installWorkerEgressGuard(options);
   refuseWorkerCacheApi();
   // Agents live in the host realm; this worker hands their requests back.
-  enableHostAgentHandoff();
+  enableHostAgentHandoff((call) => callWorkerHost(HOST_AGENT_ADMISSION, call));
   // The local RAG store writes files; the host runs it for this worker.
   installWorkerHostCallSender(sendControlMessage);
   enableHostRagStore((call) => callWorkerHost(HOST_RAG_STORE_SERVICE, call));

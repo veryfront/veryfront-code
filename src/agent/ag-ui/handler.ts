@@ -84,7 +84,11 @@ import {
   cancelUnusedRequestBody,
   createApplicationRequest,
 } from "#veryfront/security/http/application-request.ts";
-import { createHostAgentHandoffResponse, isHostAgentHandoffEnabled } from "./host-agent-handoff.ts";
+import {
+  checkHostAgent,
+  createHostAgentHandoffResponse,
+  isHostAgentHandoffEnabled,
+} from "./host-agent-handoff.ts";
 import {
   createHostAgentBeforeStream,
   type HostAgentBeforeStream,
@@ -1232,18 +1236,29 @@ async function runBeforeStreamForHost(
   parsed: AgUiRequest,
   request: Request,
   baseContext: Record<string, unknown>,
+  providerOwnedToolNames: string[],
 ): Promise<HostAgentBeforeStream | Response> {
   const threadId = parsed.threadId ?? crypto.randomUUID();
   const runId = parsed.runId ?? generateRunId();
-  const messages = normalizeAgUiMessages(parsed.messages);
+  const messages = normalizeAgUiMessages(parsed.messages, { providerOwnedToolNames });
+  const context = buildStreamContext(parsed, baseContext, threadId, runId);
+  // Keep the host's provider-aware normalization for untouched request messages.
+  const original = JSON.stringify(messages);
   const result = await beforeStream({
     request,
     messages,
-    context: buildStreamContext(parsed, baseContext, threadId, runId),
+    context,
     lastUserText: extractLastUserText(messages),
   });
   if (isResponseLike(result)) return result;
-  return createHostAgentBeforeStream({ threadId, runId }, result ?? undefined) ??
+  const editedMessages = result?.replaceMessages || JSON.stringify(messages) === original
+    ? undefined
+    : messages;
+  return createHostAgentBeforeStream(
+    { threadId, runId },
+    { ...result, context: result?.context ?? context },
+    editedMessages,
+  ) ??
     Response.json(
       {
         error: "beforeStream must return plain data of at most 10 MiB, with text, tool, image " +
@@ -1296,6 +1311,17 @@ async function handOffAgUiRequestToHost(
       return createHostAgentHandoffResponse({ agentId, request });
     }
 
+    let providerOwnedToolNames: string[] = [];
+    if (options?.beforeStream || typeof options?.context === "function") {
+      const admission = await checkHostAgent({
+        agentId,
+        requestedAgentId: parsed.agentId,
+        model: parsed.model,
+      });
+      if (!Array.isArray(admission)) return admission;
+      providerOwnedToolNames = admission;
+    }
+
     const context = typeof options?.context === "function"
       ? await options.context(parseRequest)
       : options?.context;
@@ -1320,9 +1346,38 @@ async function handOffAgUiRequestToHost(
       parsed,
       parseRequest,
       context ?? {},
+      providerOwnedToolNames,
     );
     if (isResponseLike(beforeStream)) return beforeStream;
     return createHostAgentHandoffResponse({ agentId, request, context, beforeStream });
+  } catch (error) {
+    return createAgUiRequestErrorResponse(error);
+  }
+}
+
+/** @internal Only the request's host can check the selected agent before a worker hook. */
+export function checkAgUiAgentForHook(
+  agentId: string | undefined,
+  requestedAgentId: string | undefined,
+  model: string | undefined,
+): Response | string[] {
+  let agent: Agent | undefined;
+  if (agentId === undefined) {
+    const resolution = resolveAppAgent(requestedAgentId);
+    if (resolution.kind === "agent") agent = resolution.agent;
+  } else {
+    try {
+      agent = getAgent(agentId);
+    } catch {
+      return Response.json({ error: "Agent not found" }, { status: 404 });
+    }
+  }
+  if (!agent) return Response.json({ error: "Agent not found" }, { status: 404 });
+  try {
+    checkAgentCanStart(agent);
+    const error = getModelOverrideError(agent.config, model);
+    if (error) return Response.json({ error }, { status: 403 });
+    return getProviderToolNames(agent);
   } catch (error) {
     return createAgUiRequestErrorResponse(error);
   }

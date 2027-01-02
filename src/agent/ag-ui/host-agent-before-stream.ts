@@ -21,6 +21,8 @@
 
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
+import { getToolCallPartSchema } from "../schemas/agent.schema.ts";
+import type { Message } from "../types.ts";
 import type { AgUiBeforeStreamResult } from "../service/before-stream.ts";
 import { MAX_WORKER_BODY_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
 
@@ -32,16 +34,15 @@ const getMessagePartSchema = defineSchema((v) =>
     v.object({ type: v.literal("text"), text: v.string() }),
     v.object({
       type: v.literal("tool-result"),
-      toolCallId: v.string().min(1),
-      toolName: v.string().min(1),
+      toolCallId: v.string(),
+      toolName: v.string(),
       result: v.unknown(),
+      providerExecuted: v.boolean().optional(),
     }),
-    v.object({
-      type: v.string().regex(/^tool-(?!result$)/),
-      toolCallId: v.string().min(1),
-      toolName: v.string().min(1),
-      args: v.record(v.string(), v.unknown()),
-    }),
+    getToolCallPartSchema().refine(
+      (part) => part.type !== "tool-result",
+      { message: "Expected a tool call, not a result" },
+    ),
     v.object({
       type: v.literal("image"),
       url: v.string().min(1),
@@ -59,7 +60,15 @@ const getMessageListSchema = defineSchema((v) =>
   v.array(v.object({
     id: v.string().min(1).optional(),
     role: v.enum(["user", "assistant", "system", "tool"]),
-    parts: v.array(getMessagePartSchema()),
+    // Explicit hook results require named calls. Existing request histories can
+    // include older tool parts with empty names or ids.
+    parts: v.array(
+      getMessagePartSchema().refine(
+        (part) =>
+          !("toolCallId" in part) || (part.toolCallId.length > 0 && part.toolName.length > 0),
+        { message: "Expected a named tool call with an id" },
+      ),
+    ),
     timestamp: v.number().int().nonnegative().optional(),
     metadata: v.record(v.string(), v.unknown()).optional(),
     trusted: v.boolean().optional(),
@@ -71,6 +80,17 @@ const getHostAgentBeforeStreamSchema = defineSchema((v) =>
     /** The ids `beforeStream` saw. The host uses them where the request names none. */
     threadId: v.string().min(1).max(256),
     runId: v.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/),
+    // Edits retain normalized request ids and dates before 1970. Apply the same
+    // worker allowlist as explicit replacements. The wider agent Message schema
+    // also accepts private reasoning parts and upload references.
+    // A turn can expand into thousands of tool results. Bound edits by bytes below.
+    editedMessages: v.array(v.object({
+      id: v.string().min(1),
+      role: v.enum(["user", "assistant", "system", "tool"] as const),
+      parts: v.array(getMessagePartSchema()),
+      timestamp: v.number().int().optional(),
+      metadata: v.record(v.string(), v.unknown()).optional(),
+    })).optional(),
     prepend: getMessageListSchema(),
     append: getMessageListSchema(),
     replaceMessages: getMessageListSchema(),
@@ -90,9 +110,9 @@ export type HostAgentRunIds = Pick<HostAgentBeforeStream, "threadId" | "runId">;
 export function parseHostAgentBeforeStream(value: unknown): HostAgentBeforeStream | undefined {
   const parsed = getHostAgentBeforeStreamSchema().safeParse(value);
   if (!parsed.success) return undefined;
-  const { prepend, append, replaceMessages } = parsed.data;
+  const { prepend, append, replaceMessages, editedMessages } = parsed.data;
   try {
-    const messages = JSON.stringify([prepend, append, replaceMessages]);
+    const messages = JSON.stringify([prepend, append, replaceMessages, editedMessages]);
     if (encoder.encode(messages).byteLength > MAX_WORKER_BODY_BYTES) return undefined;
   } catch {
     return undefined;
@@ -104,10 +124,12 @@ export function parseHostAgentBeforeStream(value: unknown): HostAgentBeforeStrea
 export function createHostAgentBeforeStream(
   ids: HostAgentRunIds,
   result: AgUiBeforeStreamResult | undefined,
+  editedMessages?: Message[],
 ): HostAgentBeforeStream | undefined {
   try {
     return parseHostAgentBeforeStream(structuredClone({
       ...ids,
+      editedMessages,
       prepend: result?.prepend,
       append: result?.append,
       replaceMessages: result?.replaceMessages,

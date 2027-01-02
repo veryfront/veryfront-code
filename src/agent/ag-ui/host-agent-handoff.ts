@@ -43,17 +43,38 @@ export interface HostAgentHandoff {
   readonly beforeStream?: HostAgentBeforeStream;
 }
 
-let handoffEnabled = false;
+export const HOST_AGENT_ADMISSION = "agent-admission";
+
+interface AgentAdmission {
+  agentId?: string;
+  requestedAgentId?: string;
+  model?: string;
+}
+
+type CheckAgent = (input: AgentAdmission) => Promise<unknown>;
+let checkAgent: CheckAgent | undefined;
 const handoffs = new NativeWeakMap<object, HostAgentHandoff>();
 
 /** Enable handoff for this realm. Only the project worker script calls this. */
-export function enableHostAgentHandoff(): void {
-  handoffEnabled = true;
+export function enableHostAgentHandoff(check: CheckAgent): void {
+  checkAgent = check;
 }
 
 /** Whether an unresolved agent id should be handed to the host. */
 export function isHostAgentHandoffEnabled(): boolean {
-  return handoffEnabled;
+  return checkAgent !== undefined;
+}
+
+/** Check the host registry before invoking project callbacks in the worker. */
+export async function checkHostAgent(input: AgentAdmission): Promise<Response | string[]> {
+  const result = await checkAgent!(input);
+  if (Array.isArray(result) && result.every((name) => typeof name === "string")) return result;
+  const { body, status, headers } = result as {
+    body: string;
+    status: number;
+    headers: HeadersInit;
+  };
+  return new Response(body, { status, headers });
 }
 
 /**
