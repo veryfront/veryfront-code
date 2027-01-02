@@ -63,6 +63,7 @@ import {
 
 /** The namespace of a module linked from the dependency store. */
 export const DEPENDENCY_NAMESPACE = "vf-dependency-store";
+
 /** Create the named refusal and classify it as a caller-facing build error. */
 export function hostStoredDependencyError(message?: string): VeryfrontError {
   return markApiImportRejection(HOST_STORED_DEPENDENCY_ERROR.create({ message }));
@@ -371,7 +372,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     const parsed = parseEsmShUrl(resolveBareSpecifier(bare, EMPTY_IMPORT_MAP));
     if (parsed === null || !NPM_PACKAGE_NAME.test(parsed.packageName)) return null;
     const name = parsed.packageName;
-    if (options.hostExecution && bare.startsWith(`${name}@`)) {
+    if (options.hostExecution && !options.packages?.has(name) && bare.startsWith(`${name}@`)) {
       throw hostStoredDependencyError();
     }
     if (isFrameworkLinked(name, options.linkZod === true)) return null;

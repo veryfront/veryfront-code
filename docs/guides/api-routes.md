@@ -351,7 +351,8 @@ HTTP method handler is not exported.
 
 If your route runs in the server process, install your npm packages in the
 project's `node_modules` and import them by name. In this mode, Veryfront
-links only `react` and `react-dom` from the dependency store. Explicit versioned
+links only `react` and `react-dom` from the dependency store, including versioned
+imports of those packages. Explicit versioned
 imports such as `remark-gfm@4.0.1` and `npm:remark-gfm@4.0.1` fail with
 [`host-stored-dependency-not-linked`](./errors.md#host-stored-dependency-not-linked): stored dependency code is not linked into the host
 process. Install the package and import it by name, or use a worker build.

@@ -449,9 +449,10 @@ Lockfile could not be read safely.
 
 ### host-stored-dependency-not-linked
 
-Stored dependency code is not linked into the host process.
+Stored dependency code is not linked into the host process, except for framework-managed React packages.
+The builder exposes this named error. A route-load failure returns HTTP 500.
 
-- **HTTP status:** 400
+- **HTTP status:** 500
 - **What to do:** Install the package and import it by name, or use a worker build.
 
 ### dependency-integrity-mismatch

@@ -31,7 +31,7 @@ export const OBJECT_STORE_CONFIGURATION_ERROR = defineError({
 export const HOST_STORED_DEPENDENCY_ERROR = defineError({
   slug: "host-stored-dependency-not-linked",
   category: "MODULE",
-  status: 400,
+  status: 500,
   title: "Stored dependency code is not linked into the host process",
   suggestion: "Install the package and import it by name, or use a worker build.",
 });
