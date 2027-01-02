@@ -31,7 +31,7 @@ const document = fc.record({
   eol: fc.constantFrom("\n", "\r\n"),
   marker: fc.constantFrom("-", "*", "+"),
 });
-type Document = fc.ArbitraryValue<typeof document>;
+type Document = typeof document extends fc.Arbitrary<infer Value> ? Value : never;
 type Semantic = string | { tag: string; href?: string; children: Semantic[] };
 const element = (tag: string, ...children: Semantic[]): Semantic => ({ tag, children });
 
