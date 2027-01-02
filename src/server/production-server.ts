@@ -454,7 +454,7 @@ export function startProductionServerWithDependencies(
         const dedicatedProjectId = readHostDedicatedProjectId();
         // `veryfront start` serves the developer's own projects, so it counts as neither.
         if (isolatedRuntimeGrant || !localCliProxyMode) {
-          recordServedProjects(isolatedRuntimeGrant ? "one" : "many", dedicatedProjectId);
+          recordServedProjects(isolatedRuntimeGrant ? "one" : "many");
         }
         const projectAssignment = readHostProjectAssignment(
           bootstrap.config.fs?.veryfront?.proxyMode === true,

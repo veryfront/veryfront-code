@@ -16,15 +16,16 @@ function readHostProjectId(): string | undefined {
 
 /**
  * Record, when a server starts, whether it serves one project or many.
- * `pinnedProjectId` is the project an operator pinned a server to.
+ * The project an operator pins a server to can be another one than the
+ * credential is for, so it does not count here.
  *
  * A process that serves many projects stays one that does.
  */
-export function recordServedProjects(projects: "one" | "many", pinnedProjectId?: string): void {
+export function recordServedProjects(projects: "one" | "many"): void {
   if (served?.many) return;
   served = {
     many: projects === "many",
-    hostProjectId: pinnedProjectId ?? readHostProjectId(),
+    hostProjectId: readHostProjectId(),
   };
 }
 

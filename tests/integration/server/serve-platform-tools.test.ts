@@ -11,6 +11,7 @@ import {
 import {
   getTrustedProjectEnvIdentity,
   runWithTrustedProjectEnv,
+  type TrustedProjectEnvIdentity,
 } from "#veryfront/server/project-env/storage.ts";
 import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { withEnv } from "#veryfront/testing";
@@ -126,11 +127,27 @@ describe("platform tools on a production server", () => {
   });
 
   it("need the same project on a server for many projects", async () => {
-    await withEnv(env, async () => {
+    const projectId = "11111111-1111-4111-8111-111111111111";
+    const pinnedId = "22222222-2222-4222-8222-222222222222";
+    await withEnv({
+      ...env,
+      VERYFRONT_PROJECT_ID: projectId,
+      // The server can be pinned to another project than its credential is for.
+      VERYFRONT_HOST_DEDICATED_PROJECT_ID: pinnedId,
+    }, async () => {
       await ask(true, () => null);
-      const inProject = (projectSlug: string) =>
-        runWithTrustedProjectEnv({}, { projectSlug }, () => countSources().implicit);
-      assertEquals([inProject("acme"), inProject("other"), countSources().implicit], [1, 0, 0]);
+      const inProject = (identity: TrustedProjectEnvIdentity) =>
+        runWithTrustedProjectEnv({}, identity, () => countSources().implicit);
+      assertEquals(
+        {
+          own: inProject({ projectId, projectSlug: "acme" }),
+          pinned: inProject({ projectId: pinnedId, projectSlug: "other" }),
+          ownSlug: inProject({ projectSlug: "acme" }),
+          otherSlug: inProject({ projectSlug: "other" }),
+          unknown: countSources().implicit,
+        },
+        { own: 1, pinned: 0, ownSlug: 1, otherSlug: 0, unknown: 0 },
+      );
     });
   });
 });

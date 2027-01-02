@@ -58,8 +58,8 @@ describe("isHostProjectRun on a started server", () => {
     assertEquals(isAllowed({ projectId: "local-app", projectSlug: "local-app" }), true);
   });
 
-  it("needs the same project when the server serves many", () => {
-    recordServedProjects("many", "id-1");
+  it("needs the same project when the server serves many", async () => {
+    await withEnv({ VERYFRONT_PROJECT_ID: "id-1" }, async () => recordServedProjects("many"));
     assertEquals(isHostProjectRun("acme"), false);
     assertEquals(runWithProjectEnv({}, () => isHostProjectRun("acme")), false);
     assertEquals(isAllowed({}), false);
@@ -70,7 +70,7 @@ describe("isHostProjectRun on a started server", () => {
   });
 
   it("stays a server for many projects", () => {
-    recordServedProjects("one", "id-2");
+    recordServedProjects("one");
     assertEquals(isHostProjectRun("acme"), false);
     assertEquals(isAllowed({ projectId: "id-2", projectSlug: "other" }), false);
   });
