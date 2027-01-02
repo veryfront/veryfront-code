@@ -25,6 +25,28 @@ describe("serverSpanName", () => {
     assertEquals(serverSpanName("GET", "/_veryfront/chunks/a1.js"), "GET /_veryfront/*");
   });
 
+  it("groups generated stylesheets by tree", () => {
+    assertEquals(serverSpanName("GET", "/_vf/css/3f9a1c2b7d4e.css"), "GET /_vf/css/*");
+  });
+
+  it("groups generated assets by tree", () => {
+    assertEquals(serverSpanName("GET", "/_vf/assets/chunk-AB12CD34.js"), "GET /_vf/assets/*");
+  });
+
+  it("preserves other framework routes", () => {
+    for (
+      const path of [
+        "/_vf/api",
+        "/_vf/page-data",
+        "/_vf/csp-report",
+        "/_vf/react",
+        "/_vf/assets-v2/file.js",
+      ]
+    ) {
+      assertEquals(serverSpanName("GET", path), `GET ${path}`);
+    }
+  });
+
   it("keeps the path of a page readable", () => {
     for (
       const path of [
