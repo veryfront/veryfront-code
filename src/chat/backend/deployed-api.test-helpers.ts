@@ -65,7 +65,9 @@ export class FakeDeployedChatApi {
       for (const [suffix, status] of this.refusals) {
         if (pathname.endsWith(suffix)) throw new Refusal(status);
       }
-      return Response.json(this.#answer(pathname, body));
+      return Response.json(this.#answer(pathname, body), {
+        status: pathname === `${ROOT}/chats` ? 201 : 200,
+      });
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
       return Response.json({ detail: error.detail, status: error.status }, {

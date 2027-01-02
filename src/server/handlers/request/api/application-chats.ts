@@ -70,7 +70,7 @@ export function createHostApplicationChats(
         signal: callSignal,
       });
       const status = apply(statusGetter, response, []) as number;
-      if (status !== 200) {
+      if (status !== 200 && status !== 201) {
         await discard(response);
         throw refusal(status);
       }
