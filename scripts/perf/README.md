@@ -75,10 +75,17 @@ an optimization.
   compile mode, and expected page-cache state. These fixtures use the real
   bootstrap, extensions, routing, transforms, security handlers, layouts, and
   HTML pipeline.
-- HTTP load runs in a separate client process. Profiles, CPU time, and RSS
+- HTTP load runs in a separate client process. Profiles, CPU time, heap, and RSS
   belong to the server. Wall time includes loopback transport and client
-  validation. Concurrency is one; this is not a saturation or maximum-throughput
-  test.
+  validation. Concurrency is one unless `--concurrency` sets up to 64 request
+  loops for one `http-` workload. Time per operation is then elapsed time
+  divided by completed requests, so read `requestP50Ms` and `requestP95Ms` for
+  what one request waited. One client process drives every loop; this is not a
+  maximum-throughput test.
+- `heapGrowthBytesPerOperation` compares the server heap after a full collection
+  before and after the measured requests. Caches that are still filling also
+  count. Confirm growth with a longer `--duration-ms`: a leak keeps its rate, a
+  filling cache does not.
 - Server CPU totals exclude compiler subprocesses. Full-response latency
   includes time spent waiting for them.
 - Each trial runs in a fresh process, measures the first operation separately,
@@ -94,9 +101,9 @@ an optimization.
   runs profiling when it changes. Comparisons reject different runtimes,
   hardware labels, workloads, or trial settings. CPU model equality does not
   guarantee identical thermal or load conditions.
-- Warm throughput is sequential and expressed as time per operation. The spread
-  describes trial averages, not p95 or p99. HTTP results are full-response
-  averages.
+- Warm throughput is expressed as time per operation. The spread describes trial
+  averages, not p95 or p99. The report lists the median of each trial's request
+  p50 and p95 separately for HTTP workloads.
 - Initial imports and setup occur before the first-operation timer. Neither
   microbenchmark measures complete HTTP requests. HTTP JSON includes server
   `startupMs` and `firstOperationMs` separately; these are diagnostic samples,

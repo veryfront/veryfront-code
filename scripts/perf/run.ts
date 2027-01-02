@@ -18,6 +18,10 @@ type Measurement = {
   cpuUsPerOperation: number;
   firstOperationMs: number;
   rssBytes: number;
+  /** HTTP workloads only. */
+  requestP50Ms?: number;
+  requestP95Ms?: number;
+  heapGrowthBytesPerOperation?: number;
   checksum: number;
 };
 type ScenarioResult = {
@@ -41,7 +45,12 @@ type Results = {
     arch: string;
     cpu: string;
   };
-  settings: { trials: number; durationMs: number; warmupMs: number };
+  settings: {
+    trials: number;
+    durationMs: number;
+    warmupMs: number;
+    concurrency: number;
+  };
   scenarios: ScenarioResult[];
 };
 
@@ -102,6 +111,7 @@ export function options(args: string[]) {
     scenario: "all",
     trials: 5,
     durationMs: 1000,
+    concurrency: 1,
     profile: true,
     baseline: "",
     json: false,
@@ -115,6 +125,7 @@ export function options(args: string[]) {
     else if (key === "--scenario") result.scenario = value;
     else if (key === "--trials") result.trials = Number(value);
     else if (key === "--duration-ms") result.durationMs = Number(value);
+    else if (key === "--concurrency") result.concurrency = Number(value);
     else if (key === "--baseline") result.baseline = value;
     else throw new UsageError("Unknown option. Use deno task perf --help");
   }
@@ -136,6 +147,13 @@ export function options(args: string[]) {
     throw new UsageError(
       "Duration must be an integer from 250 to 30000 milliseconds",
     );
+  }
+  if (
+    !Number.isInteger(result.concurrency) || result.concurrency < 1 ||
+    result.concurrency > 64
+  ) throw new UsageError("Concurrency must be an integer from 1 to 64");
+  if (result.concurrency > 1 && !result.scenario.startsWith("http-")) {
+    throw new UsageError("Concurrency needs one of the http- workloads");
   }
   return result;
 }
@@ -192,6 +210,31 @@ function table(results: Results): string {
   ].join("\n");
 }
 
+function loadTable(results: Results): string {
+  const http = results.scenarios.filter((s) =>
+    s.runs[0]?.requestP50Ms !== undefined
+  );
+  if (http.length === 0) return "";
+  const median = (s: ScenarioResult, read: (run: Measurement) => number) =>
+    [...s.runs].map(read).sort((a, b) => a - b)[
+      Math.floor(s.runs.length / 2)
+    ]!;
+  return [
+    `\n\n## HTTP load with ${results.settings.concurrency} concurrent ${
+      results.settings.concurrency === 1 ? "request" : "requests"
+    }\n`,
+    "| Workload | Requests/s | p50 ms | p95 ms | Heap growth KB/request |",
+    "| --- | ---: | ---: | ---: | ---: |",
+    ...http.map((s) =>
+      `| ${s.name} | ${(1000 / s.latencyMs.median).toFixed(0)} | ${
+        median(s, (r) => r.requestP50Ms!).toFixed(2)
+      } | ${median(s, (r) => r.requestP95Ms!).toFixed(2)} | ${
+        (median(s, (r) => r.heapGrowthBytesPerOperation!) / 1024).toFixed(2)
+      } |`
+    ),
+  ].join("\n");
+}
+
 async function main() {
   const started = performance.now();
   if (Deno.args.includes("--help")) {
@@ -200,7 +243,7 @@ async function main() {
         `deno task perf [--scenario=all|${
           scenarioNames.join("|")
         }] [--label=latest]\n` +
-        "  [--trials=5] [--duration-ms=1000] [--baseline=.cache/perf/before/results.json]\n" +
+        "  [--trials=5] [--duration-ms=1000] [--concurrency=1] [--baseline=.cache/perf/before/results.json]\n" +
         "  [--no-profile] [--json]\n\n" +
         "Outputs: .cache/perf/<label>/{index.html,summary.md,results.json,*.cpuprofile}\n" +
         "Measurements run without the profiler. Negative change means lower latency.",
@@ -246,6 +289,7 @@ async function main() {
       trials: opts.trials,
       durationMs: opts.durationMs,
       warmupMs: 500,
+      concurrency: opts.concurrency,
     },
     scenarios: [],
   };
@@ -336,6 +380,7 @@ async function main() {
               PROVIDER_EGRESS_DENY_NET,
               "--allow-run",
               "--unstable-worker-options",
+              "--v8-flags=--expose-gc",
             ]
             : ["--deny-net"]),
           name.startsWith("http-")
@@ -343,6 +388,7 @@ async function main() {
             : "scripts/perf/worker.ts",
           name,
           String(opts.durationMs),
+          ...(name.startsWith("http-") ? [String(opts.concurrency)] : []),
           ...(opts.profile && trial === 0 ? [profilePath] : []),
         ],
         env,
@@ -419,8 +465,8 @@ async function main() {
   }
   const summary = `# Framework performance\n\nRevision: ${results.revision}${
     results.dirty ? " (working tree changes)" : ""
-  }. Deno ${Deno.version.deno}.\n\n${
-    table(results)
+  }. Deno ${Deno.version.deno}.\n\n${table(results)}${
+    loadTable(results)
   }\n\nEach value summarizes ${opts.trials} fresh processes after 500 ms warmup. Min-max is the spread of per-process averages, not request percentiles. CPU profiles are captured separately from measurements.\n\nSynthetic workloads cover request instrumentation, buffered SSR, and full loopback HTTP requests. HTTP profiles and CPU time cover the server process; a separate client consumes and validates each response. http-api returns 100 JSON items, http-cached serves cached HTML, http-ssr renders uncached production HTML, and http-dev renders uncached development HTML. HTTP runs include bootstrap and first-request timing separately in JSON. They do not measure deployed infrastructure, browser hydration, external services, or worker execution. Lower latency is better; small changes within the run spread are inconclusive.\n`;
   const hotspots = results.scenarios.filter((s) => s.profile).map((s) =>
     `\n## ${s.name}: sampled hotspots\n\n| Function | Self ms | Location |\n| --- | ---: | --- |\n${
@@ -453,8 +499,8 @@ async function main() {
       }),
     );
   } else {console.log(
-      `${
-        table(results)
+      `${table(results)}${
+        loadTable(results)
       }\n\nReport: ${output}/index.html\nAgent data: ${output}/results.json`,
     );}
 }

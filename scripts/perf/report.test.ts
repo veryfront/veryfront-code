@@ -9,6 +9,7 @@ import {
   type CpuProfile,
   escapeHtml,
   flamegraph,
+  percentile,
   sanitizeProfile,
   summarizeProfile,
   summarizeRuns,
@@ -19,7 +20,7 @@ import { baselineCompatible } from "./baseline.ts";
 describe("performance reports", () => {
   const profile: CpuProfile = {
     startTime: 0,
-    endTime: 10000,
+    endTime: 11000,
     nodes: [
       {
         id: 1,
@@ -55,7 +56,8 @@ describe("performance reports", () => {
       },
     ],
     samples: [2, 3, 3],
-    timeDeltas: [1000, 2000, 7000],
+    // 1 ms of profiler startup, then 1, 2 and 7 ms in the three samples.
+    timeDeltas: [1000, 1000, 2000],
   };
   it("weights self time by sample intervals and attributes inclusive time to callers", () => {
     const summary = summarizeProfile(profile);
@@ -119,6 +121,13 @@ describe("performance reports", () => {
     });
     assertThrows(() => summarizeRuns([]));
   });
+  it("reads request percentiles from unsorted measurements", () => {
+    const values = Array.from({ length: 100 }, (_, i) => 100 - i);
+    assertEquals(percentile(values, 50), 50);
+    assertEquals(percentile(values, 95), 95);
+    assertEquals(percentile([7], 95), 7);
+    assertThrows(() => percentile([], 50));
+  });
   it("labels lower latency as improvement and rejects invalid measurements", () => {
     assertEquals(compare(10, 8), { changePercent: -20, speedup: 1.25 });
     assertThrows(() => compare(0, 8));
@@ -137,7 +146,7 @@ describe("performance reports", () => {
     const narrow = structuredClone(profile);
     narrow.endTime = 10000000;
     narrow.samples = [1, 3];
-    narrow.timeDeltas = [9999000, 1000];
+    narrow.timeDeltas = [0, 9999000];
     narrow.nodes[0]!.children!.push(4);
     narrow.nodes.push({
       id: 4,
@@ -159,6 +168,15 @@ describe("performance reports", () => {
     assertThrows(() => options(["--duration-ms=0"]));
     assertThrows(() => options(["--scenario=unknown"]));
     assertThrows(() => options(["--unknown"]));
+    assertEquals(
+      options(["--scenario=http-ssr", "--concurrency=8"]).concurrency,
+      8,
+    );
+    assertThrows(() => options(["--scenario=http-ssr", "--concurrency=0"]));
+    assertThrows(() => options(["--scenario=http-ssr", "--concurrency=65"]));
+    // The microbenchmarks have no requests to overlap.
+    assertThrows(() => options(["--scenario=ssr", "--concurrency=8"]));
+    assertThrows(() => options(["--concurrency=8"]));
   });
   it("classifies worker failures without exporting raw diagnostics", () => {
     const denied = workerDiagnostics(

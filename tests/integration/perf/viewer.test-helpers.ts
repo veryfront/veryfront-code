@@ -22,7 +22,7 @@ try {
       children: id === 1 ? [2, 4] : id === 2 ? [3] : [],
     })),
     samples: [1, 2, 3, 4],
-    timeDeltas: [8990000, 9000, 1000, 1000000],
+    timeDeltas: [0, 8990000, 9000, 1000],
   });
   dom.window.eval(dom.window.document.querySelector("script")!.textContent!);
   const svg = dom.window.document.querySelector("svg")!;

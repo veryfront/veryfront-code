@@ -45,9 +45,15 @@ export function sanitizeProfile(
 
 export function summarizeProfile(profile: CpuProfile) {
   const own = new Map<number, number>();
+  // A delta is the time before its sample, so each function ran until the next
+  // one. The first delta is profiler startup, which no function spent.
+  let remaining = profile.endTime - profile.startTime -
+    (profile.timeDeltas[0] ?? 0);
   for (let i = 0; i < profile.samples.length; i++) {
     const id = profile.samples[i]!;
-    own.set(id, (own.get(id) ?? 0) + (profile.timeDeltas[i] ?? 0) / 1000);
+    const spent = profile.timeDeltas[i + 1] ?? Math.max(0, remaining);
+    remaining -= spent;
+    own.set(id, (own.get(id) ?? 0) + spent / 1000);
   }
   const totals = new Map<number, number>();
   const nodes = new Map(profile.nodes.map((node) => [node.id, node]));
@@ -101,6 +107,13 @@ export function summarizeRuns(values: number[]) {
     max: sorted.at(-1)!,
     samples: sorted.length,
   };
+}
+
+/** Nearest-rank percentile. */
+export function percentile(values: number[], percent: number): number {
+  if (!values.length) throw new Error("A percentile needs measurements");
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.max(0, Math.ceil(sorted.length * percent / 100) - 1)]!;
 }
 
 export function compare(before: number, after: number) {
