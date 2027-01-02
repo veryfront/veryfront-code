@@ -1512,6 +1512,25 @@ function mergePreparedAssetRecords(
   return merged;
 }
 
+/**
+ * Add the queued dependency files that no import specifier names, such as a framework
+ * module imported only by another one. The API serves a protected release's file only
+ * when the manifest lists it. Call this while the queue holds only dependency files.
+ */
+function listUnnamedDependencyAssets(
+  dependencies: Record<string, PreparedAsset>,
+  uploadQueue: readonly PreparedAsset[],
+): Record<string, PreparedAsset> {
+  const named = new Set(Object.values(dependencies).map((asset) => asset.contentHash));
+  return mergePreparedAssetRecords(
+    dependencies,
+    Object.fromEntries(
+      uploadQueue.filter((asset) => !named.has(asset.contentHash))
+        .map((asset) => [asset.logicalPath, asset]),
+    ),
+  );
+}
+
 export function buildReleaseAssetDependencyUrlMap(
   dependencies: Record<string, PreparedAsset>,
 ): Map<string, string> {
@@ -3912,9 +3931,9 @@ async function runBuildInner(
     { uploadQueue, pendingBytes, gaps },
   );
   addFrameworkDependencyUrlAliases(dependencyUrls, frameworkDependencies);
-  const dependencies = mergePreparedAssetRecords(
-    frameworkDependencies,
-    httpDependencies,
+  const dependencies = listUnnamedDependencyAssets(
+    mergePreparedAssetRecords(frameworkDependencies, httpDependencies),
+    uploadQueue,
   );
   if (Object.keys(dependencies).length > RELEASE_ASSET_MANIFEST_LIMITS.dependencyEntries) {
     throw new Error(

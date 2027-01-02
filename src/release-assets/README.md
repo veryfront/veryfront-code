@@ -75,6 +75,11 @@ coverage before its first upload, then accepts only a `ready` acknowledgement
 for the exact manifest version. This prevents an incomplete build from leaving
 unreferenced immutable assets or silently delegating selected entries to JIT.
 
+The manifest lists every uploaded file. A dependency file that no import
+specifier names, such as a framework module imported only by another one, is
+listed under its `__dependencies__/` path. The API refuses files of a protected
+release that its manifest doesn't list.
+
 Before uploading, the executor asks the optional `lookupReleaseAssets()` client
 method which hashes the project's latest published release already includes, and
 uploads only the others. The lookup only saves uploads: if it fails, every asset
