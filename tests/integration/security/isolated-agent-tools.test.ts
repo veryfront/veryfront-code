@@ -550,7 +550,9 @@ describe("agent tools in the project worker", () => {
     const later: LogEntry[] = [];
     const stop = __subscribeLogRecordEmitter((entry) => later.push(entry));
     try {
-      const shortened = (await call("far")).message.match(/module "(….*folder\/far\.ts)" could/);
+      const shortened = /module "(….*folder\/far\.ts)" could/.exec(
+        (await call("far")).message,
+      );
       assertEquals(shortened?.[1]?.length, 200);
       // An approval function whose module does not load gives no answer, so the tool does not start.
       const refused = await inRun(async () =>

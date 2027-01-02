@@ -111,11 +111,8 @@ const NATIVE_ERROR_TYPES: ReadonlySet<string> = new Set([
 /** The module's path in its project, for a message. */
 function showProjectFile(projectDir: string, path: string): string {
   const root = `${projectDir.replace(/\/+$/, "")}/`;
-  const own = path.startsWith(root)
-    ? path.slice(root.length)
-    : isAbsolute(path)
-    ? basename(path)
-    : path;
+  const outside = isAbsolute(path) ? basename(path) : path;
+  const own = path.startsWith(root) ? path.slice(root.length) : outside;
   const shown = sanitizeBoundedDiagnosticText(own.replace(/[\p{Cc}\p{Cf}"]/gu, ""));
   return shown.length > MAX_SHOWN_FILE_LENGTH
     ? `…${shown.slice(1 - MAX_SHOWN_FILE_LENGTH)}`
