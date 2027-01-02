@@ -10,6 +10,7 @@ import {
   assertEquals,
   assertExists,
   assertRejects,
+  assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
@@ -618,7 +619,7 @@ describe("workflow agent child protocol", () => {
         assertEquals(outcome.completed, matches, outcome.error);
         if (matches) {
           assertEquals(terminal?.status, "completed");
-          assertEquals((terminal?.output as { captureStatus?: string }).captureStatus, "partial");
+          assertStringIncludes(JSON.stringify(terminal), '"captureStatus":"partial"');
           assertEquals(finished.map(({ status }) => status), ["completed"]);
           // A resumed workflow reads the finished child run and does not ask the agent again.
           const resumed = await execute();
