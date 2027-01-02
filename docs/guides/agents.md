@@ -63,6 +63,15 @@ thinking tokens the provider adds to the request. Set it above that thinking
 budget to leave room for the answer. A caller can request a smaller limit. Omit
 the setting to use the usual model and provider limits.
 
+With this setting, the runtime also bounds streamed arguments for local tools
+across a step. The byte limit is four times the configured token limit. For
+example, a limit of 16,384 tokens allows just under 64 KiB of streamed tool
+input. This byte limit protects memory and does not change token accounting.
+When the arguments reach the limit, the model gets a tool error and can split
+the work across smaller calls if steps remain. The runtime never executes the
+partial input. If stopping early would leave a provider action unconfirmed,
+the runtime stops the run to avoid repeating that action.
+
 When `invoke_agent` reads a saved child agent through the API, it can read this
 limit from Markdown. It cannot evaluate TypeScript source. Use Markdown if the
 hosted service does not load the child agent locally.
