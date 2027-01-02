@@ -5,6 +5,7 @@ import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import {
   clearCachedReleaseAssetManifests,
+  clearProjectReleaseAssetManifests,
   clearReleaseAssetManifestCache,
   getReadyManifestForBrowserModuleAdmission,
   getReadyManifestForRender,
@@ -330,6 +331,40 @@ describe("release asset manifest fetcher ownership", () => {
     );
   });
 
+  it("does not follow a replacement across a clear of its project", async () => {
+    registerManifestFetcherForRelease("release-1", () => new Promise(() => undefined));
+    const pending = getReadyManifestForBrowserModuleAdmission("release-1");
+    clearProjectReleaseAssetManifests([]);
+    registerManifestFetcherForRelease(
+      "release-1",
+      () => Promise.resolve(readyManifestResponse("release-1", 2)),
+    );
+    assertEquals(await pending, null);
+    assertEquals(
+      (await getReadyManifestForBrowserModuleAdmission("release-1"))?.manifestVersion,
+      2,
+    );
+  });
+
+  it("does not follow a replacement registered after its project was cleared and it was removed", async () => {
+    const remove = registerManifestFetcherForRelease(
+      "release-1",
+      () => new Promise(() => undefined),
+    );
+    const pending = getReadyManifestForBrowserModuleAdmission("release-1");
+    clearProjectReleaseAssetManifests([]);
+    remove();
+    registerManifestFetcherForRelease(
+      "release-1",
+      () => Promise.resolve(readyManifestResponse("release-1", 2)),
+    );
+    assertEquals(await pending, null);
+    assertEquals(
+      (await getReadyManifestForBrowserModuleAdmission("release-1"))?.manifestVersion,
+      2,
+    );
+  });
+
   it("aborts a pending fetch when its cache generation is cleared", async () => {
     let signal: AbortSignal | undefined;
     let markStarted: (() => void) | undefined;
@@ -349,6 +384,61 @@ describe("release asset manifest fetcher ownership", () => {
 
     assertEquals(signal?.aborted, true);
     assertEquals(await pendingRead, null);
+  });
+
+  it("clears the manifests of one project and keeps those of others", async () => {
+    const calls: string[] = [];
+    const register = (releaseId: string, projectNames?: string[]) =>
+      registerManifestFetcherForRelease(releaseId, () => {
+        calls.push(releaseId);
+        return Promise.resolve(readyManifestResponse(releaseId, calls.length));
+      }, projectNames && (() => projectNames));
+    register("by-id-and-slug", ["id-a", "a"]);
+    register("by-old-slug", ["id-a", "old-a"]);
+    register("by-slug", ["a"]);
+    register("other", ["id-b", "b"]);
+    register("unknown");
+    const readAll = async () => {
+      for (const releaseId of ["by-id-and-slug", "by-old-slug", "by-slug", "other", "unknown"]) {
+        assertExists(await getReadyManifestForRenderAsync(releaseId));
+      }
+      return calls.splice(0);
+    };
+    assertEquals((await readAll()).length, 5);
+    clearProjectReleaseAssetManifests(["id-a", "a"]);
+    assertEquals(await readAll(), ["by-id-and-slug", "by-old-slug", "by-slug", "unknown"]);
+  });
+
+  it("ends only the pending reads of the project whose manifests are cleared", async () => {
+    const releases = ["a", "unknown", "b"];
+    const signals = new Map<string, AbortSignal>();
+    const allStarted = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    for (const releaseId of releases) {
+      registerManifestFetcherForRelease(releaseId, async (_releaseId, { signal }) => {
+        signals.set(releaseId, signal);
+        if (signals.size === releases.length) allStarted.resolve();
+        await answer.promise;
+        return readyManifestResponse(releaseId, 1);
+      }, () => releaseId === "unknown" ? [] : [releaseId]);
+    }
+    const pending = releases.map((releaseId) => getReadyManifestForRenderAsync(releaseId));
+    await allStarted.promise;
+    clearProjectReleaseAssetManifests(["a"]);
+    // Clears of many other releases don't make the ended reads current again.
+    for (let i = 0; i < 10_001; i++) {
+      const unregister = registerManifestFetcherForRelease("c", () => Promise.resolve(null));
+      clearProjectReleaseAssetManifests(["c"]);
+      unregister();
+    }
+    assertEquals(releases.map((id) => signals.get(id)?.aborted), [true, true, false]);
+    answer.resolve();
+    const read = await Promise.all(pending);
+    assertEquals(read.map((found) => found?.manifestVersion), [undefined, undefined, 1]);
+    // The reads that were ended say nothing about their releases.
+    for (const releaseId of releases) {
+      assertEquals((await getReadyManifestForRenderAsync(releaseId))?.manifestVersion, 1);
+    }
   });
 
   it("tells a failed read from a release without a usable manifest", async () => {
