@@ -431,17 +431,7 @@
       "status": "stable"
     },
     "./provider": {
-      "status": "stable",
-      "stableExports": [
-        "clearModelProviders",
-        "getRegisteredModelProviders",
-        "hasModelProvider",
-        "ModelProviderFactory",
-        "ModelProviderRegistrationDisposer",
-        "ModelRuntime",
-        "registerModelProvider",
-        "resolveModel"
-      ]
+      "status": "stable"
     },
     "./fs": {
       "status": "stable"

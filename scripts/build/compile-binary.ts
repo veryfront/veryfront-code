@@ -87,6 +87,7 @@ export const DEFAULT_INCLUDES = [
   "src/integrations/index.ts",
   "src/mcp/index.ts",
   "src/oauth/index.ts",
+  "src/provider/index.ts",
   "src/schedule/index.ts",
   "src/security/index.ts",
   "src/task/index.ts",
