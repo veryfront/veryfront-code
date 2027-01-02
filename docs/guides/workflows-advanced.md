@@ -19,15 +19,23 @@ Add loops, store large artifacts or show workflow progress in React.
 ## Blob storage
 
 For large workflow artifacts (uploaded files, generated reports, intermediate
-datasets), configure `blobStorage` on the executor with a host-provided storage
-adapter. The public workflow export exposes the executor integration point.
-Storage implementations come from the host runtime: typical hosts wire S3, GCS,
-or Vercel Blob behind this adapter.
+datasets), pass a storage adapter as `executor.blobStorage`:
+
+```ts title="lib/workflows.ts"
+import { createWorkflowClient } from "veryfront/workflow";
+import { LocalBlobStorage } from "veryfront/workflow/blob";
+
+export const workflows = createWorkflowClient({
+  executor: { blobStorage: new LocalBlobStorage(".veryfront/blobs") },
+});
+```
+
+`LocalBlobStorage` keeps files on one machine. For several machines, use an
+adapter for shared storage, such as S3 or GCS.
 
 Without `blobStorage`, large values still flow through step inputs and outputs
 in memory, which becomes the bottleneck once individual artifacts exceed a few
 hundred kilobytes.
-
 
 ## React hooks
 

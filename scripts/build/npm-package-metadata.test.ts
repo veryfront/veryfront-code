@@ -132,7 +132,7 @@ it("exports agent skill helpers as a public package subpath", async () => {
   const exports = denoConfig.exports as Record<string, string>;
   const imports = denoConfig.imports as Record<string, string>;
 
-  assertEquals(exports["./skill"], "./src/skill/index.ts");
+  assertEquals(exports["./skill"], "./src/skill/public.ts");
   assertEquals(imports["veryfront/skill"], "./src/skill/index.ts");
 });
 

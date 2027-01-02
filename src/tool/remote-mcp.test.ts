@@ -435,6 +435,26 @@ describe("tool/remote-mcp", () => {
     assertEquals(transportCalls, 1);
   });
 
+  it("keeps the transport that it captured when the factory was created", async () => {
+    const calls: string[] = [];
+    const respond = (name: string): typeof fetch => async (_input, init) => {
+      calls.push(name);
+      const body = JSON.parse(String(init && "body" in init ? init.body : undefined)) as {
+        id: string;
+      };
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: { tools: [] } });
+    };
+    const options = {
+      trustedEndpoints: ["http://veryfront-api/mcp"],
+      requestFetch: respond("captured"),
+    };
+    const createSource = createRemoteMCPToolSourceFactoryWithTransport(options);
+    options.requestFetch = respond("replaced");
+
+    await createSource({ endpoint: "http://veryfront-api/mcp" }).listTools();
+    assertEquals(calls, ["captured"]);
+  });
+
   it("rejects invalid trusted endpoints when the factory is created", () => {
     const error = assertThrows(
       () =>

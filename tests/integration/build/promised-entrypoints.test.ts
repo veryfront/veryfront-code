@@ -91,12 +91,66 @@ const UNPROMISED: Record<string, readonly string[]> = {
     "VERYFRONT_CLOUD_MODEL_PREFIX",
   ],
   schedule: ["discoverSchedules", "legacyScheduleTargetDiagnostic"],
+  skill: [
+    "createExecuteSkillScriptTool",
+    "createLoadSkillReferenceTool",
+    "createLoadSkillTool",
+    "filterToolNamesForSkill",
+    "filterToolsForSkill",
+    "getSkillScriptExecutor",
+    "isSkillInfrastructureToolId",
+    "isSkillToolAvailable",
+    "isSkillVisibleTo",
+    "isValidProviderSafeSkillId",
+    "isValidSkillName",
+    "isValidStrictSkillName",
+    "listSkillSubdir",
+    "parseBoundedSkillDocument",
+    "parseSkillFileFrontmatter",
+    "parseSkillFrontmatter",
+    "SKILL_ALLOWED_TOOL_PATTERN_REGEX",
+    "SKILL_ASSETS_DIR",
+    "SKILL_DESCRIPTION_MAX_LENGTH",
+    "SKILL_MD_FILENAME",
+    "SKILL_METADATA_KEY_MAX_LENGTH",
+    "SKILL_METADATA_MAX_ENTRIES",
+    "SKILL_METADATA_VALUE_MAX_LENGTH",
+    "SKILL_NAME_REGEX",
+    "SKILL_READABLE_DIRS",
+    "SKILL_REFERENCES_DIR",
+    "SKILL_RESOURCES_DIR",
+    "SKILL_SCRIPTS_DIR",
+    "SKILL_TOOL_IDS",
+    "validateSkillFileMetadata",
+    "validateSkillMetadata",
+    "validateSkillPath",
+  ],
   task: [
     "discoverProjectTaskRuntime",
     "findProjectRuntimeTask",
     "formatProjectRuntimeDiscoveryErrors",
     "listProjectRuntimeTasks",
     "runTask",
+  ],
+  tool: [
+    "claimPlatformRemoteMCPToolSourceFactory",
+    "createProjectScopedRemoteToolCatalog",
+    "createToolsFromHostDefinitions",
+    "createToolsFromRemoteDefinitions",
+    "DEFAULT_SLEEP_TOOL_MAX_SECONDS",
+    "DELEGATED_REQUEST_HEADERS",
+    "DELEGATED_REQUEST_METHODS",
+    "filterProjectScopedRemoteToolDefinitions",
+    "getRemoteMCPSharedDiscoveryScope",
+    "hasToolExecutionErrorMarker",
+    "hydrateProjectScopedRemoteToolInput",
+    "isProjectNavigationRemoteTool",
+    "isRemoteToolNameAllowed",
+    "isToolVisibleTo",
+    "listProjectScopedRemoteToolNames",
+    "PERSON_ACTION_METHODS",
+    "resolveProjectScopedRemoteToolProjectId",
+    "traceHostTools",
   ],
   testing: [
     "chmod",
@@ -135,6 +189,22 @@ const UNPROMISED: Record<string, readonly string[]> = {
     "writeTextFile",
   ],
   webhook: ["discoverWebhooks", "prepareWebhookInvocation"],
+  workflow: [
+    "api",
+    "deriveRunEvents",
+    "generateId",
+    "getWorkflowTenant",
+    "hasChildRunWaitBoundaryUpdateSupport",
+    "hasEventWaitSupport",
+    "hasRunObservationSupport",
+    "hasTerminalRunRetentionSupport",
+    "hasWorkerSupport",
+    "isTerminalRunStatus",
+    "parseDuration",
+    "snapshotRun",
+    "WorkflowExecutor",
+    "workflowRegistry",
+  ],
 };
 
 describe("entry points that export only promised names", () => {
@@ -174,4 +244,18 @@ describe("entry points that export only promised names", () => {
       );
     });
   }
+
+  it("keeps the custom backend contract and the executor in beta entry points", async () => {
+    const load = (path: string) => import(new URL(exports[path], root).href);
+    const hosted = await import(new URL(imports["veryfront/workflow"], root).href);
+    for (
+      const [path, name] of [
+        ["./workflow/backend", "hasEventWaitSupport"],
+        ["./workflow/worker", "WorkflowExecutor"],
+      ] as const
+    ) {
+      assertEquals(entries[path], { status: "beta" });
+      assertEquals((await load(path))[name], hosted[name]);
+    }
+  });
 });

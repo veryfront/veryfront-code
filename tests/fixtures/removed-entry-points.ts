@@ -14,9 +14,12 @@ export const REMOVED_NAMES = {
   "veryfront/provider": "resolveVeryfrontCloudModelId",
   "veryfront/schedule": "discoverSchedules",
   "veryfront/security": "validatePathSync",
+  "veryfront/skill": "parseSkillFrontmatter",
   "veryfront/task": "deriveTaskId",
   "veryfront/testing": "getTestTimeScale",
+  "veryfront/tool": "isToolVisibleTo",
   "veryfront/webhook": "discoverWebhooks",
+  "veryfront/workflow": "getWorkflowTenant",
 } as const;
 
 /** The removed paths that API routes could load before the removal. */

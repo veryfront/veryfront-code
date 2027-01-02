@@ -62,7 +62,8 @@ For automatic crash recovery during development, add Redis and a worker:
 
 ```typescript
 // app/lib/workflow-client.ts
-import { RedisBackend, WorkflowClient, WorkflowWorker } from "veryfront/workflow";
+import { RedisBackend, WorkflowClient } from "veryfront/workflow";
+import { WorkflowWorker } from "veryfront/workflow/worker";
 import { contentPipeline } from "../workflows/content-pipeline";
 
 // Shared Redis backend
@@ -259,7 +260,8 @@ RUN_EXECUTION_TIMEOUT=1800000        # 30 minute timeout
 ### Programmatic Configuration
 
 ```typescript
-import { RedisBackend, WorkflowClient, WorkflowWorker } from "veryfront/workflow";
+import { RedisBackend, WorkflowClient } from "veryfront/workflow";
+import { WorkflowWorker } from "veryfront/workflow/worker";
 
 // Backend
 const backend = new RedisBackend({
@@ -305,7 +307,8 @@ invisible to the new release and may be removed later according to the deploymen
 The `WorkflowRunManager` uses a `RunExecutor` interface for isolated local process execution. In Veryfront Cloud, task and workflow runs execute through the project runtime target via the canonical Runs API.
 
 ```typescript
-import { ProcessRunExecutor, RedisBackend, WorkflowRunManager } from "veryfront/workflow";
+import { RedisBackend } from "veryfront/workflow";
+import { ProcessRunExecutor, WorkflowRunManager } from "veryfront/workflow/worker";
 
 const backend = new RedisBackend({ url: process.env.REDIS_URL });
 
@@ -333,7 +336,7 @@ await manager.start();
 **Creating a Custom Executor:**
 
 ```typescript
-import type { RunExecutionConfig, RunExecutionInfo, RunExecutor } from "veryfront/workflow";
+import type { RunExecutionConfig, RunExecutionInfo, RunExecutor } from "veryfront/workflow/worker";
 
 class DockerRunExecutor implements RunExecutor {
   async createRunExecution(config: RunExecutionConfig): Promise<string> {
@@ -360,7 +363,7 @@ Tenant context is automatically captured and restored:
 
 ```typescript
 // Your tool - no tenant awareness needed
-import { api } from "veryfront/workflow";
+import { api } from "#veryfront/workflow";
 
 const fetchFileTool = {
   id: "fetch-file",

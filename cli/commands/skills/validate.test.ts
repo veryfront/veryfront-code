@@ -3,7 +3,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "#std/path.ts";
-import { SKILL_NAME_REGEX } from "veryfront/skill";
+import { SKILL_NAME_REGEX } from "../../../src/skill/types.ts";
 import { validateSkillDirectory } from "./validate.ts";
 
 async function withTempSkill(
