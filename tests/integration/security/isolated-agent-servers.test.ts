@@ -1,8 +1,8 @@
 /**
- * MCP servers of agents under `WORKER_ISOLATION_AGENTS`.
+ * MCP servers and sandboxes of agents under `WORKER_ISOLATION_AGENTS`.
  *
  * The agents are described by a real project worker. The server connects to
- * their MCP servers.
+ * their MCP servers and attaches to their sandbox.
  */
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
@@ -18,11 +18,18 @@ import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
 import type { DiscoveryResult } from "#veryfront/discovery";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
+import { createRuntimeAgentStreamResponse } from "#veryfront/internal-agents/run-stream.ts";
+import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { exists } from "#veryfront/platform/compat/fs.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { clearModelProviders, registerModelProvider } from "#veryfront/provider";
 import { __setProjectBuildLimiterForTests } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
+import type {
+  AgentServiceSandboxToolsOptions,
+  AgentServiceSandboxToolsResult,
+} from "#veryfront/sandbox/agent-service-tools.ts";
+import type { CreateSandboxBashTool } from "#veryfront/sandbox/shell-tools.ts";
 import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import {
   __resetPoolForTests,
@@ -162,7 +169,7 @@ function useSearchingModel() {
   return model;
 }
 
-describe("MCP servers of agents in the project worker", () => {
+describe("MCP servers and sandboxes of agents in the project worker", () => {
   beforeEach(async () => {
     setEnv("WORKER_ISOLATION_ENABLED", "1");
     setEnv("WORKER_ISOLATION_AGENTS", "1");
@@ -303,6 +310,86 @@ describe("MCP servers of agents in the project worker", () => {
       assertEquals(reached, 0);
     } finally {
       await internal.shutdown();
+    }
+  });
+
+  it("attaches only to a sandbox of the run's project", async () => {
+    const requests: string[] = [];
+    const api = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen: () => {} }, (request) => {
+      const id = new URL(request.url).pathname.split("/").at(-1);
+      requests.push(`${id} ${request.headers.get("Authorization")}`);
+      return Response.json({
+        project_id: id === "own" ? PROJECTS[0] : PROJECTS[1],
+        access_scope: "project",
+      });
+    });
+    const sandboxes: AgentServiceSandboxToolsOptions[] = [];
+    const start = (agent: Agent) =>
+      inProject(PROJECTS[0], () =>
+        createRuntimeAgentStreamResponse(
+          {
+            threadId: crypto.randomUUID(),
+            runId: crypto.randomUUID(),
+            messages: [],
+            tools: [],
+            context: [],
+          },
+          agent,
+          {
+            sessionManager: new AgentRunSessionManager(),
+            projectAgentSandbox: {
+              apiUrl: `http://127.0.0.1:${api.addr.port}`,
+              authToken: "run-token",
+              projectId: PROJECTS[0],
+            },
+            createBashTool: (() => Promise.resolve({ tools: {} })) as CreateSandboxBashTool,
+            createAgentServiceSandboxTools: (options) => {
+              sandboxes.push(options);
+              return Promise.resolve({
+                tools: {},
+                sandbox: {} as AgentServiceSandboxToolsResult["sandbox"],
+                closeSandbox: () => Promise.resolve(),
+              });
+            },
+            createRuntime: () => ({
+              stream: () =>
+                Promise.resolve(new ReadableStream<Uint8Array>({ start: (c) => c.close() })),
+            }),
+          },
+        ));
+    try {
+      const settings = (sandbox: string) => `tools: { bash: true }, sandbox: ${sandbox},`;
+      const { agents } = await discover(PROJECTS[0], {
+        "agents/own.ts": agentSource("own", settings(`{ id: "own" }`)),
+        "agents/other.ts": agentSource("other", settings(`{ id: "other" }`)),
+        "agents/project.ts": agentSource("project", settings(`{ projectId: "${PROJECTS[1]}" }`)),
+        "agents/endpoint.ts": agentSource(
+          "endpoint",
+          settings(`{ id: "own", endpoint: "http://127.0.0.1:${api.addr.port}" }`),
+        ),
+      });
+      const response = await start(agents.get("own")!);
+      await response.text();
+      assertEquals(
+        sandboxes.map(({ sandboxId, sandboxEndpoint, deleteOnClose, getProjectId }) => [
+          sandboxId,
+          sandboxEndpoint,
+          deleteOnClose,
+          getProjectId?.(),
+        ]),
+        [["own", undefined, false, PROJECTS[0]]],
+      );
+      await assertRejects(() => start(agents.get("other")!), Error, "no shared sandbox");
+      await assertRejects(() => start(agents.get("project")!), Error, "its own project");
+      await assertRejects(
+        () => Promise.resolve().then(() => assertWorkerAgentSupported(agents.get("endpoint")!)),
+        Error,
+        "cannot run in a project worker: sandbox",
+      );
+      assertEquals(requests, ["own Bearer run-token", "other Bearer run-token"]);
+      assertEquals(sandboxes.length, 1);
+    } finally {
+      await api.shutdown();
     }
   });
 

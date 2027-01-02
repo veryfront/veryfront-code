@@ -1,5 +1,6 @@
 import { captureHostedAgentRuntimeContext } from "#veryfront/agent/runtime/run-runtime-context.ts";
 import { runWithWorkerProjectCredential } from "#veryfront/agent/hosted/worker-agent-project-services.ts";
+import { resolveWorkerAgentSandbox } from "#veryfront/agent/hosted/worker-agent-sandbox.ts";
 import { createRecoveryStreamBarrier } from "#veryfront/runtime/recovery-stream-barrier.ts";
 import { decodeNativeText } from "./native-recovery-text.ts";
 import { captureHostedKnowledgeRevocation } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
@@ -1035,7 +1036,9 @@ async function buildProjectAgentSandboxTools(input: {
     return {};
   }
 
-  const sandboxConfig = getAgentSandboxConfig(input.agent);
+  const sandboxConfig =
+    await resolveWorkerAgentSandbox(input.agent.config.sandbox, input.deps.projectAgentSandbox) ??
+      getAgentSandboxConfig(input.agent);
   const createBashTool = input.deps.createBashTool ?? await loadDefaultCreateBashTool();
   const createSandboxTools = input.deps.createAgentServiceSandboxTools ??
     createAgentServiceSandboxTools;

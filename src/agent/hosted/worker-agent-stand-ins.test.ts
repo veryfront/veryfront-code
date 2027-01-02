@@ -373,6 +373,7 @@ describe("project worker plain agent settings", () => {
         kind: "veryfront-api",
         transport: { type: "http", url: "https://docs.example.test" },
       }]],
+      ["sandbox", { id: "sandbox-1", endpoint: "https://sandbox.example.test" }],
     ] as const
   ) {
     it(`refuses ${name} set to ${JSON.stringify(value)}`, async () => {

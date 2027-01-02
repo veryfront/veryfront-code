@@ -105,7 +105,7 @@ to `WORKER_STREAM_CANCEL_GRACE_MS` to finish cleanup before the worker stops.
 An agent run fails with an error that names the setting when the agent,
 one of its tools or an agent it delegates to
 uses something the worker cannot provide yet: agent hooks and middleware, a
-function in `mcpServers`, `sandbox`, `outputSchema`, a tool `approval`
+function in `mcpServers`, a sandbox endpoint, `outputSchema`, a tool `approval`
 function or delegated integration tools.
 
 `mcpServers` works with fixed values: the URL, headers, bearer token and
@@ -115,6 +115,11 @@ apply. A token that the module reads from an environment variable is missing,
 because those variables are not available while a module loads. A
 `veryfront-api` entry cannot set its own `id`. An empty list turns the default
 Veryfront API tools off.
+
+`sandbox` can name an existing sandbox by `id`, and the agent's own project by
+`projectId`. The host looks the sandbox up with the credential of the run when
+the run starts. The run fails if the sandbox belongs to another project, is
+private to one person or cannot be found.
 
 `memory`, `edge`, `projectContext` and `environmentContext` work when their
 values are valid plain data. The run fails with the same error for any other
