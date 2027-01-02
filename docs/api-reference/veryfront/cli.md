@@ -30,7 +30,7 @@ The CLI groups commands by category. Each command supports `--help` for its full
 | `veryfront generate`       | Generate code scaffolds                                               |
 | `veryfront lint`           | Run linter with optional structured JSON output                       |
 | `veryfront routes`         | List all discovered routes in your application                        |
-| `veryfront sandbox`        | Run a command with your local Git changes in a running sandbox        |
+| `veryfront sandbox`        | Run a command with your local Git changes in a sandbox                |
 | `veryfront schema`         | Show CLI command schema for agent discovery                           |
 | `veryfront serve`          | Run the production HTTP server (headless)                             |
 | `veryfront styles`         | Build project CSS artifacts                                           |

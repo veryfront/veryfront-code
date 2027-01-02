@@ -84,7 +84,9 @@ Use one or more `uploads/...` paths for remote project-upload references in `ver
 
 ## Run a command in a sandbox
 
-Sign in with `veryfront login`. In a Git checkout linked to a project with one running sandbox, run `veryfront sandbox run -- pnpm test`. To choose a running sandbox, use `veryfront sandbox run --sandbox <id> -- pnpm test`. The command never creates, starts or resizes a sandbox.
+Sign in with `veryfront login`. In a Git checkout linked to a project, run `veryfront sandbox run -- pnpm test`. The CLI selects the only running sandbox. If none is running, it looks for a single resumable sandbox. To choose a sandbox, use `veryfront sandbox run --sandbox <id> -- pnpm test`.
+
+If the sandbox stopped when idle, the CLI prints its name or ID to stderr and starts it with its existing files. The CLI waits up to 5 minutes and 30 seconds for the sandbox to become ready before syncing. If startup fails, the CLI reports the reason and exits. It cannot restore a deleted workspace.
 
 The CLI sends changed regular files from the Git root, including uncommitted changes and untracked files. Git ignore rules apply even to tracked files. Symbolic links and submodule contents stay local. Each checkout has a separate remote folder. The CLI caches hashes outside the checkout and removes previously synced files from the sandbox when you delete or ignore them locally.
 
