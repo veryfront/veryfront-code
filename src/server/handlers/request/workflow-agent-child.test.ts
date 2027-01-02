@@ -510,14 +510,22 @@ describe("workflow agent child protocol", () => {
   }
 
   for (
-    const { reply, matches, items, resumes } of [
+    const { reply, matches, items, resumes, onAgent } of [
       { reply: "matches", matches: true, items: 300, resumes: true },
       { reply: "is too large to store", matches: true, items: 90_000, resumes: false },
       { reply: "does not match", matches: false, items: 0, resumes: false },
+      { reply: "matches", matches: true, items: 300, resumes: true, onAgent: true },
+      {
+        reply: "is too large to store",
+        matches: true,
+        items: 90_000,
+        resumes: false,
+        onAgent: true,
+      },
     ]
   ) {
     it(
-      `checks a step's outputSchema in the child run when the reply ${reply}`,
+      `checks the ${onAgent ? "agent" : "step"}'s outputSchema when the reply ${reply}`,
       async () => {
         const value = { included: Array.from({ length: items }, (_, index) => 120_000 + index) };
         // Gives another value each time it runs, like a schema that adds a time or an id.
@@ -526,6 +534,10 @@ describe("workflow agent child protocol", () => {
         const model = Object.assign(scriptedModel([{ text }], { only: "generate" }), {
           runtimeCapabilities: { structuredOutput: true },
         });
+        const outputSchema = defineSchema((v) =>
+          v.object({ included: v.array(v.number()) })
+            .transform((report) => ({ ...report, check: ++checks }))
+        )();
         const consumed: unknown[] = [];
         const nodes: WorkflowNode[] = [
           step("research", {
@@ -534,13 +546,11 @@ describe("workflow agent child protocol", () => {
               model: "test/workflow",
               system: "List the numbers",
               skills: false,
+              outputSchema: onAgent ? outputSchema : undefined,
               resolveModelTransport: () => ({ model }),
             }),
             input: "List",
-            outputSchema: defineSchema((v) =>
-              v.object({ included: v.array(v.number()) })
-                .transform((report) => ({ ...report, check: ++checks }))
-            )(),
+            outputSchema: onAgent ? undefined : outputSchema,
           }),
           {
             ...step("consume", {
