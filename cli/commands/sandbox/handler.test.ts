@@ -25,14 +25,15 @@ describe("sandbox run", () => {
     }
   });
   it("passes the requested timeout and otherwise leaves the API default alone", async () => {
-    for (const flags of [["--timeout", "600"], []]) {
+    for (const seconds of [45, 600, undefined]) {
+      const flags = seconds === undefined ? [] : ["--timeout", String(seconds)];
       const args = parseCliArgs(["sandbox", "run", ...flags, "--", "pnpm", "test"]);
       const { timeout } = parseArgsOrThrow(parseSandboxArgs, "sandbox", args);
       const code = await runRemoteCommand(
         {
           async *streamCommand(command, options) {
             assertEquals(command, "cd 'repo' && exec -- 'pnpm' 'test'");
-            assertEquals(options, flags.length ? { timeoutSeconds: 600 } : undefined);
+            assertEquals(options, seconds === undefined ? undefined : { timeoutSeconds: seconds });
             yield { type: "exit", exitCode: 0 };
           },
         },
@@ -56,6 +57,10 @@ describe("sandbox run", () => {
     assertEquals(
       COMMANDS.sandbox?.usage,
       "veryfront sandbox run [--sandbox <id>] [--timeout <seconds>] -- <command...>",
+    );
+    assertEquals(
+      COMMANDS.sandbox?.examples?.includes("veryfront sandbox run --timeout 45 -- pnpm test"),
+      true,
     );
     const command = ["sh", "-c", "cat changed.txt; exit 3", "", "--json", "--"];
     const args = parseCliArgs(["sandbox", "run", "--sandbox", "target", "--", ...command]);

@@ -14,11 +14,11 @@ export const sandboxHelp: CommandHelp = {
     },
     {
       flag: "--timeout <seconds>",
-      description: "Set the command time limit in whole seconds greater than zero.",
+      description: "Request a timeout in whole seconds (currently 1 to 55, default 30).",
     },
   ],
   examples: [
-    "veryfront sandbox run --timeout 600 -- pnpm test",
+    "veryfront sandbox run --timeout 45 -- pnpm test",
     "veryfront sandbox run --sandbox <id> -- sh -c 'pwd && ls'",
   ],
   notes: [
