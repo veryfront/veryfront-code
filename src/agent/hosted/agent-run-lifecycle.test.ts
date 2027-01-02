@@ -224,6 +224,51 @@ describe("hosted-agent-run-lifecycle", () => {
     assertEquals(span.finished, 1);
   });
 
+  it("names the span the same for every agent and identifies the agent by attributes", () => {
+    const startRun = (agent: { agentId: string; agentName?: string; spanName?: string }) => {
+      const span = new RecordingSpan();
+      let name: string | undefined;
+      createHostedAgentRunSpanController({
+        tracer: {
+          startSpan: (startedName) => {
+            name = startedName;
+            return span;
+          },
+        },
+        operationName: "invoke_agent",
+        projectId: "project-1",
+        userId: "user-1",
+        ...agent,
+      });
+      return {
+        name,
+        agentId: span.attributes["gen_ai.agent.id"],
+        agentName: span.attributes["gen_ai.agent.name"],
+      };
+    };
+
+    assertEquals(startRun({ agentId: "agent-1", agentName: "Ops Agent" }), {
+      name: "invoke_agent",
+      agentId: "agent-1",
+      agentName: "Ops Agent",
+    });
+    assertEquals(startRun({ agentId: "agent-2", agentName: "Support Agent" }), {
+      name: "invoke_agent",
+      agentId: "agent-2",
+      agentName: "Support Agent",
+    });
+    assertEquals(startRun({ agentId: "agent-3" }), {
+      name: "invoke_agent",
+      agentId: "agent-3",
+      agentName: undefined,
+    });
+    assertEquals(startRun({ agentId: "agent-4", agentName: "Ops Agent", spanName: "custom" }), {
+      name: "custom",
+      agentId: "agent-4",
+      agentName: "Ops Agent",
+    });
+  });
+
   it("forwards credits and internal provider costs to the hosted run span", async () => {
     const span = new RecordingSpan();
     let spanName: string | undefined;
@@ -292,7 +337,7 @@ describe("hosted-agent-run-lifecycle", () => {
 
     // Not "agent.run": no production caller passes operationName "chat" or a spanName
     // override, so this emitter never joins a { name = "agent.run" } query.
-    assertEquals(spanName, "invoke_agent Ops Agent");
+    assertEquals(spanName, "invoke_agent");
     assertEquals(span.attributes["agent.run.final_status"], "completed");
     assertEquals(span.attributes["gen_ai.usage.total_tokens"], 160);
     assertEquals(span.attributes["agent.usage.cost_credits"], 34.8974);
