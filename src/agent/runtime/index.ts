@@ -515,7 +515,6 @@ import {
   readToolSearchArg,
 } from "./framework-tool-search.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
-import type { ToolResultContext } from "./tool-result-context.ts";
 import {
   type PermanentToolFailureRecord,
   permanentToolFailureRecordFor,
