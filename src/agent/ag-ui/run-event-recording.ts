@@ -11,9 +11,9 @@ export interface AgUiRunEventRecording {
   /**
    * Waits for every queued event to reach the run, once; later calls share the
    * first. A failure is logged, never thrown: the run still finishes, and its
-   * log says its events are incomplete. Resolves with whether every event did.
+   * log says its events are incomplete.
    */
-  settle(): Promise<boolean>;
+  settle(): Promise<void>;
 }
 
 function describe(error: unknown): string {
@@ -24,10 +24,14 @@ function describe(error: unknown): string {
   }
 }
 
-/** Create the recording for a run, or one that records nothing when the run has no mirror. */
+/**
+ * Create the recording for a run, or one that records nothing when the run has no mirror.
+ * `onLost` runs once the run takes no more events, for example because another server stopped it.
+ */
 export function createAgUiRunEventRecording(
   runId: string,
   createMirror: (() => ConversationRunChunkMirror) | undefined,
+  onLost?: () => void,
 ): AgUiRunEventRecording {
   let mirror: ConversationRunChunkMirror | undefined;
   let failed = false;
@@ -38,6 +42,7 @@ export function createAgUiRunEventRecording(
       runId,
       error: describe(error),
     });
+    onLost?.();
   };
   try {
     mirror = createMirror?.();
@@ -45,22 +50,28 @@ export function createAgUiRunEventRecording(
     fail(error);
   }
   let tail: Promise<void> = Promise.resolve();
-  let settled: Promise<boolean> | undefined;
+  let settled: Promise<void> | undefined;
 
   return {
     record(chunk) {
       if (!mirror || failed) return;
       const target = mirror;
-      tail = tail.then(() => failed ? undefined : target.handleChunk(chunk)).catch(fail);
+      tail = tail.then(async () => {
+        if (failed) return;
+        await target.handleChunk(chunk);
+        if (!onLost) return;
+        const { disabled, disableReason } = target.getSnapshot();
+        if (disabled) fail(new Error(disableReason ?? "the run takes no more events"));
+      }).catch(fail);
     },
     settle() {
       settled ??= (async () => {
         const target = mirror;
-        if (!target) return !failed;
+        if (!target) return;
         mirror = undefined;
         try {
           await tail;
-          if (failed) return false;
+          if (failed) return;
           const snapshot = await target.flush({
             abortSignal: AbortSignal.timeout(RECORDING_SETTLE_TIMEOUT_MS),
             throwOnTimeoutRetry: true,
@@ -73,7 +84,6 @@ export function createAgUiRunEventRecording(
         } finally {
           target.dispose();
         }
-        return !failed;
       })();
       return settled;
     },

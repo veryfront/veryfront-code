@@ -214,15 +214,18 @@ function createPrivateRuntime(
   let finalized = false;
   let closed = false;
   const expiresAtMs = IntrinsicReflectApply(DateParse, Date, [admission.expiresAt]) as number;
-  const close = () => {
+  const close = (reason = "The run has ended") => {
     if (closed) return;
     closed = true;
     IntrinsicReflectApply(AbortControllerAbort, controller, [
-      new DOMException("Application inference credential expired", "TimeoutError"),
+      new DOMException(reason, "AbortError"),
     ]);
   };
   const timer = NativeSetTimeout(
-    () => finish("cancelled"),
+    () => {
+      close("Application inference credential expired");
+      finish("cancelled");
+    },
     Number.isFinite(expiresAtMs) ? Math.max(0, expiresAtMs - DateNow()) : 0,
   );
   let reportFinished = () => {};

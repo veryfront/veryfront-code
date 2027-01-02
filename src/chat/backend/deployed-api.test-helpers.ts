@@ -37,7 +37,7 @@ const ACTIVE = ["pending", "running"];
 const PAGE = 2;
 
 class Refusal extends Error {
-  constructor(readonly status: number) {
+  constructor(readonly status: number, readonly detail = "internal detail") {
     super("refused");
   }
 }
@@ -51,14 +51,14 @@ export class FakeDeployedChatApi {
   readonly refusals = new Map<string, number>();
   withoutEventToken = false;
   /** Runs before a request is answered. */
-  onRequest: (path: string) => void = () => {};
+  onRequest: (path: string) => void | Promise<void> = () => {};
 
   /** The transport of the host. Nothing but `fetch` arguments reaches the API. */
   readonly fetch: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     const { pathname } = new URL(request.url);
     const body = await request.json() as Json;
-    this.onRequest(pathname);
+    await this.onRequest(pathname);
     request.signal.throwIfAborted();
     this.requests.push({ path: pathname, body, headers: request.headers });
     try {
@@ -68,14 +68,14 @@ export class FakeDeployedChatApi {
       return Response.json(this.#answer(pathname, body));
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
-      return Response.json({ title: "internal detail", status: error.status }, {
+      return Response.json({ detail: error.detail, status: error.status }, {
         status: error.status,
       });
     }
   };
 
   #answer(path: string, body: Json): unknown {
-    const events = path.match(/\/runs\/([^/]+)\/events$/);
+    const events = /\/runs\/([^/]+)\/events$/.exec(path);
     if (events) return this.#append(events[1]!, body.events as Json[]);
     assert(path.startsWith(ROOT), path);
     const [kind, id, operation] = path.slice(ROOT.length + 1).split("/");
@@ -214,7 +214,9 @@ export class FakeDeployedChatApi {
   #append(runId: string, events: Json[]) {
     const run = this.#run(runId);
     // The API refuses events of a run that has ended.
-    if (!ACTIVE.includes(run.status)) throw new Refusal(409);
+    if (!ACTIVE.includes(run.status)) {
+      throw new Refusal(400, "Cannot append external events to a terminal run");
+    }
     const ids = events.map((payload) => {
       const id = run.events.length + 1;
       run.events.push({ id: String(id), type: String(payload.type), payload });
@@ -233,6 +235,11 @@ export class FakeDeployedChatApi {
     const run = this.runs.find((item) => item.id === id);
     if (!run) throw new Refusal(404);
     return run;
+  }
+
+  /** End a run the way another server does. */
+  end(id: string, status: string): void {
+    this.#end(this.#run(id), status);
   }
 
   #finalize(id: string, status: string) {

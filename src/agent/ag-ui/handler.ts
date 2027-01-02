@@ -642,6 +642,7 @@ async function createAgUiStreamResponse(
       // flipped, and the error path leaves it false.
       let succeeded = false;
       let failed = false;
+      let lost = false;
       let pendingTerminal: (() => void) | undefined;
       const settleTerminal = (terminal: () => void) => {
         if (createRunChunkMirror) pendingTerminal ??= terminal;
@@ -677,7 +678,15 @@ async function createAgUiStreamResponse(
         }
 
         const encoder = createChatChunkEncoder({ modelId: agentModelId }, options.audience);
-        recording = createAgUiRunEventRecording(runId, createRunChunkMirror);
+        recording = createAgUiRunEventRecording(
+          runId,
+          createRunChunkMirror,
+          // A reply that cannot be saved stops, so it can be asked for again.
+          savedBeforeClose && (() => {
+            lost = true;
+            onError?.(new Error("Agent run failed"));
+          }),
+        );
         if (
           !(await pumpAgUiChatStreamEvents(
             upstreamBody,
@@ -690,6 +699,7 @@ async function createAgUiStreamResponse(
             prepareToolResultIfNeeded,
           ))
         ) return;
+        if (lost) throw new Error("The reply was stopped or could not be saved");
 
         if (
           !enqueueAgUiFinalEvents(
@@ -706,9 +716,7 @@ async function createAgUiStreamResponse(
         });
       } finally {
         if (!savedBeforeClose) closeController(controller);
-        const recorded = await recording?.settle();
-        // A saved reply that lost events did not complete, so its message can be sent again.
-        if (savedBeforeClose && recorded === false) onError?.(new Error("Agent run failed"));
+        await recording?.settle();
         pendingTerminal?.();
         if (savedBeforeClose) {
           await savedBeforeClose;

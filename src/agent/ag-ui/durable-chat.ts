@@ -47,6 +47,8 @@ export interface DurableChat {
   manage(request: Request, agentId: string): Promise<Response>;
 }
 
+const EVENT_ID = /^(0|[1-9]\d{0,15})$/;
+
 /** Conversations with a send in progress on this server. */
 const sending = new Set<string>();
 /** How to stop each reply that this deployed server is producing, by run ID. */
@@ -284,10 +286,14 @@ function keepRunning(
   if (!source) return response;
   let connected = true;
   let stopped = false;
+  let ended = false;
   if (reply && replies.has(reply.runId)) {
     replies.set(reply.runId, async () => {
-      stopped = true;
-      await source.cancel();
+      // A reply that has ended keeps its ending. It is only being stored.
+      if (!ended) {
+        stopped = true;
+        await source.cancel();
+      }
       await reply.finished;
     });
   }
@@ -298,8 +304,10 @@ function keepRunning(
           while (true) {
             const { value, done } = await source.read();
             if (done) break;
+            ended ||= isClosingEvent(value);
             if (connected) controller.enqueue(value);
           }
+          if (stopped) await reply?.finished;
           if (!connected) return;
           if (stopped && reply) {
             controller.enqueue(closingEvent("cancelled", { threadId, runId: reply.runId })!);
@@ -427,7 +435,8 @@ async function followRun(
   request: Request,
 ): Promise<Response> {
   const run = { threadId: (await backend.getRun(runId)).conversationId, runId };
-  const after = request.headers.get("Last-Event-ID") ?? undefined;
+  const lastEventId = request.headers.get("Last-Event-ID");
+  const after = lastEventId && EVENT_ID.test(lastEventId) ? lastEventId : undefined;
   const disconnected = new AbortController();
   const frames = backend.followRun(runId, {
     after,
@@ -463,6 +472,11 @@ async function followRun(
     },
   });
   return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+}
+
+/** Whether one event of the stream tells a browser that its run ended. */
+function isClosingEvent(frame: Uint8Array): boolean {
+  return /^event: Run(Finished|Error)\n/.test(new TextDecoder().decode(frame.subarray(0, 24)));
 }
 
 /** The event that tells a browser how a run ended, or `undefined` while it is active. */

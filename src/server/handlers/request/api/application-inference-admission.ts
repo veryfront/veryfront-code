@@ -188,9 +188,11 @@ export function createHostApplicationInferenceAdmission(
   }
   const { transport, baseUrl, headers } = authority;
   const source = { ...authority.source, routePath: new NativeURL(request.url).pathname };
+  let outlivesRequest = false;
   return async (agentId, chat) => {
-    // A saved reply continues when the browser leaves, so its request does not end the admission.
-    const signal = chat ? timeout(CHAT_ADMISSION_TIMEOUT_MS) : request.signal;
+    // A saved reply continues when the browser leaves, and so do the agents that it calls.
+    outlivesRequest ||= chat !== undefined;
+    const signal = outlivesRequest ? timeout(CHAT_ADMISSION_TIMEOUT_MS) : request.signal;
     const keyPair = hostApplicationInferenceEncryptionKeyPair;
     const admit = (runEventToken: boolean) =>
       transport(`${baseUrl}/admissions`, {

@@ -139,7 +139,9 @@ function startConversation() {
         provider,
         scope,
         capture: ({ input }) =>
-          input === "Use bullet points" ? { name: "format", value: "bullet points" } : undefined,
+          input === "Use bullet points"
+            ? { name: "format", value: "bullet points" }
+            : undefined,
       },
     },
   });

@@ -330,6 +330,59 @@ describe("saved chats of a deployed app", () => {
     });
   });
 
+  it("closes a stopped reply only after it is stored", async () => {
+    await withServer(async ({ api, route, hold }) => {
+      hold();
+      const response = await route(send("hi", { threadId: "chat" }), ADA);
+      const reader = response.body!.getReader();
+      await readUntil(reader, "first ");
+      api.onRequest = (path) =>
+        path.endsWith("/finalize") ? new Promise((resolve) => setTimeout(resolve, 50)) : undefined;
+      const stopping = route(call("DELETE", `?runId=${api.runs[0]!.id}`), ADA);
+      await readUntil(reader, "RunError");
+      assertEquals(api.runs[0]!.status, "cancelled");
+      await stopping;
+    });
+  });
+
+  it("keeps the ending of a reply that is stopped while it is being stored", async () => {
+    await withServer(async ({ api, route }) => {
+      const storing = Promise.withResolvers<void>();
+      const stored = Promise.withResolvers<void>();
+      api.onRequest = (path) => {
+        if (!path.endsWith("/finalize")) return;
+        storing.resolve();
+        return stored.promise;
+      };
+      const text = (await route(send("hi"), ADA)).text();
+      await storing.promise;
+      const stopping = route(call("DELETE", `?runId=${api.runs[0]!.id}`), ADA);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      stored.resolve();
+      assertEquals((await (await stopping).json()).status, "completed");
+      const events = [...(await text).matchAll(/^event: (Run(?:Started|Finished|Error))/gm)].map((
+        match,
+      ) => match[1]);
+      assertEquals(events, ["RunStarted", "RunFinished"]);
+    });
+  });
+
+  it("stops working when another server stopped the reply", async () => {
+    await withServer(async ({ api, route, hold }) => {
+      const release = hold();
+      const response = await route(send("hi"), ADA);
+      const run = api.runs[0]!;
+      api.end(run.id, "cancelled");
+      await until(() => api.requests.some(({ path }) => path.endsWith("/events")));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      release();
+      const text = await response.text();
+      assert(text.includes("RunError"));
+      assertEquals(text.includes("RunFinished"), false);
+      assertEquals(run.status, "cancelled");
+    });
+  });
+
   it("answers a repeated message once, and again after a failed reply", async () => {
     await withServer(async ({ api, route, prompts }) => {
       const message = { id: "m1", threadId: "chat" };
