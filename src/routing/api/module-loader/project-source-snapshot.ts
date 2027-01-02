@@ -4,7 +4,10 @@ import { realPath } from "#veryfront/platform/compat/fs.ts";
 import { isWithinDirectory } from "#veryfront/security/path-validation.ts";
 import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-text-reader.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
-import { isExtendedFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
+import {
+  isExtendedFSAdapter,
+  isVirtualFilesystem,
+} from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { READ_OPERATION_EXTENSION_PRIORITY } from "#veryfront/platform/adapters/fs/veryfront/extension-priority.ts";
 import { stripKnownExtension } from "#veryfront/platform/adapters/fs/veryfront/stat-operations-helpers.ts";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
@@ -38,6 +41,14 @@ export interface ProjectSourceSnapshot {
    * asks once per path, so a failed lookup fails every use of that path.
    */
   locate(path: string): Promise<string | null>;
+  /**
+   * Starts reading files that the build is about to ask for one by one. Only
+   * the build's own use of a file counts: a file it never asks for cannot fail
+   * it. Does nothing for local files.
+   */
+  readAhead(paths: readonly string[]): void;
+  /** Starts no further read ahead, because the build has ended. */
+  stopReadingAhead(): void;
   /** Whether a read failed for another reason than that no such file exists. */
   hasFailedRead(): boolean;
   /** Whether a file was refused because it is longer than `maxFileBytes`. */
@@ -93,6 +104,18 @@ export function markUnreadableSource<T>(error: T): T {
 /** Whether a build failed because source could not be read, so another try may succeed. */
 export function isUnreadableSourceError(error: unknown): boolean {
   return typeof error === "object" && error !== null && unreadableSourceErrors.has(error);
+}
+
+/** How many files of one build are read ahead at the same time. */
+const MAX_READS_AHEAD = 32;
+/** Reading ahead pauses while this much waits for the build to use it. */
+const MAX_UNUSED_FILES_AHEAD = 128;
+const MAX_UNUSED_LENGTH_AHEAD = 8 * 1024 * 1024;
+
+class SourceTooLongError extends RangeError {
+  constructor() {
+    super("A source file is too long to read in the background");
+  }
 }
 
 export class ProjectBoundaryViolationError extends TypeError {
@@ -205,12 +228,13 @@ async function resolveAuthorizedReadPath(
  * All host-backed reads use the authorized canonical path. Repeated consumers
  * (dependency discovery, bundling, and post-build rewriting) receive the same
  * immutable source bytes rather than reopening a path that may have changed.
- * `maxFileBytes` refuses a longer file before any of it is read.
+ * `maxFileBytes` refuses a longer file before any of it is read. `signal` ends
+ * reading ahead when the build runs out of time.
  */
 export async function createProjectSourceSnapshot(
   projectDir: string,
   adapter: RuntimeAdapter,
-  { maxFileBytes }: { maxFileBytes?: number } = {},
+  { maxFileBytes, signal: buildSignal }: { maxFileBytes?: number; signal?: AbortSignal } = {},
 ): Promise<ProjectSourceSnapshot> {
   const roots = await resolveProjectRoots(projectDir);
   const snapshots = new Map<string, Promise<string>>();
@@ -241,7 +265,7 @@ export async function createProjectSourceSnapshot(
    * The size of the file that reading `path` gives. Without a file of that name,
    * a hosted read takes one with another ending, which `stat` does not look for.
    */
-  async function sizeOf(path: string): Promise<number> {
+  async function sizeOf(path: string, signal?: AbortSignal): Promise<number> {
     const { fs } = adapter;
     const candidates = [path];
     if (isExtendedFSAdapter(fs)) {
@@ -249,6 +273,7 @@ export async function createProjectSourceSnapshot(
       candidates.push(...READ_OPERATION_EXTENSION_PRIORITY.map((extension) => stem + extension));
     }
     for (const candidate of candidates) {
+      signal?.throwIfAborted();
       try {
         const info = await fs.stat(candidate);
         if (!info.isDirectory) return info.size;
@@ -259,6 +284,82 @@ export async function createProjectSourceSnapshot(
     // The read reports what is missing.
     return 0;
   }
+
+  /**
+   * The signal only keeps a read from starting. Builds share their running reads,
+   * so none of them may end one.
+   */
+  async function readContents(readPath: string, signal?: AbortSignal): Promise<string> {
+    if (maxFileBytes !== undefined && await sizeOf(readPath, signal) > maxFileBytes) {
+      throw new SourceTooLongError();
+    }
+    signal?.throwIfAborted();
+    return await adapter.fs.readFile(readPath);
+  }
+
+  /** What was read ahead and the build has not used so far. */
+  const ahead = new Map<string, { contents: Promise<string>; length: number }>();
+  /** Walked by position: taking the first entry of a very long list is slow. */
+  const waitingAhead: string[] = [];
+  let nextAhead = 0;
+  const buildEnd = new AbortController();
+  let readersAhead = 0;
+  let unusedLength = 0;
+
+  const mayReadAhead = () =>
+    !buildEnd.signal.aborted && nextAhead < waitingAhead.length &&
+    ahead.size < MAX_UNUSED_FILES_AHEAD && unusedLength < MAX_UNUSED_LENGTH_AHEAD;
+
+  async function readWaitingAhead(): Promise<void> {
+    while (mayReadAhead()) {
+      const path = waitingAhead[nextAhead++]!;
+      if (files.has(path)) continue;
+      try {
+        const readPath = await resolveAuthorizedReadPath(path, roots);
+        if (buildEnd.signal.aborted || snapshots.has(readPath) || ahead.has(readPath)) continue;
+        const entry = { contents: readContents(readPath, buildEnd.signal), length: 0 };
+        ahead.set(readPath, entry);
+        const { length } = await entry.contents;
+        if (ahead.get(readPath) !== entry) continue;
+        entry.length = length;
+        unusedLength += length;
+      } catch {
+        /* expected: the build gets the same error if it asks for this file */
+      }
+    }
+  }
+
+  // The bundler calls plugins outside the request, see `locate`.
+  const startReadersAhead = wrapWithCurrentContext((): void => {
+    while (readersAhead < MAX_READS_AHEAD && mayReadAhead()) {
+      readersAhead++;
+      void readWaitingAhead().finally(() => readersAhead--);
+    }
+  });
+
+  function readAhead(paths: readonly string[]): void {
+    if (buildEnd.signal.aborted || !isVirtualFilesystem(adapter.fs)) return;
+    for (const path of paths) waitingAhead.push(pathHelper.resolve(path));
+    startReadersAhead();
+  }
+
+  /** The running or finished read of a file the build now uses. */
+  function takeReadAhead(readPath: string): Promise<string> | undefined {
+    const entry = ahead.get(readPath);
+    if (entry === undefined) return undefined;
+    ahead.delete(readPath);
+    unusedLength -= entry.length;
+    startReadersAhead();
+    return entry.contents;
+  }
+
+  function stopReadingAhead(): void {
+    buildEnd.abort();
+    waitingAhead.length = 0;
+    ahead.clear();
+  }
+  if (buildSignal?.aborted) stopReadingAhead();
+  else buildSignal?.addEventListener("abort", stopReadingAhead, { once: true });
 
   // A path is authorized once per build, so every use of it gets one file.
   function read(path: string): Promise<ProjectSourceFile> {
@@ -278,15 +379,14 @@ export async function createProjectSourceSnapshot(
     const readPath = authorized ?? await resolveAuthorizedReadPath(logicalPath, roots);
     let contents = snapshots.get(readPath);
     if (!contents) {
-      let tooLong: RangeError | undefined;
-      contents = recordFailure(async () => {
-        if (maxFileBytes !== undefined && await sizeOf(readPath) > maxFileBytes) {
-          refusedLongFile = true;
-          tooLong = new RangeError("A source file is too long to read in the background");
-          throw tooLong;
-        }
-        return await adapter.fs.readFile(readPath);
-      }, (error) => tooLong !== undefined && error === tooLong);
+      contents = recordFailure(
+        () => takeReadAhead(readPath) ?? readContents(readPath),
+        (error) => {
+          const tooLong = error instanceof SourceTooLongError;
+          if (tooLong) refusedLongFile = true;
+          return tooLong;
+        },
+      );
       snapshots.set(readPath, contents);
     }
 
@@ -451,6 +551,8 @@ export async function createProjectSourceSnapshot(
   return Object.freeze({
     read,
     locate,
+    readAhead,
+    stopReadingAhead,
     hasFailedRead: () => failedRead,
     hasRefusedLongFile: () => refusedLongFile,
     readTextFile: readText,
