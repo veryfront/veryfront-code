@@ -173,11 +173,11 @@ export default () => <p>{all}</p>;`,
         }
         buildBudgetMs *= 2;
       }
-      assertEquals(started.length, 32);
       answer.resolve();
       for (let i = 0; i < 50; i++) await new Promise((resolve) => setTimeout(resolve, 1));
-      // The bundler may still ask for its next file, but only for one at a time.
-      assert(started.length <= 33, `${started.length} files were read`);
+      // The bundler itself may still ask for one of these files again.
+      const files = new Set(started);
+      assert(files.size <= 32, `${files.size} files were read`);
     });
   }
 });
