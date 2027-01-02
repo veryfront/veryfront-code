@@ -4,7 +4,7 @@ import { agent } from "#veryfront/agent";
 import { parseAgUiSseResponse } from "#veryfront/agent/ag-ui/sse-parser.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { byteStream, dataLines, sseCases } from "#veryfront/testing/sse.test-helpers.ts";
+import { byteStream, dataLines, sseCases } from "../../tests/_helpers/sse.ts";
 import { createRuntimeAgentStreamResponse } from "./run-stream.ts";
 import { AgentRunSessionManager } from "./session-manager.ts";
 

@@ -1,7 +1,7 @@
 import fc from "npm:fast-check@4.11.1";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { dataLines, sseCases } from "#veryfront/testing/sse.test-helpers.ts";
+import { dataLines, sseCases } from "../../tests/_helpers/sse.ts";
 import { normalizeNewlines, normalizeSseChunk, splitSseFrames } from "./sse-frames.ts";
 
 describe("SSE frame text", () => {

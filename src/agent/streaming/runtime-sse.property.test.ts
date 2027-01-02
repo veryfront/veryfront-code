@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import fc from "npm:fast-check@4.11.1";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { byteStream, dataLines, sseCases } from "#veryfront/testing/sse.test-helpers.ts";
+import { byteStream, dataLines, sseCases } from "../../../tests/_helpers/sse.ts";
 import {
   observeRuntimeStream,
   withLocalChildExecution,

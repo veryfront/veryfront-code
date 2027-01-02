@@ -1,7 +1,7 @@
 import fc from "npm:fast-check@4.11.1";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { byteStream, dataLines, sseCases } from "#veryfront/testing/sse.test-helpers.ts";
+import { byteStream, dataLines, sseCases } from "../../../tests/_helpers/sse.ts";
 import { parseAgUiSseResponse } from "./sse-parser.ts";
 
 describe("AG-UI response summaries", () => {

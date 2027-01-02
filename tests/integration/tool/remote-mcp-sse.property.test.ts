@@ -3,7 +3,7 @@ import fc from "npm:fast-check@4.11.1";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { dataLines, sseCases } from "#veryfront/testing/sse.test-helpers.ts";
+import { dataLines, sseCases } from "../../_helpers/sse.ts";
 import { formatSSEEvent, formatSSEPrimingEvent, formatSSERetry } from "#veryfront/mcp/sse.ts";
 import { createRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 

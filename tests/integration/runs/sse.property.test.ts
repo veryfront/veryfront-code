@@ -3,7 +3,7 @@ import "#veryfront/events/test-setup.ts";
 import fc from "npm:fast-check@4.11.1";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { byteStream, dataLines, sseCases } from "#veryfront/testing/sse.test-helpers.ts";
+import { byteStream, dataLines, sseCases } from "../../_helpers/sse.ts";
 import { MAX_SSE_FRAME_CHARS } from "#veryfront/utils/sse-frames.ts";
 import { CANONICAL_V1_MAX_MEMBER_BYTES } from "#veryfront/events/canonical-v1/limits.ts";
 import { adaptManagedEvalRunStream } from "#veryfront/server/handlers/request/managed-eval-run-stream.ts";

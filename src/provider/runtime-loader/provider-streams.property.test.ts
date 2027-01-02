@@ -1,7 +1,7 @@
 import fc from "npm:fast-check@4.11.1";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { byteStream, dataLines, sseCases } from "#veryfront/testing/sse.test-helpers.ts";
+import { byteStream, dataLines, sseCases } from "../../../tests/_helpers/sse.ts";
 import { streamAnthropicCompatibleParts } from "../../../extensions/ext-llm-anthropic/src/anthropic-stream.ts";
 import { streamGoogleCompatibleParts } from "../../../extensions/ext-llm-google/src/google-stream.ts";
 import { streamOpenAICompatibleParts } from "../../../extensions/ext-llm-openai/src/openai-chat-stream.ts";
