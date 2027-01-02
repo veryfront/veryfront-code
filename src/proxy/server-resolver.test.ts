@@ -1297,6 +1297,24 @@ Deno.test("cached dedicated assignment resolution", async (t) => {
     }
   });
 
+  await t.step("a failed lookup does not delay the switch to the first server", async () => {
+    const { state, resolver } = createCached();
+    try {
+      state.answer = () => Response.json({ assignment: "starting", server: null });
+      assertEquals(await resolver.resolve("env"), null);
+      state.now = 1_000;
+      state.answer = fail;
+      assertEquals(await resolver.resolve("env"), null);
+      assertEquals(await resolver.resolve("env"), null);
+      assertEquals(state.calls, 2, "a failed lookup is not repeated at once");
+      state.now = 2_000;
+      state.answer = () => Response.json(running);
+      assertEquals(await resolver.resolve("env"), DEDICATED);
+    } finally {
+      resolver.close();
+    }
+  });
+
   await t.step("strict routing refuses while the first server starts", async () => {
     const resolver = new ServerResolver("https://api.example.com", "", "", 0, {
       requireAssignment: true,

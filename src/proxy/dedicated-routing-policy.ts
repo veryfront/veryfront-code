@@ -6,8 +6,10 @@ export const REQUIRE_DEDICATED_ROUTING_ENV = "VERYFRONT_REQUIRE_DEDICATED_ROUTIN
  *
  * - `off`: the shared renderer serves a project whose dedicated server cannot be used.
  * - `assigned`: a project with a dedicated server is served by that server or refused.
+ *   Until its first server has run once, the shared renderer serves it.
  *   Assignments are cached, and the last confirmed one is used while lookups fail.
- * - `strict`: as `assigned`, but every request looks up the current assignment.
+ * - `strict`: every request looks up the current assignment, and a project whose first
+ *   server is still starting is refused too.
  */
 export type DedicatedRoutingMode = "off" | "assigned" | "strict";
 
