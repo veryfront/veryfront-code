@@ -126,6 +126,7 @@ import { findAppRouterComponents } from "./isolated-app-router.ts";
 import {
   assertIsolatedRenderSupported,
   buildForLaterVisits,
+  isPageWorkerStarted,
   renderPageInProjectWorker,
 } from "./isolated-page-render.ts";
 import type {
@@ -1272,6 +1273,21 @@ export class RenderPipeline {
     };
   }
 
+  private async isTrialWorkerStarted(
+    pageInfo: EntityInfo,
+    options: RenderOptions,
+  ): Promise<boolean> {
+    try {
+      const { workerScope, sourceGeneration } = await this.resolveIsolatedDataWorkerIdentity(
+        options,
+      );
+      const { projectDir } = this.config;
+      return await isPageWorkerStarted({ pageInfo, projectDir, workerScope, sourceGeneration });
+    } catch {
+      return false; // expected: the try itself finds and reports what is wrong
+    }
+  }
+
   /**
    * Build a host-owned worker generation for raw local data modules.
    *
@@ -1545,7 +1561,10 @@ export class RenderPipeline {
         const page = this.preloadPageModules(pageInfo, cacheResult?.cachedModule, options, signal);
         return { layouts, page };
       };
-      const needsHost = !isolatedRender && (!trial || trial.isUnlikely);
+      // A try starts a missing worker and leaves the page to the host, which then
+      // loads it beside the data, as it does without a try.
+      const needsHost = !isolatedRender &&
+        (!trial || trial.isUnlikely || !await this.isTrialWorkerStarted(pageInfo, options));
       const earlyPreload = needsHost ? preloadOnHost() : undefined;
       // Nobody awaits it when the worker answers after all.
       if (trial) earlyPreload?.page.catch(() => {});

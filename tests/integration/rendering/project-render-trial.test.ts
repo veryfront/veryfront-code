@@ -219,6 +219,39 @@ export default () => <p>item {useRouter().params.id}</p>;\n`,
     });
   });
 
+  it("loads the page here beside its data while no worker has started", async () => {
+    const files = {
+      "pages/beside/layout.tsx": `${run("layout")}
+export default ({ children }) => <section>{children}</section>;\n`,
+      "pages/beside/page.tsx": `export const getServerData = () => ({ props: { value: "loaded" } });
+export default ({ value }) => <p>{value}</p>;\n`,
+    };
+    Deno.env.set("WORKER_ISOLATION_DATA", "1");
+    try {
+      await inStage("trial-beside", "trial", files, async ({ visit, outcomes }) => {
+        await __resetPoolForTests();
+        const pool = getWorkerPool();
+        const execute = pool.execute.bind(pool);
+        const isLoaded = () => (Reflect.get(globalThis, RUNS) ?? []).includes("layout");
+        const loadedBeside: boolean[] = [];
+        // The data ends once the layout is loaded here, or much later.
+        using _data = stub(pool, "execute", async (...args: Parameters<typeof execute>) => {
+          if (args[2].type === "fetch-data") {
+            const giveUpAt = Date.now() + 8_000;
+            while (!isLoaded() && Date.now() < giveUpAt) await sleep(10);
+            loadedBeside.push(isLoaded());
+          }
+          return await execute(...args);
+        });
+        await assertShown(await visit("/beside/page"), "loaded");
+        assert(loadedBeside.length > 0 && loadedBeside.every(Boolean), String(loadedBeside));
+        assertEquals(outcomes, ["pages/beside/page.tsx not-started starting"]);
+      });
+    } finally {
+      Deno.env.delete("WORKER_ISOLATION_DATA");
+    }
+  });
+
   it("renders a page here with the same data when it fails in the worker", async () => {
     const files = {
       "pages/fails.tsx": `export function getServerData() { ${
