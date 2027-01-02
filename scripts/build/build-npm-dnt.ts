@@ -510,6 +510,7 @@ for (const [specifier, name] of [
   ["veryfront/integrations", "executeRemoteIntegrationTool"],
   ["veryfront/mcp", "getMCPRegistry"],
   ["veryfront/oauth", "OAuthTokensSchema"],
+  ["veryfront/provider", "resolveVeryfrontCloudModelId"],
   ["veryfront/schedule", "discoverSchedules"],
   ["veryfront/security", "validatePathSync"],
   ["veryfront/task", "deriveTaskId"],

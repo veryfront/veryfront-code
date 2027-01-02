@@ -68,6 +68,7 @@ const REDUCED_ENTRY_POINTS = [
   "veryfront/eval",
   "veryfront/integrations",
   "veryfront/mcp",
+  "veryfront/provider",
   "veryfront/schedule",
   "veryfront/security",
   "veryfront/task",

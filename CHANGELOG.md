@@ -6,6 +6,41 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: `veryfront/provider` exports only the model registry and runtime types
+
+Replace imports of the 18 names below before you upgrade. Hosted projects
+can still import them.
+
+- Pass a full `provider/model` ID to `resolveModel`. To select the AI Gateway,
+  use `veryfront-cloud/provider/model`. Use a string for the model ID.
+- To find available models and the default deployment, use the
+  [AI Gateway model list](docs/guides/providers.md#call-the-ai-gateway-from-other-clients).
+  Omit the agent's model to use its default.
+- To prepare a runtime before streaming, replace `await ensureModelReady(model, signal)`
+  with `await model.prepare?.(signal)`.
+- The internal routing and thinking option helpers have no public replacement.
+
+Affected exports
+
+- `./provider#DEFAULT_VERYFRONT_CLOUD_MODEL_ID export-removed`
+- `./provider#ensureModelReady export-removed`
+- `./provider#getVeryfrontCloudProviderFromModelId export-removed`
+- `./provider#loadVeryfrontCloudModelCatalog export-removed`
+- `./provider#normalizeVeryfrontCloudModelId export-removed`
+- `./provider#resolveHostedVeryfrontCloudModelId export-removed`
+- `./provider#resolveVeryfrontCloudDefaultModelId export-removed`
+- `./provider#resolveVeryfrontCloudGatewayModelId export-removed`
+- `./provider#resolveVeryfrontCloudModelId export-removed`
+- `./provider#resolveVeryfrontCloudModelThinking export-removed`
+- `./provider#resolveVeryfrontCloudReasoningOption export-removed`
+- `./provider#resolveVeryfrontCloudThinkingProviderOptions export-removed`
+- `./provider#tryGetVeryfrontCloudProviderFromModelId export-removed`
+- `./provider#VERYFRONT_CLOUD_MODEL_PREFIX export-removed`
+- `./provider#VeryfrontCloudModelId export-removed`
+- `./provider#VeryfrontCloudModelThinkingConfig export-removed`
+- `./provider#VeryfrontCloudProviderId export-removed`
+- `./provider#VeryfrontCloudRuntimeModelId export-removed`
+
 ### Added: Sandbox command results report workspace warnings
 
 `CommandResult`, `CommandStreamEvent` and `BackgroundCommandOutput` carry the
