@@ -80,6 +80,47 @@ describe("runtime step request", () => {
     assertEquals(request.baseSystemPrompt, "You are helpful.");
   });
 
+  it("reminds the provider of recent proxy functions without persisting or expanding schemas", () => {
+    const request = input();
+    request.baseSystemPrompt = withRuntimeToolInventory("Helpful.", []);
+    const tools = Array.from({ length: 11 }, (_, i) => ({
+      name: `lookup_${i}`,
+      description: "Look up a value",
+      parameters: {
+        type: "object" as const,
+        properties: { id: { type: "string", default: "private-default" } },
+        required: ["id"],
+      },
+    }));
+    const restoredToolNames = [...tools.map((tool) => tool.name), "invoke_agent", "unloaded"];
+    const state = createToolExposureState(restoredToolNames);
+    state.restoredToolNames = restoredToolNames;
+    request.plan = createToolExposurePlan({
+      authorized: [
+        ...tools,
+        { ...tools[0]!, name: "invoke_agent" },
+        { ...tools[0]!, name: "unloaded" },
+      ],
+      mode: "proxy",
+      state,
+    });
+    request.plan.loadedToolNames.delete("unloaded");
+    const result = assembleRuntimeStepRequest(request);
+    const prompt = JSON.stringify(result.providerSystemPrompt);
+    assertMatch(prompt, /veryfront__tool_call.*without another search/);
+    assertMatch(prompt, /lookup_10\(id: string\).*lookup_1\(id: string\)/);
+    assertEquals(prompt.includes("lookup_0("), false);
+    assertEquals(prompt.includes("invoke_agent("), false);
+    assertEquals(prompt.includes("unloaded("), false);
+    assertEquals(prompt.includes("private-default"), false);
+    assertEquals(JSON.stringify(result.systemPrompt).includes("lookup_10("), false);
+    assertEquals(Object.keys(result.runtimeTools ?? {}).sort(), [
+      "invoke_agent",
+      "veryfront__tool_call",
+      "veryfront__tool_search",
+    ]);
+  });
+
   it("adds the result reader for a proxied step and keeps it in runtime tools", () => {
     const request = input();
     request.plan.proxy = true;

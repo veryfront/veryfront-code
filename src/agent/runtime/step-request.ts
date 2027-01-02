@@ -25,7 +25,12 @@ import {
   withDeferredToolGroups,
   withRuntimeToolInventory,
 } from "./tool-inventory.ts";
-import { TOOL_SEARCH_TOOL_NAME, type ToolExposurePlan } from "./tool-exposure.ts";
+import { withRestoredProxyTools } from "./tool-proxy-guidance.ts";
+import {
+  TOOL_CALL_TOOL_NAME,
+  TOOL_SEARCH_TOOL_NAME,
+  type ToolExposurePlan,
+} from "./tool-exposure.ts";
 import type { ToolResultContext } from "./tool-result-context.ts";
 import { startupModelTools } from "./startup-model-tools.ts";
 
@@ -141,7 +146,12 @@ export function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
     tools,
     runtimeTools,
     systemPrompt,
-    providerSystemPrompt: withAgentRunRuntimeContext(providerPrompt, input.runRuntimeContext),
+    providerSystemPrompt: withAgentRunRuntimeContext(
+      runtimeTools && ObjectHasOwn(runtimeTools, TOOL_CALL_TOOL_NAME)
+        ? withRestoredProxyTools(providerPrompt, input.plan)
+        : providerPrompt,
+      input.runRuntimeContext,
+    ),
     // A server-local runtime fetches attachments from this machine, where a
     // loopback or private-network URL resolves; only a remote provider needs
     // the URL to be reachable from the internet.

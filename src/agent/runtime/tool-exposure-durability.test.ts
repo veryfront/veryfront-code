@@ -8,6 +8,7 @@ import { tool } from "#veryfront/tool";
 import { agent } from "../index.ts";
 import type { AgentConfig } from "../types.ts";
 import { scriptedModel } from "./model-runtime.test-helpers.ts";
+import { flattenSystemInstructions, withRuntimeToolInventory } from "./tool-inventory.ts";
 import type { RuntimeToolFilterConfig } from "./runtime-tool-config.ts";
 import type { ToolExposureCheckpoint } from "./tool-exposure.ts";
 
@@ -355,7 +356,7 @@ for (const mode of ["generate", "stream"] as const) {
       await runRuntime(mode, {
         id: "proxy-restored",
         model: "hosted/proxy-restored",
-        system: "Use tools.",
+        system: flattenSystemInstructions(withRuntimeToolInventory("Use tools.", [])),
         skills: false,
         tools: granted
           ? { get_release: releaseTool(() => executed++) }
@@ -366,6 +367,9 @@ for (const mode of ["generate", "stream"] as const) {
         resolveModelTransport: () => ({ model }),
       });
       assertEquals(executed, granted ? 1 : 0);
+      const firstPrompt = model.systemPrompts()[0] ?? "";
+      assertEquals(firstPrompt.includes("get_release()"), granted);
+      if (!granted) assertEquals(firstPrompt.includes("get_release"), false);
     }
   });
 }

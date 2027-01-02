@@ -217,6 +217,8 @@ const ReflectOwnKeys = Reflect.ownKeys;
 
 /** Run-local mutable exposure state. Create a new state for every child run. */
 export type ToolExposureState = {
+  /** Checkpoint order at invocation start, independent of searches during this run. */
+  restoredToolNames?: readonly string[];
   loadedToolNames: Set<string>;
 };
 
@@ -224,6 +226,7 @@ export type ToolExposureState = {
 export type ToolExposurePlan = {
   /** Keep discovered schemas server-side; only the call envelope is model-facing. */
   proxy?: boolean;
+  restoredToolNames?: readonly string[];
   /** Provider-native tools still consume direct schema slots in proxy mode. */
   maxProxyNativeTools?: number;
   authorized: ToolDefinition[];
@@ -1909,6 +1912,7 @@ export function createToolExposurePlan(input: {
     ...(input.mode === "proxy"
       ? {
         proxy: true,
+        restoredToolNames: input.state.restoredToolNames,
         ...(input.maxVisibleTools === undefined ? {} : {
           maxProxyNativeTools: Math.max(0, input.maxVisibleTools - 2 - bootstrapCount),
         }),
