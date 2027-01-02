@@ -81,6 +81,7 @@ describe("host-private tool test integration caller", () => {
         Error,
         "Tool test integration call refused",
       );
+      assert(error instanceof Error);
       assert(!error.message.includes(grant));
       assertEquals(error.cause, undefined);
     });
