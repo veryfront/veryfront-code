@@ -28,6 +28,7 @@ import { getHttpBundleCacheDir, getMdxEsmCacheDir } from "#veryfront/utils/cache
 import { cacheHttpImportsToLocal } from "../../../esm/http-cache.ts";
 import { loadImportMap } from "#veryfront/modules/import-map/index.ts";
 import { getReactImportMap } from "../../../import-rewriter/url-builder.ts";
+import { findMissingFrameworkBundlePaths } from "../../../shared/framework-bundle-paths.ts";
 import { findRelativeImports } from "./import-finder.ts";
 import {
   resolveRelativeFrameworkImport,
@@ -552,9 +553,12 @@ async function transformFrameworkCodeUncoalesced(
   );
   const cached = frameworkFileCache.get(transformKey);
   if (cached) {
-    // Validate cached code - reject cycle placeholders and unresolved imports
-    if (isCyclePlaceholder(cached)) {
-      logger.debug(`${LOG_PREFIX} Cache contains cycle placeholder, invalidating`, {
+    // A cached parent can outlive the framework files its imports point to.
+    if (
+      isCyclePlaceholder(cached) ||
+      (await findMissingFrameworkBundlePaths(cached, (path) => ctx.fs.exists(path))).length > 0
+    ) {
+      logger.debug(`${LOG_PREFIX} Invalidating stale framework transform`, {
         sourcePath: sourcePath.slice(-60),
       });
       frameworkFileCache.delete(transformKey);
