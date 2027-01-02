@@ -66,28 +66,33 @@ export function toChatParts(message: ConversationMessage): ChatPart[] {
           mediaType: part.media_type,
           title: part.title ?? part.source_id,
         }];
-      case "tool_call": {
-        const call = {
-          type: `tool-${part.name}`,
-          toolCallId: part.id,
-          toolName: part.name,
-          input: toRecord(part.input),
-        };
-        const result = results.get(part.id);
-        if (result && result.is_error !== true) {
-          return [{ ...call, state: "output-available", output: result.output ?? null }];
-        }
-        if (!result && running) return [{ ...call, state: "input-available" }];
-        // A model refuses a history in which a call has no result.
-        const errorText = !result
-          ? "The tool call was stopped"
-          : typeof result.output === "string"
-          ? result.output
-          : JSON.stringify(result.output ?? "Tool error");
-        return [{ ...call, state: "output-error", errorText }];
-      }
+      case "tool_call":
+        return [toToolPart(part, results.get(part.id), running)];
       default:
         return [];
     }
   });
+}
+
+function toToolPart(
+  part: ChatPart,
+  result: Record<string, unknown> | undefined,
+  running: boolean,
+): ChatPart {
+  const call = {
+    type: `tool-${part.name}`,
+    toolCallId: part.id,
+    toolName: part.name,
+    input: toRecord(part.input),
+  };
+  if (!result) {
+    return running
+      ? { ...call, state: "input-available" }
+      // A model refuses a history in which a call has no result.
+      : { ...call, state: "output-error", errorText: "The tool call was stopped" };
+  }
+  const output = result.output ?? null;
+  if (result.is_error !== true) return { ...call, state: "output-available", output };
+  const errorText = typeof output === "string" ? output : JSON.stringify(output ?? "Tool error");
+  return { ...call, state: "output-error", errorText };
 }

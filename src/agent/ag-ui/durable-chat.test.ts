@@ -76,7 +76,10 @@ async function withServer(
       owner,
     });
   let owner = "";
-  runtime.createChatBackend = (next) => backendOf(owner = next);
+  runtime.createChatBackend = (next) => {
+    owner = next;
+    return backendOf(owner);
+  };
   runtime.stopRun = async (runId) => await running.get(runId)?.finish("cancelled");
   runtime.admit = async ({ stored, signal }) => {
     assert(stored, "the route must name the stored message");

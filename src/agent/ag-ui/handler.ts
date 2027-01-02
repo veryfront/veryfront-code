@@ -1378,6 +1378,105 @@ export function createLocalEvalHandler(config: AgUiHandlerConfigWithAgent) {
   return buildAgUiHandler("eval", config);
 }
 
+/** Answer a request for a resolved agent. `routeContext` carries the verified user of the route. */
+async function answerAgUiRequest(
+  audience: "client" | "eval",
+  agent: Agent,
+  request: Request,
+  options: AgUiHandlerOptions | undefined,
+  routeContext: unknown,
+): Promise<Response> {
+  try {
+    if (options?.durable && request.method !== "POST") {
+      return await manageDurableChat(request, routeContext, agent.id);
+    }
+    checkAgentCanStart(agent);
+    if (isAgentCheckRequest(request)) {
+      return new Response(null, {
+        status: 204,
+        headers: { [AGENT_CHECK_ID_HEADER]: encodeURIComponent(agent.id) },
+      });
+    }
+    const parsed = await parseAgUiRequestOrError(request);
+    if (isResponseLike(parsed)) {
+      return parsed;
+    }
+
+    const error = getModelOverrideError(agent.config, parsed.model);
+    if (error) return Response.json({ error }, { status: 403 });
+
+    return await runAgUiRequest(audience, agent, parsed, request, options, routeContext);
+  } catch (error) {
+    return createAgUiRequestErrorResponse(error);
+  }
+}
+
+async function manageDurableChat(
+  request: Request,
+  routeContext: unknown,
+  agentId: string,
+): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "DELETE") {
+    return Response.json({ error: "Method not allowed" }, {
+      status: 405,
+      headers: { Allow: "GET, POST, DELETE" },
+    });
+  }
+  const chat = await openDurableChat(request, routeContext);
+  return isResponseLike(chat) ? chat : await chat.manage(request, agentId);
+}
+
+async function runAgUiRequest(
+  audience: "client" | "eval",
+  agent: Agent,
+  parsed: AgUiRequest,
+  request: Request,
+  options: AgUiHandlerOptions | undefined,
+  routeContext: unknown,
+): Promise<Response> {
+  if (parsed.tools.length > 0 && !options?.durable) {
+    const rejection = checkInjectedAgUiRequest(options);
+    if (rejection) return rejection;
+
+    const context = typeof options?.context === "function"
+      ? await options.context(request)
+      : options?.context ?? {};
+
+    return await createAgUiInjectedToolsStreamResponse(
+      agent,
+      parsed,
+      request,
+      context,
+      options!.sessionManager!,
+      {
+        beforeStream: options?.beforeStream,
+        onComplete: options?.onComplete,
+        runtimeRestrictions: options?.runtimeRestrictions,
+      },
+    );
+  }
+
+  const context = typeof options?.context === "function"
+    ? await options.context(request)
+    : options?.context ?? {};
+
+  const stream = (input: AgUiRequest, stored?: StoredChatInput) =>
+    createAgUiDirectStreamResponse(
+      audience,
+      agent,
+      input,
+      request,
+      context,
+      options?.beforeStream,
+      options?.onComplete,
+      options?.runtimeRestrictions,
+      stored,
+    );
+  if (!options?.durable) return await stream(parsed);
+  const chat = await openDurableChat(request, routeContext);
+  return isResponseLike(chat) ? chat : await chat.send(parsed, stream);
+}
+
 function buildAgUiHandler(
   audience: "client" | "eval",
   agentIdOrConfig?: string | AgUiHandlerConfigWithAgent | AgUiHandlerOptions,
@@ -1472,81 +1571,7 @@ function buildAgUiHandler(
       return Response.json({ error: "Agent not found" }, { status: 404 });
     }
 
-    if (options?.durable && applicationRequest.method !== "POST") {
-      if (!["GET", "DELETE"].includes(applicationRequest.method)) {
-        return Response.json({ error: "Method not allowed" }, {
-          status: 405,
-          headers: { Allow: "GET, POST, DELETE" },
-        });
-      }
-      try {
-        const chat = await openDurableChat(applicationRequest, routeContext ?? requestOrCtx);
-        return isResponseLike(chat) ? chat : await chat.manage(applicationRequest, agent.id);
-      } catch (error) {
-        return createAgUiRequestErrorResponse(error);
-      }
-    }
-
-    try {
-      checkAgentCanStart(agent);
-      if (isAgentCheckRequest(applicationRequest)) {
-        return new Response(null, {
-          status: 204,
-          headers: { [AGENT_CHECK_ID_HEADER]: encodeURIComponent(agent.id) },
-        });
-      }
-      const parsed = await parseAgUiRequestOrError(applicationRequest);
-      if (isResponseLike(parsed)) {
-        return parsed;
-      }
-
-      const error = getModelOverrideError(agent.config, parsed.model);
-      if (error) return Response.json({ error }, { status: 403 });
-
-      if (parsed.tools.length > 0 && !options?.durable) {
-        const rejection = checkInjectedAgUiRequest(options);
-        if (rejection) return rejection;
-
-        const context = typeof options?.context === "function"
-          ? await options.context(applicationRequest)
-          : options?.context ?? {};
-
-        return await createAgUiInjectedToolsStreamResponse(
-          agent,
-          parsed,
-          applicationRequest,
-          context,
-          options!.sessionManager!,
-          {
-            beforeStream: options?.beforeStream,
-            onComplete: options?.onComplete,
-            runtimeRestrictions: options?.runtimeRestrictions,
-          },
-        );
-      }
-
-      const context = typeof options?.context === "function"
-        ? await options.context(applicationRequest)
-        : options?.context ?? {};
-
-      const agentToRun = agent;
-      const stream = (input: AgUiRequest, stored?: StoredChatInput) =>
-        createAgUiDirectStreamResponse(
-          audience,
-          agentToRun,
-          input,
-          applicationRequest,
-          context,
-          options?.beforeStream,
-          options?.onComplete,
-          options?.runtimeRestrictions,
-          stored,
-        );
-      if (!options?.durable) return await stream(parsed);
-      const chat = await openDurableChat(applicationRequest, routeContext ?? requestOrCtx);
-      return isResponseLike(chat) ? chat : await chat.send(parsed, stream);
-    } catch (error) {
-      return createAgUiRequestErrorResponse(error);
-    }
+    const routeInput = routeContext ?? requestOrCtx;
+    return await answerAgUiRequest(audience, agent, applicationRequest, options, routeInput);
   };
 }

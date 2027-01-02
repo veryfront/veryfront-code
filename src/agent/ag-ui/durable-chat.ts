@@ -384,19 +384,19 @@ function toBrowserEvent(
   }
   const name = REPLAYED_EVENTS.get(payload.type);
   if (!name) return undefined;
-  // Stored text events can omit fields that a live event has.
-  const defaults = name.startsWith("TextMessage")
-    ? { contentId: payload.messageId, role: "assistant" }
-    : name === "ReasoningMessageStart"
-    ? { role: "reasoning" }
-    : {};
   try {
-    return formatStandardAgUiEvent(name, { ...defaults, ...payload }, run);
+    return formatStandardAgUiEvent(name, { ...defaultsOf(name, payload), ...payload }, run);
   } catch (error) {
     // The API removes the content of a private event and keeps its type.
     agentLogger.debug("A stored event without its content was not replayed", { name, error });
     return undefined;
   }
+}
+
+/** Stored text events can omit fields that a live event has. */
+function defaultsOf(name: string, payload: Record<string, unknown>): Record<string, unknown> {
+  if (name.startsWith("TextMessage")) return { contentId: payload.messageId, role: "assistant" };
+  return name === "ReasoningMessageStart" ? { role: "reasoning" } : {};
 }
 
 function refuseBusy(threadId: string, runId?: string): Response {
