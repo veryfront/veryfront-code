@@ -34,6 +34,7 @@ import {
   resolveRootBundledExtensionSourcePath,
   resolveVeryfrontSourcePath,
 } from "./path-resolver.ts";
+import { getOriginalFrameworkSourcePath } from "#veryfront/platform/compat/framework-source-resolver.ts";
 import { ROOT_BUNDLED_EXTENSION_SOURCES } from "#veryfront/extensions/root-bundled-sources.ts";
 import { resolveVeryfrontModuleTarget } from "../../../veryfront-module-urls.ts";
 import {
@@ -114,13 +115,14 @@ export async function restoreRootBundledSourceSpecifiers(
     typescript: join(frameworkRoot, entry),
     javascript: join(frameworkRoot, entry.replace(/\.ts$/, ".js")),
   }));
+  const originalPath = getOriginalFrameworkSourcePath(sourcePath);
   const isExtensionEntry = entries.some((entry) =>
-    sourcePath === entry.typescript || sourcePath === entry.javascript
+    originalPath === entry.typescript || originalPath === entry.javascript
   );
-  if (!isExtensionEntry && !isWithinDirectory(coreRoot, sourcePath)) return content;
+  if (!isExtensionEntry && !isWithinDirectory(coreRoot, originalPath)) return content;
   return await replaceSpecifiers(content, (specifier) => {
     if (!specifier.startsWith("./") && !specifier.startsWith("../")) return null;
-    const target = join(dirname(sourcePath), specifier);
+    const target = join(dirname(originalPath), specifier);
     const extension = entries.find((entry) =>
       target === entry.typescript || target === entry.javascript
     );

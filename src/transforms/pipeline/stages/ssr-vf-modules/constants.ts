@@ -7,10 +7,10 @@ import { join } from "#veryfront/compat/path/index.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import type { TransformProgressListener } from "#veryfront/transforms/progress.ts";
 import type { ImportMapConfig } from "#veryfront/modules/import-map/types.ts";
+import { prefersEmbeddedFrameworkSources } from "#veryfront/platform/compat/framework-source-resolver.ts";
 import { getFrameworkRootFromMeta } from "#veryfront/platform/compat/vfs-paths.ts";
 import { Singleflight } from "#veryfront/utils/singleflight.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
-import { isCompiledBinary } from "#veryfront/utils/platform.ts";
 import { fnv1aHash, hashCodeHex } from "#veryfront/utils/hash-utils.ts";
 import denoConfig from "#deno-config" with { type: "json" };
 
@@ -51,12 +51,12 @@ export const EMBEDDED_SRC_DIR = join(RUNTIME_FRAMEWORK_ROOT, "dist", "framework-
  * Deno compile exposes imported `src/` files through its virtual filesystem,
  * but those copies may already contain compile-time import-map rewrites. Using
  * them as transform input can pin framework components to the build's React
- * version instead of the project's version. Compiled binaries therefore use
- * the pristine `.src` assets first. Source checkouts keep live `src/` files
+ * version instead of the project's version. Compiled binaries and the npm
+ * package therefore use the pristine `.src` assets first. Source checkouts keep live `src/` files
  * first so local edits cannot be shadowed by stale generated assets.
  */
 export function getFrameworkLookups(
-  compiled = isCompiledBinary(),
+  compiled = prefersEmbeddedFrameworkSources(),
 ): Array<[prefix: string, frameworkDir: string]> {
   const source: [string, string] = ["_veryfront/", join(FRAMEWORK_ROOT, "src")];
   const embedded: [string, string] = ["_veryfront/", EMBEDDED_SRC_DIR];
