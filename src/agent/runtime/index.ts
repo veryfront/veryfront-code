@@ -164,7 +164,7 @@ import {
   readStreamMasking,
 } from "#veryfront/agent/agent-security-config.ts";
 import { isStreamMasked, withStreamMasking } from "./stream-masking-scope.ts";
-import { recallMemorySlots } from "./memory-slots.ts";
+import { isMemorySlotProjection, recallMemorySlots } from "./memory-slots.ts";
 import { beginMemoryTransaction } from "#veryfront/agent/memory/memory.ts";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { serverLogger } from "#veryfront/utils";
@@ -885,13 +885,19 @@ type RuntimeStepState = {
   context?: Record<string, unknown>;
 };
 
+function checkpointMessages(messages: Message[]): Message[] {
+  return messages[0] && isMemorySlotProjection(messages[0])
+    ? slicePrivateArray(messages, 1)
+    : messages;
+}
+
 /** Preserve per-assistant replay identity rather than the external response aggregate ID. */
 function createRecoveryBoundary(
   messages: Message[],
   toolExposureCheckpoint: ToolExposureCheckpoint,
 ): AgentRuntimeRecoveryBoundary {
   const replay: ProviderReplayCheckpoint[] = [];
-  const canonicalMessages = mapPrivateArray(messages, (message) => {
+  const canonicalMessages = mapPrivateArray(checkpointMessages(messages), (message) => {
     if (message.role === "assistant") {
       const state = createProviderReplayCheckpointEmissionState({ messageId: message.id });
       // Recovery retains native metadata even when the provider emitted only text.
@@ -1392,7 +1398,14 @@ export class AgentRuntime {
         const slots = (await transaction)?.slots;
         if (!slots) return response;
         if (response.status === "completed" && !signal?.aborted) {
-          await runProjectAgentCode(() => slots.capture(response.text));
+          try {
+            const validate = getTurnMessageProjectionValidator(context) ??
+              getTurnInputValidator(context);
+            await runProjectAgentCode(() => slots.capture(response.text, validate));
+          } catch {
+            // The reply is committed. Retrying the turn would duplicate it in history.
+            logger.warn("Could not save a memory slot for the completed turn");
+          }
         }
         // Clients may replay the response transcript as the next turn's history.
         const recalledId = slots.message?.id;
@@ -3698,22 +3711,26 @@ export class AgentRuntime {
       });
     }
     const toolCalls: ToolCall[] = checkpoint?.toolCalls ?? [];
-    const currentMessages = mapPrivateArray(checkpoint?.messages ?? messages, (message) => message);
+    const restored = mapPrivateArray(checkpoint?.messages ?? messages, (message) => message);
     const runtimeGeneratedMessageIds = createPrivateSet(
       checkpoint?.runtimeGeneratedMessageIds ?? [],
     );
-    mapPrivateArray(currentMessages, (message) => {
+    mapPrivateArray(restored, (message) => {
       if (runtimeGeneratedMessageIds.has(message.id)) markRuntimeGeneratedUserMessage(message);
       return message;
     });
-    // A tool that failed for good before the pause stays refused after it.
-    this.#permanentToolFailuresFor(currentMessages).restore(checkpoint?.permanentToolFailures);
     // JSON checkpoints drop in-memory trust markers; restore only the runtime-recorded results.
     restoreTrustedSkillLoadResultsFromPauseCheckpoint(
-      currentMessages,
+      restored,
       checkpoint?.trustedSkillLoadResultIds,
       checkpoint?.trustedSkillLoadResultRefs,
     );
+    // Restore indexed skill references before adding this execution's fresh projection.
+    const currentMessages = checkpoint && messages[0] && isMemorySlotProjection(messages[0])
+      ? concatPrivateArrays([messages[0]], restored)
+      : restored;
+    // A tool that failed for good before the pause stays refused after it.
+    this.#permanentToolFailuresFor(currentMessages).restore(checkpoint?.permanentToolFailures);
     applyProviderReplayCheckpointsToMessages(
       currentMessages,
       getRuntimeProviderReplayCheckpoints(this.config),
@@ -3788,10 +3805,13 @@ export class AgentRuntime {
       ? startsUserTurn(currentMessages)
       : checkpoint.searchFirstPending === true;
 
-    const buildRecoveryContinuation = (nextStep: number) => ({
+    const buildRecoveryContinuation = (
+      nextStep: number,
+      savedMessages = checkpointMessages(currentMessages),
+    ) => ({
       version: 1,
       nextStep,
-      messages: currentMessages,
+      messages: savedMessages,
       toolCalls,
       usage: totalUsage,
       latestAssistantText,
@@ -3805,9 +3825,9 @@ export class AgentRuntime {
       activeSkillDelegationOverrides: skillState.activeSkillDelegationOverrides,
       // Omitted when empty so checkpoints without trusted loads keep the prior shape.
       ...(() => {
-        const ids = getTrustedSkillLoadResultIds(currentMessages);
-        if (hasAmbiguousTrustedSkillLoadResultIds(currentMessages)) {
-          return { trustedSkillLoadResultRefs: getTrustedSkillLoadResultRefs(currentMessages) };
+        const ids = getTrustedSkillLoadResultIds(savedMessages);
+        if (hasAmbiguousTrustedSkillLoadResultIds(savedMessages)) {
+          return { trustedSkillLoadResultRefs: getTrustedSkillLoadResultRefs(savedMessages) };
         }
         return ids.length > 0 ? { trustedSkillLoadResultIds: ids } : {};
       })(),
@@ -3817,7 +3837,7 @@ export class AgentRuntime {
       interruptedLocalToolBatchRecoveryText,
       providerMetadata: mapPrivateArray(
         filterPrivateArray(
-          currentMessages,
+          savedMessages,
           (message) => readAttachedProviderMetadata(message) !== undefined,
         ),
         (message) => ({
@@ -3826,7 +3846,7 @@ export class AgentRuntime {
         }),
       ),
       runtimeGeneratedMessageIds: mapPrivateArray(
-        filterPrivateArray(currentMessages, isRuntimeGeneratedUserMessage),
+        filterPrivateArray(savedMessages, isRuntimeGeneratedUserMessage),
         (message) => message.id,
       ),
       ...(() => {

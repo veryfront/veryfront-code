@@ -159,6 +159,18 @@ Return a named value to write or `undefined` to keep the current values.
 Omit `capture` for read-only access. Omit `slots` or set `memory.enabled` to
 `false` to disable both hooks.
 
+A resumed stream reads the current values. The runtime keeps the recalled
+message out of conversation history, pause checkpoints and response messages.
+
+The agent checks a proposed update with its input validator before writing.
+If validation rejects the update, the previous value stays in place. If
+capture or storage fails, the agent logs a warning and returns the completed
+reply. Wait for the reply or consume the full stream before starting a turn
+that depends on the update. Overlapping turns can read earlier values.
+
+If a value written directly to the provider fails input validation on recall,
+the turn stops before inference. Delete or replace that value before retrying.
+
 `InMemorySlotProvider` keeps values in one process for the lifetime of the
 provider. Use `provider.read(scope, name)` to read a value and
 `provider.write(scope, { name, value })` to set or replace it.
