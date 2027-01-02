@@ -1,3 +1,4 @@
+import { normalizeSseChunk } from "#veryfront/utils/sse-frames.ts";
 import { isRecord } from "#veryfront/chat/conversation.ts";
 import { safeJsonParse } from "#veryfront/chat/provider-errors.ts";
 import { nativeRunEventStoredTypesByWireName, nativeRunEventTypes } from "./native-run-events.ts";
@@ -300,6 +301,7 @@ export async function parseAgUiSseResponse(
   } else {
     const reader = response.body.getReader();
     let buffer = "";
+    const normalization = { pendingCR: false };
 
     // try/finally so an error/abort mid-read still releases the reader lock;
     // otherwise the underlying ReadableStream stays locked and the response
@@ -307,19 +309,13 @@ export async function parseAgUiSseResponse(
     try {
       while (true) {
         const result = await reader.read();
-        if (result.done) {
-          const tail = decoder.decode();
-          if (tail.length > 0) {
-            rawChunks.push(tail);
-            buffer += tail;
-          }
-          break;
-        }
-
-        const decoded = decoder.decode(result.value, { stream: true });
+        const decoded = result.done
+          ? decoder.decode()
+          : decoder.decode(result.value, { stream: true });
         rawChunks.push(decoded);
-        buffer += decoded;
+        buffer += normalizeSseChunk(decoded, result.done, normalization);
         buffer = consumeSseBuffer(run, buffer, options, state);
+        if (result.done) break;
       }
     } finally {
       reader.releaseLock();
