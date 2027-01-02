@@ -1064,6 +1064,10 @@ function createCancelableOpenAIProviderStream(
 // Public factory functions
 // ---------------------------------------------------------------------------
 
+function recoverTruncatedToolInputs(options: OpenAICompatibleLanguageOptions): boolean {
+  return Object.getOwnPropertyDescriptor(options, "recoverTruncatedToolInputs")?.value === true;
+}
+
 export function createOpenAIModelRuntime(
   config: OpenAIRuntimeConfig,
   modelId: string,
@@ -1147,7 +1151,10 @@ export function createOpenAIModelRuntime(
         const drained = warnings.drain();
         return {
           stream: createCancelableOpenAIProviderStream(
-            streamOpenAICompatibleParts(responseStream, responseContext),
+            streamOpenAICompatibleParts(responseStream, {
+              ...responseContext,
+              recoverTruncatedToolInputs: recoverTruncatedToolInputs(options),
+            }),
             providerAbortScope.controller,
             providerAbortScope.dispose,
           ),
@@ -1308,6 +1315,7 @@ export function createOpenAIResponsesRuntime(
                   ...responseContext,
                   webSearchToolName,
                   preserveRawOutputItems: true,
+                  recoverTruncatedToolInputs: recoverTruncatedToolInputs(options),
                 })
               ) {
                 yielded = true;

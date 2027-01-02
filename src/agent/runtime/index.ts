@@ -2852,6 +2852,7 @@ export class AgentRuntime {
               tools: runtimeTools,
               experimental_repairToolCall: repairToolCall,
               maxOutputTokens,
+              maxStepOutputTokens: this.config.maxStepOutputTokens,
               ...(temperature === undefined ? {} : { temperature }),
               ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
                 firstCallOfUserTurn: searchFirstTurn && step === 0,
@@ -4506,6 +4507,7 @@ export class AgentRuntime {
             tools: runtimeTools,
             experimental_repairToolCall: repairToolCall,
             maxOutputTokens,
+            maxStepOutputTokens: this.config.maxStepOutputTokens,
             ...(temperature === undefined ? {} : { temperature }),
             ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
               firstCallOfUserTurn,

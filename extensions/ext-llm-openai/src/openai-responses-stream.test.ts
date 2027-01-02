@@ -60,6 +60,7 @@ async function collectParts(
     providerLabel?: string;
     webSearchToolName?: string;
     preserveRawOutputItems?: boolean;
+    recoverTruncatedToolInputs?: boolean;
   },
 ): Promise<unknown[]> {
   const parts: unknown[] = [];
@@ -2034,6 +2035,42 @@ describe("ext-llm-openai/openai-responses-stream", () => {
       ].join("")));
       assertEquals(parts.filter((p) => (p as { type: string }).type === "tool-result").length, 1);
     }
+  });
+
+  it("only recovers unfinished local calls for an opted-in max output terminal", async () => {
+    const call = { id: "fc_1", type: "function_call", call_id: "call_1", name: "lookup" };
+    const stream = (reason: string) =>
+      streamFromText([
+        data({ type: "response.output_item.added", item: call }),
+        data({ type: "response.function_call_arguments.delta", item_id: call.id, delta: "{" }),
+        data({
+          type: "response.incomplete",
+          response: { status: "incomplete", incomplete_details: { reason } },
+        }),
+      ].join(""));
+    const context = { recoverTruncatedToolInputs: true, preserveRawOutputItems: true };
+    await assertRejects(
+      () => collectParts(stream("content_filter"), context),
+      ProviderStreamProtocolError,
+    );
+    await assertRejects(
+      () => collectParts(stream("max_output_tokens")),
+      ProviderStreamProtocolError,
+    );
+    const parts = await collectParts(stream("max_output_tokens"), context);
+    assertEquals(parts.map((p) => (p as { type: string }).type), [
+      "tool-input-start",
+      "tool-input-delta",
+      "tool-result",
+      "finish",
+    ]);
+    assertEquals(parts.at(-1), {
+      type: "finish",
+      finishReason: { unified: "tool-calls", raw: "incomplete" },
+      providerMetadata: {
+        openai: { rawResponseOutputItems: [{ ...call, status: "incomplete", arguments: "{}" }] },
+      },
+    });
   });
 
   it("rejects conflicting deltas and incomplete calls even with malformed JSON", async () => {

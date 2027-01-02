@@ -1,3 +1,5 @@
+import { ProviderOutputTruncatedError } from "#veryfront/provider/runtime-loader/provider-http.ts";
+import { createStreamedToolInputLimit } from "./streamed-tool-input-limit.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import { privateTextToLowerCase } from "#veryfront/security/private-text.ts";
@@ -131,6 +133,7 @@ type GenerateTextOptions = {
   messages: TextGenerationRuntimeMessage[];
   tools?: RuntimeToolSet;
   experimental_repairToolCall?: RuntimeToolCallRepairFunction;
+  maxStepOutputTokens?: number;
   maxOutputTokens?: number;
   temperature?: number;
   topP?: number;
@@ -154,6 +157,7 @@ type StreamTextOptions = {
   messages: TextGenerationRuntimeMessage[];
   tools?: RuntimeToolSet;
   experimental_repairToolCall?: RuntimeToolCallRepairFunction;
+  maxStepOutputTokens?: number;
   maxOutputTokens?: number;
   temperature?: number;
   topP?: number;
@@ -780,6 +784,7 @@ function buildDirectModelOptions(
       getProviderRequestMessages(options.messages),
     ),
     maxOutputTokens: options.maxOutputTokens,
+    ...(options.maxStepOutputTokens === undefined ? {} : { recoverTruncatedToolInputs: true }),
     ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
     topP: options.topP,
     topK: options.topK,
@@ -1330,6 +1335,7 @@ function streamUsageToGenerateUsage(
 
 async function buildGenerateResultFromStream(
   stream: ReadableStream<unknown>,
+  checkInput?: ReturnType<typeof createStreamedToolInputLimit>,
 ): Promise<RuntimeGenerateTextResult> {
   let text = "";
   let reasoning = "";
@@ -1346,7 +1352,7 @@ async function buildGenerateResultFromStream(
   >();
   const toolResults: NonNullable<RuntimeGenerateTextResult["toolResults"]> = [];
 
-  for await (const rawPart of getPrivateAsyncIterator(mapReadableStream(stream))) {
+  for await (const rawPart of getPrivateAsyncIterator(mapReadableStream(stream, checkInput))) {
     if (!rawPart || typeof rawPart !== "object" || !("type" in rawPart)) {
       continue;
     }
@@ -1644,32 +1650,64 @@ function observeProviderStreamSourceFailures(
   });
 }
 
-async function* mapReadableStream(stream: ReadableStream<unknown>): AsyncIterable<unknown> {
+function inputLimit(options: DirectTextOptions, tools: ModelCallTool[] | undefined) {
+  return options.maxStepOutputTokens !== undefined && tools
+    ? createStreamedToolInputLimit(
+      options.maxStepOutputTokens,
+      tools,
+      options.model.runtimeCapabilities?.streamRequiresFinish === true ||
+        options.model.runtimeCapabilities?.toolCallStreamRequiresFinish === true,
+    )
+    : undefined;
+}
+
+async function* mapReadableStream(
+  stream: ReadableStream<unknown>,
+  checkInput?: ReturnType<typeof createStreamedToolInputLimit>,
+): AsyncIterable<unknown> {
   const reader = stream.getReader();
   let completed = false;
   let cleanupContinuesInBackground = false;
 
+  const cancel = () => {
+    // Cleanup may stall. Only cancel this provider attempt, leaving the run live.
+    cleanupContinuesInBackground = true;
+    void reader.cancel().catch(() => {}).finally(() => reader.releaseLock());
+  };
+
   try {
     while (true) {
-      const part = await reader.read();
+      let part: ReadableStreamReadResult<unknown>;
+      try {
+        part = await reader.read();
+      } catch (error) {
+        if (!checkInput) throw error;
+        const wrapped = readRuntimeProviderStreamFailureCause(error);
+        const cause = wrapped.found ? wrapped.cause : error;
+        if (!(cause instanceof ProviderOutputTruncatedError)) throw error;
+        const rejection = checkInput(cause);
+        if (!rejection) throw error;
+        completed = true;
+        for (const result of rejection) yield result;
+        return;
+      }
       if (part.done) {
         completed = true;
         return;
       }
 
       try {
-        yield materializeProviderStreamPart(part.value);
+        const value = materializeProviderStreamPart(part.value) as RuntimeStreamPart;
+        const rejection = checkInput?.(value);
+        if (!rejection) {
+          yield value;
+          continue;
+        }
+        if (value.type !== "finish") cancel();
+        for (const result of rejection) yield result;
+        if (cleanupContinuesInBackground) return;
       } catch (error) {
-        cleanupContinuesInBackground = true;
-        void (async () => {
-          try {
-            await reader.cancel();
-          } catch {
-            // Provider cleanup cannot replace or delay the terminal provider error.
-          } finally {
-            reader.releaseLock();
-          }
-        })();
+        if (!cleanupContinuesInBackground) cancel();
         throw error;
       }
     }
@@ -1729,14 +1767,17 @@ export function generateText(options: GenerateTextOptions): PromiseLike<RuntimeG
     const abortSignal = directOptions.abortSignal;
     const capture = await emitModelCallContextEvent(model, directOptions);
     if (generateViaStream) {
-      return observeGenerateFailure(() =>
-        runWithModelCallCapture(
-          capture,
-          () =>
-            ReflectApply(dispatchMethod, model, [directOptions]) as Promise<
-              ModelRuntimeStreamResult
-            >,
-        ).then(({ stream }) => buildGenerateResultFromStream(stream)), abortSignal);
+      return observeGenerateFailure(
+        () =>
+          runWithModelCallCapture(
+            capture,
+            () =>
+              ReflectApply(dispatchMethod, model, [directOptions]) as Promise<
+                ModelRuntimeStreamResult
+              >,
+          ).then(({ stream }) => buildGenerateResultFromStream(stream, inputLimit(options, tools))),
+        abortSignal,
+      );
     }
 
     return observeGenerateFailure(() =>
@@ -1771,6 +1812,7 @@ function streamTextInternal(
       const result = await runWithModelCallCapture(capture, dispatch);
       return {
         ...result,
+        checkInput: inputLimit(options, tools),
         stream: shouldObserveStreamFailure
           ? observeProviderStreamSourceFailures(result.stream, observeStreamFailure)
           : result.stream,
@@ -1813,7 +1855,9 @@ function streamTextInternal(
 
   return {
     fullStream: (async function* () {
-      yield* getPrivateAsyncIterator(mapReadableStream(await acquire("full")));
+      yield* getPrivateAsyncIterator(
+        mapReadableStream(await acquire("full"), (await directResultPromise).checkInput),
+      );
     })(),
     textStream: (async function* () {
       yield* getPrivateAsyncIterator(textDeltasFromStream(await acquire("text")));
