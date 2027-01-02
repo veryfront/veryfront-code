@@ -243,13 +243,19 @@ export function extractOpenAIResponsesUsage(payload: unknown): RuntimeUsage | un
 
 export function normalizeOpenAIResponsesFinishReason(
   raw: unknown,
+  incompleteDetails?: unknown,
 ): string | { unified: string; raw: string } | null {
   if (typeof raw !== "string") return null;
   switch (raw) {
     case "completed":
       return { unified: "stop", raw };
     case "incomplete":
-      return { unified: "length", raw };
+      return {
+        unified: readRecord(incompleteDetails)?.reason === "content_filter"
+          ? "content-filter"
+          : "length",
+        raw,
+      };
     case "failed":
       return { unified: "error", raw };
     case "in_progress":
@@ -1769,7 +1775,10 @@ export async function* streamOpenAIResponsesParts(
       if (type === "response.failed" && responseRecord.error != null) {
         yield* processEvent({ type: "error", error: responseRecord.error });
       }
-      finishReason = normalizeOpenAIResponsesFinishReason(responseRecord.status);
+      finishReason = normalizeOpenAIResponsesFinishReason(
+        responseRecord.status,
+        responseRecord.incomplete_details,
+      );
       usage = mergeOpenAIResponsesUsage(usage, record);
       sawTerminalEvent = true;
       sawFailedTerminalEvent = type === "response.failed";
