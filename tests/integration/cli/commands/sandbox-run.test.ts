@@ -35,6 +35,7 @@ async function withCheckout(
     remote: string,
     cache: string,
     sync: () => Promise<string>,
+    sandbox: ReturnType<typeof fixture>,
   ) => Promise<void>,
 ) {
   const temp = await makeTempDir({ prefix: "sandbox-recovery-" });
@@ -47,7 +48,7 @@ async function withCheckout(
     const git = await runCommand("git", { cwd: local, args: ["init", "--quiet"], capture: true });
     assert(git.success);
     const sandbox = fixture(remote);
-    await check(local, remote, cache, () => syncCheckout(sandbox, local, cache, "target"));
+    await check(local, remote, cache, () => syncCheckout(sandbox, local, cache, "target"), sandbox);
   } finally {
     await remove(temp, { recursive: true });
   }
@@ -119,6 +120,64 @@ describe("sandbox Git sync", () => {
       await remove(join(folder, "lib/build"));
       await sync();
       assertEquals(await readFile(join(folder, "lib"), "utf8"), "two");
+    }));
+
+  it("recovers when a partial apply replaces one directory and another is blocked", () =>
+    withCheckout(async (root, remote, _cache, sync) => {
+      for (const dir of ["lib", "z"]) {
+        await mkdir(join(root, dir));
+        await writeFile(join(root, dir, "a"), "old");
+      }
+      const folder = join(remote, await sync());
+      await writeFile(join(folder, "z/build"), "keep");
+      for (const dir of ["lib", "z"]) {
+        await remove(join(root, dir), { recursive: true });
+        await writeFile(join(root, dir), "replacement");
+      }
+      await assertRejects(sync, Error, "Move remote-only files");
+      assertEquals(await readFile(join(folder, "lib"), "utf8"), "replacement");
+      assertEquals(await readFile(join(folder, "z/build"), "utf8"), "keep");
+      await remove(join(folder, "z/build"));
+      await sync();
+      assertEquals(await readFile(join(folder, "lib"), "utf8"), "replacement");
+      assertEquals(await readFile(join(folder, "z"), "utf8"), "replacement");
+    }));
+
+  it("reconciles an overlapping sync whose delta was calculated before another apply", () =>
+    withCheckout(async (root, remote, _cache, sync, sandbox) => {
+      const folder = join(remote, await sync());
+
+      const firstApply = Promise.withResolvers<void>();
+      const secondApply = Promise.withResolvers<void>();
+      const run = sandbox.runCommand;
+      let applies = 0;
+      sandbox.runCommand = async (command) => {
+        if (!command.includes("node ")) return run(command);
+        if (++applies === 1) {
+          firstApply.resolve();
+          await secondApply.promise;
+        } else if (applies === 2) {
+          secondApply.resolve();
+          await first;
+        }
+        return run(command);
+      };
+      await writeFile(join(root, "first"), "old");
+      const first = sync();
+      await Promise.race([firstApply.promise, first]);
+      try {
+        await remove(join(root, "first"));
+        await writeFile(join(root, "second"), "new");
+        await sync();
+        assert(!await exists(join(folder, "first")));
+        assertEquals(await readFile(join(folder, "second"), "utf8"), "new");
+        sandbox.uploads = 0;
+        await sync();
+        assertEquals(sandbox.uploads, 0);
+      } finally {
+        secondApply.resolve();
+        await first;
+      }
     }));
 
   it("copies only Git inputs to a separate checkout and commits the manifest after success", async () => {

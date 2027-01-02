@@ -6,6 +6,16 @@ import { quote, sandboxError } from "./command.ts";
 // The files API accepts UTF-8 strings up to 1 MiB. Pack small updates together
 // and split large files, keeping even incompressible data below that limit.
 const PART_BYTES = 384 * 1024;
+const STALE_REVISION = 75;
+
+// Keep the kernel lock on the descriptor across exec so a terminated apply releases it.
+const WITH_LOCK = String.raw`
+use Fcntl qw(O_CREAT O_WRONLY O_NOFOLLOW LOCK_EX F_SETFD);
+sysopen(my $lock, "sync.lock", O_CREAT | O_WRONLY | O_NOFOLLOW, 0600) or die $!;
+flock($lock, LOCK_EX) or die $!;
+fcntl($lock, F_SETFD, 0) or die $!;
+exec @ARGV or die $!;
+`;
 
 interface Update {
   path: string;
@@ -35,7 +45,7 @@ const APPLY = String.raw`
 const fs = require("node:fs");
 const { dirname } = require("node:path");
 const { gunzipSync } = require("node:zlib");
-const [prefix, count, revision, kind] = process.argv.slice(1);
+const [prefix, count, revision, base] = process.argv.slice(1);
 function part(i) {
   const bytes = Buffer.from(fs.readFileSync(prefix + i, "utf8"), "base64");
   return JSON.parse(gunzipSync(bytes));
@@ -44,16 +54,23 @@ function save(name, value) {
   fs.writeFileSync(prefix + "tmp", value, {flag:"wx"});
   fs.renameSync(prefix + "tmp", name);
 }
-function checkedFile(path) {
-  if (path.split("/").some(p => !p || p === "." || p === "..")) throw Error("Invalid Git path");
-  const file = "repo/" + path;
-  for (let dir = dirname(file); dir !== "."; dir = dirname(dir)) {
-    if (fs.lstatSync(dir, {throwIfNoEntry:false})?.isSymbolicLink()) throw Error("Linked directory");
+function checkedFile(path, removing = false) {
+  const parts = ["repo", ...path.split("/")];
+  if (parts.some(p => !p || p === "." || p === "..")) throw Error("Invalid Git path");
+  for (let i = 1; i < parts.length; i++) {
+    const stat = fs.lstatSync(parts.slice(0, i).join("/"), {throwIfNoEntry:false});
+    if (stat?.isSymbolicLink()) throw Error("Linked directory");
+    if (!stat?.isDirectory()) {
+      if (removing) return;
+      if (stat) throw Error("Input parent is not a directory");
+      break;
+    }
   }
-  return file;
+  return parts.join("/");
 }
 function removeInput(path) {
-  const file = checkedFile(path);
+  const file = checkedFile(path, true);
+  if (!file) return;
   const stat = fs.lstatSync(file, {throwIfNoEntry:false});
   if (!stat || stat.isDirectory()) return;
   fs.unlinkSync(file);
@@ -68,7 +85,7 @@ function removeInput(path) {
 
 function apply() {
   const previous = new Set(fs.existsSync("paths") ? JSON.parse(fs.readFileSync("paths","utf8")) : []);
-  const next = new Set(kind === "full" ? [] : previous);
+  const next = new Set(base === "full" ? [] : previous);
   for (let i = 0; i < Number(count); i++) {
     for (const {path, data} of part(i)) {
       if (data === undefined) next.delete(path);
@@ -95,16 +112,24 @@ function apply() {
       }
       fs.writeFileSync(file, Buffer.from(data, "base64"), {mode, flag:append ? "a" : "wx"});
     }
-    fs.unlinkSync(prefix + i);
   }
   save("paths", JSON.stringify([...next]));
   save("revision", revision);
 }
 try {
-  apply();
+  if (base !== "full" && (!fs.existsSync("revision") || !fs.existsSync("paths") ||
+      !fs.lstatSync("repo", {throwIfNoEntry:false})?.isDirectory() ||
+      fs.readFileSync("revision", "utf8") !== base)) {
+    process.exitCode = ${STALE_REVISION};
+  } else {
+    apply();
+  }
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
+} finally {
+  for (let i = 0; i < Number(count); i++) fs.rmSync(prefix + i, {force:true});
+  fs.rmSync(prefix + "tmp", {force:true});
 }
 `;
 
@@ -112,7 +137,7 @@ export async function uploadChanges(
   sandbox: Pick<Sandbox, "writeFiles" | "runCommand">,
   folder: string,
   revision: string,
-  removed: string[] | undefined,
+  delta: { revision: string; removed: string[] } | undefined,
   changed: string[],
   read: (path: string) => Promise<{ bytes: Uint8Array; mode: number }>,
 ) {
@@ -127,7 +152,7 @@ export async function uploadChanges(
     size = 0;
   }
 
-  for await (const update of updates(removed ?? [], changed, read)) {
+  for await (const update of updates(delta?.removed ?? [], changed, read)) {
     const record = JSON.stringify(update);
     const length = Buffer.byteLength(record);
     if (size && size + length > 600_000) await flush();
@@ -136,11 +161,13 @@ export async function uploadChanges(
   }
   if (size) await flush();
   const result = await sandbox.runCommand(
-    `mkdir -p ${folder} && cd ${folder} && node -e ${quote(APPLY)} ${prefix} ${count} ${revision} ${
-      removed ? "delta" : "full"
-    }`,
+    `mkdir -p ${folder} && cd ${folder} && perl -e ${quote(WITH_LOCK)} -- node -e ${
+      quote(APPLY)
+    } ${prefix} ${count} ${revision} ${delta?.revision ?? "full"}`,
   );
+  if (delta && result.exitCode === STALE_REVISION) return false;
   if (result.exitCode !== 0) {
     throw sandboxError("Sandbox file sync failed. " + result.stderr);
   }
+  return true;
 }

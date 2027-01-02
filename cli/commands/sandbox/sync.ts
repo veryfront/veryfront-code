@@ -109,11 +109,12 @@ async function previousManifest(sandbox: Workspace, folder: string, cache: strin
   }
 
   // A sandbox can lose its ephemeral workspace without changing its ID.
+  const revision = hash(stored);
   const check = await sandbox.runCommand(
     `test -d ${folder}/repo && test -f ${folder}/paths && cat ${folder}/revision`,
   );
-  if (check.exitCode === 0 && check.stdout === hash(stored)) {
-    return new Map<string, string>(JSON.parse(stored));
+  if (check.exitCode === 0 && check.stdout === revision) {
+    return { manifest: new Map<string, string>(JSON.parse(stored)), revision };
   }
 }
 
@@ -125,16 +126,18 @@ export async function syncCheckout(
 ) {
   const folder = checkoutFolder(root);
   const cache = join(cacheDir, hash(target + "\0" + root) + ".json");
-  const previous = await previousManifest(sandbox, folder, cache);
-  const current = await scan(root);
-  const { changed, removed } = planChanges(previous ?? new Map(), current);
-  if (!previous || changed.length || removed.length) {
+  let current = await scan(root);
+  let previous = await previousManifest(sandbox, folder, cache);
+  while (true) {
+    const { changed, removed } = planChanges(previous?.manifest ?? new Map(), current);
+    if (previous && !changed.length && !removed.length) break;
+
     const stored = JSON.stringify([...current]);
-    await uploadChanges(
+    const applied = await uploadChanges(
       sandbox,
       folder,
       hash(stored),
-      previous ? removed : undefined,
+      previous && { revision: previous.revision, removed },
       changed,
       async (path) => {
         const file = await snapshot(root, path);
@@ -144,10 +147,17 @@ export async function syncCheckout(
         return file;
       },
     );
+    if (!applied) {
+      // A stale delta can recover once by reconciling against the remote journal.
+      previous = undefined;
+      current = await scan(root);
+      continue;
+    }
     await mkdir(cacheDir, { recursive: true, mode: 0o700 });
     const temp = cache + "." + crypto.randomUUID();
     await writeFile(temp, stored, { flag: "wx", mode: 0o600 });
     await rename(temp, cache);
+    break;
   }
   return folder + "/repo";
 }
