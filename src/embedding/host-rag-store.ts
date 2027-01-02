@@ -78,6 +78,7 @@ export interface HostRagSearchOptions {
   threshold?: number;
   /** Applied by the cloud store. The local store does not read it. */
   documentScope?: RagDocumentScope;
+  scopeOnly?: boolean;
   /**
    * The caller's `filterDocument` decisions, evaluated in the worker against
    * one listing of the store. The host applies a decision only to a document
@@ -185,6 +186,15 @@ export function currentRagStoreAbortSignal(): AbortSignal | undefined {
   return abortSignalScope.getStore();
 }
 
+// Knowledge also builds a local predicate for its path scope. Only that
+// predicate has an equivalent server-side check for unlisted content.
+type DocumentFilter = NonNullable<RagSearchOptions["filterDocument"]>;
+const scopeFilters = new WeakSet<DocumentFilter>();
+
+export function markScopeFilter(filter: DocumentFilter): void {
+  scopeFilters.add(filter);
+}
+
 function toHostSearchOptions(
   options: RagSearchOptions,
   evaluatedDocuments?: HostRagEvaluatedDocument[],
@@ -193,6 +203,9 @@ function toHostSearchOptions(
     ...(options.topK === undefined ? {} : { topK: options.topK }),
     ...(options.threshold === undefined ? {} : { threshold: options.threshold }),
     ...(options.documentScope === undefined ? {} : { documentScope: options.documentScope }),
+    ...(options.filterDocument && scopeFilters.has(options.filterDocument)
+      ? { scopeOnly: true }
+      : {}),
     ...(evaluatedDocuments === undefined ? {} : { evaluatedDocuments }),
   };
 }

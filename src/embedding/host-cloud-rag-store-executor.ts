@@ -157,20 +157,20 @@ function isCurrentText(result: RagSearchResult, document: RagDocumentMeta): bool
  * Text the listing does not vouch for is left out without a report, because it
  * can stay for long: text of a removed or unfinished document, or of another
  * version of a listed one. Content that is no store document is not listed, so
- * the filter never saw it: it is kept only when the API admitted it by scope.
+ * the filter never saw it. Keep it only if the API checked the entire predicate.
  */
 async function applyDocumentDecisions(
   store: RagStore,
   found: RagSearchResult[],
   decide: (document: RagDocumentMeta) => boolean,
-  scoped: boolean,
+  scopeOnly: boolean,
 ): Promise<RagSearchResult[]> {
-  if (!found.some(isStoreDocumentResult)) return scoped ? found : [];
+  if (!found.some(isStoreDocumentResult)) return scopeOnly ? found : [];
   const current = new Map(
     (await store.listDocuments()).map((document) => [document.id, document]),
   );
   return found.filter((result) => {
-    if (!isStoreDocumentResult(result)) return scoped;
+    if (!isStoreDocumentResult(result)) return scopeOnly;
     const document = current.get(result.documentId);
     // Decide first: it also reports a document that was added or changed.
     return document !== undefined && decide(document) && isCurrentText(result, document);
@@ -198,8 +198,9 @@ async function searchCloudStore(
     ...(options?.threshold === undefined ? {} : { threshold: options.threshold }),
     ...(documentScope === undefined ? {} : { documentScope }),
   });
+  const scopeOnly = documentScope !== undefined && isPlainRecord(value) && value.scopeOnly === true;
   const results = filterDocument
-    ? (await applyDocumentDecisions(store, found, filterDocument, documentScope !== undefined))
+    ? (await applyDocumentDecisions(store, found, filterDocument, scopeOnly))
       .slice(0, topK)
     : [...found];
   return {

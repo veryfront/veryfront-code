@@ -15,6 +15,7 @@ import {
 } from "#veryfront/embedding/host-rag-store.ts";
 import type { HostRagStoreResult } from "#veryfront/embedding/host-rag-store-executor.ts";
 import { createProjectHostServices } from "#veryfront/embedding/project-host-services.ts";
+import { knowledge } from "#veryfront/knowledge/knowledge.ts";
 import { ragStore } from "#veryfront/embedding/rag-store.ts";
 import { clearEmbeddingProviders } from "#veryfront/embedding/resolve.ts";
 import type { RagDocumentScope, RagStoreConfig } from "#veryfront/embedding/types.ts";
@@ -250,7 +251,7 @@ describe("cloud RAG store for hosted project workers", () => {
     assertEquals(search.body?.limit, 100);
   });
 
-  it("returns content outside the document list only when a scope admitted it", async () => {
+  it("keeps a document predicate independent from the configured path scope", async () => {
     const matches = {
       "project-a": [
         ...MATCHES["project-a"],
@@ -264,7 +265,11 @@ describe("cloud RAG store for hosted project workers", () => {
           title
         );
       assertEquals(await titles(), ["Handbook"]);
-      assertEquals(await titles(SCOPE), ["Handbook", "Guide"]);
+      assertEquals(await titles(SCOPE), ["Handbook"]);
+      const scoped = knowledge({ scope: "**" });
+      const hasGuide = (results: { title: string }[]) => results.some((x) => x.title === "Guide");
+      assert(hasGuide(await scoped.search("hours")));
+      assertEquals(await scoped.search("hours", { filterDocument: () => false }), []);
     });
   });
 
@@ -301,7 +306,6 @@ describe("cloud RAG store for hosted project workers", () => {
     }
 
     for (const documentScope of [undefined, SCOPE]) {
-      const guide = documentScope ? ["Guide"] : [];
       const scoped = documentScope ? " with a scope" : "";
 
       it(`keeps only active parts when a refresh preserves the metadata${scoped}`, async () => {
@@ -337,7 +341,7 @@ describe("cloud RAG store for hosted project workers", () => {
           matches[0] = { documentId: "doc-1", title: "Private plan", text: "Secret." };
           documents[0] = fakeDocument(matches[0]);
         }, documentScope);
-        assertEquals(outcome, { titles: guide, searches: 2 });
+        assertEquals(outcome, { titles: [], searches: 2 });
       });
 
       it(`evaluates an added document${scoped}`, async () => {
@@ -348,7 +352,7 @@ describe("cloud RAG store for hosted project workers", () => {
             documents.push(fakeDocument(added));
           }, documentScope);
           assertEquals(outcome, {
-            titles: ["Handbook", ...guide, ...(title === "News" ? ["News"] : [])],
+            titles: ["Handbook", ...(title === "News" ? ["News"] : [])],
             searches: 2,
           });
         }
@@ -362,7 +366,7 @@ describe("cloud RAG store for hosted project workers", () => {
             { documentId: "doc-1", title: "Handbook", text: "Secret.", source: "private/plan" },
           );
         }, documentScope);
-        assertEquals(outcome, { titles: ["Handbook", ...guide], searches: 1 });
+        assertEquals(outcome, { titles: ["Handbook"], searches: 1 });
       });
     }
   });
