@@ -3,6 +3,7 @@ import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/as
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockHostTransport } from "#veryfront/testing/mock-fetch.ts";
 import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import { applyAgUiRuntimeRestrictions } from "../ag-ui/runtime-restrictions.ts";
 import type { AgentConfig, AgentMcpServerConfig } from "../types.ts";
 import { limitWorkerMcpListing } from "./listing-limits.ts";
 import { getRuntimeRemoteToolSources } from "./mcp-server-tool-sources.ts";
@@ -67,13 +68,20 @@ function pagedServer(pages: number, pageBytes: number): typeof fetch {
   };
 }
 
-function listTools(limited: boolean, pages: number, pageBytes: number) {
+function listTools(
+  limited: boolean,
+  pages: number,
+  pageBytes: number,
+  change = (config: AgentConfig) => config,
+) {
   const server: AgentMcpServerConfig = {
     id: "docs",
     transport: { type: "http", url: "https://docs.example.test/mcp" },
   };
   if (limited) limitWorkerMcpListing(server);
-  const [source] = getRuntimeRemoteToolSources({ system: "Help.", mcpServers: [server] })!;
+  const [source] = getRuntimeRemoteToolSources(
+    change({ system: "Help.", tools: { tool_0: true }, mcpServers: [server] }),
+  )!;
   return withMockHostTransport(
     pagedServer(pages, pageBytes),
     async () => (await source!.listTools()).length,
@@ -88,6 +96,18 @@ describe("listing limits of MCP servers from a project worker", () => {
   it("limits one page and the whole listing", async () => {
     await assertRejects(() => listTools(true, 1, 2 * MEBIBYTE), Error, "byte response limit");
     await assertRejects(() => listTools(true, 5, MEBIBYTE), Error, "exceeded 4194304 characters");
+  });
+
+  it("keeps the limits when a run allows only some tools", async () => {
+    const restrict = (config: AgentConfig) =>
+      applyAgUiRuntimeRestrictions(config, { allowedTools: ["tool_0"] });
+    assertEquals(await listTools(true, 1, MEBIBYTE, restrict), 1);
+    assertEquals(await listTools(false, 1, 3 * MEBIBYTE, restrict), 1);
+    await assertRejects(
+      () => listTools(true, 1, 2 * MEBIBYTE, restrict),
+      Error,
+      "byte response limit",
+    );
   });
 
   it("keeps the limits of other servers", async () => {

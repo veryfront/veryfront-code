@@ -21,6 +21,16 @@ export function limitWorkerMcpListing(server: AgentMcpServerConfig): void {
   limits.set(server, WORKER_MCP_LIST_LIMITS);
 }
 
+/** Keep the limits of `server` for a changed copy of it. */
+export function keepMcpListLimits<Server extends AgentMcpServerConfig>(
+  server: AgentMcpServerConfig,
+  copy: Server,
+): Server {
+  const own = limits.get(server);
+  if (own) limits.set(copy, own);
+  return copy;
+}
+
 export function getMcpListLimits(server: AgentMcpServerConfig): RemoteMCPListLimits | undefined {
   return limits.get(server);
 }

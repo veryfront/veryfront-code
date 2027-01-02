@@ -5,10 +5,11 @@ import { withEnv } from "#veryfront/testing";
 import {
   runWithProjectEnv,
   runWithTrustedProjectEnv,
+  type TrustedProjectEnvIdentity,
 } from "#veryfront/server/project-env/storage.ts";
-import { isHostProjectRun } from "./host-project.ts";
+import { isHostProjectRun, recordServedProjects } from "./host-project.ts";
 
-describe("isHostProjectRun", () => {
+describe("isHostProjectRun before a server starts", () => {
   it("is true without a project identity", () => {
     assertEquals(isHostProjectRun("acme"), true);
     assertEquals(runWithProjectEnv({}, () => isHostProjectRun("acme")), true);
@@ -25,6 +26,9 @@ describe("isHostProjectRun", () => {
       [{ projectId: "id-1" }, "", false],
       [{ projectId: "id-2" }, "id-1", false],
       [{ projectId: "id-2", projectSlug: "other" }, "id-1", false],
+      // Known IDs decide, as a slug can change.
+      [{ projectId: "id-1", projectSlug: "renamed" }, "id-1", true],
+      [{ projectId: "id-2", projectSlug: "acme" }, "id-1", false],
       [{ environmentId: "env-1" }, "id-1", false],
     ] as const;
     for (const [identity, hostId, expected] of cases) {
@@ -40,5 +44,34 @@ describe("isHostProjectRun", () => {
         );
       });
     }
+  });
+});
+
+const isAllowed = (identity: TrustedProjectEnvIdentity) =>
+  runWithTrustedProjectEnv({}, identity, () => isHostProjectRun("acme"));
+
+// The record belongs to the process, so these steps run in this order.
+describe("isHostProjectRun on a started server", () => {
+  it("is true for every run when the server serves one project", () => {
+    recordServedProjects("one");
+    assertEquals(isHostProjectRun("acme"), true);
+    assertEquals(isAllowed({ projectId: "local-app", projectSlug: "local-app" }), true);
+  });
+
+  it("needs the same project when the server serves many", () => {
+    recordServedProjects("many", "id-1");
+    assertEquals(isHostProjectRun("acme"), false);
+    assertEquals(runWithProjectEnv({}, () => isHostProjectRun("acme")), false);
+    assertEquals(isAllowed({}), false);
+    assertEquals(isAllowed({ projectId: "id-1", projectSlug: "renamed" }), true);
+    assertEquals(isAllowed({ projectId: "id-2", projectSlug: "acme" }), false);
+    assertEquals(isAllowed({ projectSlug: "acme" }), true);
+    assertEquals(isAllowed({ projectSlug: "other" }), false);
+  });
+
+  it("stays a server for many projects", () => {
+    recordServedProjects("one", "id-2");
+    assertEquals(isHostProjectRun("acme"), false);
+    assertEquals(isAllowed({ projectId: "id-2", projectSlug: "other" }), false);
   });
 });

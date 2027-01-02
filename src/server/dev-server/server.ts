@@ -15,6 +15,8 @@ import type { VeryfrontConfig } from "#veryfront/config";
 import type { NodeWebSocketServerProvider } from "#veryfront/extensions/websocket";
 import { MiddlewarePipeline } from "#veryfront/middleware/core/pipeline/index.ts";
 import { bootstrapDev } from "../bootstrap.ts";
+import { recordServedProjects } from "#veryfront/agent/runtime/host-project.ts";
+import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { ReloadNotifier } from "../reload-notifier.ts";
 import { broadcastUpdate } from "../handlers/preview/hmr-message-router.ts";
 import { HMRHandler } from "../handlers/preview/hmr.handler.ts";
@@ -185,6 +187,10 @@ export class DevServer {
     this.adapter = bootstrap.adapter;
     this.appConfig = bootstrap.config;
     this._nodeWebSocketServerProvider = bootstrap.nodeWebSocketServerProvider;
+    if (
+      bootstrap.config.fs?.veryfront?.proxyMode !== true &&
+      !isSharedProjectRuntime({ adapter: bootstrap.adapter })
+    ) recordServedProjects("one");
 
     // Merge CLI enableHMR flag into config to ensure HMR scripts are disabled when --no-hmr is passed
     if (this.appConfig && this.options.enableHMR === false) {
