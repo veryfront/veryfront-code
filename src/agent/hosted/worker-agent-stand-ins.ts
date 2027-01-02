@@ -42,11 +42,18 @@ import { toolRegistry } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
 import { captureExecutorProjectCallContext } from "./executor-project-context.ts";
 import { createAgentHostService } from "./worker-agent-host-service.ts";
-import { limitWorkerMcpListing } from "#veryfront/agent/runtime/listing-limits.ts";
-import { getWorkerAgentMcpServersSchema } from "./worker-agent-mcp-servers.ts";
+import {
+  createWorkerMcpServers,
+  type DescribedServers,
+  getWorkerAgentMcpServersSchema,
+} from "./worker-agent-mcp-servers.ts";
 import { createWorkerAgentSandbox, getWorkerAgentSandboxSchema } from "./worker-agent-sandbox.ts";
 import { createToolIntegrations } from "./worker-agent-integrations.ts";
-import { createWorkerAgentHooks, readWorkerHookState } from "./worker-agent-hooks.ts";
+import {
+  createWorkerAgentHooks,
+  type HookOptions,
+  readWorkerHookState,
+} from "./worker-agent-hooks.ts";
 import { createWorkerOutputSchema } from "./worker-agent-output.ts";
 import { createProjectApiServices } from "./worker-agent-project-services.ts";
 import {
@@ -72,6 +79,8 @@ export type RunWorkerAgentWork = (
     hostServices?: WorkerHostServices;
     nameToolCall?: NameToolCall;
     offline?: boolean;
+    /** The time for the work, with the wait for a worker. The runner has a default. */
+    timeoutMs?: number;
   },
 ) => Promise<unknown>;
 
@@ -401,6 +410,14 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
   if (outputSchema !== undefined && !checksOutput && !unsupported.includes("outputSchema")) {
     unsupported.push("outputSchema");
   }
+  const calls: HookOptions = {
+    exportName,
+    run,
+    toContext: toToolContext,
+    // A platform operation is granted to a call of a tool, and these run outside one.
+    createHostServices: (context) =>
+      createToolHostServices(context && { ...context, executePlatformTool: undefined }, false),
+  };
   const config: Omit<Partial<AgentConfig>, "outputSchema"> & Record<string, unknown> = {};
   for (const [key, value] of Object.entries(description.config)) {
     if (SUPPORTED_AGENT_SETTINGS.has(key)) config[key] = value;
@@ -408,8 +425,9 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
       const checked = CHECKED_AGENT_SETTINGS[key]().safeParse(value);
       if (!checked.success) unsupported.push(key);
       else if (key === "sandbox") config.sandbox = createWorkerAgentSandbox(checked.data);
-      else Object.assign(config, { [key]: checked.data });
-      if (key === "mcpServers") config.mcpServers?.forEach(limitWorkerMcpListing);
+      else if (key === "mcpServers") {
+        config.mcpServers = createWorkerMcpServers(checked.data as DescribedServers, calls);
+      } else Object.assign(config, { [key]: checked.data });
     } else if (!Array.isArray(value) || value.length > 0) {
       // An empty list of any other setting asks for nothing.
       unsupported.push(key);
@@ -439,12 +457,7 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
   }
   Object.assign(
     config,
-    createWorkerAgentHooks(description.hooks ?? [], {
-      exportName,
-      run,
-      toContext: toToolContext,
-      createHostServices: (context) => createToolHostServices(context, false),
-    }),
+    createWorkerAgentHooks(description.hooks ?? [], calls),
   );
   if (checksOutput) {
     config.outputSchema = createWorkerOutputSchema(outputSchema, exportName, run);

@@ -506,16 +506,17 @@ describe("project worker plain agent settings", () => {
     }
   });
 
-  it("refuses MCP servers with functions or more servers than the limit", async () => {
+  it("refuses a function for a whole MCP setting, or more servers than the limit", async () => {
     const url = "https://docs.example.test/mcp";
     const transport = { type: "http" as const, url };
     for (
       const mcpServers of [
-        [{ id: "docs", transport: { type: "http", url: () => url } }],
-        [{ id: "docs", transport, auth: { type: "bearer", token: () => "synthetic" } }],
-        [{ id: "docs", transport, auth: { type: "headers", headers: () => ({}) } }],
+        () => [{ id: "docs", transport }],
+        [() => ({ id: "docs", transport })],
+        [{ id: "docs", transport: () => transport }],
+        [{ id: "docs", transport, auth: () => ({ type: "bearer", token: "synthetic" }) }],
         Array.from({ length: MAX_WORKER_MCP_SERVERS + 1 }, (_, i) => ({ id: `d${i}`, transport })),
-      ] satisfies AgentMcpServerConfig[][]
+      ] as unknown as AgentMcpServerConfig[][]
     ) {
       const standIn = await loadStandIn(define({ mcpServers }));
       assertEquals(Object.hasOwn(standIn.config, "mcpServers"), false);

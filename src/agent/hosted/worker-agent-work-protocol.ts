@@ -5,8 +5,9 @@
  * The server runs the agent loop, model calls, approvals and persistence. The
  * worker evaluates one project module per request: it describes the agents,
  * tools, resources and prompts the module exports, runs a tool call, reads a resource,
- * renders a prompt, resolves a system prompt function, calls a hook of an agent
- * or checks an answer with the output schema of an agent.
+ * renders a prompt, resolves a system prompt function, calls a hook of an agent,
+ * resolves URLs and credentials of MCP servers or checks an answer with the output
+ * schema of an agent.
  *
  * @module agent/hosted/worker-agent-work-protocol
  */
@@ -103,6 +104,44 @@ export function isWorkerAgentHookName(name: string): name is WorkerAgentHookName
   return name === "onToolResult" || name === "resolveRuntimeState";
 }
 
+/** Settings of an MCP server that a function may give when the server needs them. */
+const WORKER_MCP_FIELDS = ["transport.url", "auth.token", "auth.headers"] as const;
+export type WorkerMcpField = typeof WORKER_MCP_FIELDS[number];
+
+/** The time one function has, so that one that hangs does not hold a worker for long. */
+export const MCP_FUNCTION_TIMEOUT_MS = 10_000;
+
+export function describeWorkerMcpField(field: WorkerMcpField, serverId: string): string {
+  return `The ${field} function of MCP server "${serverId}"`;
+}
+
+/** The functions of an agent's MCP servers that one request asks. */
+const getWorkerMcpCallsSchema = defineSchema((v) =>
+  v.array(
+    v.object({
+      /** Place of the server in the agent's `mcpServers`, and its id. */
+      server: v.number().int().min(0),
+      serverId: getNameSchema(),
+      field: v.enum(WORKER_MCP_FIELDS),
+    }).strict(),
+  ).min(1).max(64)
+);
+export type WorkerMcpCall = InferSchema<ReturnType<typeof getWorkerMcpCallsSchema>>[number];
+
+/** One answer for each call, in order. Each is checked on its own, so none spoils another. */
+export const getWorkerMcpAnswersSchema = defineSchema((v) =>
+  v.object({ answers: v.array(v.unknown()).max(64) }).strict()
+);
+
+/** `value` is absent when the function returned undefined. */
+export const getWorkerMcpAnswerSchema = defineSchema((v) =>
+  v.union([
+    v.object({ failure: v.enum(["missing", "failed", "timeout"]) }).strict(),
+    v.object({ value: getJsonValueSchema().optional() }).strict(),
+  ])
+);
+export type WorkerMcpAnswer = InferSchema<ReturnType<typeof getWorkerMcpAnswerSchema>>;
+
 /**
  * What a tool learns about its call. It names the run and never carries a
  * credential of it.
@@ -140,6 +179,12 @@ export const getWorkerAgentWorkInputSchema = defineSchema((v) =>
       hook: v.enum(WORKER_AGENT_HOOKS),
       /** What the hook receives, without the context. The server builds it. */
       request: v.record(v.string(), v.unknown()),
+      context: getWorkerAgentToolContextSchema().optional(),
+    }).strict(),
+    v.object({
+      op: v.literal("resolve-mcp-values"),
+      exportName: getNameSchema(),
+      calls: getWorkerMcpCallsSchema(),
       context: getWorkerAgentToolContextSchema().optional(),
     }).strict(),
     v.object({

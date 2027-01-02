@@ -57,6 +57,11 @@ import type {
   AgentVeryfrontMcpServerConfig,
 } from "../types.ts";
 import type { ToolExecutionContext } from "#veryfront/tool";
+import {
+  withMcpCallScope,
+  withMcpListingScope,
+  withMcpServerListingScope,
+} from "./mcp-ask-scope.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import {
   getVeryfrontCloudHostBootstrap,
@@ -363,11 +368,19 @@ function isHttpMcpServerConfig(server: AgentMcpServerConfig): server is AgentHtt
 }
 
 function createMcpServerToolSource(server: AgentHttpMcpServerConfig): RemoteToolSource {
-  const source = createRemoteMCPToolSourceWithListLimits({
+  const limits = getMcpListLimits(server);
+  const remote = createRemoteMCPToolSourceWithListLimits({
     id: server.id,
     endpoint: (context) => resolveValue(server.transport.url, context),
     headers: (context) => resolveHeaders(server.auth, context),
-  }, getMcpListLimits(server));
+  }, limits);
+  // A project worker gives the URL and the credential of one request together.
+  const source: RemoteToolSource = limits === undefined ? remote : {
+    ...remote,
+    listTools: (context) => withMcpServerListingScope(() => remote.listTools(context)),
+    executeTool: (name, args, context) =>
+      withMcpCallScope(() => remote.executeTool(name, args, context)),
+  };
 
   return wrapRemoteToolSourceWithMcpPolicy(source, server.toolPolicy, {
     deniedDetail: (toolName) => `Tool "${toolName}" is not allowed for MCP server "${server.id}"`,
@@ -889,11 +902,13 @@ function guardFrameworkKnowledgeSourceCatalog(
   siblingSources: readonly RemoteToolSource[],
 ): RemoteToolSource {
   const assertNoCollision = (context: ToolExecutionContext | undefined) =>
-    assertNoRemoteToolNameCollision({
-      sources: siblingSources,
-      toolName: FRAMEWORK_KNOWLEDGE_TOOL_NAME,
-      context,
-    });
+    withMcpListingScope(() =>
+      assertNoRemoteToolNameCollision({
+        sources: siblingSources,
+        toolName: FRAMEWORK_KNOWLEDGE_TOOL_NAME,
+        context,
+      })
+    );
   const guarded = inheritAgentKnowledgeSource(source, {
     id: source.id,
     async listTools(context) {

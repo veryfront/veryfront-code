@@ -110,8 +110,7 @@ to `WORKER_STREAM_CANCEL_GRACE_MS` to finish cleanup before the worker stops.
 An agent run fails with an error that names the setting when the agent,
 one of its tools or an agent it delegates to
 uses something the worker cannot provide yet: `middleware`,
-`resolveModelTransport`, a function in `mcpServers`, a sandbox endpoint, a tool
-`approval` function or an invalid `delegatedIntegrationTools` list.
+`resolveModelTransport`, a sandbox endpoint, a tool `approval` function or an invalid `delegatedIntegrationTools` list.
 
 Tools can call the integration tools they name in `delegatedIntegrationTools`
 with `runRemoteIntegrationTool`, and list them with
@@ -148,17 +147,37 @@ Two things differ from code that runs without project workers:
 A call whose context has an `authToken` of the project's own does not go through
 the host.
 
-`mcpServers` works with fixed values: the URL, headers, bearer token and
-`toolPolicy` of up to 32 servers. The host connects to them, so the rules for
+`mcpServers` works with the URL, headers, bearer token and `toolPolicy` of up to
+32 servers. The host connects to them, so the rules for
 [MCP servers on a private network](./agents.md#mcp-servers-on-a-private-network)
-apply. Every value must be set when the module loads. Environment variables are
-not available then, so a token read from one is missing. The run fails if `auth`,
-a token or a header value is `undefined`, or if `auth` has an empty token or no
-headers. A missing value inside a template string is not detected:
-`Bearer ${token}` becomes the text `Bearer undefined`. One page of a server's
-tool list can be up to 2 MiB, and the whole list up to 4 million characters. A
-`veryfront-api` entry cannot set its own `id`. An empty list turns the default
-Veryfront API tools off.
+apply. One page of a server's tool list can be up to 2 MiB, and the whole list up
+to 4 million characters. A `veryfront-api` entry cannot set its own `id`. An empty
+list turns the default Veryfront API tools off.
+
+Use a function for a token, header or URL that comes from an environment variable:
+`token: () => getEnv("DOCS_TOKEN") ?? ""`. Environment variables are not available
+while a module loads, so a fixed value read from one is missing. The run fails if a
+fixed `auth`, token or header value is `undefined`, or if `auth` has an empty token
+or no headers. A missing value inside a template string is not detected:
+`Bearer ${token}` becomes the text `Bearer undefined`.
+
+The host calls the functions of all servers together when it lists their tools, and
+those of one server when it calls a tool there. Before a call, it lists the tools
+again to find the server. Each of these requests starts one fresh worker, so a token
+that a function keeps in a variable is not there the next time. Name few servers in
+an agent that calls many tools. A function receives the `context` that a hook
+receives, and what it returns must meet the rules for fixed values.
+
+A function has 10 seconds. The functions of one listing have 60 seconds in total,
+with the wait for a free worker. One that never yields, such as an endless loop, also
+stops the other functions of its listing. Such a worker is stopped after 20 seconds.
+
+When a function fails, gives an empty token or gives another value that is refused,
+its server is unavailable. The same happens with a fixed token or header that cannot
+be sent, such as one with a line break. A listing leaves the server's tools out and
+the run goes on. A call of a tool looks through the servers in their order, so it
+fails when a server before the tool's own is unavailable. The host's log names the server and the setting. It leaves out the
+value and the error of the function, because they can contain a credential.
 
 `sandbox` can name an existing sandbox by `id`, and the agent's own project by
 `projectId`. The setting applies to hosted runs of an agent that selects the
@@ -218,8 +237,8 @@ When an approved start cannot be confirmed, the agent receives a warning that
 the call may already have run. Check the outcome before requesting another
 approval.
 
-Project environment variables are available while a tool or a `system` function
-runs, not while a module loads.
+Project environment variables are available while a tool, a `system` function or a
+function in `mcpServers` runs, not while a module loads.
 
 The host lists agents, and shows the metadata of one, from what the worker
 describes. When the worker cannot describe an agent or prompt module, these

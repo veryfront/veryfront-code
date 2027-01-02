@@ -48,8 +48,14 @@ import {
 } from "#veryfront/agent/service/auth.ts";
 import { bindHostedAgentPauseLifetime } from "#veryfront/agent/hosted/manual-pause-credential.ts";
 import { copyToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
-import type { ToolDefinition, ToolDiscoveryMetadata } from "#veryfront/tool/types.ts";
+import type {
+  RemoteToolSource,
+  ToolDefinition,
+  ToolDiscoveryMetadata,
+} from "#veryfront/tool/types.ts";
 import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
+import { withMcpListingScope } from "#veryfront/agent/runtime/mcp-ask-scope.ts";
 import { hasTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import {
   invalidateHostedAgentPauseSettlement,
@@ -1299,8 +1305,10 @@ function getRemoteToolDiscoveryContext(input: {
   agent: Agent;
   runInput: RuntimeRunAgentInput;
   deps: RuntimeAgentStreamExecutionDeps;
+  abortSignal: AbortSignal;
 }): ToolExecutionContext {
   return {
+    ...signalFields(input.abortSignal),
     agentId: input.agent.id,
     runId: input.runInput.runId,
     ...(input.deps.projectAgentSandbox?.authToken
@@ -1323,6 +1331,7 @@ async function getDeclaredRemoteSourceToolNames(input: {
   agent: Agent;
   runInput: RuntimeRunAgentInput;
   deps: RuntimeAgentStreamExecutionDeps;
+  abortSignal: AbortSignal;
 }): Promise<{ toolNames: string[]; platformToolNames: string[] }> {
   const sources = getRuntimeRemoteToolSources(input.agent.config);
   await using _remoteMcpCleanup = createRuntimeMcpSourceCleanup(sources);
@@ -1334,7 +1343,7 @@ async function getDeclaredRemoteSourceToolNames(input: {
   const toolNames = new Set<string>();
   // Names listed by a source with established platform provenance.
   const platformToolNames = new Set<string>();
-  for (const source of sources) {
+  const inspect = async (source: RemoteToolSource) => {
     const listedBy = hasTrustedPlatformSource(source)
       ? [toolNames, platformToolNames]
       : [toolNames];
@@ -1352,7 +1361,10 @@ async function getDeclaredRemoteSourceToolNames(input: {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-  }
+  };
+  await withMcpListingScope(async () => {
+    for (const source of sources) await inspect(source);
+  });
   return { toolNames: [...toolNames], platformToolNames: [...platformToolNames] };
 }
 
@@ -1798,7 +1810,7 @@ export async function createRuntimeAgentStreamResponse(
     const declaredRemoteSourceTools = runtimeToolAllowlist !== null &&
         grantedRemoteToolNames === undefined &&
         sourceRemoteFilterBase === undefined
-      ? await getDeclaredRemoteSourceToolNames({ agent, runInput: input, deps })
+      ? await getDeclaredRemoteSourceToolNames({ agent, runInput: input, deps, abortSignal })
       : undefined;
     const remoteFallbackBase = declaredRemoteSourceTools?.toolNames;
     if (runtimeToolAllowlist !== null && requestedToolAllowlist !== null) {
