@@ -1,4 +1,9 @@
 import { SERVER_MARKER } from "#veryfront/transforms/shared/package-specifier.ts";
+import {
+  pickPackageExportEntry,
+  resolveContainedPackagePath,
+  resolvePackageExportPath,
+} from "#veryfront/transforms/import-rewriter/package-resolution.ts";
 import { startWorkClock, WaitTime } from "#veryfront/utils/wait-time.ts";
 import { authoredImports } from "#veryfront/config/import-map-provenance.ts";
 import { parseMaskedImports, replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
@@ -107,6 +112,7 @@ import {
   NODE_BUILTINS,
   readProjectDependencies,
   resolveEsmUserDependencies,
+  resolveNativePackagePath,
   rewriteCompiledBinaryVeryfrontImports,
   rewriteExternalImports,
 } from "./external-import-rewriter.ts";
@@ -201,6 +207,7 @@ export function loadHandlerModule(options: LoadHostModuleOptions): Promise<APIRo
             loadModule({
               modulePath,
               projectDir,
+              dependencyRoot: options.dependencyRoot,
               adapter,
               fs,
               config,
@@ -486,6 +493,7 @@ function prepareWorkerModule(
           background,
           modulePath,
           projectDir,
+          dependencyRoot: options.dependencyRoot,
           adapter,
           config,
           allowHostTypeScriptConfigReads: false,
@@ -577,6 +585,7 @@ function requestedRelease(): CheckedRelease | undefined {
 }
 
 interface ModuleLoadOptions {
+  dependencyRoot?: string;
   modulePath: string;
   projectDir: string;
   adapter: RuntimeAdapter;
@@ -589,7 +598,23 @@ interface ModuleLoadOptions {
   signal: AbortSignal;
 }
 
+async function loadJavaScriptRoute(args: ModuleLoadOptions): Promise<APIRoute> {
+  const { projectDir, adapter, allowHostTypeScriptConfigReads } = args;
+  const bundler = selectedTypeScriptBundler();
+  if (!bundler) return loadValidatedJSModule(args);
+  const decoratorOptions = await readProjectTypeScriptDecoratorOptions(
+    projectDir,
+    await createProjectSourceSnapshot(projectDir, adapter),
+    allowHostTypeScriptConfigReads,
+  );
+  if (!bundlerForcesTypeScript(bundler, decoratorOptions)) {
+    return loadValidatedJSModule({ ...args, decoratorOptions });
+  }
+  return loadAndTranspileModule({ ...args, decoratorOptions });
+}
+
 async function loadModule(args: ModuleLoadOptions): Promise<APIRoute> {
+  if (args.dependencyRoot !== undefined) return loadAndTranspileModule(args);
   const {
     modulePath,
     projectDir,
@@ -600,21 +625,7 @@ async function loadModule(args: ModuleLoadOptions): Promise<APIRoute> {
     analyze,
   } = args;
 
-  if (modulePath.endsWith(".js")) {
-    const bundler = selectedTypeScriptBundler();
-    if (!bundler) {
-      return loadValidatedJSModule(args);
-    }
-    const decoratorOptions = await readProjectTypeScriptDecoratorOptions(
-      projectDir,
-      await createProjectSourceSnapshot(projectDir, adapter),
-      allowHostTypeScriptConfigReads,
-    );
-    if (!bundlerForcesTypeScript(bundler, decoratorOptions)) {
-      return loadValidatedJSModule({ ...args, decoratorOptions });
-    }
-    return loadAndTranspileModule({ ...args, decoratorOptions });
-  }
+  if (modulePath.endsWith(".js")) return loadJavaScriptRoute(args);
 
   // Always transpile TypeScript in compiled binaries - they can't import raw .ts files
   if (!isDeno || isCompiledBinary()) {
@@ -2481,7 +2492,10 @@ function createAdapterResolvePlugin(
     name: "vf-adapter-resolve",
     setup(build) {
       build.onResolve({ filter: /^\.\.?\// }, (args) => {
-        if (args.namespace === "http-url" || args.namespace === "import-map") return undefined;
+        if (
+          args.namespace === "http-url" || args.namespace === "import-map" ||
+          args.namespace === "vf-installed-dependency"
+        ) return undefined;
 
         const baseDir = args.importer ? pathHelper.dirname(args.importer) : args.resolveDir;
         if (!baseDir) return undefined;
@@ -2554,6 +2568,125 @@ function projectBoundaryError(
       text: `Import escapes the project directory: ${label}. ` +
         `API routes may only import project files and project-owned dependencies.`,
     }],
+  };
+}
+
+async function installedPackageManifest(
+  source: ProjectSourceSnapshot,
+  root: string,
+  importer: string,
+  name: string,
+) {
+  const canonicalRoot = await realPath(root);
+  let parent = pathHelper.dirname(importer);
+  while (isWithinDirectory(canonicalRoot, await realPath(parent))) {
+    const packageDir = pathHelper.join(parent, "node_modules", name);
+    try {
+      const manifest = JSON.parse(
+        await source.readTextFile(pathHelper.join(packageDir, "package.json")),
+      );
+      return { packageDir, manifest };
+    } catch (error) {
+      rethrowProjectBoundaryViolation(error);
+    }
+    if (
+      pathHelper.resolve(parent) === pathHelper.resolve(canonicalRoot) ||
+      pathHelper.resolve(parent) === pathHelper.resolve(root)
+    ) break;
+    parent = pathHelper.dirname(parent);
+  }
+  throw new TypeError(`Package not installed: ${name}`);
+}
+
+async function resolveInstalledImport(
+  source: ProjectSourceSnapshot,
+  root: string,
+  importer: string,
+  specifier: string,
+  requireCall: boolean,
+): Promise<string | null> {
+  const parts = specifier.split("/");
+  const name = specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
+  const { packageDir, manifest } = await installedPackageManifest(source, root, importer, name);
+  if (!requireCall && manifest.exports !== undefined) {
+    const subpath = specifier.slice(name.length);
+    const exportKey = subpath ? `.${subpath}` : ".";
+    let entry = resolvePackageExportPath(manifest.exports, exportKey);
+    if (!entry && exportKey === ".") entry = pickPackageExportEntry(manifest.exports);
+    if (entry) return resolveContainedPackagePath(packageDir, entry);
+  }
+  return resolveNativePackagePath(importer, specifier);
+}
+
+function createInstalledDependencyPlugin(
+  source: ProjectSourceSnapshot,
+  root: string,
+  prepareSource: PrepareProjectSource,
+): Plugin {
+  const namespace = "vf-installed-dependency";
+  return {
+    name: "vf-installed-dependency",
+    setup(build) {
+      build.onResolve({ filter: /^\.\.?\//, namespace }, async (args) => {
+        const target = pathHelper.resolve(
+          pathHelper.dirname(args.importer),
+          modulePathOfSpecifier(args.path),
+        );
+        if (!isWithinDirectory(pathHelper.resolve(root, "node_modules"), target)) {
+          return projectBoundaryError(target, root);
+        }
+        return importedFile(source, {
+          path: target,
+          namespace,
+          suffix: moduleSuffixOfSpecifier(args.path),
+        });
+      });
+      build.onResolve({ filter: /^[^./]/, namespace }, async (args) => {
+        if (args.path.startsWith("node:") || NODE_BUILTINS.some((name) => name === args.path)) {
+          return { path: args.path, external: true };
+        }
+        let target: string | null | undefined;
+        if (args.path.startsWith("#")) {
+          // Keep the importing package's scope and conditions without re-entering this plugin.
+          if (args.kind === "require-call") {
+            target = await resolveNativePackagePath(args.importer, args.path);
+          } else {
+            if (!build.resolve) throw new TypeError("Package imports require bundler resolution");
+            const result = await build.resolve(args.path, {
+              importer: args.importer,
+              resolveDir: pathHelper.dirname(args.importer),
+              namespace: "vf-package-import",
+              kind: args.kind,
+            });
+            if (result.errors?.length) return { errors: result.errors };
+            target = result.path;
+          }
+        } else {
+          target = await resolveInstalledImport(
+            source,
+            root,
+            args.importer,
+            args.path,
+            args.kind === "require-call",
+          );
+        }
+        if (!target) return projectBoundaryError(args.path, root);
+        await source.readTextFile(target);
+        const canonicalModules = await realPath(pathHelper.resolve(root, "node_modules"));
+        if (!isWithinDirectory(canonicalModules, await realPath(target))) {
+          return projectBoundaryError(target, root);
+        }
+        return importedFile(source, { path: target, namespace });
+      });
+      build.onLoad({ filter: /.*/, namespace }, async (args) => {
+        const file = await source.read(args.path);
+        return {
+          contents: await prepareSource(file.logicalPath, file.contents),
+          loader: getLoaderForFile(file.logicalPath),
+          resolveDir: pathHelper.dirname(file.logicalPath),
+        };
+      });
+    },
   };
 }
 
@@ -2721,6 +2854,7 @@ async function loadAndTranspileModule(options: ModuleLoadOptions): Promise<APIRo
   const source = await buildTranspiledModuleSource({
     modulePath,
     projectDir,
+    dependencyRoot: options.dependencyRoot,
     adapter,
     config,
     resolvedDecoratorOptions: decoratorOptions,
@@ -2730,11 +2864,16 @@ async function loadAndTranspileModule(options: ModuleLoadOptions): Promise<APIRo
   return await loadModuleFromCode(
     source,
     fs,
-    `${projectDir}\u0000${modulePath}\u0000${await bundledModuleScopeDiscriminator()}`,
+    `${projectDir}\u0000${
+      options.dependencyRoot === undefined
+        ? "project-dependencies"
+        : pathHelper.resolve(options.dependencyRoot)
+    }\u0000${modulePath}\u0000${await bundledModuleScopeDiscriminator()}`,
   );
 }
 
-function buildTranspiledModuleSourceUncached(options: {
+async function buildTranspiledModuleSourceUncached(options: {
+  dependencyRoot?: string;
   modulePath: string;
   projectDir: string;
   adapter: RuntimeAdapter;
@@ -2796,6 +2935,10 @@ function buildTranspiledModuleSourceUncached(options: {
     renderReactVersion,
     takeTurn = (work) => work(),
   } = options;
+  const dependencyRoot = options.dependencyRoot ?? projectDir;
+  const dependencySource = options.dependencyRoot === undefined
+    ? projectSource
+    : await createProjectSourceSnapshot(dependencyRoot, adapter);
   const acceptVariableKeys = options.acceptVariableKeys === true;
   if (acceptVariableKeys && frameworkLinkage !== "worker") {
     throw new TypeError("A module for a process of its project cannot be loaded by the server");
@@ -2921,19 +3064,24 @@ function buildTranspiledModuleSourceUncached(options: {
 
       const dataImports = inertComponentImports ? new DataImportChecks() : undefined;
       const release = workerRender || inertComponentImports ? requestedRelease() : undefined;
-      const prepareSource: PrepareProjectSource = async (filePath, contents) => {
+      const prepareSource = async (
+        filePath: string,
+        contents: string,
+        snapshot = sourceSnapshot,
+      ) => {
         // JSON is parsed as data and cannot execute imports.
         if (isJSONModulePath(filePath)) return contents;
         contents = projectDependencySource(filePath, contents);
         // Content of a dependency is compiled here like the project's own.
-        const isRenderSource = options.renderSources !== undefined &&
-          (/\.mdx?$/i.test(filePath) || await isProjectOwnFile(sourceSnapshot, filePath));
+        const isRenderSource = options.renderSources !== undefined && snapshot === sourceSnapshot &&
+          (/\.mdx?$/i.test(filePath) || await isProjectOwnFile(snapshot, filePath));
         if (options.renderSources && isRenderSource) {
           options.renderSources.set(filePath, contents);
         }
         const path = projectModuleLabel(filePath, projectDir);
         const own = (acceptVariableKeys || !!dataImports || !!release) &&
-          await isProjectOwnFile(sourceSnapshot, filePath);
+          snapshot === sourceSnapshot &&
+          await isProjectOwnFile(snapshot, filePath);
         let reuse = release &&
           sourceChecks.reuse(release, { kind: pathHelper.extname(filePath), own });
         const scan = await validateHTTPImports(contents, allowedHosts, {
@@ -2956,10 +3104,12 @@ function buildTranspiledModuleSourceUncached(options: {
                 analyze.analyzePatterns(contents, options, reuse),
             },
           ),
-        }).catch(recordProjectRejection(sourceSnapshot, filePath));
-        sourceSnapshot.readAhead(importedProjectFiles(scan, filePath, projectDir));
+        }).catch(recordProjectRejection(snapshot, filePath));
+        if (snapshot === sourceSnapshot) {
+          snapshot.readAhead(importedProjectFiles(scan, filePath, projectDir));
+        }
         await validateBundledLocalWorkerEntries({
-          sourceSnapshot,
+          sourceSnapshot: snapshot,
           projectDir,
           routeModulePath: resolvedPath,
           modulePath: filePath,
@@ -3003,8 +3153,9 @@ function buildTranspiledModuleSourceUncached(options: {
       // require (see createNativeCommonJSPlugin); ESM dependencies stay external
       // and load from file:// URLs.
       const compiledBinary = isDeno && isCompiledBinary();
-      const commonJSDeps = compiledBinary
-        ? await compiledCommonJSDependencies(projectDir, sourceSnapshot, userDeps)
+      const nativeCommonJS = compiledBinary || (isDeno && options.dependencyRoot !== undefined);
+      const commonJSDeps = nativeCommonJS
+        ? await compiledCommonJSDependencies(dependencyRoot, dependencySource, userDeps)
         : new Set<string>();
       // A worker can load nothing the host did not link into its module, so
       // npm imports no project file satisfies come from the dependency store.
@@ -3014,7 +3165,7 @@ function buildTranspiledModuleSourceUncached(options: {
         // A declared package that is not installed has nothing for the
         // runtime's `require` to load; it links from the store instead.
         for (const name of Array.from(commonJSDeps)) {
-          if (!(await isPackageInstalled(sourceSnapshot, projectDir, name))) {
+          if (!(await isPackageInstalled(dependencySource, dependencyRoot, name))) {
             commonJSDeps.delete(name);
           }
         }
@@ -3030,12 +3181,14 @@ function buildTranspiledModuleSourceUncached(options: {
       // Many npm packages use CJS require() for Node built-ins (e.g. require('fs')).
       // When esbuild bundles CJS into ESM output, these become __require() shims that
       // fail at runtime. Inject a createRequire-based shim so require() works in ESM.
-      // Use projectDir as the resolve base so require() finds the project's node_modules.
-      const safeProjectDir = JSON.stringify(projectDir + "/package.json");
-      const requireShim = compiledBinary ? generateCompiledBinaryRequireShim(projectDir) : [
-        'import { createRequire as __vf_createRequire } from "node:module";',
-        `var require = __vf_createRequire(${safeProjectDir});`,
-      ].join("\n");
+      // Resolve installed dependencies from their configured root.
+      const safeProjectDir = JSON.stringify(dependencyRoot + "/package.json");
+      const requireShim = nativeCommonJS
+        ? generateCompiledBinaryRequireShim(projectDir, dependencyRoot)
+        : [
+          'import { createRequire as __vf_createRequire } from "node:module";',
+          `var require = __vf_createRequire(${safeProjectDir});`,
+        ].join("\n");
       const routeSourceUrl = pathHelper.toFileUrl(resolvedPath).href;
       const workerShim = [
         `const __vf_routeSourceUrl = ${JSON.stringify(routeSourceUrl)};`,
@@ -3048,7 +3201,7 @@ function buildTranspiledModuleSourceUncached(options: {
       const routeRuntimeShim = [
         requireShim,
         workerShim,
-        compiledBinary
+        nativeCommonJS
           ? "export { require, Worker, __vf_native_require };"
           : "export { require, Worker };",
       ].join("\n");
@@ -3136,6 +3289,12 @@ function buildTranspiledModuleSourceUncached(options: {
             ]
             : []),
           createRouteRuntimeShimPlugin(routeRuntimeShim),
+          ...(options.dependencyRoot !== undefined
+            ? [
+              createInstalledDependencyPlugin(dependencySource, dependencyRoot, (path, contents) =>
+                prepareSource(path, contents, dependencySource)),
+            ]
+            : []),
           ...(commonJSDeps.size > 0 ? [createNativeCommonJSPlugin(commonJSDeps)] : []),
           createImportMapPlugin({
             projectDir,
@@ -3161,8 +3320,11 @@ function buildTranspiledModuleSourceUncached(options: {
           // esm.sh package and run the capability analysis on third-party code.
           createDependencyStorePlugin({
             store: getDependencyStore(),
-            projectDir,
-            sourceSnapshot,
+            projectDir: dependencyRoot,
+            sourceSnapshot: dependencySource,
+            ...(options.dependencyRoot !== undefined
+              ? { installedNamespace: "vf-installed-dependency" }
+              : {}),
             declaredDependencies: allDeps,
             linkZod: linkStoredDependencies,
             ...(!linkStoredDependencies ? { packages: new Set(["react", "react-dom"]) } : {}),
@@ -3234,7 +3396,8 @@ function buildTranspiledModuleSourceUncached(options: {
       // A compiled binary loads the installed files of a package instead.
       if (workerRender && !compiledBinary) await assertRegistryPackages(js, userDeps);
 
-      return await rewriteExternalImports(js, projectDir, sourceSnapshot, userDeps, {
+      return await rewriteExternalImports(js, projectDir, dependencySource, userDeps, {
+        dependencyRoot: options.dependencyRoot,
         frameworkLinkage: frameworkLinkage === "host" ? "defer" : frameworkLinkage,
       });
     },
@@ -3700,6 +3863,9 @@ function reusedBuildScope(options: TranspiledModuleOptions, isPage: boolean): st
     buildProjectKey(options.projectDir),
     pathHelper.resolve(options.projectDir),
     pathHelper.resolve(options.modulePath),
+    options.dependencyRoot === undefined
+      ? "project-dependencies"
+      : `dependency-root:${pathHelper.resolve(options.dependencyRoot)}`,
     options.frameworkLinkage,
     reusedBuildKind(options),
     options.allowHostTypeScriptConfigReads ? "host-config" : "snapshot-config",
