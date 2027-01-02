@@ -46,4 +46,14 @@ describe("nameEnclosingToolCall", () => {
       return Promise.resolve();
     });
   });
+
+  it("names no call when the configured API address is invalid", async () => {
+    await withEnv({ VERYFRONT_API_BASE_URL: "api.example.com" }, () => {
+      assertEquals(
+        names("https://api.example.com/integration-tools/github__create_issue/run"),
+        false,
+      );
+      return Promise.resolve();
+    });
+  });
 });

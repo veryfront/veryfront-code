@@ -151,18 +151,19 @@ export function nameEnclosingToolCall(target: URL): string | undefined {
   const route = /^(.*)\/integration-tools\/([^/]+)\/run$/.exec(target.pathname);
   if (!route) return undefined;
   const [, prefix = "", segment = ""] = route;
-  const isHostApi = [resolveHostOwnedApiBaseUrl(), resolveHostOwnedSourceApiBaseUrl()]
-    .some((value) => {
-      const base = new URL(value);
-      // The API also answers at the root of its origin and below `/api`.
-      const prefixes = ["", "/api", base.pathname.replace(/\/+$/, "")];
-      return base.origin === target.origin && prefixes.includes(prefix);
-    });
-  if (!isHostApi) return undefined;
   let toolName: string;
   try {
+    const isHostApi = [resolveHostOwnedApiBaseUrl(), resolveHostOwnedSourceApiBaseUrl()]
+      .some((value) => {
+        const base = new URL(value);
+        // The API also answers at the root of its origin and below `/api`.
+        const prefixes = ["", "/api", base.pathname.replace(/\/+$/, "")];
+        return base.origin === target.origin && prefixes.includes(prefix);
+      });
+    if (!isHostApi) return undefined;
     toolName = decodeURIComponent(segment);
   } catch {
+    // Without a valid API address or tool name there is no call to name.
     return undefined;
   }
   const call = enclosingToolCall(toolName);
