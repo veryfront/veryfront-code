@@ -11,8 +11,9 @@ export const RUN_STEP_BUDGET_FINISH_REASON = "max_steps";
 
 /**
  * Response metadata key set when an execution stopped at its step budget while
- * the model still asked for tools. `finishReason` keeps the last turn's value,
- * which step-wise callers read to continue.
+ * the model still asked for tools. Step-wise callers read this key to continue:
+ * `finishReason` keeps the last turn's provider value, which can be "stop" for
+ * a turn that called tools.
  */
 export const MAX_STEPS_REACHED_METADATA_KEY = "maxStepsReached";
 
