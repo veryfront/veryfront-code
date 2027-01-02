@@ -1,5 +1,5 @@
 /**
- * Knowledge search and the sandbox API for project code in a project worker.
+ * Knowledge search, the sandbox API and integration tools for project code in a project worker.
  * The server sends their requests with the credential of the running request.
  *
  * @module agent/hosted/worker-project-apis
@@ -17,9 +17,11 @@ import {
   AGENT_SANDBOX_CANCEL_SERVICE,
   AGENT_SANDBOX_REQUEST_SERVICE,
 } from "./worker-agent-work-protocol.ts";
+import { enableWorkerIntegrationTools } from "./worker-integration-tools.ts";
 
 /** Send these requests through the server from now on. A work handler calls this as it loads. */
 export function enableWorkerProjectApis(): void {
+  enableWorkerIntegrationTools();
   enableHostKnowledgeSearch((search) =>
     callAgentHostService(AGENT_KNOWLEDGE_SEARCH_SERVICE, search) as Promise<
       KnowledgeLookupOutput

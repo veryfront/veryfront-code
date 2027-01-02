@@ -26,6 +26,7 @@ const mapDelete = Map.prototype.delete;
 const mapForEach = Map.prototype.forEach;
 const mapSize = Object.getOwnPropertyDescriptor(Map.prototype, "size")!.get!;
 const promiseThen = Promise.prototype.then;
+const addEventListener = EventTarget.prototype.addEventListener;
 const randomUUID = crypto.randomUUID.bind(crypto);
 
 interface PendingHostCall {
@@ -115,12 +116,14 @@ export async function settleWorkerRequestHolds(): Promise<void> {
 /**
  * Ask the host to run `service` for the request this code is running in.
  * `maxActive` lowers the in-flight limit for this call, so a caller can keep
- * part of the request's budget free for the calls that end its work.
+ * part of the request's budget free for the calls that end its work. A call
+ * that still waits for its turn when `signal` aborts is never sent.
  */
 export function callWorkerHost(
   service: string,
   payload: unknown,
   maxActive: number = MAX_WORKER_HOST_CALLS_PER_REQUEST,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   return new NativePromise<unknown>((resolve, reject) => {
     const scope = requestScope.getStore();
@@ -166,7 +169,16 @@ export function callWorkerHost(
     if (scope.active < limit) {
       start();
     } else if (waiting && apply(mapSize, waiting, []) < MAX_WAITING_HOST_CALLS) {
-      apply(mapSet, waiting, [scope.arrivals++, { maxActive: limit, start, reject }]);
+      const arrival = scope.arrivals++;
+      apply(mapSet, waiting, [arrival, { maxActive: limit, start, reject }]);
+      if (signal) {
+        const withdraw = (): void => {
+          if (apply(mapDelete, waiting, [arrival])) {
+            reject(new NativeError("Host service call was cancelled before it started"));
+          }
+        };
+        apply(addEventListener, signal, ["abort", withdraw, { once: true }]);
+      }
     } else {
       reject(new NativeError("Too many concurrent host service calls for one request"));
     }

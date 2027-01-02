@@ -28,6 +28,7 @@ import {
   resolveHostOwnedApiBaseUrl,
 } from "#veryfront/config/host-api-base.ts";
 import { defineError, retryWithBackoff, TIMEOUT_ERROR } from "#veryfront/errors";
+import { INTEGRATION_TOOL_CALL_REFUSED } from "#veryfront/errors/integration-tool-call-refused.ts";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import { getActiveSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
@@ -48,6 +49,7 @@ import {
   snapshotBoundedParsedJsonValue,
 } from "#veryfront/schemas/json-value.ts";
 import { logger } from "#veryfront/utils";
+import { getHostIntegrationTools } from "./host-integration-tools.ts";
 import { resolveStudioOrigin } from "./studio-origin.ts";
 import { getActiveCodeToolCallEventWriter } from "#veryfront/runtime/code-tool-call-writer.ts";
 import { createCodeToolCallRecorder } from "./code-tool-call-events.ts";
@@ -75,10 +77,7 @@ import {
 import type { ToolDefinition, ToolDiscoveryMetadata, ToolExecutionContext } from "#veryfront/tool";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { isIntegrationAuthenticationActionResult } from "#veryfront/tool/result.ts";
-import {
-  isWorkflowToolStepContext,
-  WORKFLOW_TOOL_CALL_REFUSED_SLUG,
-} from "#veryfront/tool/workflow-step-context.ts";
+import { isWorkflowToolStepContext } from "#veryfront/tool/workflow-step-context.ts";
 import {
   INTEGRATION_REQUEST_TIMEOUT_MS,
   INTEGRATION_TOOL_LIST_RETRY_DELAY_MS,
@@ -118,16 +117,6 @@ const INTEGRATION_TOOL_LIST_REQUEST_FAILED = defineError({
   status: 502,
   title: "Integration tools API request failed",
   suggestion: "Check the integration API base URL and credential, then retry",
-});
-
-/** A workflow tool step's integration call that did not return a result. */
-const INTEGRATION_TOOL_CALL_REFUSED = defineError({
-  slug: WORKFLOW_TOOL_CALL_REFUSED_SLUG,
-  category: "RUNTIME",
-  status: 422,
-  title: "Integration tool call refused",
-  suggestion:
-    "Check that the integration is connected and the project may use the tool, then retry the run",
 });
 
 interface RemoteIntegrationExecutionContext {
@@ -994,6 +983,26 @@ function isTransientStatus(status: number): boolean {
     status === 502 || status === 503 || status === 504;
 }
 
+/** Whether the API turned the request down, so it did not run the tool. */
+function isDefiniteRefusal(status: number): boolean {
+  // A conflict may be about an earlier request that is still running.
+  return status >= 400 && status < 500 && status !== 409 && !isTransientStatus(status);
+}
+
+/**
+ * The status of an API refusal that came as an MCP error in an HTTP 200 answer. The API can
+ * refuse that way before it calls the provider. Only its registered auth conditions
+ * identify such a refusal: a provider's own failure arrives in the same shape.
+ */
+function readApiRefusalStatus(
+  slug: string | undefined,
+  status: number | undefined,
+): 401 | 403 | undefined {
+  if (slug === "authorization-denied" && status === 403) return 403;
+  if (slug === "authentication-required" && status === 401) return 401;
+  return undefined;
+}
+
 /** The reported status when the step retry policy never retries it, else 401 or 422. */
 function nonRetryableRefusalStatus(
   reportedStatus: number | undefined,
@@ -1039,20 +1048,9 @@ async function refuseIntegrationToolCall(
   ]);
   const reportedStatus = provenance.httpStatus ?? provenance.conditionStatus;
   const { httpStatus } = provenance;
-  // The integration API can refuse before calling the provider and still answer HTTP 200
-  // with an MCP error. Only its registered auth conditions identify that refusal.
-  let apiTokenStatus: number | undefined;
-  if (provenance.conditionSlug === undefined) {
-    apiTokenStatus = httpStatus;
-  } else if (
-    provenance.conditionSlug === "authorization-denied" && provenance.conditionStatus === 403
-  ) {
-    apiTokenStatus = 403;
-  } else if (
-    provenance.conditionSlug === "authentication-required" && provenance.conditionStatus === 401
-  ) {
-    apiTokenStatus = 401;
-  }
+  const apiTokenStatus = provenance.conditionSlug === undefined
+    ? httpStatus
+    : readApiRefusalStatus(provenance.conditionSlug, provenance.conditionStatus);
   if (
     authentication === undefined && (apiTokenStatus === 401 || apiTokenStatus === 403)
   ) {
@@ -1115,6 +1113,7 @@ async function callRemoteTool(
   credentialKind: IntegrationRequestCredentialKind | undefined,
   onArguments?: (argumentsJson: string) => void,
   catalogApproval = false,
+  observer?: IntegrationCallObserver,
 ): Promise<unknown> {
   const requestScope = createIntegrationRequestSignalScope(context.abortSignal);
   let dispatched = false;
@@ -1148,6 +1147,7 @@ async function callRemoteTool(
       onRequestDispatched: () => {
         dispatched = true;
         credentialReceipt?.markDispatched();
+        observer?.onDispatched();
       },
     };
     const response = catalogApproval
@@ -1161,8 +1161,10 @@ async function callRemoteTool(
     // A response proves the request was sent, whatever transport answered it.
     dispatched = true;
     credentialReceipt?.markDispatched();
+    observer?.onDispatched();
 
     if (!response.ok) {
+      if (isDefiniteRefusal(response.status)) observer?.onRefused();
       const { text } = await readResponseTextPrefix(
         response,
         MAX_INTEGRATION_API_ERROR_RESPONSE_BYTES,
@@ -1202,14 +1204,16 @@ async function callRemoteTool(
       ? result._meta.condition
       : undefined;
     const condition = readRemoteFailureCondition(rawCondition);
-    return isRecord(result) && result.isError === true
-      ? await refuseIntegrationToolCall(integration, toolId, decoded, context, {
-        conditionStatus: condition?.status,
-        conditionSlug: condition?.slug,
-        apiProblem: rawCondition,
-        rawPayloads: rawToolErrorPayloads(result, decoded),
-      })
-      : decoded;
+    if (!isRecord(result) || result.isError !== true) return decoded;
+    if (readApiRefusalStatus(condition?.slug, condition?.status) !== undefined) {
+      observer?.onRefused();
+    }
+    return await refuseIntegrationToolCall(integration, toolId, decoded, context, {
+      conditionStatus: condition?.status,
+      conditionSlug: condition?.slug,
+      apiProblem: rawCondition,
+      rawPayloads: rawToolErrorPayloads(result, decoded),
+    });
   } catch (error) {
     throw await fenceDispatchedCallFailure(error, dispatched, integration, toolId, context);
   } finally {
@@ -1222,7 +1226,7 @@ async function callRemoteTool(
  * Whether the signal was aborted by a step timeout rather than by run cancellation.
  * A timed-out attempt may be retried, so a call it already sent must still be fenced.
  */
-function isStepTimeout(signal: AbortSignal | undefined): boolean {
+export function isStepTimeout(signal: AbortSignal | undefined): boolean {
   if (signal?.aborted !== true) return false;
   const reason: unknown = signal.reason;
   // The branded snapshot, not `instanceof`: project code in this realm can replace
@@ -1260,6 +1264,25 @@ async function fenceDispatchedCallFailure(
   });
 }
 
+/**
+ * The error of a tool that ended without its own answer after it sent an integration call.
+ * Its status never allows a retry.
+ */
+export async function createEndedToolError(
+  integration: string,
+  toolId: string,
+  ended: string,
+  cause: unknown,
+): Promise<Error> {
+  const { integrationDisplayName } = await import("./unconnected.ts");
+  return INTEGRATION_TOOL_CALL_REFUSED.create({
+    message: `${ended} after the tool sent ${toolId} to ${integrationDisplayName(integration)}: ` +
+      "the call may have run, so it is not retried automatically",
+    status: 422,
+    cause,
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Public API — called by agent runtime per-request
 // ---------------------------------------------------------------------------
@@ -1275,10 +1298,16 @@ async function fenceDispatchedCallFailure(
  *
  * @beta
  */
-export function getRemoteIntegrationToolDiscovery(
+export async function getRemoteIntegrationToolDiscovery(
   context?: ToolExecutionContext,
 ): Promise<RemoteIntegrationToolDiscoveryResult> {
-  return getRemoteIntegrationToolDiscoveryWithEvidence(context);
+  const host = getHostIntegrationTools();
+  if (host) {
+    const call = snapshotToolExecutionContext(context, false);
+    call.abortSignal?.throwIfAborted();
+    if (call.authToken === undefined) return await host.list(call.abortSignal);
+  }
+  return await getRemoteIntegrationToolDiscoveryWithEvidence(context);
 }
 
 /**
@@ -1391,17 +1420,60 @@ export async function runRemoteIntegrationTool(
   args: Record<string, unknown>,
   context?: ToolExecutionContext,
 ): Promise<unknown> {
+  const host = getHostIntegrationTools();
+  if (host) {
+    const call = snapshotToolExecutionContext(context, false);
+    call.abortSignal?.throwIfAborted();
+    // Code that brings a credential of its own does not use the server's.
+    if (call.authToken === undefined) {
+      return await host.run(toolName, snapshotRemoteToolArguments(args), call.abortSignal);
+    }
+  }
+  return await runObservedIntegrationTool(toolName, args, context);
+}
+
+/** What became of one call, for a caller that must know whether it may have run. */
+export interface IntegrationCallObserver {
+  /** The request was sent. */
+  onDispatched(): void;
+  /** The API refused the request, so the tool did not run. */
+  onRefused(): void;
+}
+
+/** `runRemoteIntegrationTool` in the process that sends the request. */
+export async function runObservedIntegrationTool(
+  toolName: string,
+  args: Record<string, unknown>,
+  context: ToolExecutionContext | undefined,
+  observer?: IntegrationCallObserver,
+): Promise<unknown> {
   const write = typeof toolName === "string" && toolName.length > 0 &&
       toolName.length <= MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH
     ? getActiveCodeToolCallEventWriter()
     : undefined;
-  if (!write) return await runRemoteIntegrationToolForAgent(toolName, args, context);
+  if (!write) {
+    return await runRemoteIntegrationToolForAgent(
+      toolName,
+      args,
+      context,
+      undefined,
+      false,
+      observer,
+    );
+  }
   // The recorder only queues its writes. The call starts in this same turn, so it
   // snapshots its arguments and context before anything awaits, as it does unrecorded.
   const recorder = createCodeToolCallRecorder(write, toolName);
   let result: unknown;
   try {
-    result = await runRemoteIntegrationToolForAgent(toolName, args, context, recorder.arguments);
+    result = await runRemoteIntegrationToolForAgent(
+      toolName,
+      args,
+      context,
+      recorder.arguments,
+      false,
+      observer,
+    );
   } catch (error) {
     await recorder.fail(error);
     throw error;
@@ -1420,6 +1492,7 @@ export async function runRemoteIntegrationToolForAgent(
   context?: ToolExecutionContext,
   onArguments?: (argumentsJson: string) => void,
   catalogApproval = false,
+  observer?: IntegrationCallObserver,
 ): Promise<unknown> {
   const requestContext = snapshotToolExecutionContext(context, true);
   requestContext.abortSignal?.throwIfAborted();
@@ -1475,6 +1548,7 @@ export async function runRemoteIntegrationToolForAgent(
     credentialKind,
     onArguments,
     catalogApproval,
+    observer,
   );
 }
 
