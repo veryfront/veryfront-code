@@ -354,54 +354,51 @@ describe("release asset manifest fetcher ownership", () => {
 
   it("clears the manifests of one project and keeps those of others", async () => {
     const calls: string[] = [];
-    const register = (releaseId: string, project?: string) =>
+    const register = (releaseId: string, projectNames?: string[]) =>
       registerManifestFetcherForRelease(releaseId, () => {
         calls.push(releaseId);
         return Promise.resolve(readyManifestResponse(releaseId, calls.length));
-      }, project);
-    register("release-a", "a");
-    register("release-b", "b");
-    register("release-unknown");
+      }, projectNames && (() => projectNames));
+    register("by-id-and-slug", ["id-a", "a"]);
+    register("by-old-slug", ["id-a", "old-a"]);
+    register("by-slug", ["a"]);
+    register("other", ["id-b", "b"]);
+    register("unknown");
     const readAll = async () => {
-      for (const releaseId of ["release-a", "release-b", "release-unknown"]) {
+      for (const releaseId of ["by-id-and-slug", "by-old-slug", "by-slug", "other", "unknown"]) {
         assertExists(await getReadyManifestForRenderAsync(releaseId));
       }
       return calls.splice(0);
     };
-    assertEquals(await readAll(), ["release-a", "release-b", "release-unknown"]);
-    clearProjectReleaseAssetManifests("a");
-    assertEquals(await readAll(), ["release-a", "release-unknown"]);
+    assertEquals((await readAll()).length, 5);
+    clearProjectReleaseAssetManifests(["id-a", "a"]);
+    assertEquals(await readAll(), ["by-id-and-slug", "by-old-slug", "by-slug", "unknown"]);
   });
 
   it("ends only the pending reads of the project whose manifests are cleared", async () => {
-    const answers = new Map(
-      ["a", "b"].map((project) =>
-        [project, Promise.withResolvers<ReturnType<typeof readyManifestResponse>>()] as const
-      ),
-    );
+    const releases = ["a", "unknown", "b"];
     const signals = new Map<string, AbortSignal>();
-    const bothStarted = Promise.withResolvers<void>();
-    const register = (project: string) =>
-      registerManifestFetcherForRelease(`release-${project}`, (_releaseId, { signal }) => {
-        signals.set(project, signal);
-        if (signals.size === 2) bothStarted.resolve();
-        return answers.get(project)!.promise;
-      }, project);
-    register("a");
-    register("b");
-    const pending = ["a", "b"].map((project) =>
-      getReadyManifestForRenderAsync(`release-${project}`)
-    );
-    await bothStarted.promise;
-    clearProjectReleaseAssetManifests("a");
-    assertEquals([signals.get("a")?.aborted, signals.get("b")?.aborted], [true, false]);
-    for (const [project, { resolve }] of answers) {
-      resolve(readyManifestResponse(`release-${project}`, 1));
+    const allStarted = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    for (const releaseId of releases) {
+      registerManifestFetcherForRelease(releaseId, async (_releaseId, { signal }) => {
+        signals.set(releaseId, signal);
+        if (signals.size === releases.length) allStarted.resolve();
+        await answer.promise;
+        return readyManifestResponse(releaseId, 1);
+      }, () => releaseId === "unknown" ? [] : [releaseId]);
     }
-    const [ofA, ofB] = await Promise.all(pending);
-    assertEquals([ofA, ofB?.manifestVersion], [null, 1]);
-    // The read that was ended says nothing about the release.
-    assertEquals((await getReadyManifestForRenderAsync("release-a"))?.manifestVersion, 1);
+    const pending = releases.map((releaseId) => getReadyManifestForRenderAsync(releaseId));
+    await allStarted.promise;
+    clearProjectReleaseAssetManifests(["a"]);
+    assertEquals(releases.map((id) => signals.get(id)?.aborted), [true, true, false]);
+    answer.resolve();
+    const read = await Promise.all(pending);
+    assertEquals(read.map((found) => found?.manifestVersion), [undefined, undefined, 1]);
+    // The reads that were ended say nothing about their releases.
+    for (const releaseId of releases) {
+      assertEquals((await getReadyManifestForRenderAsync(releaseId))?.manifestVersion, 1);
+    }
   });
 
   it("tells a failed read from a release without a usable manifest", async () => {

@@ -86,23 +86,21 @@ export interface ReadyManifestReadOptions {
 const inFlight = new Map<string, InFlightFetch>();
 /** Guards that invalidate pending reads and fetch writers after cache clears. */
 let cacheGeneration = Symbol("release-asset-manifest-cache-generation");
-/** The same for the manifests of one project. A forgotten one only ends pending reads. */
-const projectGenerations = new LRUCache<string, symbol>({ maxEntries: MAX_REGISTERED_FETCHERS });
+/** The same for one release. A forgotten one only ends pending reads. */
+const releaseGenerations = new LRUCache<string, symbol>({ maxEntries: MAX_REGISTERED_FETCHERS });
 
 interface CacheGeneration {
   readonly all: symbol;
-  readonly project: string | undefined;
-  readonly ofProject: symbol | undefined;
+  readonly releaseId: string;
+  readonly ofRelease: symbol | undefined;
 }
 
-function currentGeneration(project: string | undefined): CacheGeneration {
-  const ofProject = project === undefined ? undefined : projectGenerations.get(project);
-  return { all: cacheGeneration, project, ofProject };
+function currentGeneration(releaseId: string): CacheGeneration {
+  return { all: cacheGeneration, releaseId, ofRelease: releaseGenerations.get(releaseId) };
 }
 
-function isCurrentGeneration({ all, project, ofProject }: CacheGeneration): boolean {
-  const current = currentGeneration(project);
-  return current.all === all && current.ofProject === ofProject;
+function isCurrentGeneration({ all, releaseId, ofRelease }: CacheGeneration): boolean {
+  return all === cacheGeneration && ofRelease === releaseGenerations.get(releaseId);
 }
 
 /** Cancellation context passed to a release-scoped manifest fetcher. */
@@ -136,7 +134,7 @@ export type ReleaseAssetManifestFetcherCleanup = () => void;
 interface FetcherRegistration {
   fetcher: ReleaseAssetManifestFetcher;
   token: symbol;
-  project: string | undefined;
+  projectNames: () => readonly string[];
 }
 
 /** Per-releaseId fetcher registry (keyed by releaseId). */
@@ -172,13 +170,14 @@ function retireStaleInFlightFetches(): void {
  *
  * Called by the FS adapter when its content context is set to a release.
  * Overwrites any previous registration for the same releaseId (safe — the
- * latest adapter for a release is the authoritative owner). `project` names the
- * project of the release, so that its manifests can be cleared on their own.
+ * latest adapter for a release is the authoritative owner). `projectNames` gives
+ * the id and the slug of its project, by which its manifests can be cleared. It is
+ * asked then, as an adapter can register before it knows the id.
  */
 export function registerManifestFetcherForRelease(
   releaseId: string,
   fetcher: ReleaseAssetManifestFetcher,
-  project?: string,
+  projectNames: () => readonly string[] = () => [],
 ): ReleaseAssetManifestFetcherCleanup {
   const validReleaseId = requireValidReleaseId(releaseId);
   if (typeof fetcher !== "function") {
@@ -193,7 +192,7 @@ export function registerManifestFetcherForRelease(
   const registration: FetcherRegistration = {
     fetcher,
     token: Symbol(validReleaseId),
-    project,
+    projectNames,
   };
   fetcherRegistry.set(validReleaseId, registration);
   retireStaleInFlightFetches();
@@ -329,7 +328,7 @@ async function getReadyManifestAsync(
     markManifestDecision("invalid_release_id");
     return null;
   }
-  const generation = currentGeneration(fetcherRegistry.get(releaseId)?.project);
+  const generation = currentGeneration(releaseId);
   const deadline = Date.now() + MANIFEST_FETCH_TIMEOUT_MS;
   while (isCurrentGeneration(generation)) {
     const activeFetcher = fetcherRegistry.get(releaseId);
@@ -433,7 +432,7 @@ function fetchManifest(releaseId: string): Promise<ReleaseAssetManifest | null> 
     inFlight.delete(releaseId);
     existing.controller.abort(new Error("Release manifest fetch superseded"));
   }
-  const fetchGeneration = currentGeneration(active.project);
+  const fetchGeneration = currentGeneration(releaseId);
   const token = Symbol(releaseId);
   const controller = new AbortController();
 
@@ -640,20 +639,23 @@ export function clearCachedReleaseAssetManifests(): void {
 }
 
 /**
- * Clear the cached manifests of one project. Those of a release whose project
- * isn't known go too. Visitors of other projects don't wait for theirs again.
+ * Clear the cached manifests of the project with one of these names. Those of a
+ * release whose project isn't known go too. Visitors of other projects don't
+ * wait for theirs again.
  */
-export function clearProjectReleaseAssetManifests(project: string): void {
-  projectGenerations.set(project, Symbol("release-asset-manifest-project-generation"));
-  const isCleared = (releaseId: string) => {
-    const registration = fetcherRegistry.get(releaseId);
-    return registration?.project === undefined || registration.project === project;
-  };
+export function clearProjectReleaseAssetManifests(projectNames: readonly string[]): void {
+  const cleared = new Set<string>();
+  for (const [releaseId, registration] of fetcherRegistry) {
+    const owners = registration.projectNames();
+    if (owners.length > 0 && !owners.some((name) => projectNames.includes(name))) continue;
+    cleared.add(releaseId);
+    releaseGenerations.set(releaseId, Symbol("release-asset-manifest-release-generation"));
+  }
   for (const [key, { releaseId }] of [...manifestCache.entries()]) {
-    if (isCleared(releaseId)) manifestCache.delete(key);
+    if (cleared.has(releaseId)) manifestCache.delete(key);
   }
   for (const [releaseId, { controller }] of inFlight) {
-    if (!isCleared(releaseId)) continue;
+    if (!cleared.has(releaseId)) continue;
     inFlight.delete(releaseId);
     controller.abort(new Error("Release manifest cache cleared"));
   }

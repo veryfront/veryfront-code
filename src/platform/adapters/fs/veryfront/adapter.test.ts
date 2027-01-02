@@ -795,26 +795,29 @@ describe("VeryfrontFSAdapter", () => {
 
     it("should keep the release asset manifests of other projects when its caches are cleared", async () => {
       const reads: string[] = [];
-      const ownedBy = (projectSlug: string) => {
+      const ownedBy = (projectSlug: string, projectId: string) => {
         const adapter = createAdapter();
         const releaseId = `release-of-${projectSlug}`;
-        (adapter.getClient() as unknown as {
+        const client = adapter.getClient() as unknown as {
+          getProjectId: () => string;
           getReleaseAssetManifest: () => Promise<null>;
-        }).getReleaseAssetManifest = () => {
+        };
+        client.getReleaseAssetManifest = () => {
           reads.push(projectSlug);
           return Promise.resolve(null);
         };
+        // The id is known only after the context was set.
         adapter.setContentContext({ sourceType: "release", projectSlug, releaseId });
+        client.getProjectId = () => projectId;
         return { adapter, read: () => getReadyManifestForRenderAsync(releaseId) };
       };
-      const edited = ownedBy("edited");
-      const other = ownedBy("other");
-      await edited.read();
-      await other.read();
+      const edited = ownedBy("edited", "id-1");
+      const readers = [edited, ownedBy("edited-before", "id-1"), ownedBy("other", "id-2")];
+      for (const { read } of readers) await read();
+      assertEquals(reads.splice(0), ["edited", "edited-before", "other"]);
       (edited.adapter as unknown as { clearMemoryCaches(): void }).clearMemoryCaches();
-      await edited.read();
-      await other.read();
-      assertEquals(reads, ["edited", "other", "edited"]);
+      for (const { read } of readers) await read();
+      assertEquals(reads, ["edited", "edited-before"]);
     });
 
     it("should register a release asset manifest fetcher when initialize resolves the release id", async () => {
