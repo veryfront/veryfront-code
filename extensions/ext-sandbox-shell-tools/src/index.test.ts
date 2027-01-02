@@ -86,7 +86,12 @@ describe("sandbox shell execution parity", () => {
       sandbox: {
         runCommand: async (command) => {
           received = command;
-          return { stdout: "x".repeat(30_001), stderr: "warning", exitCode: 7 };
+          return {
+            stdout: "x".repeat(30_001),
+            stderr: "warning",
+            exitCode: 7,
+            workspaceWarning: "Workspace disk: 87% used",
+          };
         },
       },
       destination: "/workspace",
@@ -98,6 +103,7 @@ describe("sandbox shell execution parity", () => {
       stderr: string;
       exitCode: number;
       stdoutTruncated?: boolean;
+      workspaceWarning?: string;
     };
     assertEquals(received, 'cd "/workspace" && echo hello');
     assertEquals(
@@ -108,6 +114,7 @@ describe("sandbox shell execution parity", () => {
     assertEquals("stderrTruncated" in result, false);
     assertEquals(result.stderr, "warning");
     assertEquals(result.exitCode, 7);
+    assertEquals(result.workspaceWarning, "Workspace disk: 87% used");
     assertEquals(bash.description?.includes("custom tools"), true);
   });
 

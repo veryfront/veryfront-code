@@ -43,6 +43,18 @@ describe("sandbox/exec-stream", () => {
     ]);
   });
 
+  it("preserves the workspace warning on both contract and runtime exit events", async () => {
+    const warning = "Workspace disk: 87% used";
+    const events = await collect(streamOf(
+      JSON.stringify({ type: "exit", exit_code: 0, workspace_warning: warning }) + "\n",
+      JSON.stringify({ type: "exit", exitCode: 0, workspace_warning: warning }) + "\n",
+    ));
+    assertEquals(events, [
+      { type: "exit", exitCode: 0, workspaceWarning: warning },
+      { type: "exit", exitCode: 0, workspaceWarning: warning },
+    ]);
+  });
+
   it("keeps streaming past a malformed line", async () => {
     const events = await collect(streamOf(
       '{"type":"stdout","data":"a"}\n',

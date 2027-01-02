@@ -168,5 +168,20 @@
       "./eval#getEvalTargetKindSchema export-removed": "removed",
       "./eval#resolveEvalRunProvenance export-removed": "removed"
     }
+  },
+  {
+    "reason": "Preserve the workspace usage warning in command results and exit events.",
+    "migration": "Existing callers and typed fixtures need no changes. Read the optional workspaceWarning field when present.",
+    "compatible": true,
+    "breaks": [
+      "./sandbox#BackgroundCommandOutput changed",
+      "./sandbox#CommandResult changed",
+      "./sandbox#CommandStreamEvent changed"
+    ],
+    "digests": {
+      "./sandbox#BackgroundCommandOutput changed": "1329ae5a228d",
+      "./sandbox#CommandResult changed": "447ef09c7ce6",
+      "./sandbox#CommandStreamEvent changed": "2eb582b26297"
+    }
   }
 ]
