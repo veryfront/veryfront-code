@@ -26,7 +26,7 @@ import {
   type ToolSearchMatch,
   type ToolSearchResult,
 } from "./tool-exposure.ts";
-import { withToolSignatures } from "./tool-signature.ts";
+import { withProxyToolInputs, withToolSignatures } from "./tool-signature.ts";
 import type { ToolDefinition } from "#veryfront/tool";
 
 const IntrinsicReflectApply = Reflect.apply;
@@ -149,7 +149,12 @@ type ToolSearchContext = {
 };
 
 const PROXY_CALL_GUIDANCE =
-  "Call provider-native tools, agent invocation tools and framework form_input/load_skill controls directly when exposed. Call discovered server tools with veryfront__tool_call using their exact name and input; validation runs on the server.";
+  "Call provider-native tools, agent invocation tools and framework form_input/load_skill controls directly when exposed. Call discovered server tools with veryfront__tool_call using their exact name and input, as the signature or inputs of the match list it; validation runs on the server.";
+
+function describeMatches(context: ToolSearchContext, matches: readonly ToolSearchMatch[]) {
+  const describe = context.plan.proxy ? withProxyToolInputs : withToolSignatures;
+  return describe(matches, context.available, context.deferred);
+}
 
 function readToolSearchMode(args: Record<string, unknown>): (typeof TOOL_SEARCH_MODES)[number] {
   const modes = filterPrivateArray(
@@ -381,7 +386,7 @@ function loadToolNames(context: ToolSearchContext): ToolSearchOutcome {
   return {
     result: {
       ...result,
-      matches: withToolSignatures(result.matches, available, deferred),
+      matches: describeMatches(context, result.matches),
       nextStep: context.plan.proxy ? PROXY_CALL_GUIDANCE : toolSearchNamesNextStep(result),
     },
     checkpoint: context.checkpoint(),
@@ -441,7 +446,7 @@ function queryTools(context: ToolSearchContext): ToolSearchOutcome {
   return {
     result: {
       ...result,
-      matches: withToolSignatures(result.matches, available, deferred),
+      matches: describeMatches(context, result.matches),
       nextStep,
     },
     checkpoint: context.checkpoint(),
