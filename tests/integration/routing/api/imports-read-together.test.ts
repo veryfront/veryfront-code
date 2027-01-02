@@ -18,7 +18,7 @@ import {
 
 const projectDir = "/virtual/imports-read-together";
 const imported = Array.from({ length: 64 }, (_, index) => `file${index}`);
-const importLines = imported.map((name) => `import { ${name} } from "./${name}.ts";`).join("\n");
+const unusedImports = imported.map((name) => `if (false) void import("./${name}.ts");`).join("\n");
 const COMPONENTS = Array.from({ length: 20 }, (_, index) => `C${index}`);
 const REQUEST = {
   projectSlug: "one",
@@ -122,39 +122,38 @@ describe("integration/routing/api imports read together", () => {
   };
   for (const [kind, prepare] of Object.entries(LIMITED)) {
     it(`starts no more reads ahead for ${kind} when the build runs out of time`, async () => {
-      const adapter = createMockAdapter();
-      adapter.fs.files.set(join(projectDir, "package.json"), "{}");
-      adapter.fs.files.set(
-        join(projectDir, "app/page.tsx"),
-        `${importLines}
-const all = [${imported.join()}];
-export const getServerData = () => ({ props: { all } });
-export default () => <p>{all}</p>;`,
-      );
-      let started: string[] = [];
-      let answer = Promise.withResolvers<void>();
-      const readFile = adapter.fs.readFile.bind(adapter.fs);
-      Object.assign(adapter.fs, {
-        isVeryfrontAdapter: () => true,
-        isMultiProjectMode: () => false,
-        getUnderlyingAdapter: () => adapter.fs,
-        getAdapterType: () => "test",
-        readFile: async (path: string) => {
-          if (!/\/file\d+\.ts$/.test(path)) return await readFile(path);
-          // Only what was read before the time was up gets an answer.
-          const isLate = started.length >= 32;
-          started.push(path);
-          await (isLate ? new Promise(() => {}) : answer.promise);
-          return "export const " + path.slice(path.lastIndexOf("/") + 1, -3) + " = 1;";
-        },
-      });
       // On a busy computer the time can be up before the build reads the imports.
       let buildBudgetMs = 500;
-      while (started.length < 32) {
+      while (true) {
         assert(buildBudgetMs < 60_000, "the build never read its imports");
         __clearTranspiledModuleSourceCacheForTests();
-        started = [];
-        answer = Promise.withResolvers<void>();
+        const adapter = createMockAdapter();
+        adapter.fs.files.set(join(projectDir, "package.json"), "{}");
+        adapter.fs.files.set(
+          join(projectDir, "app/page.tsx"),
+          `${unusedImports}
+import { blocked } from "./blocked.ts";
+export const getServerData = () => ({ props: { blocked } });
+export default () => <p>{blocked}</p>;`,
+        );
+        const started: string[] = [];
+        const answer = Promise.withResolvers<void>();
+        const readFile = adapter.fs.readFile.bind(adapter.fs);
+        Object.assign(adapter.fs, {
+          isVeryfrontAdapter: () => true,
+          isMultiProjectMode: () => false,
+          getUnderlyingAdapter: () => adapter.fs,
+          getAdapterType: () => "test",
+          readFile: async (path: string) => {
+            // The required import keeps the build waiting. The bundler drops the
+            // unreachable imports, so reads of those files can only be read ahead.
+            if (path.endsWith("/blocked.ts")) return await new Promise<string>(() => {});
+            if (!/\/file\d+\.ts$/.test(path)) return await readFile(path);
+            started.push(path);
+            await answer.promise;
+            return "export const " + path.slice(path.lastIndexOf("/") + 1, -3) + " = 1;";
+          },
+        });
         const limiter = new ProjectBuildLimiter({ buildBudgetMs }, null);
         const previous = __setProjectBuildLimiterForTests(limiter);
         try {
@@ -171,13 +170,14 @@ export default () => <p>{all}</p>;`,
           __setProjectBuildLimiterForTests(previous);
           limiter.close();
         }
+        const atDeadline = started.length;
+        answer.resolve();
+        for (let i = 0; i < 50; i++) await new Promise((resolve) => setTimeout(resolve, 1));
+        assertEquals(started.length, atDeadline);
+        assert(atDeadline <= 32, `${atDeadline} files were read ahead`);
+        if (atDeadline === 32) break;
         buildBudgetMs *= 2;
       }
-      answer.resolve();
-      for (let i = 0; i < 50; i++) await new Promise((resolve) => setTimeout(resolve, 1));
-      // The bundler itself may still ask for one of these files again.
-      const files = new Set(started);
-      assert(files.size <= 32, `${files.size} files were read`);
     });
   }
 });

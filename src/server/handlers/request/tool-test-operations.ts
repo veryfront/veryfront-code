@@ -1,11 +1,8 @@
-import { defineSchema } from "#veryfront/schemas/index.ts";
 import { resolveProjectExecution } from "#veryfront/security/project-execution.ts";
 import type { Tool } from "#veryfront/tool/types.ts";
 import { getWorkerToolInputCheck } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
 
-export const toolTestOperationsSchema = defineSchema((v) =>
-  v.array(v.string().max(128).regex(/^[a-zA-Z0-9_-]+__[a-zA-Z0-9_-]+$/)).max(1024)
-);
+export { toolTestOperationsSchema } from "#veryfront/agent/hosted/tool-test-operations-schema.ts";
 
 /** Check the signed request before loading any project module. */
 export function toolTestAdmissionError(
