@@ -29,6 +29,7 @@ import { prompt as createPrompt } from "#veryfront/prompt/factory.ts";
 import { resource as createResource } from "#veryfront/resource/factory.ts";
 import type { Resource } from "#veryfront/resource";
 import { defineSchema, type JsonValue } from "#veryfront/schemas/index.ts";
+import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import { nameEnclosingToolCall } from "#veryfront/integrations/integration-transport.ts";
 import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import type { NameToolCall, WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
@@ -391,8 +392,11 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
   }
   if (description.systemFunction) {
     config.system = async () => {
-      const output = await run({ op: "resolve-system", exportName });
-      return (output as { system: AgentSystem }).system;
+      const output = snapshotBoundedJsonValue(await run({ op: "resolve-system", exportName }));
+      if (!output.success) {
+        throw INVALID_ARGUMENT.create({ detail: "The system prompt exceeds the size limit" });
+      }
+      return (output.value as unknown as { system: AgentSystem }).system;
     };
   }
   if (unsupported.length > 0) {

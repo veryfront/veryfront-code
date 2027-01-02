@@ -145,6 +145,33 @@ describe("project worker MCP results", () => {
   });
 });
 
+describe("project worker system prompts", () => {
+  it("refuses a system prompt above the size limit", async () => {
+    let system = "x".repeat(JSON_VALUE_MAX_STRING_BYTES);
+    const loaded = await loadWorkerAgentModule((work) =>
+      Promise.resolve(
+        work.op === "describe-module"
+          ? {
+            items: [{
+              kind: "agent",
+              exportNames: ["helper"],
+              config: { id: "long-prompt-agent", model: "test/model" },
+              systemFunction: true,
+              inlineTools: {},
+              unsupported: [],
+            }],
+          }
+          : { system },
+      )
+    );
+    const resolve = (loaded.helper as Agent).config.system as () => Promise<unknown>;
+
+    assertEquals(await resolve(), system);
+    system += "x";
+    await assertRejects(resolve, Error, "The system prompt exceeds the size limit");
+  });
+});
+
 describe("project worker agent answers", () => {
   it("keeps the answers an agent declares for the workflow steps that run it", async () => {
     const triage = agent({
