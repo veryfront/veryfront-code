@@ -88,9 +88,9 @@ export function readWorkerHookState(
   return (context as { [HOOK_STATE]?: Record<string, JsonValue> } | undefined)?.[HOOK_STATE];
 }
 
-function refuseContextChange(change: "set" | "remove", name: string): never {
+function refuseContextField(name: string): never {
   throw NOT_SUPPORTED.create({
-    detail: `resolveRuntimeState cannot ${change} "${
+    detail: `resolveRuntimeState cannot set "${
       limitDiagnosticText(name)
     }" of the context in a project worker`,
   });
@@ -104,15 +104,12 @@ function withHookState(
 ): Record<string, unknown> {
   const { skill, state: _state, ...named } = sent ?? {};
   const given: Record<string, unknown> = { ...named, ...skill };
-  for (const [name, value] of Object.entries(given)) {
-    if (value !== undefined && !Object.hasOwn(returned, name)) refuseContextChange("remove", name);
-  }
   const hidden = AG_UI_CONTEXT_FIELDS.filter((name) => context?.[name] !== undefined);
   const state = new Map<string, JsonValue>();
   for (const [name, value] of Object.entries(returned)) {
-    if (hidden.includes(name)) refuseContextChange("set", name);
+    if (hidden.includes(name)) refuseContextField(name);
     if (!isServerField(name)) state.set(name, value);
-    else if (!isDeepStrictEqual(value, given[name])) refuseContextChange("set", name);
+    else if (!isDeepStrictEqual(value, given[name])) refuseContextField(name);
   }
   return { ...context, [HOOK_STATE]: Object.fromEntries(state) };
 }

@@ -1,6 +1,8 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import type { AgUiRuntimeStreamEvent } from "#veryfront/agent/ag-ui/encoder.ts";
+import { withLocalChildExecution } from "#veryfront/agent/composition/local-child-execution.ts";
 import { agent } from "#veryfront/agent/factory.ts";
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
@@ -175,6 +177,32 @@ describe("agent hooks in the project worker", () => {
     }
   });
 
+  it("keeps hooks and an output schema next to MCP servers and a sandbox", async () => {
+    const server = {
+      id: "docs",
+      transport: { type: "http" as const, url: "https://docs.example.test/mcp" },
+    };
+    const { config } = await loadStandIn(define({
+      mcpServers: [{
+        ...server,
+        auth: { type: "headers", headers: new Headers({ "X-Key": "synthetic" }) },
+      }],
+      sandbox: { id: "sandbox-1" },
+      onToolResult: () => undefined,
+      resolveRuntimeState: () => undefined,
+      outputSchema: defineSchema((v) => v.object({ total: v.number() }))(),
+    }));
+    assertEquals(config.mcpServers, [{
+      ...server,
+      auth: { type: "headers", headers: [["x-key", "synthetic"]] },
+    }]);
+    assert(config.sandbox && config.outputSchema);
+    assertEquals([typeof config.onToolResult, typeof config.resolveRuntimeState], [
+      "function",
+      "function",
+    ]);
+  });
+
   it("sends a hook no credential of the run", async () => {
     const works: WorkerAgentWorkInput[] = [];
     const standIn = await loadStandIn(
@@ -256,26 +284,31 @@ describe("agent hooks in the project worker", () => {
     });
   }
 
-  it("names a field of the run that a hook leaves out", async () => {
-    for (
-      const resolveRuntimeState of [
-        () => ({ context: { plan: 1 } }),
-        ({ context }: RuntimeStateRequest) => {
-          delete context!.userId;
-          return undefined;
+  for (const [mode, start] of starts) {
+    it(`keeps the fields of the run that a hook leaves out with ${mode}`, async () => {
+      const seen: unknown[] = [];
+      const standIn = await loadStandIn(
+        define({ resolveRuntimeState: ({ step }) => ({ context: { plan: step } }) }),
+        [],
+        async (work, options) => {
+          if (work.op === "call-tool") seen.push([work.context.userId, work.context.state]);
+          return await runWorkerAgentWork({
+            module: {
+              authored: define({
+                resolveRuntimeState: ({ step }) => ({ context: { plan: step } }),
+              }),
+            },
+            moduleId: "hooks",
+            input: JSON.parse(JSON.stringify(work)),
+            signal: options?.signal ?? new AbortController().signal,
+          });
         },
-      ]
-    ) {
-      const standIn = await loadStandIn(define({ resolveRuntimeState }));
-      const model = script({ text: "not reached" });
-      await assertRejects(
-        () => standIn.generate({ input: "Go", context: { userId: "user-1" } }),
-        Error,
-        'cannot remove "userId"',
       );
-      assertEquals(model.callCount, 0);
-    }
-  });
+      script(callLookup("call-1"), callLookup("call-2"), { text: "done" });
+      await start(standIn, { context: { userId: "user-1" } });
+      assertEquals(seen, [["user-1", { plan: 0 }], ["user-1", { plan: 1 }]]);
+    });
+  }
 
   it("keeps the error for a long field name short", async () => {
     const name = `__vf${"a.".repeat(8_000)}`;
@@ -594,7 +627,24 @@ describe("agent output schemas in the project worker", () => {
 
     const lost = await answerWith(() => Promise.reject(new Error("The process ended")));
     script(turn);
-    await assertRejects(() => lost.generate({ input: "Go" }), Error, "The process ended");
+    const observed: AgUiRuntimeStreamEvent[] = [];
+    await assertRejects(
+      () =>
+        withLocalChildExecution(
+          (child) => child.execute(),
+          () => lost.generate({ input: "Go" }),
+          (event) => {
+            observed.push(event);
+            return Promise.resolve();
+          },
+        ),
+      Error,
+      "The process ended",
+    );
+    // A run that reports its turns still reports this one, with its usage.
+    const finishes = observed.filter((event) => event.type === "message-finish");
+    assertEquals(finishes.length, 1);
+    assert("totalUsage" in finishes[0]! && finishes[0].totalUsage, JSON.stringify(finishes));
     script(turn);
     const body = await (await lost.stream({ input: "Go" })).toDataStreamResponse().text();
     assertEquals(body.includes("message-finish"), false);

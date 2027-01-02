@@ -141,10 +141,9 @@ A hook receives the request without credentials. Its `context` holds the fields 
 tool receives. It does not hold other fields a caller added, nor the `threadId`,
 `state`, `context` and `forwardedProps` of an AG-UI run. Fields that
 `resolveRuntimeState` adds to `context` reach the later hooks and tools of the run.
-Return them together with the fields it received, as in `{ ...context, plan }`. The
-run fails with an error that names the field when the hook changes or leaves out a
-field the server sets, such as `userId` or `projectId`, or sets one of the AG-UI
-fields that the run already has. Return new state instead
+The run fails with an error that names the field when the hook changes a field the
+server sets, such as `userId` or `projectId`, or sets one of the AG-UI fields that
+the run already has. Return new state instead
 of changing the messages, the tool result or a value in `context` in place: such a
 change fails the hook. A tool gets a copy of the added fields, so its changes to
 them do not reach the run.

@@ -3568,7 +3568,12 @@ export class AgentRuntime {
           searchMatch,
         );
         if (isFinalMaxStepsToolTurn) {
-          maxStepsParsedOutput = await tryParseMaxStepsOutput(response.text, outputSchema);
+          try {
+            maxStepsParsedOutput = await tryParseMaxStepsOutput(response.text, outputSchema);
+          } catch (error) {
+            await observeGeneratedProviderTurnFinishOnce(response);
+            throw error;
+          }
           await observeGeneratedProviderTurnFinishOnce({
             ...response,
             ...(maxStepsParsedOutput.parsed
