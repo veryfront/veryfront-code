@@ -483,23 +483,23 @@ describe("agent middleware in the project worker", () => {
       [(context, next) => {
         context.data!.userId = "user-2";
         return next();
-      }, "changed context.data"],
+      }, "changed context.data in place"],
       [(context, next) => {
         context.data!.added = 1n;
         return next();
-      }, "changed context.data"],
+      }, "changed context.data in place"],
       [(context, next) => {
         context.data!.added = () => "called by a tool";
         return next();
-      }, "changed context.data"],
+      }, "changed context.data in place"],
       [(context, next) => {
         context.data!.signal = AbortSignal.abort();
         return next();
-      }, "changed context.data"],
+      }, "changed context.data in place"],
       [(context, next) => {
         delete context.data!.userId;
         return next();
-      }, "changed context.data"],
+      }, "changed context.data in place"],
       [(context, next) => {
         (context.input as Message[])[0]!.metadata = { at: new Date(0) };
         return next();
@@ -524,74 +524,224 @@ describe("agent middleware in the project worker", () => {
     }
   });
 
-  const replacements: [string, (data: AgentContext["data"]) => AgentContext["data"]][] = [
-    ["replaced", (data) => ({ ...data, userId: "user-2" })],
-    ["replaced by a copy", (data) => ({ ...data })],
-    ["cleared", () => undefined],
+  const respond = (text: string): AgentResponse => ({
+    text,
+    messages: [],
+    toolCalls: [],
+    status: "completed",
+  });
+  const redact = (context: AgentContext) => {
+    for (const { parts } of context.input as Message[]) {
+      for (const part of parts) (part as { text: string }).text = "Redacted";
+    }
+  };
+  const secret = { ...hello, input: "secret 123" };
+  /** Redacts the input, goes on and gives an answer of its own when that fails. */
+  const redactAndCatch =
+    (change: (context: AgentContext) => void = () => {}): AgentMiddleware =>
+    async (context, next) => {
+      redact(context);
+      change(context);
+      try {
+        return await next();
+      } catch {
+        return respond("own");
+      }
+    };
+  /** What the turn gave and what it stored. */
+  const runTurn = async (helper: Agent, mode: string, turn: typeof hello) => {
+    let outcome: string;
+    try {
+      outcome = mode === "generate"
+        ? (await helper.generate(turn)).text
+        : await (await helper.stream(turn)).toDataStreamResponse().text();
+    } catch (error) {
+      outcome = `"type":"error" ${(error as Error).message}`;
+    }
+    return { outcome, stored: JSON.stringify(await helper.getMemory().getMessages()) };
+  };
+  const refusedInputs: [string, (context: AgentContext) => void, string][] = [
+    ["context.data changed in place", (context) => {
+      context.data!.userId = "user-2";
+    }, "changed context.data in place"],
+    ["an input without a JSON form", (context) => {
+      (context.input as Message[])[0]!.metadata = { at: new Date(0) };
+    }, "no JSON form"],
+    ["an input the server refuses", (context) => {
+      (context.input as Message[])[0]!.role = "robot" as never;
+    }, "invalid message"],
+    ["an input that is too large to send", (context) => {
+      context.input = "x".repeat(10 * 1024 * 1024);
+    }, "did not reach the server"],
   ];
-  const changes: [string, (context: AgentContext) => void, object | undefined][] = [
-    ...replacements.map(([name, replace]): (typeof changes)[number] => [name, (context) => {
-      context.data = replace(context.data);
-    }, hello.context]),
-    ["removed", (context) => {
-      delete context.data;
-    }, hello.context],
-    ["added", (context) => {
-      context.data = { userId: "user-2" };
-    }, undefined],
-  ];
-  for (const [name, change, context] of changes) {
-    for (const mode of ["generate", "stream"]) {
-      it(`refuses context.data that was ${name} (${mode})`, async () => {
+  for (const mode of ["generate", "stream"]) {
+    for (const [name, change, message] of refusedInputs) {
+      it(`stores nothing when middleware catches the refusal of ${name} (${mode})`, async () => {
         const model = script({ text: "answer" });
-        const turn = { ...hello, context } as typeof hello;
-        const given: boolean[] = [];
-        const edit = (context: AgentContext) => {
-          given.push(context.data !== undefined);
-          change(context);
-        };
-        const before: AgentMiddleware = (context, next) => {
-          edit(context);
-          return next();
-        };
-        const instead: AgentMiddleware = (context) => {
-          edit(context);
-          return Promise.resolve({ text: "own", messages: [], toolCalls: [], status: "completed" });
-        };
-        for (const middleware of [before, instead]) {
-          // Without the `skills` setting, the server adds nothing to the caller's context.
-          const helper = await inWorker({ middleware: [middleware], skills: undefined });
-          if (mode === "generate") {
-            await assertRejects(() => helper.generate(turn), Error, "changed context.data");
-            continue;
-          }
-          const text = await (await helper.stream(turn)).toDataStreamResponse().text();
-          assertStringIncludes(text, '"type":"error"');
-          assertStringIncludes(text, "changed context.data");
-        }
-        assertEquals(given, Array(2).fill(context !== undefined));
+        const helper = await inWorker({
+          memory: { type: "conversation" },
+          middleware: [redactAndCatch(change)],
+        });
+        const { outcome, stored } = await runTurn(helper, mode, secret);
+        assertStringIncludes(outcome, '"type":"error"');
+        assertStringIncludes(outcome, message);
+        assertEquals(stored, "[]");
         assertEquals(model.callCount, 0);
       });
     }
+
+    it(`stores the changed input when middleware catches an error of the model (${mode})`, async () => {
+      const settings = (): Settings => ({
+        memory: { type: "conversation" },
+        middleware: [redactAndCatch()],
+      });
+      const results: unknown[] = [];
+      for (const helper of [define(settings()), await inWorker(settings())]) {
+        const model = script({ error: new Error("model failed") });
+        const { outcome, stored } = await runTurn(helper, mode, secret);
+        assertStringIncludes(stored, "Redacted");
+        assertEquals(stored.includes("secret"), false);
+        assert(model.callCount > 0);
+        results.push([outcome.includes("own"), outcome.includes('"type":"error"')]);
+      }
+      assertEquals(results[1], results[0]);
+    });
+
+    it(`stores the input that middleware corrected after a refusal (${mode})`, async () => {
+      const helper = await inWorker({
+        memory: { type: "conversation" },
+        middleware: [async (context, next) => {
+          redact(context);
+          const [message] = context.input as Message[];
+          message!.metadata = { at: new Date(0) };
+          try {
+            return await next();
+          } catch {
+            delete message!.metadata;
+            return respond("own");
+          }
+        }],
+      });
+      script({ text: "answer" });
+      const { stored } = await runTurn(helper, mode, secret);
+      assertStringIncludes(stored, "Redacted");
+      assertEquals(stored.includes("secret"), false);
+    });
+
+    it(`stores nothing when the turn ends before the server has the input (${mode})`, async () => {
+      const model = script({ text: "answer" });
+      const definition = define({
+        memory: { type: "conversation" },
+        middleware: [(_context, next) => next()],
+      });
+      const answer = { response: respond("own"), aliased: false, checked: false };
+      const cases: [() => Promise<unknown>, string][] = [
+        [() => Promise.reject(new Error("worker gone")), "worker gone"],
+        // The worker had no place left for the call.
+        [
+          () => Promise.resolve({ outcome: "response", answer, continued: true }),
+          "did not reach the server",
+        ],
+      ];
+      for (const [answerTurn, message] of cases) {
+        const run = connect({ helper: definition }, [], answerTurn);
+        const helper = (await loadWorkerAgentModule(run)).helper as Agent;
+        const { outcome, stored } = await runTurn(helper, mode, secret);
+        assertStringIncludes(outcome, message);
+        assertEquals(stored, "[]");
+      }
+      const caller = new AbortController();
+      const helper = await inWorker({
+        memory: { type: "conversation" },
+        middleware: [redactAndCatch(() => caller.abort(new Error("user left")))],
+      });
+      const context = { ...secret.context, signal: caller.signal };
+      const { stored } = await runTurn(helper, mode, { ...secret, context });
+      assertEquals(stored.includes("secret"), false);
+      assertEquals(model.callCount, 0);
+    });
+
+    it(`shows a replaced context.data to later middleware only (${mode})`, async () => {
+      const results: unknown[] = [];
+      for (const isolated of [false, true]) {
+        for (
+          const [change, context] of [
+            [(context) => {
+              context.data = { ...context.data, userId: "user-2", added: "new" };
+            }, hello.context],
+            [(context) => {
+              context.data = undefined;
+            }, hello.context],
+            [(context) => {
+              delete context.data;
+            }, hello.context],
+            [(context) => {
+              context.data = { userId: "user-2", added: "new" };
+            }, undefined],
+          ] as [(context: AgentContext) => void, typeof hello.context | undefined][]
+        ) {
+          const seen: unknown[] = [];
+          const read = (data: unknown) => {
+            const { userId, added } = (data ?? {}) as Record<string, unknown>;
+            return [userId, added];
+          };
+          const settings: Settings = {
+            skills: undefined,
+            tools: {
+              lookup: tool({
+                id: "lookup",
+                description: "Looks up",
+                inputSchema: defineSchema((v) => v.object({}))(),
+                execute: (_input, given) => {
+                  seen.push(["tool", ...read(given)]);
+                  return { found: true };
+                },
+              }),
+            },
+            middleware: [(context, next) => {
+              change(context);
+              return next();
+            }, (context, next) => {
+              seen.push(["middleware", ...read(context.data)]);
+              return next();
+            }],
+          };
+          const model = script(
+            { toolCalls: [{ id: "call-1", name: "lookup", input: {} }] },
+            { text: "answer" },
+          );
+          const helper = isolated ? await inWorker(settings) : define(settings);
+          const { outcome } = await runTurn(helper, mode, { ...hello, context } as typeof hello);
+          assertStringIncludes(outcome, "answer");
+          const prompts = JSON.stringify(model.calls.map(({ prompt }) => prompt));
+          assertEquals(prompts.includes("user-2"), false);
+          results.push({ seen, calls: model.callCount });
+        }
+      }
+      const replaced = ["middleware", "user-2", "new"];
+      const removed = ["middleware", undefined, undefined];
+      const inTool = ["tool", "user-1", undefined];
+      const expected = [
+        [replaced, inTool],
+        [removed, inTool],
+        [removed, inTool],
+        [replaced, ["tool", undefined, undefined]],
+      ].map((seen) => ({ seen, calls: 2 }));
+      assertEquals(results, [...expected, ...expected]);
+    });
   }
 
-  it("goes on when a later middleware puts context.data back", async () => {
-    let original: AgentContext["data"];
+  it("refuses a change of the original context.data after it was replaced", async () => {
     const helper = await inWorker({
       middleware: [(context, next) => {
-        original = context.data;
-        context.data = { userId: "user-2" };
-        return next();
-      }, (context, next) => {
-        context.data = original;
+        const original = context.data!;
+        context.data = { ...original };
+        original.userId = "user-2";
         return next();
       }],
     });
     script({ text: "answer" });
-    assertEquals((await helper.generate(hello)).text, "answer");
-    script({ text: "streamed" });
-    const text = await (await helper.stream(hello)).toDataStreamResponse().text();
-    assertStringIncludes(text, "streamed");
+    await assertRejects(() => helper.generate(hello), Error, "changed context.data in place");
   });
 
   it("shows other replaced fields to later middleware only, as in one process", async () => {
@@ -684,6 +834,7 @@ describe("agent middleware in the project worker", () => {
     assertStringIncludes(JSON.stringify(answers[1]), "once");
     const forged = {
       outcome: "response",
+      continued: false,
       answer: {
         response: { text: "x", usage: { promptTokens: -1 } },
         aliased: false,
@@ -925,7 +1076,7 @@ describe("agent middleware in the project worker", () => {
         void options!.hostServices!["agent-middleware-next"]!("{}", {
           signal: new AbortController().signal,
         });
-        return Promise.resolve({ outcome: "response", answer });
+        return Promise.resolve({ outcome: "response", answer, continued: true });
       },
       toContext: () => ({}),
       createHostServices: () => ({}),
@@ -1055,6 +1206,7 @@ describe("agent middleware in the project worker", () => {
         run: () =>
           Promise.resolve({
             outcome: "response",
+            continued: false,
             answer: {
               response: { text: "", messages, toolCalls: [], status: "completed", ...more },
               aliased: false,

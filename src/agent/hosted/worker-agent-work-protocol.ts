@@ -251,6 +251,8 @@ export const getWorkerMiddlewareAnswerSchema = defineSchema((v) =>
     v.object({
       outcome: v.literal("response"),
       answer: getWorkerMiddlewareResponseSchema(),
+      /** The middleware called `next()` with an input that could go to the server. */
+      continued: v.boolean(),
       input: v.union([v.string(), v.array(v.unknown())]).optional(),
     }).strict(),
     /** The middleware let an error of the server through. The server has the error itself. */

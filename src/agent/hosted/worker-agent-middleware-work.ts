@@ -114,11 +114,13 @@ class WorkerTurn {
 
   /** Let the server go on with the turn. */
   async next(): Promise<AgentResponse> {
+    // First, as middleware can catch a refusal and still answer.
+    const changes = this.#readChanges();
     this.#continued = true;
     const answer = await this.#callServer(
       "next",
       AGENT_MIDDLEWARE_NEXT_SERVICE,
-      this.#readChanges(),
+      changes,
     ) as WorkerMiddlewareResponse;
     const response = answer.response as AgentResponse;
     if (answer.aliased && hasOwn(response, "data")) response.object = response.data;
@@ -130,7 +132,8 @@ class WorkerTurn {
     try {
       const answer = this.#describeResponse(await result);
       // Later changes of the input do not reach a turn that already went on.
-      return { outcome: "response", answer, ...(this.#continued ? {} : this.#readChanges()) };
+      const changes = this.#continued ? {} : this.#readChanges();
+      return { outcome: "response", answer, continued: this.#continued, ...changes };
     } catch (error) {
       const call = this.#serverErrors.get(error);
       return call
@@ -159,10 +162,10 @@ class WorkerTurn {
         detail: `A project worker cannot run this ${VALIDATING_MIDDLEWARE}`,
       });
     }
-    if (this.context.data !== this.#data || isDataChanged(this.#data, this.#given.data)) {
+    if (isDataChanged(this.#data, this.#given.data)) {
       throw NOT_SUPPORTED.create({
-        detail: "Agent middleware changed context.data. " +
-          "In a project worker such a change cannot reach the run",
+        detail: "Agent middleware changed context.data in place. In a project worker such a " +
+          "change cannot reach the run. To pass a value to later middleware, replace context.data",
       });
     }
     const input = toPlainJson(this.context.input, "an input");

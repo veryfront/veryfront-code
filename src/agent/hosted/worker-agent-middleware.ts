@@ -324,7 +324,13 @@ class MiddlewareTurn implements HostWaitClock {
       if (!this.#failures.has(answer.call)) throw invalid("an invalid answer");
       throw this.#failures.get(answer.call);
     }
-    if (!this.#running) this.#applyInput(answer);
+    if (!this.#running) {
+      // The middleware caught that the server did not take its input. Without that input,
+      // the turn would go on with the one the middleware changed.
+      if (this.#failures.has("next")) throw this.#failures.get("next");
+      if (answer.continued) throw invalid("an input that did not reach the server");
+      this.#applyInput(answer);
+    }
     return restoreResponse(this.#response, answer.answer, this.#control?.outputSchema);
   }
 
