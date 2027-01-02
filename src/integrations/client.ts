@@ -392,7 +392,7 @@ export async function createIntegrationClient(
     requireProjectBinding?: boolean;
     capturePreconditions?: boolean;
     requireGenerationPrecondition?: boolean;
-    enclosingToolCall?: EnclosingToolCall | undefined;
+    enclosingToolCall?: EnclosingToolCall;
   } = {}): Promise<IntegrationJsonObject> {
     const {
       method = "GET",
@@ -834,6 +834,7 @@ export async function createIntegrationClient(
         throw new RangeError("Integration call request exceeds the byte limit");
       }
       const qualifiedToolName = `${identity.integration}__${identity.toolId}`;
+      const enclosingCall = enclosingToolCall(qualifiedToolName);
       const result = parseToolResult(
         await request(
           `/integration-tools/${encodeURIComponent(qualifiedToolName)}/run`,
@@ -844,7 +845,7 @@ export async function createIntegrationClient(
             execution: true,
             requireProjectBinding: true,
             requireGenerationPrecondition: options.expectedConnectionGenerationId !== undefined,
-            enclosingToolCall: enclosingToolCall(qualifiedToolName),
+            ...(enclosingCall ? { enclosingToolCall: enclosingCall } : {}),
           },
         ),
       );
