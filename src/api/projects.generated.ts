@@ -2369,7 +2369,7 @@ export function createProjectsApi(config: ApiConfig) {
         config,
         {
           "route": "/projects/{project_reference}/uploads/grants/{upload_path}/{user_id}",
-          "method": "PUT",
+          "method": "PATCH",
           "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
             "name": "upload_path",
             "in": "path",

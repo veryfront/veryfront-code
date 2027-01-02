@@ -309,5 +309,16 @@
       "./webhook#WebhookDiscoveryOptions export-removed": "removed",
       "./webhook#WebhookDiscoveryResult export-removed": "removed"
     }
+  },
+  {
+    "reason": "Switching six partial updates to PATCH changes the order of generated operations. All 672 operation names, inputs and results are unchanged.",
+    "migration": "No SDK call changes are required. Allow PATCH on these routes in custom transports and proxies and check method-based retry policies.",
+    "compatible": true,
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "ecfe4d82659b"
+    }
   }
 ]

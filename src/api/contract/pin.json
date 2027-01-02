@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "ce028cc0327451787051130c5b1ac610aaed5b82286381ae3540f6c40cbe3f1c",
+  "sha256": "f11d2773971cf7d186af67926affb6d3fe1a86dfa8d3cb4c728b6b568815f383",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -144,5 +144,19 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "7c4d72af77d4250861dbd0b84a5164dc81a4af09c91694d4216494a93aabc24a",
     "change": "Refresh only x-canonical-documentation.domain for the 668 pinned public operations. Keep operation IDs, routes, requests, responses, exclusions and internal operations unchanged."
+  },
+  "partialUpdates": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 11794,
+    "commit": "02f35482f8a9bd3e95c8043fbcc67466b1306991",
+    "path": "src/api/contracts/generated/sdk-kit/paths",
+    "sourceSha256ByFile": {
+      "35.json": "154c9c0cf5d753c42e7ed573a82dbe378662ca0951cd2b03c61fd024c3a41eb5",
+      "3f.json": "fe8122392c560df9f585ee2498b248402c28a28efdc14ba88937288637d97abc",
+      "4d.json": "a6488803b4f2803cf0ab72655781659fe540a87a8d69238370a232c1bc70a255",
+      "61.json": "c052e2a5055e562ac3d9875ffd04fdd1390e4c35dd0dfda2b045d49731653470",
+      "68.json": "3c4ec3d31ac712a5d9f704ee6d6ce0d5c51aba91b3f15ae548562a1644ece6ba"
+    },
+    "change": "Switch only updateAgent, updateTool, updatePrompt, updateSkill, updateProjectResource and updateUploadGrant from PUT to PATCH."
   }
 }

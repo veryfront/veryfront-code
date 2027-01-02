@@ -18,6 +18,46 @@ function recorder() {
   return { calls, config };
 }
 describe("generated API request transport", () => {
+  it("patches individual resources and replaces the full upload grant list with PUT", async () => {
+    const { createAgentsApi } = await import("./agents.generated.ts");
+    const { config, calls } = recorder();
+    const agents = createAgentsApi(config);
+    const projects = createProjectsApi(config);
+    const project = { project_reference: "demo" };
+    const description = { description: "Updated" };
+    const upload = { ...project, upload_path: "report" };
+
+    await agents.updateAgent({ path: { ...project, agent_id: "agent" }, body: description });
+    await agents.updateTool({ path: { ...project, tool_id: "tool" }, body: description });
+    await agents.updatePrompt({
+      path: { ...project, prompt_id: "prompt" },
+      body: { content: "Hi" },
+    });
+    await agents.updateSkill({ path: { ...project, skill_id: "skill" }, body: description });
+    await agents.updateProjectResource({
+      path: { ...project, resource_id: "resource" },
+      body: description,
+    });
+    await projects.updateUploadGrant({
+      path: { ...upload, user_id: "reader" },
+      body: { permission: "write" },
+    });
+    await projects.updateUploadGrants({ path: upload, body: { grants: [] } });
+
+    assertEquals(
+      calls.map(({ path, init }) => [init?.method, path, JSON.parse(String(init?.body))]),
+      [
+        ["PATCH", "/projects/demo/agents/agent", description],
+        ["PATCH", "/projects/demo/tools/tool", description],
+        ["PATCH", "/projects/demo/prompts/prompt", { content: "Hi" }],
+        ["PATCH", "/projects/demo/skills/skill", description],
+        ["PATCH", "/projects/demo/resources/resource", description],
+        ["PATCH", "/projects/demo/uploads/grants/report/reader", { permission: "write" }],
+        ["PUT", "/projects/demo/uploads/grants/report", { grants: [] }],
+      ],
+    );
+  });
+
   it("lists keys with the served filters and request usage", async () => {
     const { createAccountsAccessApi } = await import("./accounts-access.generated.ts");
     const { config, calls } = recorder();

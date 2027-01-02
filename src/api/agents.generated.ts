@@ -1813,7 +1813,7 @@ export function createAgentsApi(config: ApiConfig) {
         config,
         {
           "route": "/projects/{project_reference}/agents/{agent_id}",
-          "method": "PUT",
+          "method": "PATCH",
           "parameters": [
             { "name": "project_reference", "in": "path", "required": true },
             { "name": "agent_id", "in": "path", "required": true },
@@ -1855,7 +1855,7 @@ export function createAgentsApi(config: ApiConfig) {
         config,
         {
           "route": "/projects/{project_reference}/resources/{resource_id}",
-          "method": "PUT",
+          "method": "PATCH",
           "parameters": [
             { "name": "project_reference", "in": "path", "required": true },
             { "name": "resource_id", "in": "path", "required": true },
@@ -1875,7 +1875,7 @@ export function createAgentsApi(config: ApiConfig) {
         config,
         {
           "route": "/projects/{project_reference}/prompts/{prompt_id}",
-          "method": "PUT",
+          "method": "PATCH",
           "parameters": [
             { "name": "project_reference", "in": "path", "required": true },
             { "name": "prompt_id", "in": "path", "required": true },
@@ -1917,7 +1917,7 @@ export function createAgentsApi(config: ApiConfig) {
         config,
         {
           "route": "/projects/{project_reference}/skills/{skill_id}",
-          "method": "PUT",
+          "method": "PATCH",
           "parameters": [
             { "name": "project_reference", "in": "path", "required": true },
             { "name": "skill_id", "in": "path", "required": true },
@@ -1957,7 +1957,7 @@ export function createAgentsApi(config: ApiConfig) {
         config,
         {
           "route": "/projects/{project_reference}/tools/{tool_id}",
-          "method": "PUT",
+          "method": "PATCH",
           "parameters": [
             { "name": "project_reference", "in": "path", "required": true },
             { "name": "tool_id", "in": "path", "required": true },
