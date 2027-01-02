@@ -320,7 +320,8 @@ On a server that runs API routes in an isolated worker, `beforeStream` runs in
 the worker and the agent runs in the host process:
 
 - Return plain data with text, tool, image or file message parts.
-- Return changed messages or context. Changes made in place do not reach the agent.
+- You can edit `messages` and `context` in place. If you return
+  `replaceMessages`, the agent uses that list instead of the edited messages.
 - On a server that many projects share, only `userId` of a returned `context`
   reaches the run.
 - `onComplete` and `runtimeRestrictions` are not supported for an agent

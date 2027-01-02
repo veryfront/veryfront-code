@@ -85,10 +85,9 @@ not supported there. An isolated route that uses them answers `501`.
 
 The `context` value and the result of `beforeStream` must be plain data, or the
 route answers `500`. `beforeStream` can return text, tool, image and file message
-parts, up to 10 MiB in total. Return changed messages or context: changes made
-in place do not reach the agent. `beforeStream` runs before the host looks up
-the agent and checks the requested model, so it also runs for a request that the
-host then refuses.
+parts. The 10 MiB limit includes messages edited in place. The host checks
+the agent and requested model before the worker calls the `context` function
+or `beforeStream`. It checks the request again before starting the agent.
 
 A server that many projects share runs such an agent only with
 `WORKER_ISOLATION_AGENTS=1` and in a process of the project's own, as described
