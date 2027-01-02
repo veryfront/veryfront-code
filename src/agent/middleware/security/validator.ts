@@ -45,6 +45,7 @@ import {
   getUserTextWithAttachmentContext,
 } from "#veryfront/agent/runtime/text-generation-runtime-message-converter.ts";
 import {
+  markTurnValidatingMiddleware,
   registerTurnInputValidator,
   registerTurnMessageProjectionValidator,
   registerTurnMessageValidator,
@@ -1745,7 +1746,7 @@ export function securityMiddleware(
   const inputValidator = new InputValidator(config.input);
   const outputFilter = new OutputFilter(config.output);
 
-  return async (
+  const middleware = async (
     context: AgentContext,
     next: () => Promise<AgentResponse>,
   ): Promise<AgentResponse> => {
@@ -2047,4 +2048,5 @@ export function securityMiddleware(
       object: objectFiltering.value,
     });
   };
+  return config.input ? markTurnValidatingMiddleware(middleware) : middleware;
 }

@@ -51,7 +51,17 @@
  * need workers of their own. Its workers therefore have their own slots:
  * `maxWorkersPerProject`, `maxPoolSize` and the queue limits apply to
  * middleware and, separately, to all other work, so neither side waits for a
- * slot the other holds.
+ * slot the other holds. The middleware of agents is a third group: it waits for
+ * the whole turn of its agent, whose tools need workers. It shares the slots of
+ * the other middleware, so the pool gets no larger. At most half of them, rounded
+ * up, are for agents. One slot is always left to the other middleware, and one to
+ * agents. From a `maxPoolSize` of 3, one project never gets all shared slots, nor
+ * all of a group that has more than one. Each group has its own
+ * slot even with `maxPoolSize` 1. The limit of busy threads does not apply to this
+ * group, because such a worker mostly waits. Its counters and caches live in its
+ * worker, so one with a process of its own has no request or age limit. The memory
+ * that process reports bounds it instead. A worker of this group that computes
+ * while all its turns wait for the host is stopped (see `host-wait-guard.ts`).
  *
  * Cold API routes can occupy every slot while waiting for agent metadata.
  * All projects share one extra slot for module descriptions requested during
@@ -138,6 +148,7 @@ import { fnv1aHash } from "#veryfront/utils/hash-utils.ts";
 import { ProjectWorker, type ProjectWorkerOptions } from "./project-worker.ts";
 import type { ProvisionalRender } from "./provisional-render.ts";
 import { ProjectRunnerSpares } from "./project-runner-spares.ts";
+import { HOST_WAIT_WINDOW_MS, type HostWaitClock, HostWaitGuard } from "./host-wait-guard.ts";
 import { RUNNER_USAGE_REPORT_INTERVAL_MS } from "./runner-frame-codec.ts";
 import {
   isInternalEgressOverrideEnabled,
@@ -537,10 +548,18 @@ function callerWorkerKey(workerKey: string): string {
 type WorkerWorkKind = "agent-description" | "api" | "data" | "render" | ProjectWorkKind;
 
 /** Which slots a worker takes: middleware must not use up those of the code behind it. */
-function slotsOf(kind: WorkerWorkKind): "middleware" | "agent-description" | "other" {
-  if (kind === "agent-description") return kind;
-  return kind === "middleware" ? "middleware" : "other";
+function slotsOf(
+  kind: WorkerWorkKind,
+): "middleware" | "agent-middleware" | "agent-description" | "other" {
+  return kind === "middleware" || kind === "agent-middleware" || kind === "agent-description"
+    ? kind
+    : "other";
 }
+
+type WorkerSlots = ReturnType<typeof slotsOf>;
+
+/** Both groups of middleware, which have `maxPoolSize` slots between them. */
+const SHARED_SLOTS: readonly WorkerSlots[] = ["middleware", "agent-middleware"];
 
 /** Whether the worker was already told to end, so its place is as good as free. */
 function isEnding(entry: PoolEntry): boolean {
@@ -644,6 +663,8 @@ interface PoolEntry {
   runnerBytes: number | undefined;
   /** CPU milliseconds the runner had reported when that window began. */
   cpuMsAtWindowStart: number;
+  /** Set once the worker had a request that tells when it waits for the host. */
+  waitGuard: HostWaitGuard | undefined;
   /** The limit this worker breached; set once, before termination. */
   limitBreach: WorkerPoolLimitError | null;
   /** Rejected on breach so in-flight callers observe the typed error. */
@@ -745,6 +766,11 @@ export interface WorkerExecuteOptions {
    * request decides.
    */
   idleTimeoutMs?: number;
+  /**
+   * Tells when the request has nothing to do until the host answers. A worker that
+   * computes while all of its requests wait is stopped.
+   */
+  hostWait?: HostWaitClock;
 }
 
 /** The part of {@link ProjectRunnerSpares} the pool uses. */
@@ -1515,6 +1541,7 @@ export class WorkerPool {
       cpuWindowStartedAt: null,
       runnerBytes: undefined,
       cpuMsAtWindowStart: 0,
+      waitGuard: undefined,
       limitBreach: null,
       breached: Promise.withResolvers<never>(),
     };
@@ -1529,7 +1556,7 @@ export class WorkerPool {
     logger.debug("Worker created", {
       ...describeWorkerKey(projectId, projectKey),
       workKind: kind,
-      projectWorkers: this.countWorkers(slotsOf(kind), projectKey),
+      projectWorkers: this.countWorkers([slotsOf(kind)], projectKey),
       poolSize: this.pool.size,
     });
 
@@ -1824,8 +1851,8 @@ export class WorkerPool {
     }
     if (current) return current.workerKey;
     const hasSlot = (limit: number, ofProject?: string) =>
-      this.countWorkers("other", ofProject) < limit ||
-      this.findSlotHolder("other", givesWay, ofProject, project) !== undefined;
+      this.countWorkers(["other"], ofProject) < limit ||
+      this.findSlotHolder(["other"], givesWay, ofProject, project) !== undefined;
     if (
       free && hasSlot(this.config.maxWorkersPerProject, project) &&
       hasSlot(this.config.maxPoolSize)
@@ -2111,9 +2138,9 @@ export class WorkerPool {
    * Get aggregate metrics suitable for Prometheus exposition.
    */
   getMetrics(): {
-    /** Current number of active workers, of middleware and all other work together */
+    /** Current number of active workers, of all groups of work together */
     workerPoolSize: number;
-    /** Configured maximum worker count, for middleware and, separately, all other work */
+    /** Configured maximum worker count, for all middleware and, separately, for all other work */
     workerPoolCapacity: number;
     /** Total requests processed across all workers */
     totalRequestsProcessed: number;
@@ -2246,6 +2273,7 @@ export class WorkerPool {
     this.enforceRunnerMemoryBudgets(measured);
     this.enforceRunnerMemoryTotal(measured);
     this.enforceRunnerCpuBudgets();
+    this.enforceHostWaits();
     let sample: WorkerPoolMemorySample;
     try {
       sample = this.readMemoryUsage();
@@ -2278,7 +2306,8 @@ export class WorkerPool {
     // Map iteration tolerates the deletions a breach makes.
     for (const [projectId, entry] of this.pool) {
       const ms = busyMs.get(entry);
-      if (ms === undefined) continue;
+      // A charge ends with its worker, so a worker that stays gets none.
+      if (ms === undefined || this.keepsMiddlewareState(entry)) continue;
       entry.attributedMemoryBytes = Math.max(
         0,
         entry.attributedMemoryBytes + growth * (ms / totalBusyMs),
@@ -2397,6 +2426,71 @@ export class WorkerPool {
         entry.cpuMsAtWindowStart = cpuMs;
       }
     }
+  }
+
+  /**
+   * Stop a worker that computes although all its requests wait for the host. A
+   * cancelled request that did not stop in time has no work to do either.
+   * Without a process of its own, a worker reports no CPU time. It then has to
+   * answer a ping, so only code that never yields is found.
+   */
+  private enforceHostWaits(): void {
+    // The time of day can be set back, which would make a window look short.
+    const now = performance.now();
+    // Map iteration tolerates the deletions a breach makes.
+    for (const [workerKey, entry] of this.pool) {
+      const guard = entry.waitGuard;
+      if (!guard || isEnding(entry)) continue;
+      if (!entry.isProjectProcess) {
+        if (guard.countWaiting() + entry.overdueRequests >= entry.activeRequests) {
+          void this.pingWaitingWorker(workerKey, entry, guard);
+        }
+        continue;
+      }
+      let cpuMs: number | undefined;
+      try {
+        cpuMs = entry.worker.readRunnerCpuMs?.();
+      } catch {
+        continue;
+      }
+      const works = guard.size + entry.overdueRequests < entry.activeRequests;
+      if (cpuMs !== undefined && guard.overran(now, cpuMs, works)) {
+        this.stopBusyWaiter(workerKey, entry);
+      }
+    }
+  }
+
+  private async pingWaitingWorker(
+    workerKey: string,
+    entry: PoolEntry,
+    guard: HostWaitGuard,
+  ): Promise<void> {
+    if (entry.activeRequests === 0 || entry.healthCheckInFlight || !guard.startPing()) return;
+    entry.healthCheckInFlight = true;
+    let answers = true;
+    try {
+      answers = await entry.worker.isHealthy(HOST_WAIT_WINDOW_MS);
+    } catch {
+      answers = false;
+    } finally {
+      entry.healthCheckInFlight = false;
+      this.pumpQueue();
+    }
+    const waits = guard.countWaiting() + entry.overdueRequests >= entry.activeRequests;
+    if (!answers && waits && entry.activeRequests > 0 && !isEnding(entry)) {
+      this.stopBusyWaiter(workerKey, entry);
+    }
+  }
+
+  private stopBusyWaiter(workerKey: string, entry: PoolEntry): void {
+    this.breachWorker(
+      workerKey,
+      entry,
+      new WorkerPoolLimitError(
+        "cpu_budget",
+        "The worker kept computing while it only had to wait for the server; it was replaced",
+      ),
+    );
   }
 
   /** Whether the worker only has provisional renders and so ends to free memory. */
@@ -2538,25 +2632,54 @@ export class WorkerPool {
   ): void {
     const slots = slotsOf(kind);
     if (isProjectWorkKind(kind) && slots === "other") this.ensureWorkLeavesWorker(projectKey);
-    const limit = this.config.maxWorkersPerProject;
-    this.freeSlot(slots, limit, provisional, projectKey);
-    if (this.countWorkers(slots, projectKey) >= limit) {
-      throw new WorkerPoolLimitError(
+    this.ensureSlot([slots], this.projectSlots(slots), provisional, projectKey, projectKey);
+    const sharedLimit = Math.max(SHARED_SLOTS.length, this.config.maxPoolSize);
+    const shares = SHARED_SLOTS.includes(slots);
+    // So that one project cannot take all slots with both groups together.
+    const ofProject = Math.max(SHARED_SLOTS.length, sharedLimit - 1);
+    if (shares) this.ensureSlot(SHARED_SLOTS, ofProject, provisional, projectKey, projectKey);
+
+    if (provisional) this.requireMemoryForProvisional();
+    this.ensureSlot([slots], this.poolSlots(slots), provisional, projectKey);
+    if (shares) this.ensureSlot(SHARED_SLOTS, sharedLimit, provisional, projectKey);
+  }
+
+  /** Make room in these slots below `limit`, for the whole pool or `ofProject`, or refuse. */
+  private ensureSlot(
+    slots: readonly WorkerSlots[],
+    limit: number,
+    provisional: boolean,
+    projectKey: string,
+    ofProject?: string,
+  ): void {
+    this.freeSlot(slots, limit, provisional, ofProject, projectKey);
+    const size = this.countWorkers(slots, ofProject);
+    if (size < limit) return;
+    throw ofProject === undefined
+      ? new WorkerPoolLimitError(
+        "pool_capacity",
+        `Worker pool capacity reached (${size}/${limit}); all workers are busy or retiring`,
+      )
+      : new WorkerPoolLimitError(
         "project_worker_limit",
         `Project worker limit reached (${limit}); all of the project's workers are busy`,
       );
-    }
+  }
 
-    if (provisional) this.requireMemoryForProvisional();
-    const capacity = slots === "agent-description" ? 1 : this.config.maxPoolSize;
-    this.freeSlot(slots, capacity, provisional, undefined, projectKey);
-    const size = this.countWorkers(slots);
-    if (size >= capacity) {
-      throw new WorkerPoolLimitError(
-        "pool_capacity",
-        `Worker pool capacity reached (${size}/${capacity}); all workers are busy or retiring`,
-      );
-    }
+  /** The most workers one group can have. */
+  private poolSlots(slots: WorkerSlots): number {
+    const { maxPoolSize } = this.config;
+    if (slots === "agent-description") return 1;
+    if (slots === "agent-middleware") return Math.ceil(maxPoolSize / 2);
+    // One is for agents: a route behind this middleware may wait for an agent that needs it.
+    return slots === "middleware" ? Math.max(1, maxPoolSize - 1) : maxPoolSize;
+  }
+
+  /** The most workers of one group that one project can have. It never gets all middleware slots. */
+  private projectSlots(slots: WorkerSlots): number {
+    const limit = this.config.maxWorkersPerProject;
+    if (!SHARED_SLOTS.includes(slots)) return limit;
+    return Math.min(limit, Math.max(1, this.poolSlots(slots) - 1));
   }
 
   private admitRenderer(reactRenderer?: PreparedReactRenderer): IsolatedSsrRendererAdmission {
@@ -2571,7 +2694,7 @@ export class WorkerPool {
    * one is replaced. A provisional render only replaces what its project has idle.
    */
   private freeSlot(
-    slots: ReturnType<typeof slotsOf>,
+    slots: readonly WorkerSlots[],
     limit: number,
     provisional: boolean,
     ofProject: string | undefined,
@@ -2592,13 +2715,13 @@ export class WorkerPool {
 
   /** The worker that ends for a slot: one that gives way, or else an idle one. */
   private findSlotHolder(
-    slots: ReturnType<typeof slotsOf>,
+    slots: readonly WorkerSlots[],
     provisional: boolean,
     ofProject: string | undefined,
     projectKey: string | undefined,
   ): [string, PoolEntry] | undefined {
     const eligible = (entry: PoolEntry) =>
-      slotsOf(entry.kind) === slots &&
+      slots.includes(slotsOf(entry.kind)) &&
       (ofProject === undefined || entry.projectKey === ofProject);
     if (provisional) {
       return this.findIdleVictim((entry) => eligible(entry) && entry.projectKey === projectKey);
@@ -2729,10 +2852,10 @@ export class WorkerPool {
   }
 
   /** Workers that hold these slots, of one project or of all. One that gave way holds none. */
-  private countWorkers(slots: ReturnType<typeof slotsOf>, projectKey?: string): number {
+  private countWorkers(slots: readonly WorkerSlots[], projectKey?: string): number {
     let count = 0;
     for (const entry of this.pool.values()) {
-      if (slotsOf(entry.kind) !== slots || this.isBesideSlots(entry)) continue;
+      if (!slots.includes(slotsOf(entry.kind)) || this.isBesideSlots(entry)) continue;
       if (entry.givesWay && isEnding(entry)) continue;
       if (projectKey === undefined || entry.projectKey === projectKey) count++;
     }
@@ -2853,7 +2976,9 @@ export class WorkerPool {
     // A request joining a worker that is already busy adds no thread; one
     // that wakes an idle worker or starts a new one does.
     const joinsBusyWorker = reusable && existing.activeRequests > 0;
-    const threadLimit = this.config.maxWorkerThreadsPerProject;
+    const threadLimit = kind === "agent-middleware"
+      ? this.projectSlots(kind)
+      : this.config.maxWorkerThreadsPerProject;
     const addsThread = !joinsBusyWorker && !(reusable && existing.warmUp);
     if (
       addsThread && this.countProjectBusyThreads(projectKey, kind, provisional) >= threadLimit
@@ -3294,7 +3419,7 @@ export class WorkerPool {
     entry: PoolEntry,
     request: WorkerRequest,
     signal: AbortSignal | undefined,
-    { hostServices, nameToolCall, runTimeoutMs }: WorkerExecuteOptions = {},
+    { hostServices, nameToolCall, runTimeoutMs, hostWait }: WorkerExecuteOptions = {},
     waitForStop = false,
     queuedAt?: number,
     provisional?: ProvisionalRender,
@@ -3306,6 +3431,8 @@ export class WorkerPool {
     let workerSettled: Promise<void> | undefined;
     let lingers: Promise<void> | undefined;
     let released = false;
+    if (hostWait) entry.waitGuard ??= new HostWaitGuard();
+    const unwatch = hostWait && entry.waitGuard?.add(hostWait);
     /** The worker stays only to send what its accepted renders left behind. */
     let abandoned = false;
     const onAbort = () => {
@@ -3372,6 +3499,7 @@ export class WorkerPool {
       return response;
     } finally {
       signal?.removeEventListener("abort", onAbort);
+      unwatch?.();
       const stopped = released ? workerSettled?.then(() => lingers) : lingers;
       const settled = abandoned ? lingers : stopped;
       // A disposable call keeps its admission until the private worker has stopped.
@@ -3562,7 +3690,13 @@ export class WorkerPool {
     }
   }
 
+  /** Whether the worker stays for the state of agent middleware. */
+  private keepsMiddlewareState(entry: PoolEntry): boolean {
+    return entry.kind === "agent-middleware" && entry.isProjectProcess;
+  }
+
   private shouldRecycle(entry: PoolEntry): boolean {
+    if (this.keepsMiddlewareState(entry)) return false;
     const share = entry.successorAttempts > 0 ? HANDOVER_MARGIN : 0;
     const withMargin = (limit: number) => limit + Math.floor(limit * share);
     return entry.worker.requestCount >= withMargin(this.config.maxRequestsPerWorker) ||
@@ -3594,6 +3728,8 @@ export class WorkerPool {
 
   private completeRequest(projectId: string, entry: PoolEntry): void {
     if (entry.activeRequests > 0) entry.activeRequests--;
+    // A turn can take longer than a worker may be idle.
+    if (entry.kind === "agent-middleware") entry.lastAccessedAt = Date.now();
     // A streamed render does not tell whether its modules loaded.
     const answered = !entry.streamsRender;
     if (entry.activeRequests === 0) entry.streamsRender = false;

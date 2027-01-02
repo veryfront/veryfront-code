@@ -109,9 +109,9 @@ to `WORKER_STREAM_CANCEL_GRACE_MS` to finish cleanup before the worker stops.
 
 An agent run fails with an error that names the setting when the agent,
 one of its tools or an agent it delegates to
-uses something the worker cannot provide yet: `middleware`,
-`resolveModelTransport`, a sandbox endpoint or an invalid
-`delegatedIntegrationTools` list.
+uses something the worker cannot provide yet: `resolveModelTransport`, a sandbox
+endpoint, an invalid `delegatedIntegrationTools` list, or `securityMiddleware`
+with `input` rules inside `middleware`.
 
 Tools can call the integration tools they name in `delegatedIntegrationTools`
 with `runRemoteIntegrationTool`, and list them with
@@ -140,7 +140,7 @@ Two things differ from code that runs without project workers:
 - Only the code of a tool that an agent calls, or that a workflow step names by
   its id, such as `tool: "report"`, can use integration tools this way. A tool
   object in a step runs with the workflow's code. In tasks, workflow code,
-  evals, tool tests, hooks, prompts, resources, `approval` functions and
+  evals, tool tests, hooks, agent middleware, prompts, resources, `approval` functions and
   functions in `mcpServers`, a call fails with an error that says so,
   `getRemoteIntegrationToolDiscovery` returns the status `unavailable`, and
   `getRemoteIntegrationToolDefinitions` returns an empty list.
@@ -217,6 +217,46 @@ of changing the messages, the tool result or a value in `context` in place: such
 change fails the hook. A tool gets a copy of the added fields, so its changes to
 them do not reach the run.
 
+`middleware` works. All middleware of an agent runs in the project worker for the
+whole turn, in its order. The host goes on with the turn when it calls `next()`, and
+runs the model and the tools. These limits apply:
+
+- The input, the messages and the response must have a JSON form of at most 10 MiB.
+  A message the middleware changes counts as a new message.
+- `context.data` holds the fields a hook receives. Reading another field of the
+  caller, and changing `context.data`, fails the turn with an error. So does copying
+  all of `context.data` while the caller added such a field. A copy leaves out the
+  fields the server sets and does not send, without an error.
+- `securityMiddleware` with `input` rules is refused. Use the agent's `security`
+  setting, or check `context.input` in your own middleware.
+- The middleware may run for 60 seconds in a turn, with the wait for its worker and
+  without the time `next()` takes.
+- An error the middleware throws keeps its name and message, not its class or its
+  other fields. An error of the turn that it does not catch stays the same.
+- The middleware has to wait while `next()` runs. If a worker uses more than five
+  seconds of CPU time within a minute although all its turns wait, the server stops it,
+  and those turns fail. Short work of other turns does not count. Without `WORKER_ISOLATION_PROCESS=1` the server cannot measure this,
+  and only stops a worker whose code never gives way, such as an endless loop without
+  `await`.
+- Middleware can answer before its `next()` does, for example after a timeout of its
+  own. The answer counts, and the server stops the model and the tools. In one process
+  they would go on. The server waits up to ten seconds for a tool that does not stop.
+  As in one process, a stream that already sent text of the model does not get the
+  text of this answer.
+- In one answer, the messages and values that the middleware changed can have up to
+  100,000 JSON values together. A short text message has about seven.
+- If the worker stops during a turn, the model and the tools stop and the run fails.
+  The turn is not repeated, because a tool may already have acted.
+
+Turns on one server share the state of their middleware, such as the counters of
+`rateLimitMiddleware` and `costTrackingMiddleware` and the answers of
+`cacheMiddleware`. Tools, hooks and routes do not see that state. It is lost when no
+turn used it for five minutes, when the server needs the room, when the worker stops
+and when a new version of the project is deployed. Without `WORKER_ISOLATION_PROCESS=1`
+it is also lost when the worker reaches its limit of age or requests. Don't rely on
+it for a hard limit over hours or a day, such as the `daily` limit of
+`costTrackingMiddleware`.
+
 If an agent names an unknown tool, check the server log for the available tool
 names. Visitors receive a general configuration error in the AG-UI stream.
 
@@ -248,7 +288,8 @@ the call may already have run. Check the outcome before requesting another
 approval.
 
 Project environment variables are available while a tool, a `system` function, an
-`approval` function or a function in `mcpServers` runs, not while a module loads.
+`approval` function, a middleware or a function in `mcpServers` runs, not while a
+module loads.
 
 The host lists agents, and shows the metadata of one, from what the worker
 describes. When the worker cannot describe an agent or prompt module, these
@@ -282,11 +323,36 @@ has middleware. The middleware behaves as it does elsewhere, with these limits:
   until `next()` answers.
 - If the worker stops or runs out of time, the server answers `503`.
 
-`WORKER_MAX_PER_PROJECT` and `WORKER_MAX_POOL_SIZE` count middleware workers
-separately from API workers. API routes behind middleware also need
-`WORKER_ISOLATION_API=1`. When all regular slots are busy,
-the pool can start one extra process to describe agent modules for waiting routes.
-All projects share this slot. Agent runs and tool calls use the regular limits.
+`WORKER_MAX_POOL_SIZE` applies once to all middleware and once to all other work, so
+a server holds at most twice as many regular workers, or three with a size of 1. Root middleware and agent
+middleware share their part:
+
+- Agent middleware gets at most half of it, rounded up. Root middleware gets at most
+  all but one.
+- One project gets at most one worker less than each of these limits, and one less than
+  both groups together have, so that other projects can run. In each group it also gets
+  no more than `WORKER_MAX_PER_PROJECT`. With a size of 1 or 2 one project can take
+  them all.
+- Each group always has one worker, also with a `WORKER_MAX_POOL_SIZE` of 1.
+
+| `WORKER_MAX_POOL_SIZE` | Agent middleware | For one project | Root middleware | For one project | All middleware |
+| ---------------------- | ---------------- | --------------- | --------------- | --------------- | -------------- |
+| 5                      | 3                | 2               | 4               | 3               | 5              |
+| 20 (default)           | 10               | 4               | 19              | 4               | 20             |
+
+API routes behind middleware also need `WORKER_ISOLATION_API=1`.
+
+A turn of an agent with middleware counts against the project's limit of active
+requests (`WORKER_MAX_ACTIVE_PER_PROJECT`, 8 by default) until it ends, apart from the
+tool calls of the turn. An agent it delegates to needs a place of its own if it has
+middleware too. A turn that finds no place within ten seconds fails as overloaded
+before any of it runs. While a worker finishes the turns of an earlier release, new
+turns need a second one. So use a `WORKER_MAX_POOL_SIZE` of at least 5 and a
+`WORKER_MAX_PER_PROJECT` of at least 2.
+
+When all regular slots are busy, the pool can start one extra process to describe
+agent modules for waiting routes. All projects share this slot. Agent runs and tool
+calls use the regular limits.
 
 The project worker also runs the project's tasks. A module's tasks are listed
 without the project's environment variables, so which tasks it exports cannot

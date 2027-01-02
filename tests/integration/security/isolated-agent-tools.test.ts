@@ -1275,7 +1275,7 @@ describe("agent tools in the project worker", () => {
     assertEquals(
       (error as { detail?: string }).detail,
       'Agent "hooked" uses settings that cannot run in a project worker: ' +
-        'middleware, delegatedIntegrationTools of tool "integrates"',
+        'delegatedIntegrationTools of tool "integrates"',
     );
     // A caller that skips the check is refused all the same.
     const model = scriptedModel([{ text: "not reached" }], { modelId: "isolated-tools/scripted" });
@@ -1283,7 +1283,7 @@ describe("agent tools in the project worker", () => {
     await assertRejects(
       () => inRun(() => agents.get("hooked")!.generate({ input: "Hello" })),
       Error,
-      "middleware",
+      "delegatedIntegrationTools",
     );
     await assertRejects(
       () => inRun(() => tools.get("integrates")!.execute({ query: "a" }, {})),
@@ -1300,7 +1300,7 @@ describe("agent tools in the project worker", () => {
       const [id, setting] of [
         ["chooser", "delegatedIntegrationTools"],
         ["writer", "delegatedIntegrationTools"],
-        ["equipped", "middleware"],
+        ["equipped", "delegatedIntegrationTools"],
       ]
     ) {
       await assertRejects(

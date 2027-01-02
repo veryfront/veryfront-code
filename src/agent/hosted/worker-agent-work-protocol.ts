@@ -6,6 +6,7 @@
  * worker evaluates one project module per request: it describes the agents,
  * tools, resources and prompts the module exports, runs a tool call, reads a resource,
  * renders a prompt, resolves a system prompt function, calls a hook of an agent,
+ * runs the middleware of an agent around a turn,
  * resolves URLs and credentials of MCP servers, asks the approval function of a tool
  * or checks an answer with the output schema of an agent.
  *
@@ -190,6 +191,80 @@ export type WorkerAgentToolContext = InferSchema<
   ReturnType<typeof getWorkerAgentToolContextSchema>
 >;
 
+/** Host service that goes on with the turn of an agent's middleware, as `next()` does. */
+export const AGENT_MIDDLEWARE_NEXT_SERVICE = "agent-middleware-next";
+
+/** Host service that checks an answer with the output schema of the turn. */
+export const AGENT_MIDDLEWARE_PARSE_SERVICE = "agent-middleware-parse-output";
+
+const MIDDLEWARE_HOST_CALLS = ["next", "parse"] as const;
+export type WorkerMiddlewareHostCall = typeof MIDDLEWARE_HOST_CALLS[number];
+
+/** A turn as the middleware of its agent sees it. The server builds it. */
+const getWorkerMiddlewareTurnSchema = defineSchema((v) =>
+  v.object({
+    agentId: v.string(),
+    model: v.string().optional(),
+    platform: v.string(),
+    input: v.union([v.string(), v.array(v.unknown())]),
+    /** For each message, whether the server made up its id and its timestamp. */
+    synthetic: v.array(v.object({ id: v.boolean(), timestamp: v.boolean() }).strict()),
+    /** The turn belongs to a conversation with memory. */
+    stateful: v.boolean(),
+    outputSchemaKey: v.string(),
+    /** Absent when the turn has no `data`. */
+    context: getWorkerAgentToolContextSchema().optional(),
+    /** Names of fields that the caller added to `data` and that stay in the server. */
+    withheld: getWorkerToolNamesSchema(),
+    /** Names of the server's own fields of `data`, which stay there too. */
+    serverFields: getWorkerToolNamesSchema(),
+  }).strict()
+);
+export type WorkerMiddlewareTurn = InferSchema<ReturnType<typeof getWorkerMiddlewareTurnSchema>>;
+
+/** A response of an agent, on its way to or from middleware. */
+const getWorkerMiddlewareResponseSchema = defineSchema((v) =>
+  v.object({
+    response: v.record(v.string(), v.unknown()),
+    /** `object` is the same value as `data`, and left out. */
+    aliased: v.boolean(),
+    /** The response carries the check of the turn's output schema. */
+    checked: v.boolean(),
+  }).strict()
+);
+export type WorkerMiddlewareResponse = InferSchema<
+  ReturnType<typeof getWorkerMiddlewareResponseSchema>
+>;
+
+/** `input` is absent when the middleware left the messages as they were. */
+export const getWorkerMiddlewareNextSchema = defineSchema((v) =>
+  v.object({ input: v.union([v.string(), v.array(v.unknown())]).optional() }).strict()
+);
+export type WorkerMiddlewareNext = InferSchema<ReturnType<typeof getWorkerMiddlewareNextSchema>>;
+
+export const getWorkerMiddlewareParseSchema = defineSchema((v) =>
+  v.object({ text: v.string() }).strict()
+);
+
+export const getWorkerMiddlewareAnswerSchema = defineSchema((v) =>
+  v.discriminatedUnion("outcome", [
+    v.object({
+      outcome: v.literal("response"),
+      answer: getWorkerMiddlewareResponseSchema(),
+      input: v.union([v.string(), v.array(v.unknown())]).optional(),
+    }).strict(),
+    /** The middleware let an error of the server through. The server has the error itself. */
+    v.object({
+      outcome: v.literal("server-error"),
+      call: v.enum(MIDDLEWARE_HOST_CALLS),
+    }).strict(),
+    v.object({ outcome: v.literal("error"), error: v.unknown() }).strict(),
+  ])
+);
+export type WorkerMiddlewareAnswer = InferSchema<
+  ReturnType<typeof getWorkerMiddlewareAnswerSchema>
+>;
+
 export const getWorkerAgentWorkInputSchema = defineSchema((v) =>
   v.discriminatedUnion("op", [
     v.object({ op: v.literal("describe-module") }).strict(),
@@ -207,6 +282,11 @@ export const getWorkerAgentWorkInputSchema = defineSchema((v) =>
       exportName: getNameSchema(),
       calls: getWorkerMcpCallsSchema(),
       context: getWorkerAgentToolContextSchema().optional(),
+    }).strict(),
+    v.object({
+      op: v.literal("run-middleware"),
+      exportName: getNameSchema(),
+      turn: getWorkerMiddlewareTurnSchema(),
     }).strict(),
     v.object({
       op: v.literal("check-output"),
@@ -362,6 +442,8 @@ export const getWorkerAgentModuleDescriptionSchema = defineSchema((v) => {
           .nullable().optional(),
         /** The hooks the agent declares; `call-hook` runs one. */
         hooks: v.array(v.enum(WORKER_AGENT_HOOKS)).max(WORKER_AGENT_HOOKS.length).optional(),
+        /** The agent has middleware; `run-middleware` runs all of it around a turn. */
+        middleware: v.boolean().optional(),
         unsupported: v.array(getNameSchema()).max(1024),
       }).strict(),
       v.object({

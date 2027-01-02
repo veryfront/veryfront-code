@@ -422,6 +422,8 @@ export function createTerminalRunControl(
   /** Bind `target`, a host-made tool execution context, to this gate. Returns `target`. */
   bind<T extends object>(target: T): T;
   signal: AbortSignal;
+  /** Ends this run, without the run that called it. */
+  controller: AbortController;
 } {
   const control = new TerminalRunControl(validateOutput);
   const bind = <T extends object>(target: T): T => {
@@ -434,6 +436,7 @@ export function createTerminalRunControl(
     signal: signal
       ? AbortSignal.any([signal, control.controller.signal])
       : control.controller.signal,
+    controller: control.controller,
   };
 }
 

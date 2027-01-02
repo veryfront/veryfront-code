@@ -78,7 +78,7 @@ const SERVER_CONTEXT_FIELDS: ReadonlySet<string> = new Set([
 /** Fields of an AG-UI run that do not reach the worker. A run without them leaves the names free. */
 const AG_UI_CONTEXT_FIELDS = ["threadId", "state", "context", "forwardedProps", "agUi"];
 
-const isServerField = (name: string) =>
+export const isServerField = (name: string): boolean =>
   SERVER_CONTEXT_FIELDS.has(name) || name.startsWith("__vf") || name.startsWith("__veryfront");
 
 /** The fields that a hook of the agent added to the context of this run. */
@@ -124,6 +124,17 @@ export interface HookOptions {
   createHostServices: (context: ToolExecutionContext | undefined) => WorkerHostServices;
 }
 
+/** The platform APIs for a function that runs outside a tool call, with the project a call gets. */
+export function createRunApiServices(
+  context: Record<string, unknown> | undefined,
+): WorkerHostServices {
+  return createProjectApiServices({
+    ...context,
+    projectId: tryGetCacheKeyContext()?.projectId ??
+      (context as ToolExecutionContext | undefined)?.projectId,
+  });
+}
+
 function createToolResultHook(
   { exportName, run, toContext, createHostServices }: HookOptions,
 ): NonNullable<AgentConfig["onToolResult"]> {
@@ -156,12 +167,7 @@ function createRuntimeStateHook(
         context: sent,
       }, {
         signal: readRuntimeStateSignal(received),
-        // The project that a tool call of the run gets.
-        hostServices: createProjectApiServices({
-          ...context,
-          projectId: tryGetCacheKeyContext()?.projectId ??
-            (context as ToolExecutionContext | undefined)?.projectId,
-        }),
+        hostServices: createRunApiServices(context),
       }),
     );
     if (!output.success) {

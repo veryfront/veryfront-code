@@ -40,6 +40,21 @@ export function hasUnchangedSyntheticMessageTimestamp(
     syntheticMessageTimestampValues.get(message) === timestamp;
 }
 
+/** Mark the fields of a copied message that normalization supplied for the original. */
+export function markSyntheticMessage(
+  message: Message,
+  fields: { id: boolean; timestamp: boolean },
+): void {
+  if (fields.id) {
+    syntheticMessageIds.set(message, true);
+    syntheticMessageIdValues.set(message, message.id);
+  }
+  if (fields.timestamp && message.timestamp !== undefined) {
+    syntheticMessageTimestamps.set(message, true);
+    syntheticMessageTimestampValues.set(message, message.timestamp);
+  }
+}
+
 /** Preserve synthesized-field provenance when middleware clones a message. */
 export function propagateSyntheticMessageMarks(source: Message, target: Message): void {
   if (syntheticMessageIds.get(source) === true) {

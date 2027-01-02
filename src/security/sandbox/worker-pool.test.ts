@@ -10,6 +10,7 @@ import {
   assertInstanceOf,
   assertRejects,
   assertStrictEquals,
+  assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
@@ -1835,6 +1836,222 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     await task;
     latestWorker(controlled.workers, "middleware-a").complete("m-1");
     await waiting;
+  });
+
+  it("keeps slots for the tools of a turn whose agent middleware waits", async () => {
+    const controlled = createControlledPool({
+      maxPoolSize: 1,
+      maxWorkersPerProject: 1,
+      maxWorkerThreadsPerProject: 1,
+      maxActiveRequestsPerProject: 2,
+      maxConcurrentRequestsPerWorker: 3,
+    });
+    pool = controlled.pool;
+    const options = { projectKey: "project-a" };
+    const run = (key: string, request: WorkerRequest) =>
+      pool!.execute(key, ["/tmp"], request, options);
+    const turn = (id: string) => ({ ...makeWorkRequest(id), kind: "agent-middleware" as const });
+
+    const root = run("middleware-a", makeMiddlewareRequest("m-1"));
+    // Turns share the worker that has the state of their middleware.
+    const turns = [run("turns-a", turn("t-1")), run("turns-a", turn("t-2"))];
+    const tool = run("work-a", makeWorkRequest("w-1"));
+    assertEquals(controlled.workers.size, 3);
+    await assertRejects(
+      () => run("turns-a", turn("t-3")),
+      VeryfrontError,
+      "Project in-flight request limit reached (2)",
+    );
+    latestWorker(controlled.workers, "work-a").complete("w-1");
+    await tool;
+    for (const id of ["t-1", "t-2"]) latestWorker(controlled.workers, "turns-a").complete(id);
+    await Promise.all(turns);
+    latestWorker(controlled.workers, "middleware-a").complete("m-1");
+    await root;
+  });
+
+  for (
+    const { size, ofProject, agents, rootOfProject } of [
+      { size: 1, ofProject: 1, agents: 1, rootOfProject: 1 },
+      { size: 5, ofProject: 2, agents: 3, rootOfProject: 2 },
+      { size: 20, ofProject: 4, agents: 10, rootOfProject: 4 },
+    ]
+  ) {
+    it(`shares ${size} slots between both groups of middleware and all projects`, async () => {
+      const controlled = createControlledPool({
+        maxPoolSize: size,
+        maxWorkerThreadsPerProject: Math.min(4, size),
+        maxQueuedRequests: 0,
+      });
+      pool = controlled.pool;
+      const running: Promise<unknown>[] = [];
+      let started = 0;
+      /** Starts busy workers of a project until it gets no more, and counts them. */
+      const fill = async (projectKey: string, request: (id: string) => WorkerRequest) => {
+        for (let count = 0;; count++) {
+          const id = `r-${++started}`;
+          const work = pool!.execute(`worker-${id}`, ["/tmp"], request(id), { projectKey });
+          const refused = work.then(() => false, () => true);
+          if (await Promise.race([refused, new Promise((resolve) => setTimeout(resolve, 5))])) {
+            return count;
+          }
+          running.push(refused);
+        }
+      };
+      const turn = (id: string) => ({ ...makeWorkRequest(id), kind: "agent-middleware" as const });
+      const fillAll = async (request: (id: string) => WorkerRequest) => {
+        let total = 0;
+        for (let project = 0; project < size; project++) {
+          total += await fill(`other-${project}`, request);
+        }
+        return total;
+      };
+
+      assertEquals(await fill("project-a", turn), ofProject);
+      // One project cannot take every slot, also not with both kinds of middleware.
+      assertEquals(await fill("project-a", makeMiddlewareRequest), rootOfProject);
+      const moreTurns = await fillAll(turn);
+      assertEquals(ofProject + moreTurns <= agents, true);
+      if (size > 1) assertEquals(moreTurns > 0, true);
+      const moreRoots = await fillAll(makeMiddlewareRequest);
+      assertEquals(
+        ofProject + rootOfProject + moreTurns + moreRoots,
+        size === 1 ? 2 : size,
+        "all middleware",
+      );
+      // The tools of the turns keep all their slots.
+      assertEquals(await fillAll(makeRequest), size);
+      await pool.shutdown();
+      await Promise.all(running);
+
+      // Busy root middleware always leaves a slot to the agents behind it.
+      const second = createControlledPool({ maxPoolSize: size, maxQueuedRequests: 0 });
+      pool = second.pool;
+      running.length = 0;
+      assertEquals(await fillAll(makeMiddlewareRequest), Math.max(1, size - 1));
+      assertEquals(await fill("project-a", turn), 1);
+      await pool.shutdown();
+      await Promise.all(running);
+    });
+  }
+
+  for (const isProcess of [true, false]) {
+    it(`stops ${isProcess ? "a process" : "a thread"} that computes while its turns wait`, async () => {
+      const name = "WORKER_ISOLATION_PROCESS";
+      if (isProcess) setEnv(name, "1");
+      const readClock = performance.now;
+      try {
+        using time = new FakeTime();
+        const controlled = createControlledPool({
+          memorySampleIntervalMs: 60_000,
+          maxConcurrentRequestsPerWorker: 2,
+        });
+        pool = controlled.pool;
+        const turnClock = () => ({
+          waits: true,
+          workedMs: 0,
+        });
+        const [first, second] = [turnClock(), turnClock()];
+        const turns = [first, second].map((hostWait, index) => {
+          const request = makeWorkRequest(`t-${index}`, 600_000);
+          return pool!.execute("turns-a", ["/tmp"], { ...request, kind: "agent-middleware" }, {
+            hostWait,
+          });
+        });
+        const ended = Promise.allSettled(turns);
+        const worker = latestWorker(controlled.workers, "turns-a");
+        let usedMs = 0;
+        let passedMs = 0;
+        let setBackMs = 0;
+        // The fake time does not cover this clock.
+        performance.now = () => passedMs;
+        if (isProcess) worker.runnerCpuMs = 0;
+        /** Lets time pass with this much CPU time a second. CPU time is reported once a second. */
+        const pass = async (seconds: number, cpuMs: number) => {
+          for (let tick = 1; tick <= seconds * 4; tick++) {
+            await time.tickAsync(250);
+            passedMs += 250;
+            usedMs += cpuMs / 4;
+            if (!second.waits) second.workedMs += 250;
+            if (isProcess && tick % 4 === 0) worker.runnerCpuMs = usedMs;
+            // A busy thread answers no ping.
+            if (!isProcess) worker.healthCheckResult = cpuMs < 1_000;
+            // Only here, as each tick puts the fake time of day in place again.
+            const clock = globalThis.Date;
+            globalThis.Date = new Proxy(clock, {
+              get: (target, key) =>
+                key === "now" ? () => target.now() - setBackMs : Reflect.get(target, key),
+            });
+            sampleMemory(pool!);
+            globalThis.Date = clock;
+            await time.tickAsync(0);
+          }
+        };
+        // What a process does while it waits, with some garbage collection.
+        await pass(60, 40);
+        // Setting the time of day back changes nothing: no window gets the CPU time of minutes.
+        setBackMs = 170_000;
+        await pass(200, 40);
+        await pass(30, 40);
+        // One turn has work to do, so the worker may be busy.
+        second.waits = false;
+        await pass(40, 1_800);
+        second.waits = true;
+        await pass(2, 0);
+        assertEquals(worker.terminateCalls, 0);
+
+        // Busy processes can share one core, so neither gets much of it.
+        await pass(35, isProcess ? 400 : 1_000);
+        assertEquals(worker.terminateCalls, 1);
+        for (const result of await ended) {
+          const { reason } = result as PromiseRejectedResult;
+          assertEquals(reason.slug, "project-worker-restarted");
+          assertStringIncludes(reason.message, "kept computing");
+        }
+      } finally {
+        performance.now = readClock;
+        if (isProcess) deleteEnv(name);
+      }
+    });
+  }
+
+  it("keeps the process that has the state of agent middleware", async () => {
+    const name = "WORKER_ISOLATION_PROCESS";
+    setEnv(name, "1");
+    try {
+      for (const kind of ["agent-middleware", "agent"] as const) {
+        let rss = 0;
+        const controlled = createControlledPool(
+          {
+            maxRequestsPerWorker: 100,
+            maxWorkerAgeMs: 1,
+            idleTimeoutMs: 10,
+            workerMemoryBudgetBytes: 100,
+          },
+          {},
+          { readMemoryUsage: () => ({ rss, hostHeapTotal: 0 }) },
+        );
+        pool = controlled.pool;
+        const internals = pool as unknown as { sampleMemory(): void; evictIdleWorkers(): void };
+        internals.sampleMemory();
+        for (const id of ["t-1", "t-2", "t-3"]) {
+          const running = pool.execute("turns-a", ["/tmp"], { ...makeWorkRequest(id), kind });
+          // Longer than a worker may be idle.
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          // The server grew while the turn waited for it.
+          rss += 60;
+          internals.sampleMemory();
+          latestWorker(controlled.workers, "turns-a").complete(id);
+          await running;
+          internals.evictIdleWorkers();
+        }
+        const expected = kind === "agent-middleware" ? 1 : 3;
+        assertEquals(controlled.workers.get("turns-a")?.length, expected, kind);
+        await pool.shutdown();
+      }
+    } finally {
+      deleteEnv(name);
+    }
   });
 
   it("queues the code behind middleware apart from middleware", async () => {
