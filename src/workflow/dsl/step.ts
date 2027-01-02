@@ -1,4 +1,4 @@
-import type { Agent } from "#veryfront/agent/types.ts";
+import type { Agent, AgentOutputSchema } from "#veryfront/agent/types.ts";
 import type { Tool } from "#veryfront/tool/types.ts";
 import type {
   BaseNodeConfig,
@@ -15,6 +15,12 @@ export interface StepOptions extends Omit<BaseNodeConfig, "checkpoint"> {
   agent?: string | Agent;
   tool?: string | Tool;
   input?: string | Record<string, unknown> | ((context: WorkflowContext) => unknown);
+  /**
+   * Schema the agent's reply must match. The checked value is the step's `data` and `object`; a
+   * reply that does not match fails the step. Replaces the agent's own `outputSchema` and `answers`
+   * for this step. Only an agent step can have one.
+   */
+  outputSchema?: AgentOutputSchema;
   checkpoint?: boolean;
   retry?: RetryConfig;
   timeout?: string | number;
@@ -38,12 +44,19 @@ export function step(id: string, options: StepOptions): WorkflowNode {
     });
   }
 
+  if (hasTool && options.outputSchema != null) {
+    throw INVALID_ARGUMENT.create({
+      detail: `Step "${id}" runs a tool, and only an agent step can have an 'outputSchema'`,
+    });
+  }
+
   const config: StepNodeConfig = {
     type: "step",
     description: options.description,
     agent: options.agent,
     tool: options.tool,
     input: options.input,
+    ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }),
     checkpoint: options.checkpoint ?? hasAgent,
     retry: options.retry,
     timeout: options.timeout,
@@ -66,7 +79,7 @@ export function agentStep(
 export function toolStep(
   id: string,
   tool: string | Tool,
-  options?: Omit<StepOptions, "agent" | "tool">,
+  options?: Omit<StepOptions, "agent" | "tool" | "outputSchema">,
 ): WorkflowNode {
   return step(id, { ...options, tool });
 }

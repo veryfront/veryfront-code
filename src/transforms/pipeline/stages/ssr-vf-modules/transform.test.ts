@@ -64,14 +64,21 @@ describe("cacheTransformedCode", () => {
 describe("root-bundled npm source edges", () => {
   it("restores exact bundled entry and SDK imports without opening relative traversal", async () => {
     const root = "/framework";
-    assertStringIncludes(
-      await restoreRootBundledSourceSpecifiers(
-        'import factory from "../../extensions/ext-eval-report-mlflow/src/index.js";',
+    for (
+      const sourcePath of [
         "/framework/src/extensions/builtin-extensions.js",
-        root,
-      ),
-      '"@veryfront/ext-eval-report-mlflow"',
-    );
+        "/framework/dist/framework-src/extensions/builtin-extensions.js.src",
+      ]
+    ) {
+      assertStringIncludes(
+        await restoreRootBundledSourceSpecifiers(
+          'import factory from "../../extensions/ext-eval-report-mlflow/src/index.js";',
+          sourcePath,
+          root,
+        ),
+        '"@veryfront/ext-eval-report-mlflow"',
+      );
+    }
     const entry = "/framework/extensions/ext-eval-report-mlflow/src/index.js";
     assertStringIncludes(
       await restoreRootBundledSourceSpecifiers(

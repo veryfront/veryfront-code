@@ -10,6 +10,7 @@ import {
   assertEquals,
   assertExists,
   assertRejects,
+  assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
@@ -506,6 +507,160 @@ describe("workflow agent child protocol", () => {
       assertEquals(consumed, [{ category: "billing" }]);
       assertEquals(model.callCount, 0);
     });
+  }
+
+  for (
+    const { reply, matches, items, resumes } of [
+      { reply: "matches", matches: true, items: 300, resumes: true },
+      { reply: "is too large to store", matches: true, items: 90_000, resumes: false },
+      { reply: "does not match", matches: false, items: 0, resumes: false },
+    ]
+  ) {
+    it(
+      `checks a step's outputSchema in the child run when the reply ${reply}`,
+      async () => {
+        const value = { included: Array.from({ length: items }, (_, index) => 120_000 + index) };
+        // Gives another value each time it runs, like a schema that adds a time or an id.
+        let checks = 0;
+        const text = matches ? JSON.stringify(value) : '{"included":[12137,121_sentinel]}';
+        const model = Object.assign(scriptedModel([{ text }], { only: "generate" }), {
+          runtimeCapabilities: { structuredOutput: true },
+        });
+        const consumed: unknown[] = [];
+        const nodes: WorkflowNode[] = [
+          step("research", {
+            agent: agent({
+              id: "coordinator",
+              model: "test/workflow",
+              system: "List the numbers",
+              skills: false,
+              resolveModelTransport: () => ({ model }),
+            }),
+            input: "List",
+            outputSchema: defineSchema((v) =>
+              v.object({ included: v.array(v.number()) })
+                .transform((report) => ({ ...report, check: ++checks }))
+            )(),
+          }),
+          {
+            ...step("consume", {
+              tool: tool({
+                id: "consume",
+                description: "Consume the numbers",
+                inputSchema: defineSchema((v) =>
+                  v.object({ included: v.array(v.number()), check: v.number() })
+                )(),
+                execute: (input) => {
+                  consumed.push(input);
+                  return input;
+                },
+              }),
+              input: (context) => (context.research as { object: unknown }).object,
+            }),
+            dependsOn: ["research"],
+          },
+        ];
+        const finished: Record<string, unknown>[] = [];
+        let terminal: Record<string, unknown> | undefined;
+        let cursor = 0;
+        const send: typeof fetch = (url, init) => {
+          const path = new URL(String(url)).pathname;
+          const body = requestJsonBody(init);
+          if (path === `/runs/${parentId}/events`) {
+            const [event] = body.events;
+            if (event.type === "STEP_FINISHED") finished.push(event);
+            return Promise.resolve(json({}));
+          }
+          if (path === "/runs") {
+            return Promise.resolve(
+              terminal
+                ? admission(
+                  "completed",
+                  { text: terminal.final_text, data: terminal.output },
+                  childId,
+                  "run_child",
+                  parentId,
+                  "text-data-v1",
+                )
+                : admission(),
+            );
+          }
+          if (path.endsWith("/events")) {
+            cursor += body.events.length;
+            return Promise.resolve(json({
+              run_id: childId,
+              latest_event_id: cursor,
+              latest_external_event_sequence: cursor,
+              appended_count: body.events.length,
+            }));
+          }
+          terminal = body;
+          return Promise.resolve(json({ id: childId, status: body.status }));
+        };
+        const execute = () =>
+          new DAGExecutor({ stepExecutor: new StepExecutor({ runAgentNode: runner(send) }) })
+            .execute(
+              nodes,
+              {
+                id: "run_parent",
+                workflowId: "workflow",
+                status: "running",
+                input: {},
+                context: { input: {} },
+                nodeStates: {},
+                currentNodes: [],
+                checkpoints: [],
+                pendingApprovals: [],
+                createdAt: new Date(),
+                sourceIntegrationPolicy: normalizeSourceIntegrationPolicy(undefined),
+              },
+            );
+
+        const outcome = await execute();
+
+        const format = model.calls[0]?.responseFormat as {
+          type?: string;
+          schema?: { properties?: unknown };
+        };
+        assertEquals(format?.type, "json_schema");
+        assertEquals(format?.schema?.properties, {
+          included: { type: "array", items: { type: "number" } },
+        });
+        assertEquals(outcome.completed, matches, outcome.error);
+        if (matches) {
+          assertEquals(terminal?.status, "completed");
+          assertEquals(JSON.stringify(terminal).includes('"captureStatus":"partial"'), !resumes);
+          assertEquals(finished.map(({ status }) => status), ["completed"]);
+          // A resumed workflow reads the finished child run. It does not ask the agent or run the
+          // schema again.
+          const checksWhenCompleted = checks;
+          const resumed = await execute();
+          const checked = { ...value, check: checksWhenCompleted };
+          assertEquals(resumed.completed, resumes, resumed.error);
+          assertEquals(consumed, resumes ? [checked, checked] : [checked]);
+          assertEquals(checks, checksWhenCompleted);
+          if (!resumes) {
+            assertStringIncludes(
+              resumed.nodeStates.research?.error ?? "",
+              "the value its outputSchema accepted was not stored in full",
+            );
+          }
+        } else {
+          const message =
+            'The reply of agent "coordinator" did not match the outputSchema of step "research": the reply is not valid JSON';
+          assertEquals([terminal?.status, terminal?.output], ["failed", undefined]);
+          assertEquals(
+            JSON.stringify(terminal).includes(JSON.stringify(message).slice(1, -1)),
+            true,
+          );
+          assertEquals(JSON.stringify(terminal).includes("sentinel"), false);
+          assertEquals(finished.map(({ status }) => status), ["failed"]);
+          assertEquals(outcome.nodeStates.research?.error, message);
+          assertEquals(consumed, []);
+        }
+        assertEquals(model.callCount, 1);
+      },
+    );
   }
 
   it("keeps repeated local agent nodes distinct across composite owners and loop iterations with stable replay", async () => {

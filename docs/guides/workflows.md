@@ -258,15 +258,72 @@ export const summarize = step("summarize", {
 
 ### Step options
 
-| Property     | Type                                   | Description                         |
-| ------------ | -------------------------------------- | ----------------------------------- |
-| `agent`      | `string \| Agent`                      | Agent to run (by ID or instance)    |
-| `tool`       | `string \| Tool`                       | Tool to execute (by ID or instance) |
-| `input`      | `string \| object \| (ctx) => unknown` | Step input                          |
-| `checkpoint` | `boolean`                              | Persist state after this step       |
-| `retry`      | `RetryConfig`                          | Retry on failure                    |
-| `timeout`    | `string \| number`                     | Step timeout                        |
-| `skip`       | `(ctx) => boolean`                     | Skip this step conditionally        |
+| Property       | Type                                   | Description                             |
+| -------------- | -------------------------------------- | --------------------------------------- |
+| `agent`        | `string \| Agent`                      | Agent to run (by ID or instance)        |
+| `tool`         | `string \| Tool`                       | Tool to execute (by ID or instance)     |
+| `input`        | `string \| object \| (ctx) => unknown` | Step input                              |
+| `checkpoint`   | `boolean`                              | Persist state after this step           |
+| `retry`        | `RetryConfig`                          | Retry on failure                        |
+| `timeout`      | `string \| number`                     | Step timeout                            |
+| `skip`         | `(ctx) => boolean`                     | Skip this step conditionally            |
+| `outputSchema` | `Schema<T> \| JsonSchema`              | Schema an agent step's reply must match |
+
+### Check an agent's reply
+
+Declare an `outputSchema` on an agent step when a later step reads its reply as
+data. Veryfront sends the schema to the model and checks the reply. The next step
+reads the checked value from `data` (also available as `object`), so it has no
+JSON to parse:
+
+```ts title="workflows/weekly-report.ts"
+import { defineSchema } from "veryfront/schemas";
+import { step, workflow } from "veryfront/workflow";
+
+const getReportSchema = defineSchema((v) =>
+  v.object({
+    title: v.string(),
+    included: v.array(v.number()),
+  })
+);
+
+export default workflow({
+  id: "weekly-report",
+  steps: [
+    step("write", { agent: "writer", outputSchema: getReportSchema() }),
+    step("save-draft", {
+      tool: "saveDraft",
+      input: (ctx) => (ctx.write as { data: unknown }).data,
+    }),
+  ],
+});
+```
+
+A reply that is not valid JSON or does not match fails the `write` step, and
+`save-draft` does not run. The error names the step and leaves out the reply. The
+step also fails when the agent reaches its step limit before it gives a matching
+reply.
+
+- `outputSchema` accepts the same schemas as an agent: a Veryfront schema or a
+  JSON Schema object.
+- It replaces the agent's own `outputSchema` and `answers` for this step.
+- The agent can still use its tools. Veryfront checks its last reply.
+- A tool step cannot have one.
+- An agent with `cacheMiddleware` can answer from its cache, also on a `retry`. The
+  step checks that answer too, and fails when it was given for another schema.
+- When a run resumes, a finished step keeps its checked value. Veryfront does not
+  ask the agent or run the schema again. Return plain JSON from the schema, as for
+  any step output.
+- If the run stopped after the agent finished but before the step was saved,
+  Veryfront reads the value from the agent's own run. The step then fails, and you
+  start a new run, when the value is not plain JSON, is over 1 MiB together with the
+  reply text, or has exactly the fields `captureStatus`, `reasons` and `value`.
+
+Veryfront checks the reply after the agent's tools have run, so a failed step does
+not undo what they did. Veryfront does not ask the agent again unless you set
+`retry` on the step, and a retry runs the whole agent, including its tools. Put an
+action that must happen once, such as saving a draft, in its own step after the
+check.
 
 ## Parallel execution
 
@@ -336,7 +393,7 @@ An agent can declare the answers a workflow asks it for with `answers`. A step
 that runs it gets one of them under `data.answer` (also `object.answer`). Only
 workflow steps ask for one: in chat and through the API the agent still
 answers in its own words. An agent with its own `outputSchema` ignores
-`answers`.
+`answers`, and so does a step that declares one.
 
 ```ts title="agents/triager.ts"
 import { agent } from "veryfront/agent";
