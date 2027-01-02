@@ -131,6 +131,18 @@ const TOOL = `
     delegatedIntegrationTools: ["${WRITE}"],
     approval: { approvers: [{ kind: "role", role: "admin" }] },
   });
+  export const decided = makeTool("decided", {
+    delegatedIntegrationTools: ["${WRITE}"],
+    approval: async ({ input }) => {
+      if (input.mode === "denied") return { denied: true, reason: "Not this report." };
+      if (input.mode === "calls") {
+        await runRemoteIntegrationTool("${WRITE}", { marker: input.marker }, {});
+      }
+      return input.mode === "asked"
+        ? { approvers: [{ kind: "role", role: "admin" }] }
+        : "not-required";
+    },
+  });
   export const plain = makeTool("plain", {});
 `;
 
@@ -458,6 +470,44 @@ describe("integration tools of a tool in a separate project process", () => {
       assertEquals(await attempt(1, "call-2", second), "api_error");
       assertEquals(await attempt(2, "call-3"), "api_error");
       assertEquals(sent.map((call) => call.enclosing?.occurrence_id), [first, second, undefined]);
+    });
+  });
+
+  it("wait for the decision of the tool's approval function", async () => {
+    const markers = markersOf(4);
+    const token = fixtureCredential();
+    await withProject(markers, { token }, async ({ run, sent }) => {
+      const asked: unknown[] = [];
+      const attempt = (index: number, mode?: string) => {
+        const toolCallId = `call-${index}`;
+        return run("decided", { marker: markers[index]!, ...(mode ? { mode } : {}) }, {
+          authToken: token,
+          runId: "run-1",
+          toolCallId,
+          requestToolApproval: ({ toolName, input }) => {
+            asked.push([input, sent.length]);
+            rememberRegisteredToolApproval(toolName, toolCallId, `occurrence-${index}`);
+            return Promise.resolve({ approved: true, outcome: "approved" });
+          },
+        });
+      };
+      const statusOf = (result: unknown) => (result as { status?: string }).status;
+      assertEquals(statusOf(await attempt(0, "denied")), "not_approved");
+      // The function itself cannot use the tool's integrations, so its call is refused.
+      assertEquals(statusOf(await attempt(1, "calls")), "not_approved");
+      assertEquals([sent, asked], [[], []]);
+      assertEquals(await attempt(2), markers[2]);
+      assertEquals(asked, []);
+      assertEquals(await attempt(3, "asked"), markers[3]);
+      assertEquals(asked, [[{ marker: markers[3], mode: "asked" }, 1]]);
+      // Only the call that someone approved names an approval.
+      assertEquals(
+        sent.map((call) => [call.marker, call.token, call.enclosing?.occurrence_id]),
+        [
+          [markers[2], `Bearer ${token}`, undefined],
+          [markers[3], `Bearer ${token}`, "occurrence-3"],
+        ],
+      );
     });
   });
 

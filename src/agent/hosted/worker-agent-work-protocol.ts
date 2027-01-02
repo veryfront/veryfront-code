@@ -6,8 +6,8 @@
  * worker evaluates one project module per request: it describes the agents,
  * tools, resources and prompts the module exports, runs a tool call, reads a resource,
  * renders a prompt, resolves a system prompt function, calls a hook of an agent,
- * resolves URLs and credentials of MCP servers or checks an answer with the output
- * schema of an agent.
+ * resolves URLs and credentials of MCP servers, asks the approval function of a tool
+ * or checks an answer with the output schema of an agent.
  *
  * @module agent/hosted/worker-agent-work-protocol
  */
@@ -142,6 +142,27 @@ export const getWorkerMcpAnswerSchema = defineSchema((v) =>
 );
 export type WorkerMcpAnswer = InferSchema<ReturnType<typeof getWorkerMcpAnswerSchema>>;
 
+/** What the approval function of a tool reads about one call, without the signal. */
+const getWorkerApprovalRequestSchema = defineSchema((v) => {
+  const text = () => v.string().max(1024);
+  return v.object({
+    toolName: text(),
+    /** The whole input of the call. */
+    input: getJsonValueSchema(),
+    userId: text().optional(),
+    agentId: text().optional(),
+    environmentName: text().nullable().optional(),
+  }).strict();
+});
+
+/** What the function answered, if its answer has a JSON form, or why the tool refuses the input. */
+export const getWorkerApprovalDecisionSchema = defineSchema((v) =>
+  v.union([
+    v.object({ invalidInput: v.string() }).strict(),
+    v.object({ answer: getJsonValueSchema().optional() }).strict(),
+  ])
+);
+
 /**
  * What a tool learns about its call. It names the run and never carries a
  * credential of it.
@@ -210,6 +231,12 @@ export const getWorkerAgentWorkInputSchema = defineSchema((v) =>
       input: getJsonValueSchema(),
     }).strict(),
     v.object({
+      op: v.literal("decide-approval"),
+      exportName: getNameSchema(),
+      inlineName: getNameSchema().optional(),
+      request: getWorkerApprovalRequestSchema(),
+    }).strict(),
+    v.object({
       op: v.literal("call-tool"),
       /** The export that holds the tool: the tool itself, or the agent that defines it. */
       exportName: getNameSchema(),
@@ -218,6 +245,8 @@ export const getWorkerAgentWorkInputSchema = defineSchema((v) =>
       input: getJsonValueSchema().optional(),
       /** The server asked for the tool's own approval and this call was approved. */
       approved: v.boolean(),
+      /** The server asked the tool's approval function about this call, and the call may run. */
+      decided: v.boolean().optional(),
       context: getWorkerAgentToolContextSchema(),
     }).strict(),
   ])
@@ -303,6 +332,8 @@ const getToolDescriptionSchema = defineSchema((v) => {
       .max(ACTS_FOR_PERSON_NAMES_MAX).optional(),
     /** The approval policy the tool declares. */
     approval: record().optional(),
+    /** The tool's approval is a function; `decide-approval` calls it. */
+    decidesApproval: v.boolean().optional(),
     /** Settings of the tool that only work in the project's process. */
     unsupported: getWorkerToolNamesSchema(),
   }).strict();

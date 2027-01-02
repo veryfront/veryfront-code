@@ -732,6 +732,8 @@ export default tool({
 - A returned policy is checked like a static one. When it names no approvers, or the function throws, rejects or returns anything else, the call is refused and nobody is asked.
 - The tool counts as gated before any call, so hosts and host definitions that wrap it treat it as gated. When a host definition already asked for the call and the function names approvers the host's request did not, they are asked as well.
 
+The arguments of a tool with an `approval`, or of a call that a rule covers, cannot contain a field named `__proto__`. Such a call fails before the function or an approver is asked.
+
 ### Hide sensitive arguments
 
 Name the top-level arguments that hold sensitive values in `sensitiveArguments`. The tool runs with the real values, and the people who may approve the call see them. Everyone else, including the person who started the run, sees `[hidden: sensitive argument]`.

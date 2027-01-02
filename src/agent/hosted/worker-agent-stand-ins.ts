@@ -41,6 +41,7 @@ import { dynamicTool, type DynamicToolConfig } from "#veryfront/tool/factory.ts"
 import { toolRegistry } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
 import { captureExecutorProjectCallContext } from "./executor-project-context.ts";
+import { createWorkerToolApproval } from "./worker-agent-approval.ts";
 import { createAgentHostService } from "./worker-agent-host-service.ts";
 import {
   createWorkerMcpServers,
@@ -241,12 +242,18 @@ function createToolHostServices(
   };
 }
 
+const isToolTest = (context: ToolExecutionContext | undefined): boolean =>
+  context !== undefined && Object.hasOwn(context, TOOL_TEST);
+
 function createToolStandIn(
   description: WorkerAgentToolDescription,
   source: { exportName: string; inlineName?: string },
   run: RunWorkerAgentWork,
 ): Tool {
   const { delegatedIntegrationTools, unsupported } = description;
+  // A tool that cannot run asks nobody.
+  const decidesApproval = description.decidesApproval === true &&
+    description.approval === undefined && unsupported.length === 0;
   const standIn: Tool = Object.assign(
     dynamicTool({
       ...(description.id === undefined ? {} : { id: description.id }),
@@ -260,14 +267,17 @@ function createToolStandIn(
       sensitiveArguments: description.sensitiveArguments,
       delegatedPlatformTools: description.delegatedPlatformTools,
       actsForPerson: description.actsForPerson,
-      approval: description.approval,
+      approval: decidesApproval
+        ? createWorkerToolApproval(source, run, isToolTest)
+        : description.approval,
       execute: async (input: unknown, context?: ToolExecutionContext) => {
         const refusal = describeWorkerToolRefusal(standIn);
         if (refusal) throw NOT_SUPPORTED.create({ detail: refusal });
-        // `dynamicTool` asked for the approval before it called this function.
+        // `dynamicTool` asked for the approval before it called this function, and confirmed the
+        // start of a call that an approval function had approved.
         const approved = description.approval !== undefined;
         await confirmToolStart(description.id ?? source.exportName, approved, context);
-        const offline = context !== undefined && Object.hasOwn(context, TOOL_TEST);
+        const offline = isToolTest(context);
         const inToolCall = AsyncLocalStorage.snapshot();
         const integrations = createToolIntegrations(context, {
           toolId: description.id ?? source.exportName,
@@ -279,6 +289,7 @@ function createToolStandIn(
           ...source,
           input: input as never,
           approved,
+          ...(decidesApproval ? { decided: true } : {}),
           context: toToolContext(context),
         }, {
           signal: readSignal(context),

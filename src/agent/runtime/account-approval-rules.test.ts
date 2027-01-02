@@ -105,6 +105,74 @@ const createHostedSource = (source: RemoteToolSource) =>
 
 const admins = { approvers: [role("admin")] };
 
+describe("arguments of a call that needs approval", () => {
+  const inputs = {
+    "at the top": '{"amount":5,"__proto__":{"a":1}}',
+    "in an object": '{"amount":5,"more":{"deep":{"__proto__":1}}}',
+    "in an array": '{"amount":5,"more":[[{"__proto__":null}]]}',
+  };
+  const message = 'requires approval, so its arguments cannot contain a field named "__proto__"';
+  const remotePolicy = { approval: "always" as const, approvalPolicy: admins };
+
+  for (const [place, json] of Object.entries(inputs)) {
+    it(`cannot contain a field named __proto__ ${place}`, async () => {
+      let asked = 0;
+      const requestToolApproval: ToolApprovalGate = () => {
+        asked++;
+        return Promise.resolve({ approved: true, outcome: "approved" as const });
+      };
+      const fixed = payTool({ approval: admins });
+      const decided = payTool({
+        approval: () => {
+          asked++;
+          return admins;
+        },
+      });
+      for (const { tools, ran } of [fixed, decided]) {
+        const call = { toolCallId: "call-1", requestToolApproval };
+        for (
+          const run of [
+            () => tools.pay_invoice!.execute(JSON.parse(json), call),
+            () => executeConfiguredTool("pay_invoice", JSON.parse(json), tools, call),
+          ]
+        ) {
+          await assertRejects(async () => await run(), Error, message);
+        }
+        assertEquals(ran, []);
+      }
+      const underRule = payTool({ approval: admins });
+      const account = platformRun(rules(PAY_RULE));
+      await assertRejects(
+        () =>
+          executeConfiguredTool("pay_invoice", JSON.parse(json), underRule.tools, account.context),
+        Error,
+        message,
+      );
+      const ran: string[] = [];
+      await assertRejects(
+        () =>
+          executeConfiguredTool(
+            "pay_remote",
+            JSON.parse(json),
+            { pay_remote: true },
+            { toolCallId: "call-1", requestToolApproval },
+            ["pay_remote"],
+            [wrapRemoteToolSourceWithMcpPolicy(remoteSource("pay_remote", ran), remotePolicy)],
+          ),
+        Error,
+        message,
+      );
+      assertEquals([underRule.ran, account.asked, ran, asked], [[], [], [], 0]);
+    });
+
+    it(`can contain it ${place} when the call needs no approval`, async () => {
+      const { tools, ran } = payTool();
+      await executeConfiguredTool("pay_invoice", JSON.parse(json), tools, {});
+      assertEquals(ran.length, 1);
+    });
+  }
+});
+
 describe("account approval rules on a call", () => {
   it("refuses a covered call whose tool asks nobody, without asking", async () => {
     const run = platformRun(rules(PAY_RULE));

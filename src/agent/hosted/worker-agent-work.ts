@@ -33,6 +33,11 @@ import { toolToProviderDefinition } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { callAgentHostService, MAX_ORDINARY_HOST_CALLS } from "./worker-agent-host-service.ts";
+import {
+  callDecidedTool,
+  decideWorkerToolApproval,
+  hasCallableApproval,
+} from "./worker-agent-approval-work.ts";
 import { callWorkerAgentHook } from "./worker-agent-hook-work.ts";
 import { NotJsonError, toJson } from "./worker-agent-json.ts";
 import { describeMcpServers, resolveWorkerMcpValues } from "./worker-agent-mcp-work.ts";
@@ -128,7 +133,8 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
   const describeRecord = (name: string, value: unknown) =>
     describeValue(name, value, unsupported) as Record<string, JsonValue> | undefined;
   let approval: Record<string, JsonValue> | undefined;
-  if (tool.approval) {
+  const decidesApproval = hasCallableApproval(tool);
+  if (tool.approval && !decidesApproval) {
     if (isPerCallToolApprovalPolicy(tool.approval)) unsupported.push("approval function");
     else approval = describeRecord("approval", tool.approval);
   }
@@ -156,6 +162,7 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
     delegatedIntegrationTools,
     actsForPerson: tool.actsForPerson && [...tool.actsForPerson],
     approval,
+    decidesApproval,
     unsupported,
   };
 }
@@ -420,9 +427,15 @@ export const runWorkerAgentWork: ProjectWorkHandler = async ({ module, input, si
       const { success } = await compileJsonSchemaValidator(schema)(work.input);
       return { valid: success };
     }
+    case "decide-approval":
+      return await decideWorkerToolApproval(findTool(module, work), work.request, signal);
     case "call-tool": {
       const tool = findTool(module, work);
-      return { result: await tool.execute(work.input, createToolContext(work, signal)) };
+      const context = createToolContext(work, signal);
+      const result = work.decided
+        ? callDecidedTool(tool, work.input, context)
+        : tool.execute(work.input, context);
+      return { result: await result };
     }
   }
 };

@@ -130,6 +130,9 @@ export function createProjectWorkerModuleLoader(
           const runMs = Math.min(MCP_FUNCTIONS_RUN_TIMEOUT_MS, timeoutMs / 2);
           return runWhenAdmitted(run, work, options, { waitMs: timeoutMs - runMs, runMs });
         }
+        if (work.op === "decide-approval") {
+          return runWhenAdmitted(run, work, options, { waitMs: timeoutMs, runMs: timeoutMs });
+        }
         return run(work, {
           ...options,
           // Each of these owns its module state and background work.

@@ -10,6 +10,7 @@ import {
   snapshotToolApprovalArguments,
   throwIfRunCancelled,
   type ToolApproval,
+  type ToolApprovalFunction,
   type ToolApprovalPolicy,
   type ToolApprovalRefusal,
   withToolApprovalRefusal,
@@ -71,6 +72,8 @@ export interface SelfParsingExecuteContract {
     args: Record<string, unknown>,
     context: ToolExecutionContext | undefined,
   ) => Promise<ResolvedToolApproval>;
+  /** The tool's approval function as declared, when it has one. Its answer is not checked. */
+  readonly decideApproval?: ToolApprovalFunction;
 }
 
 /** What a caller already worked out for one call: the parsed input, and the approval function's decision. */
@@ -519,6 +522,7 @@ export function tool<TInput = unknown, TOutput = unknown>(
           args: Record<string, unknown>,
           context?: ToolExecutionContext,
         ) => resolveToolApproval(decide, toolName, id, args, context, inputSchemaJson),
+        decideApproval: decide,
       }
       : {}),
   });
@@ -704,6 +708,7 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
           args: Record<string, unknown>,
           context?: ToolExecutionContext,
         ) => resolveToolApproval(decide, toolName, id, args, context, inputSchemaJson),
+        decideApproval: decide,
       }
       : {}),
   });

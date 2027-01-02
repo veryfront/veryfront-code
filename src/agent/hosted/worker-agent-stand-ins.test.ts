@@ -529,19 +529,19 @@ describe("project worker plain agent settings", () => {
   });
 
   it("refuses every start of an agent with memory whose tool cannot run", async () => {
-    const decides = tool({
-      id: "worker-plain-decides",
-      description: "Decide.",
+    const integrates = tool({
+      id: "worker-plain-integrates",
+      description: "Integrate.",
       inputSchema: defineSchema((v) => v.object({}))(),
-      approval: () => "not-required",
-      execute: () => "decided",
+      delegatedIntegrationTools: [""],
+      execute: () => "integrated",
     });
     const standIn = await loadStandIn(
-      define({ memory: { type: "conversation" }, tools: { decides } }),
+      define({ memory: { type: "conversation" }, tools: { integrates } }),
     );
     for (const start of [generateAgentInvocation, generateAgentRequest, streamAgentRequest]) {
       const { conversations } = await recordCalls(() =>
-        assertRejects(() => start(standIn, { input: "first" }), Error, "approval function")
+        assertRejects(() => start(standIn, { input: "first" }), Error, "delegatedIntegrationTools")
       );
       assertEquals(conversations, []);
     }

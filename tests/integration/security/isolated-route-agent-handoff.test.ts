@@ -101,7 +101,7 @@ const PROJECT_FILES: Record<string, string> = {
   "app/api/named/route.ts": routeSource(`"assistant", { context: { team: "north" } }`),
   "app/api/unnamed/route.ts": routeSource(""),
   "app/api/hooked/route.ts": routeSource(`"hooked"`),
-  "agents/chooser.ts": agentSource("chooser", `listed: false,`).replace("where", "decides"),
+  "agents/chooser.ts": agentSource("chooser", `listed: false,`).replace("where", "integrates"),
   "app/api/chooser/route.ts": routeSource(`"chooser"`),
   "middleware.ts": `
     ${LOADED}
@@ -111,16 +111,16 @@ const PROJECT_FILES: Record<string, string> = {
       return response;
     };
   `,
-  "tools/decides.ts": `
+  "tools/integrates.ts": `
     import { tool } from "veryfront/tool";
     import { defineSchema } from "veryfront/schemas";
     ${LOADED}
     export default tool({
-      id: "decides",
-      description: "Needs a decision",
+      id: "integrates",
+      description: "Uses an integration",
       inputSchema: defineSchema((v) => v.object({}))(),
-      approval: () => "not-required",
-      execute: () => "decided",
+      delegatedIntegrationTools: [""],
+      execute: () => "integrated",
     });
   `,
   "agents/reader.ts": agentSource("reader", `listed: false, knowledge: true,`)
@@ -641,7 +641,7 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
     const options = {
       headers: { "x-agent-form-answer": "1" },
       body: { invalid: true },
-      unreadable: "/tools/decides.ts",
+      unreadable: "/tools/integrates.ts",
     };
     const { status, body } = await post("named", options);
     assertEquals(status, 400, body);
@@ -662,7 +662,7 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
       return Promise.reject(new Error("must not be admitted"));
     };
     for (const options of [{}, { admit }]) {
-      for (const [route, setting] of [["hooked", "middleware"], ["chooser", "decides"]]) {
+      for (const [route, setting] of [["hooked", "middleware"], ["chooser", "integrates"]]) {
         const { status, body } = await post(route!, options);
         assertEquals(status, 501, body);
         assertStringIncludes(body, "cannot run in a project worker");
@@ -676,7 +676,7 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
 
   it("does not run an agent when one of the project's tools is missing", async () => {
     const model = scriptModel();
-    const { status, body } = await post("named", { unreadable: "/tools/decides.ts" });
+    const { status, body } = await post("named", { unreadable: "/tools/integrates.ts" });
     assertEquals(status, 503, body);
     assertEquals(model.systemPrompts(), []);
   });
