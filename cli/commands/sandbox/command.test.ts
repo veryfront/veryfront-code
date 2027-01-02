@@ -24,14 +24,14 @@ describe("sandbox command", () => {
           yield { type: "stdout", data: "uncommitted" };
           assertEquals(output, ["stdout:uncommitted"]);
           yield { type: "stderr", data: "error\n" };
-          yield { type: "exit", exitCode: 3 };
+          yield { type: "exit", exitCode: 3, workspaceWarning: "Low disk space" };
         },
       },
       "checkout",
       ["sh", "-c", "cat changed.txt; exit 3"],
       (channel, data) => output.push(channel + ":" + data),
     );
-    assertEquals(output, ["stdout:uncommitted", "stderr:error\n"]);
+    assertEquals(output, ["stdout:uncommitted", "stderr:error\n", "stderr:Low disk space\n"]);
     assertEquals(code, 3);
   });
 

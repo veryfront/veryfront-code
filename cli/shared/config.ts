@@ -886,6 +886,9 @@ async function resolveApiTokenForMode(
     };
   }
 
+  if (trust.repositorySteered) {
+    throw new UntrustedApiUrlCredentialError(describeUntrustedApiUrl(trust));
+  }
   return { apiToken: null };
 }
 
@@ -1222,6 +1225,20 @@ export async function resolveNamedProjectReference(
   return source.kind === "inferred" ? null : { projectSlug, source };
 }
 
+type ManagementSession = Pick<ResolvedConfig, "apiUrl" | "apiToken" | "apiTokenSource">;
+
+/** Explicit resource IDs need a trusted session without resolving a project or executing its code. */
+export async function resolveManagementSessionNoModule(
+  projectDir: string,
+  env: EnvironmentConfig = getEnvironmentConfig(),
+): Promise<ManagementSession> {
+  const config = await readConfigJsonFile(projectDir);
+  const trust = resolveApiUrlTrust(env, config, join(projectDir, "veryfront.json"));
+  const { apiToken, apiTokenSource } = await resolveApiTokenForMode(env, config, true, trust);
+  if (!apiToken) throw missingCredentialError();
+  return { apiUrl: trust.apiUrl, apiToken, apiTokenSource };
+}
+
 async function resolveConfigBase(
   projectDir: string | undefined,
   env: EnvironmentConfig,
@@ -1254,12 +1271,6 @@ async function resolveConfigBase(
     interactive,
     trust,
   );
-
-  if (!apiToken && trust.repositorySteered) {
-    throw new UntrustedApiUrlCredentialError(
-      describeUntrustedApiUrl(trust),
-    );
-  }
 
   if (!apiToken && interactive && allowAuthPrompt) {
     const userInfo = await ensureAuthenticated(env, dir, authOptions);
@@ -1490,7 +1501,7 @@ export function addApiTokenSourceHint(
 }
 
 export function createApiClient(
-  config: ResolvedConfig,
+  config: ResolvedConfig | ManagementSession,
   transport: typeof fetch = fetch,
 ): ApiClient {
   const { apiUrl, apiToken } = config;

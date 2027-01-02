@@ -1,10 +1,12 @@
+import { stderr } from "node:process";
 import { createHash } from "node:crypto";
 import { runCommand } from "#cli/process-command";
 import { env } from "#cli/process-env";
 import { lstat, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
-import { join } from "veryfront/internal/platform/path";
-import { isNotFoundError } from "veryfront/fs";
+import { join } from "node:path";
+import { createFileSystem, isNotFoundError } from "veryfront/fs";
 import type { Sandbox } from "veryfront/sandbox";
+import { sandboxError } from "./command.ts";
 import { uploadChanges } from "./upload.ts";
 
 function hash(data: string | Uint8Array): string {
@@ -45,7 +47,7 @@ async function git(cwd: string, ...args: string[]) {
     timeoutMs: 30_000,
   });
   if (!result.success || result.outputTruncated || !result.stdout && args[0] === "rev-parse") {
-    throw new Error(
+    throw sandboxError(
       "Cannot list the checkout. Run this command in a Git repository with Git installed.",
     );
   }
@@ -53,21 +55,24 @@ async function git(cwd: string, ...args: string[]) {
 }
 
 export async function repositoryRoot(cwd: string) {
-  return await realpath((await git(cwd, "rev-parse", "--show-toplevel")).replace(/\n$/, ""));
+  return await realpath((await git(cwd, "rev-parse", "--show-toplevel")).replace(/\r?\n$/, ""));
 }
+
+const { readFileSnapshotWithinLimit } = createFileSystem();
 
 // An indexed file can be deleted or replaced by a link, including at a parent directory.
 async function snapshot(root: string, path: string) {
+  if (!readFileSnapshotWithinLimit) throw sandboxError("This runtime cannot read files safely.");
   const file = join(root, path);
   try {
     const stat = await lstat(file);
     if (!stat.isFile() || await realpath(file) !== file) return null;
-    const bytes = await readFile(file);
+    const bytes = await readFileSnapshotWithinLimit(file, root, Math.max(1, stat.size));
     const mode = stat.mode & 0o111 ? 0o755 : 0o644;
     return { bytes, mode, digest: mode + ":" + hash(bytes) };
   } catch (error) {
-    if (isNotFoundError(error)) return null;
-    throw new Error("Could not read a Git file. Check your checkout and file permissions.");
+    if (isNotFoundError(error) || (error as NodeJS.ErrnoException).code === "ENOTDIR") return null;
+    throw sandboxError("Could not read a Git file. Check your checkout and file permissions.");
   }
 }
 
@@ -86,6 +91,9 @@ async function scan(root: string) {
       if (digest) manifest.set(path, digest);
     });
   }
+  if (paths.length && !manifest.size) {
+    stderr.write("Git listed files, but no regular files remain to sync.\n");
+  }
   return manifest;
 }
 
@@ -97,11 +105,13 @@ async function previousManifest(sandbox: Workspace, folder: string, cache: strin
     stored = await readFile(cache, "utf8");
   } catch (error) {
     if (isNotFoundError(error)) return;
-    throw new Error("Cannot read the sandbox sync cache.");
+    throw sandboxError("Cannot read the sandbox sync cache.");
   }
 
   // A sandbox can lose its ephemeral workspace without changing its ID.
-  const check = await sandbox.runCommand(`test -d ${folder}/repo && cat ${folder}/revision`);
+  const check = await sandbox.runCommand(
+    `test -d ${folder}/repo && test -f ${folder}/paths && cat ${folder}/revision`,
+  );
   if (check.exitCode === 0 && check.stdout === hash(stored)) {
     return new Map<string, string>(JSON.parse(stored));
   }
@@ -120,13 +130,20 @@ export async function syncCheckout(
   const { changed, removed } = planChanges(previous ?? new Map(), current);
   if (!previous || changed.length || removed.length) {
     const stored = JSON.stringify([...current]);
-    await uploadChanges(sandbox, folder, hash(stored), removed, changed, async (path) => {
-      const file = await snapshot(root, path);
-      if (!file || current.get(path) !== file.digest) {
-        throw new Error("Your checkout changed during upload. Run the command again.");
-      }
-      return file;
-    });
+    await uploadChanges(
+      sandbox,
+      folder,
+      hash(stored),
+      previous ? removed : undefined,
+      changed,
+      async (path) => {
+        const file = await snapshot(root, path);
+        if (!file || current.get(path) !== file.digest) {
+          throw sandboxError("Your checkout changed during upload. Run the command again.");
+        }
+        return file;
+      },
+    );
     await mkdir(cacheDir, { recursive: true, mode: 0o700 });
     const temp = cache + "." + crypto.randomUUID();
     await writeFile(temp, stored, { flag: "wx", mode: 0o600 });

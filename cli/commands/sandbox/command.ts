@@ -1,7 +1,19 @@
+import { defineError } from "veryfront/errors";
 import type { Sandbox } from "veryfront/sandbox";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import { createArgParser } from "#cli/shared/args";
 import type { ApiClient } from "#cli/shared/config";
+
+const SANDBOX_RUN_FAILED = defineError({
+  slug: "sandbox-run-failed",
+  category: "RUNTIME",
+  status: 500,
+  title: "Sandbox run failed",
+});
+
+export function sandboxError(detail: string) {
+  return SANDBOX_RUN_FAILED.create({ detail });
+}
 
 const options = defineSchema((v) => v.object({ sandbox: v.string().uuid().optional() }));
 export const parseSandboxArgs = createArgParser(lazySchema(options), {
@@ -17,19 +29,20 @@ interface Target {
 
 export async function selectSandbox(
   api: Pick<ApiClient, "get">,
-  project: string,
+  project: string | undefined,
   id?: string,
 ): Promise<Target> {
   if (id) {
     const target = await api.get<Target>(`/sandboxes/${encodeURIComponent(id)}`);
     if (target.stopped_at || target.status !== "running") {
-      throw new Error(
+      throw sandboxError(
         `Sandbox is ${target.stopped_at ? "stopped" : target.status}. Select a running sandbox.`,
       );
     }
     return target;
   }
 
+  if (!project) throw sandboxError("Specify a sandbox or link a project.");
   const { data } = await api.get<{ data: Target[] }>("/sandboxes", {
     project_reference: project,
     displayed_status: "running",
@@ -37,12 +50,12 @@ export async function selectSandbox(
   });
   const [target] = data;
   if (!target || target.stopped_at || target.status !== "running") {
-    throw new Error(
+    throw sandboxError(
       "No running sandbox found in this project. Select a running sandbox with --sandbox <id>.",
     );
   }
   if (data.length !== 1) {
-    throw new Error("Multiple sandboxes are running. Select one with --sandbox <id>.");
+    throw sandboxError("Multiple sandboxes are running. Select one with --sandbox <id>.");
   }
   return target;
 }
@@ -62,14 +75,15 @@ export async function runRemoteCommand(
     if (event.type === "stdout" || event.type === "stderr") {
       write(event.type, event.data ?? "");
     } else if (event.type === "error") {
-      throw new Error(event.data || "The sandbox could not run the command.");
+      throw sandboxError(event.data ?? "The sandbox could not run the command.");
     } else if (event.type === "exit") {
+      if (event.workspaceWarning) write("stderr", event.workspaceWarning + "\n");
       const code = event.exitCode;
       if (code === undefined || !Number.isInteger(code) || code < 0 || code > 255) {
-        throw new Error("The sandbox returned an invalid exit code.");
+        throw sandboxError("The sandbox returned an invalid exit code.");
       }
       return code;
     }
   }
-  throw new Error("The sandbox stream ended without an exit code.");
+  throw sandboxError("The sandbox stream ended without an exit code.");
 }

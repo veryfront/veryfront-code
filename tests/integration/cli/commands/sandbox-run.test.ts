@@ -2,7 +2,7 @@ import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.t
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { exists, makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
 import { mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "veryfront/internal/platform/path";
+import { dirname, join } from "node:path";
 import { runCommand } from "#cli/process-command";
 import { repositoryRoot, syncCheckout } from "../../../../cli/commands/sandbox/sync.ts";
 
@@ -29,7 +29,98 @@ function fixture(remote: string) {
   };
 }
 
+async function withCheckout(
+  check: (
+    local: string,
+    remote: string,
+    cache: string,
+    sync: () => Promise<string>,
+  ) => Promise<void>,
+) {
+  const temp = await makeTempDir({ prefix: "sandbox-recovery-" });
+  try {
+    const local = join(await realpath(temp), "local");
+    const remote = join(temp, "remote");
+    const cache = join(temp, "cache");
+    await mkdir(local);
+    await mkdir(remote);
+    const git = await runCommand("git", { cwd: local, args: ["init", "--quiet"], capture: true });
+    assert(git.success);
+    const sandbox = fixture(remote);
+    await check(local, remote, cache, () => syncCheckout(sandbox, local, cache, "target"));
+  } finally {
+    await remove(temp, { recursive: true });
+  }
+}
+
 describe("sandbox Git sync", () => {
+  it("removes deleted and newly ignored inputs after losing the cache", () =>
+    withCheckout(async (root, remote, cache, sync) => {
+      await writeFile(join(root, "gone"), "old");
+      await writeFile(join(root, "secret"), "old");
+      const folder = join(remote, await sync());
+      await writeFile(join(folder, "remote-only"), "keep");
+      await remove(cache, { recursive: true });
+      await remove(join(root, "gone"));
+      await writeFile(join(root, ".gitignore"), "secret\n");
+      await sync();
+      assert(!await exists(join(folder, "gone")));
+      assert(!await exists(join(folder, "secret")));
+      assertEquals(await readFile(join(folder, "remote-only"), "utf8"), "keep");
+    }));
+
+  it("recovers both old and newly written paths after a partial apply", () =>
+    withCheckout(async (root, remote, _cache, sync) => {
+      await writeFile(join(root, "old"), "old");
+      const folder = join(remote, await sync());
+      await writeFile(join(root, "added"), "partial");
+      await mkdir(join(root, "z"));
+      await writeFile(join(root, "z/file"), "last");
+      await symlink(".", join(folder, "z"));
+      await assertRejects(sync, Error, "Linked directory");
+      assertEquals(await readFile(join(folder, "added"), "utf8"), "partial");
+      await remove(join(folder, "z"));
+      await remove(join(root, "old"));
+      await remove(join(root, "added"));
+      await sync();
+      assert(!await exists(join(folder, "old")));
+      assert(!await exists(join(folder, "added")));
+      assertEquals(await readFile(join(folder, "z/file"), "utf8"), "last");
+    }));
+
+  it("replaces a tracked tree with a file and back again", () =>
+    withCheckout(async (root, remote, _cache, sync) => {
+      await mkdir(join(root, "lib/sub"), { recursive: true });
+      await writeFile(join(root, "lib/sub/a"), "one");
+      const git = await runCommand("git", { cwd: root, args: ["add", "lib"], capture: true });
+      assert(git.success);
+      const folder = join(remote, await sync());
+      await remove(join(root, "lib"), { recursive: true });
+      await writeFile(join(root, "lib"), "two");
+      await sync();
+      assertEquals(await readFile(join(folder, "lib"), "utf8"), "two");
+      await remove(join(root, "lib"));
+      await mkdir(join(root, "lib"));
+      await writeFile(join(root, "lib/b"), "three");
+      await sync();
+      assertEquals(await readFile(join(folder, "lib/b"), "utf8"), "three");
+    }));
+
+  it("preserves remote-only files that block a directory replacement", () =>
+    withCheckout(async (root, remote, _cache, sync) => {
+      await mkdir(join(root, "lib"));
+      await writeFile(join(root, "lib/a"), "one");
+      const folder = join(remote, await sync());
+      await writeFile(join(folder, "lib/build"), "keep");
+      await remove(join(root, "lib"), { recursive: true });
+      await writeFile(join(root, "lib"), "two");
+      await assertRejects(sync, Error, "Move remote-only files");
+      assertEquals(await readFile(join(folder, "lib/build"), "utf8"), "keep");
+      await remove(join(folder, "lib/build"));
+      await sync();
+      assertEquals(await readFile(join(folder, "lib"), "utf8"), "two");
+    }));
+
   it("copies only Git inputs to a separate checkout and commits the manifest after success", async () => {
     const temp = await makeTempDir({ prefix: "sandbox-sync-" });
     try {
