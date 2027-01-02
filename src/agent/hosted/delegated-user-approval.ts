@@ -463,6 +463,15 @@ export type DelegatedApprovalCall = {
   toolName: string;
 };
 
+/** A bounded quotation of the person’s own words, appended only to a refusal. */
+export function denialComment(result: unknown): string {
+  const comment = ownValue(result, "comment");
+  if (typeof comment !== "string" || !comment.trim()) return "";
+  const points = Array.from(comment.trim());
+  const quoted = points.length > 120 ? `${points.slice(0, 119).join("")}…` : points.join("");
+  return ` Person’s comment: ${JSON.stringify(quoted)}`;
+}
+
 /** What the model sees once the approval settled, timed out or could no longer be read. */
 function approvalOutcome<Executed>(
   outcome: DelegatedApprovalOutcome,
@@ -475,7 +484,9 @@ function approvalOutcome<Executed>(
     const refusal = createToolApprovalRefusal(toolName, "denied");
     return {
       ...refusal,
-      message: `The person denied ${action}. Nothing was ${done}. ${describe.noRetry}`,
+      message: `The person denied ${action}. Nothing was ${done}. ${describe.noRetry}${
+        denialComment(outcome.result)
+      }`,
     };
   }
   if (outcome.status === "expired") {
