@@ -508,6 +508,137 @@ describe("workflow agent child protocol", () => {
     });
   }
 
+  for (const matches of [true, false]) {
+    it(
+      `checks a step's outputSchema in the child run when the reply ${
+        matches ? "matches" : "does not match"
+      }`,
+      async () => {
+        const text = matches ? '{"included":[12137,12136]}' : '{"included":[12137,121_sentinel]}';
+        const model = Object.assign(scriptedModel([{ text }], { only: "generate" }), {
+          runtimeCapabilities: { structuredOutput: true },
+        });
+        const consumed: unknown[] = [];
+        const nodes: WorkflowNode[] = [
+          step("research", {
+            agent: agent({
+              id: "coordinator",
+              model: "test/workflow",
+              system: "List the numbers",
+              skills: false,
+              resolveModelTransport: () => ({ model }),
+            }),
+            input: "List",
+            outputSchema: defineSchema((v) => v.object({ included: v.array(v.number()) }))(),
+          }),
+          {
+            ...step("consume", {
+              tool: tool({
+                id: "consume",
+                description: "Consume the numbers",
+                inputSchema: defineSchema((v) => v.object({ included: v.array(v.number()) }))(),
+                execute: (input) => {
+                  consumed.push(input);
+                  return input;
+                },
+              }),
+              input: (context) => (context.research as { object: unknown }).object,
+            }),
+            dependsOn: ["research"],
+          },
+        ];
+        const finished: Record<string, unknown>[] = [];
+        let terminal: Record<string, unknown> | undefined;
+        let cursor = 0;
+        const send: typeof fetch = (url, init) => {
+          const path = new URL(String(url)).pathname;
+          const body = requestJsonBody(init);
+          if (path === `/runs/${parentId}/events`) {
+            const [event] = body.events;
+            if (event.type === "STEP_FINISHED") finished.push(event);
+            return Promise.resolve(json({}));
+          }
+          if (path === "/runs") {
+            return Promise.resolve(
+              terminal
+                ? admission(
+                  "completed",
+                  { text: terminal.final_text, data: terminal.output },
+                  childId,
+                  "run_child",
+                  parentId,
+                  "text-data-v1",
+                )
+                : admission(),
+            );
+          }
+          if (path.endsWith("/events")) {
+            cursor += body.events.length;
+            return Promise.resolve(json({
+              run_id: childId,
+              latest_event_id: cursor,
+              latest_external_event_sequence: cursor,
+              appended_count: body.events.length,
+            }));
+          }
+          terminal = body;
+          return Promise.resolve(json({ id: childId, status: body.status }));
+        };
+        const execute = () =>
+          new DAGExecutor({ stepExecutor: new StepExecutor({ runAgentNode: runner(send) }) })
+            .execute(
+              nodes,
+              {
+                id: "run_parent",
+                workflowId: "workflow",
+                status: "running",
+                input: {},
+                context: { input: {} },
+                nodeStates: {},
+                currentNodes: [],
+                checkpoints: [],
+                pendingApprovals: [],
+                createdAt: new Date(),
+                sourceIntegrationPolicy: normalizeSourceIntegrationPolicy(undefined),
+              },
+            );
+
+        const outcome = await execute();
+
+        const format = model.calls[0]?.responseFormat as {
+          type?: string;
+          schema?: { properties?: unknown };
+        };
+        assertEquals(format?.type, "json_schema");
+        assertEquals(format?.schema?.properties, {
+          included: { type: "array", items: { type: "number" } },
+        });
+        assertEquals(outcome.completed, matches, outcome.error);
+        if (matches) {
+          const value = { included: [12137, 12136] };
+          assertEquals([terminal?.status, terminal?.output], ["completed", value]);
+          assertEquals(finished.map(({ status }) => status), ["completed"]);
+          // A resumed workflow reads the finished child run and does not ask the agent again.
+          assertEquals((await execute()).completed, true);
+          assertEquals(consumed, [value, value]);
+        } else {
+          const message =
+            'The reply of agent "coordinator" did not match the outputSchema of step "research": the reply is not valid JSON';
+          assertEquals([terminal?.status, terminal?.output], ["failed", undefined]);
+          assertEquals(
+            JSON.stringify(terminal).includes(JSON.stringify(message).slice(1, -1)),
+            true,
+          );
+          assertEquals(JSON.stringify(terminal).includes("sentinel"), false);
+          assertEquals(finished.map(({ status }) => status), ["failed"]);
+          assertEquals(outcome.nodeStates.research?.error, message);
+          assertEquals(consumed, []);
+        }
+        assertEquals(model.callCount, 1);
+      },
+    );
+  }
+
   it("keeps repeated local agent nodes distinct across composite owners and loop iterations with stable replay", async () => {
     const model = scriptedModel([
       { text: "first" },

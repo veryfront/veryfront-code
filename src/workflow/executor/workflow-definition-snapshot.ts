@@ -2,6 +2,11 @@ import { INVALID_ARGUMENT } from "#veryfront/errors";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
 import { schemaToInputJsonSchema } from "#veryfront/schemas/json-schema.ts";
 import { remoteSchemaDocuments } from "#veryfront/schemas/schema-identity.ts";
+import {
+  isContractSchema,
+  isInferredJsonSchemaObject,
+  snapshotJsonSchemaObject,
+} from "#veryfront/schemas/schema-input.ts";
 import { isProxyWithoutHooks } from "#veryfront/platform/compat/error-introspection.ts";
 import type { ScheduleIntegrationRequirementConfig } from "#veryfront/schedule/types.ts";
 import { captureScheduleIntegrationRequirementsConfig } from "#veryfront/schedule/validation.ts";
@@ -150,7 +155,7 @@ const COMMON_CONFIG_KEYS = [
   "skip",
 ] as const;
 const CONFIG_KEYS = {
-  step: new Set([...COMMON_CONFIG_KEYS, "agent", "tool", "input"]),
+  step: new Set([...COMMON_CONFIG_KEYS, "agent", "tool", "input", "outputSchema"]),
   parallel: new Set([...COMMON_CONFIG_KEYS, "nodes", "strategy"]),
   branch: new Set([...COMMON_CONFIG_KEYS, "condition", "then", "else"]),
   wait: new Set([
@@ -975,6 +980,25 @@ function captureNodeConfig(
     }
     const input = fields.get("input");
     if (typeof input === "function") assertFunction(input, `${label} input builder`);
+    const outputSchema = fields.get("outputSchema");
+    const captureOutputSchema = (): unknown => {
+      if (agent === undefined) fail(`${label} outputSchema requires an agent step`);
+      if (
+        typeof outputSchema !== "object" || outputSchema === null ||
+        isProxyWithoutHooks(outputSchema)
+      ) {
+        fail(`${label} outputSchema must be a schema`);
+      }
+      // Carried by reference, like a wait's responseSchema: it is a live object.
+      if (remoteSchemaDocuments(outputSchema) || isContractSchema(outputSchema)) {
+        return outputSchema;
+      }
+      const document = snapshotJsonSchemaObject(outputSchema);
+      if (!document || !isInferredJsonSchemaObject(document)) {
+        fail(`${label} outputSchema must be a schema`);
+      }
+      return staticValue(document, "outputSchema");
+    };
     return objectFreeze({
       type: "step" as const,
       ...common,
@@ -983,6 +1007,7 @@ function captureNodeConfig(
       input: typeof input === "function" || input === undefined
         ? input
         : staticValue(input, "input"),
+      ...(outputSchema === undefined ? {} : { outputSchema: captureOutputSchema() }),
     }) as WorkflowNodeConfig;
   };
   const captureParallelConfig = (): WorkflowNodeConfig => {

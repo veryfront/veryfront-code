@@ -80,7 +80,7 @@ const LOOP_RESULT: FieldSpec = ["loop", "function", "context-fields"];
 
 /** The parts of a node configuration that can hold project code, by its type. */
 const CONFIG_SPECS: Readonly<Record<WorkflowNodeConfig["type"], ConfigSpec>> = {
-  step: { fields: { input: CONTEXT_VALUE }, lists: [], others: ["agent", "tool"] },
+  step: { fields: { input: CONTEXT_VALUE }, lists: [], others: ["agent", "tool", "outputSchema"] },
   parallel: { fields: {}, lists: ["nodes"], others: [] },
   branch: { fields: { condition: CONTEXT_FUNCTION }, lists: ["then", "else"], others: [] },
   wait: {
@@ -334,6 +334,7 @@ class DescriptionReader {
     built.agent = config.agent === undefined ? undefined : readText(config.agent, "An agent id");
     built.tool = typeof config.tool === "string" ? config.tool : this.#tool(config.tool);
     built.responseSchema = this.#schema(config.responseSchema);
+    built.outputSchema = this.#schema(config.outputSchema);
     built.workflow = config.workflow === undefined || typeof config.workflow === "string"
       ? config.workflow
       : this.definition(config.workflow, depth + 1);
