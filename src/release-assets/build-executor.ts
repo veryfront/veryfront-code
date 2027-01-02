@@ -137,7 +137,10 @@ import {
   type ReleaseAssetRouteEntry,
 } from "./manifest-schema.ts";
 import type { CompileProjectCssResult } from "./css-compile.ts";
-import { materializeReleaseDependencyGraph } from "./dependency-artifact-graph.ts";
+import {
+  type DependencyArtifactSourceModule,
+  materializeReleaseDependencyGraph,
+} from "./dependency-artifact-graph.ts";
 import { createProjectDiscoveryConfig } from "#veryfront/discovery/project-discovery-config.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { classifyBrowserModuleSourcePath } from "#veryfront/modules/server/browser-module-admission.ts";
@@ -287,6 +290,11 @@ export type ReleaseAssetHttpDependencyVendor = (
   options: {
     tempDir: string;
     reactVersion?: string;
+    /**
+     * Library sources already downloaded in this build, by import URL. Every
+     * vendor call of one build shares it, so one URL has one source per build.
+     */
+    sourceModules?: Map<string, DependencyArtifactSourceModule>;
   },
 ) => Promise<ReleaseAssetVendorResult>;
 
@@ -3394,7 +3402,11 @@ async function runBuildInner(
   const transformAdapter = await createMaterializedReleaseTransformAdapter(input.adapter, tempDir);
   const vendorDependencies = input.dependencyMode === "immutable";
   const configuredVendor = input.vendorHttpImports;
-  const vendorHttpImports = vendorDependencies ? configuredVendor : undefined;
+  const sourceModules = new Map<string, DependencyArtifactSourceModule>();
+  const vendorHttpImports: ReleaseAssetHttpDependencyVendor | undefined =
+    vendorDependencies && typeof configuredVendor === "function"
+      ? (code, options) => configuredVendor(code, { ...options, sourceModules })
+      : undefined;
   const configFile = VERYFRONT_CONFIG_FILES.find((candidate) => sourceByPath.has(candidate));
   const releaseConfig = await input.loadConfig(
     configFile

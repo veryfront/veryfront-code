@@ -156,7 +156,9 @@ in `src/server/runtime-extensions.ts`. Local servers and local CLI proxies
 omit it. Its provider, `vendorHostedHttpImports` in
 `dependency-artifact-builder.ts`, uses the strict artifact graph builder.
 Only HTTPS requests to `esm.sh` on the default port without credentials are
-allowed, including redirects and nested imports. Bare React imports resolve
+allowed, including redirects and nested imports. One build downloads each URL
+once and reuses that source in every later call, so a different upstream answer
+mid-build cannot give one library two versions. Bare React imports resolve
 to the release's React URLs. Each call shares the builder's byte, module,
 depth and time limits across its roots, and downloads up to 16 modules at a
 time. The trailing source map comment that `esm.sh` adds is dropped. A denied

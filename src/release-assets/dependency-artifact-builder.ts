@@ -485,6 +485,7 @@ async function fetchSourceModules(
   fetcher: typeof fetch,
   limits: DependencyArtifactBuildLimits,
   callerSignal?: AbortSignal,
+  sharedModules?: Map<string, DependencyArtifactSourceModule>,
 ): Promise<Map<string, DependencyArtifactSourceModule>> {
   const modules = new Map<string, DependencyArtifactSourceModule>();
   const received: ReceivedBytes = { total: 0 };
@@ -575,9 +576,9 @@ async function fetchSourceModules(
     }
   }
 
-  async function fetchSourceModule(
+  async function downloadSourceModule(
     moduleId: string,
-  ): Promise<{ module: DependencyArtifactSourceModule; importedIds: string[] }> {
+  ): Promise<DependencyArtifactSourceModule> {
     const { response, finalUrl } = await fetchAllowedModule(moduleId);
     callerSignal?.throwIfAborted();
 
@@ -614,12 +615,25 @@ async function fetchSourceModules(
       );
     }
 
-    const module: DependencyArtifactSourceModule = {
+    return {
       id: moduleId,
       code: contentType === "text/javascript" ? stripTrailingSourceMapComment(code) : code,
       contentType,
       resolutionBaseId: finalUrl,
     };
+  }
+
+  async function fetchSourceModule(
+    moduleId: string,
+  ): Promise<{ module: DependencyArtifactSourceModule; importedIds: string[] }> {
+    let module = sharedModules?.get(moduleId);
+    if (!module) {
+      const downloaded = await downloadSourceModule(moduleId);
+      // Two calls can download one URL at the same time. Both use the first
+      // finished copy, because the upstream may answer them differently.
+      module = sharedModules?.get(moduleId) ?? downloaded;
+      sharedModules?.set(moduleId, module);
+    }
     const importedIds: string[] = [];
     for (const specifier of await readDependencyArtifactModuleSpecifiers(module)) {
       callerSignal?.throwIfAborted();
@@ -834,6 +848,7 @@ export function createHostedHttpImportVendor(
         fetchModule,
         DEFAULT_LIMITS,
         deadline.signal,
+        options.sourceModules,
       );
       ({ assets } = await deadline.race(() =>
         materializeDependencyArtifactEntries({
