@@ -115,6 +115,24 @@ it("says that fields depend on each other, and never shows an allowed value that
   );
 });
 
+it("says at every level that an object takes other fields or has fields that depend on each other", () => {
+  const range = { type: "object", properties: { from: { type: "string" } } };
+  assertEquals(
+    inputOutline({
+      type: "object",
+      properties: {
+        open: { ...range, additionalProperties: true },
+        pattern: { ...range, patternProperties: { "^x-": { type: "string" } } },
+        either: { ...range, anyOf: [{ required: ["from"] }] },
+        closed: { ...range, additionalProperties: false },
+      },
+      additionalProperties: { type: "string" },
+    }),
+    "{open?: {from?: string, ...other fields}, pattern?: {from?: string, ...other fields}, " +
+      "either?: {from?: string} (some fields depend on others), closed?: {from?: string}, ...other fields}",
+  );
+});
+
 it("lists nothing rather than something wrong", () => {
   const object = (rest: Record<string, unknown>) =>
     inputOutline({ type: "object", ...rest } as Parameters<typeof inputOutline>[0]);
