@@ -224,14 +224,14 @@ export class RedisMemory<M extends MinimalMessage = MinimalMessage> implements M
       String(this.ttl),
     ];
 
+    if (typeof this.client.call === "function") {
+      return this.client.call("eval", ATOMIC_ADD_SCRIPT, "1", key, ...args).then(() => {});
+    }
+
     if (typeof this.client.sendCommand === "function") {
       return this.client.sendCommand(["EVAL", ATOMIC_ADD_SCRIPT, "1", key, ...args]).then(
         () => {},
       );
-    }
-
-    if (typeof this.client.call === "function") {
-      return this.client.call("EVAL", ATOMIC_ADD_SCRIPT, "1", key, ...args).then(() => {});
     }
 
     if (typeof this.client.eval === "function") {

@@ -95,6 +95,27 @@ function estimateTestTokens(messages: Msg[]): number {
 }
 
 describe("agent/memory/redis", () => {
+  it("prefers lowercase call for ioredis clients with sendCommand and a key prefix", async () => {
+    const fake = createFakeRedis();
+    const prefix = "app:";
+    const client: RedisClient = {
+      ...fake,
+      get: (key) => fake.get(prefix + key),
+      sendCommand: () => {
+        throw new TypeError("ioredis sendCommand requires a Command object");
+      },
+      call(command, script, count, key, ...args) {
+        assertEquals(command, "eval");
+        assertEquals(count, "1");
+        return fake.eval!(script!, { keys: [prefix + key], arguments: args });
+      },
+    };
+    const memory = new RedisMemory<Msg>("prefixed", { type: "redis", client });
+    const message = msg("user", "hello");
+    await memory.add(message);
+    assertEquals(await memory.getMessages(), [message]);
+  });
+
   it("round-trips messages through add() and getMessages()", async () => {
     const client = createFakeRedis();
     const memory = new RedisMemory<Msg>("agent-1", { type: "redis", client });
@@ -192,11 +213,24 @@ describe("agent/memory/redis", () => {
     assertEquals((await a.getMessages())[0]?.content, "for-a");
   });
 
+  it("keeps delimiter-containing identities in distinct namespaces", async () => {
+    const client = createFakeRedis();
+    const first = new RedisMemory<Msg>("a:b", { type: "redis", client, userId: "c" });
+    const second = new RedisMemory<Msg>("a", { type: "redis", client, userId: "b:c" });
+
+    await first.add(msg("user", "first"));
+    await second.add(msg("user", "second"));
+
+    assertEquals((await first.getMessages())[0]?.content, "first");
+    assertEquals((await second.getMessages())[0]?.content, "second");
+    assertEquals(client.store.size, 2);
+  });
+
   it("throws on corrupt JSON instead of silently wiping history", async () => {
     const client = createFakeRedis();
     const memory = new RedisMemory<Msg>("corrupt", { type: "redis", client });
     // Seed the key with invalid JSON directly, then a read/add must surface it.
-    client.store.set("veryfront:agent:memory:corrupt:anonymous", "{not valid json");
+    client.store.set("veryfront:agent:memory:7:corrupt:9:anonymous", "{not valid json");
 
     await assertRejects(
       () => memory.getMessages(),
@@ -211,7 +245,10 @@ describe("agent/memory/redis", () => {
       "add must surface the script's corruption reply",
     );
     // The corrupt value must NOT have been overwritten by add().
-    assertEquals(client.store.get("veryfront:agent:memory:corrupt:anonymous"), "{not valid json");
+    assertEquals(
+      client.store.get("veryfront:agent:memory:7:corrupt:9:anonymous"),
+      "{not valid json",
+    );
   });
 
   it("issues the atomic add through sendCommand with exactly one key", async () => {
@@ -245,7 +282,7 @@ describe("agent/memory/redis", () => {
     assertEquals(
       calls[0]?.slice(3),
       [
-        "veryfront:agent:memory:send:anonymous",
+        "veryfront:agent:memory:4:send:9:anonymous",
         JSON.stringify(message),
         "5",
         "7",
@@ -277,7 +314,7 @@ describe("agent/memory/redis", () => {
       ttl: 60,
     }).add(message);
 
-    assertEquals(calls[0]?.[0], "EVAL", "the atomic add must be issued as an EVAL command");
+    assertEquals(calls[0]?.[0], "eval", "ioredis key detection requires a lowercase command");
     assertEquals(
       calls[0]?.[2],
       "1",
@@ -286,7 +323,7 @@ describe("agent/memory/redis", () => {
     assertEquals(
       calls[0]?.slice(3),
       [
-        "veryfront:agent:memory:call:anonymous",
+        "veryfront:agent:memory:4:call:9:anonymous",
         JSON.stringify(message),
         "5",
         "7",
