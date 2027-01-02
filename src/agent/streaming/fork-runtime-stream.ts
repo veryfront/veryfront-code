@@ -165,6 +165,7 @@ export type StartAgentRuntimeForkInput = {
    * calling tools still ends with an answer.
    */
   maxSteps: number;
+  maxStepOutputTokens?: number;
   prompt?: string;
   /**
    * Further steps `onBeforeStop` may ask for. A step it asks for keeps its
@@ -278,6 +279,9 @@ export function startAgentRuntimeForkWithHostTools<
       ...(input.security === undefined ? {} : { security: input.security }),
       ...(input.bootstrapSkill === undefined ? {} : { bootstrapSkill: input.bootstrapSkill }),
       maxSteps: input.maxSteps,
+      ...(input.maxStepOutputTokens === undefined
+        ? {}
+        : { maxStepOutputTokens: input.maxStepOutputTokens }),
       prompt: input.prompt,
       maxContinuationSteps: input.maxContinuationSteps,
       abortSignal: input.abortSignal,
@@ -352,6 +356,7 @@ export type RunAgentRuntimeForkStepInput = {
   security?: AgentSecurityConfig;
   /** Canonical startup skill configured by the target agent. */
   bootstrapSkill?: string;
+  maxStepOutputTokens?: number;
   messages: AgentMessage[];
   system: AgentSystem;
   abortSignal?: AbortSignal;
@@ -402,6 +407,9 @@ function createForkRuntimeConfig(
     tools: input.runtimeTools,
     providerTools: input.providerToolNames ?? [],
     maxSteps: 1,
+    ...(input.maxStepOutputTokens === undefined
+      ? {}
+      : { maxStepOutputTokens: input.maxStepOutputTokens }),
     ...(input.providerOptions || input.reasoning
       ? {
         resolveModelTransport: () => ({
@@ -692,6 +700,9 @@ function createForkRuntimeStepInput(
     ...(input.bootstrapSkill !== undefined && stepCount === 0
       ? { bootstrapSkill: input.bootstrapSkill }
       : {}),
+    ...(input.maxStepOutputTokens === undefined
+      ? {}
+      : { maxStepOutputTokens: input.maxStepOutputTokens }),
     messages: prepared.messages,
     system: prepared.system,
     ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),

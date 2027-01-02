@@ -170,6 +170,7 @@ export type ExecuteHostedChildForkWithPreparedToolsInput<
   /** Canonical startup skill selected by the target configuration. */
   bootstrapSkill?: string;
   maxSteps: number;
+  maxStepOutputTokens?: number;
   effectivePrompt: string;
   forkContext?: HostedChildForkInstructionsContext;
   toolAssembly: DefaultHostedChildForkToolAssemblyResult;
@@ -477,6 +478,9 @@ async function executeHostedChildForkWithoutWriterAuthority<
           : { parallelToolCalls: input.parallelToolCalls }),
         ...(input.security === undefined ? {} : { security: input.security }),
         maxSteps: input.maxSteps,
+        ...(input.maxStepOutputTokens === undefined
+          ? {}
+          : { maxStepOutputTokens: input.maxStepOutputTokens }),
         prompt: input.effectivePrompt,
         maxContinuationSteps: input.maxContinuationSteps ?? 0,
         abortSignal: input.abortSignal,

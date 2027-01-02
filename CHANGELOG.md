@@ -6,6 +6,18 @@ versions are listed at
 
 ## Unreleased
 
+### Added: Sandbox command results report workspace warnings
+
+`CommandResult`, `CommandStreamEvent` and `BackgroundCommandOutput` carry the
+optional `workspaceWarning` field when the sandbox reports high disk usage.
+Existing code and typed test fixtures need no changes.
+
+Affected exports
+
+- `./sandbox#BackgroundCommandOutput changed`
+- `./sandbox#CommandResult changed`
+- `./sandbox#CommandStreamEvent changed`
+
 ### Breaking: `veryfront/eval` exports only supported eval APIs
 
 Replace imports of the 27 names below before you upgrade. Hosted projects
@@ -51,6 +63,16 @@ Affected exports
 - `./eval#getEvalStudioCapabilitySchema export-removed`
 - `./eval#getEvalTargetKindSchema export-removed`
 - `./eval#resolveEvalRunProvenance export-removed`
+
+### Added: Agents can limit output per model call
+
+Set `maxStepOutputTokens` in TypeScript or `max-step-output-tokens` in Markdown
+to cap each model call, including any thinking tokens the provider adds.
+Existing agents keep their current limits without any changes.
+
+Affected exports
+
+- `./agent#AgentConfig changed` (new optional property)
 
 ### Added: Workflow agent steps accept an `outputSchema`
 

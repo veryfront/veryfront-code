@@ -387,6 +387,7 @@ Deno.test("prepareHostedChatRuntimeCreationOptions builds runtime options from r
       model: "configured-model",
       thinking: { enabled: true, budgetTokens: 1000 },
       maxSteps: 50,
+      maxStepOutputTokens: 1024,
       tools: ["get_agent", "load_skill", "update_agent"],
     },
     projectId: "project-1",
@@ -535,6 +536,7 @@ Deno.test("prepareHostedChatRuntimeCreationOptions builds runtime options from r
     thinking: { enabled: false },
     maxSteps: 7,
     maxOutputTokens: 1200,
+    maxStepOutputTokens: 1024,
     allowedTools: ["load_skill"],
     allowedProviderTools: [],
     includeRuntimeEssentialToolsWhenEmpty: false,
@@ -575,6 +577,7 @@ Deno.test("prepareHostedChatRuntimeCreationOptions builds runtime options from r
         model: "configured-model",
         thinking: { enabled: true, budgetTokens: 1000 },
         maxSteps: 50,
+        maxStepOutputTokens: 1024,
         tools: ["get_agent", "load_skill", "update_agent"],
       },
       skillSelectorPolicy: {

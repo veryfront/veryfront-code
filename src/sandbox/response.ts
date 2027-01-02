@@ -319,6 +319,9 @@ export function parseSandboxCommandResult(value: unknown): CommandResult {
   if (objectHasOwn(input, "stderr_truncated")) {
     result.stderrTruncated = truncationFlag(input.stderr_truncated);
   }
+  if (objectHasOwn(input, "workspace_warning")) {
+    result.workspaceWarning = text(input.workspace_warning);
+  }
   return result;
 }
 
@@ -331,5 +334,8 @@ export function parseSandboxBackgroundCommandOutput(value: unknown): BackgroundC
     stderr: text(input.stderr),
     stdoutTruncated: truncationFlag(input.stdout_truncated),
     stderrTruncated: truncationFlag(input.stderr_truncated),
+    ...(objectHasOwn(input, "workspace_warning")
+      ? { workspaceWarning: text(input.workspace_warning) }
+      : {}),
   };
 }

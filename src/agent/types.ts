@@ -365,6 +365,8 @@ export interface AgentConfig<TOutput = any> {
    */
   actsForPeople?: ActsForPeopleDeclaration;
   maxSteps?: number;
+  /** Maximum output tokens for each model call, including additive thinking tokens. */
+  maxStepOutputTokens?: number;
   /**
    * The answers a workflow step asks this agent for, such as `["Urgent", "Normal", "Low"]`. A step that runs the agent
    * gets one of them as `object.answer`, which a later step or condition reads. Only workflow steps ask: the agent

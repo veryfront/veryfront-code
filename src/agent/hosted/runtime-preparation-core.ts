@@ -1054,6 +1054,9 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
         request.filterStreamedPII === true ? { output: { filterStreamedPII: true } } : undefined,
       );
       const definitionToolOptions = () => ({
+        ...(definition.maxStepOutputTokens === undefined
+          ? {}
+          : { maxStepOutputTokens: definition.maxStepOutputTokens }),
         ...(definition.toolLoading !== undefined ? { toolLoading: definition.toolLoading } : {}),
         ...(definition.bootstrapTools !== undefined
           ? { bootstrapTools: definition.bootstrapTools }

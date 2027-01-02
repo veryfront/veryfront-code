@@ -29,7 +29,10 @@ import { prompt as createPrompt } from "#veryfront/prompt/factory.ts";
 import { resource as createResource } from "#veryfront/resource/factory.ts";
 import type { Resource } from "#veryfront/resource";
 import { defineSchema, type JsonValue } from "#veryfront/schemas/index.ts";
-import type { WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
+import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import { nameEnclosingToolCall } from "#veryfront/integrations/integration-transport.ts";
+import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
+import type { NameToolCall, WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
 import { markWorkerAgentRefusal, setAgentStartCheck } from "./worker-agent-refusal.ts";
 import { confirmToolStart } from "#veryfront/tool/approval-start-gate.ts";
 import { isToolVisibleTo } from "#veryfront/tool/executor.ts";
@@ -46,6 +49,8 @@ import {
   getWorkerPlatformCallSchema,
   getWorkerPromptRenderResultSchema,
   getWorkerResourceReadResultSchema,
+  getWorkerSystemPromptResultSchema,
+  getWorkerSystemPromptSchema,
   type WorkerAgentModuleDescription,
   type WorkerAgentToolContext,
   type WorkerAgentToolDescription,
@@ -55,7 +60,12 @@ import {
 /** Runs one request against the project module that discovery is loading. */
 export type RunWorkerAgentWork = (
   work: WorkerAgentWorkInput,
-  options?: { signal?: AbortSignal; hostServices?: WorkerHostServices; offline?: boolean },
+  options?: {
+    signal?: AbortSignal;
+    hostServices?: WorkerHostServices;
+    nameToolCall?: NameToolCall;
+    offline?: boolean;
+  },
 ) => Promise<unknown>;
 
 type ModuleItem = WorkerAgentModuleDescription["items"][number];
@@ -100,6 +110,7 @@ const SUPPORTED_AGENT_SETTINGS: ReadonlySet<string> = new Set(
     "delegates",
     "providerTools",
     "maxSteps",
+    "maxStepOutputTokens",
     // Read by the workflow steps that run the agent, which ask the server for one of them.
     "answers",
     "temperature",
@@ -242,6 +253,7 @@ function createToolStandIn(
         const approved = description.approval !== undefined;
         await confirmToolStart(description.id ?? source.exportName, approved, context);
         const offline = context !== undefined && Object.hasOwn(context, TOOL_TEST);
+        const inToolCall = AsyncLocalStorage.snapshot();
         const output = await run({
           op: "call-tool",
           ...source,
@@ -252,6 +264,7 @@ function createToolStandIn(
           signal: readSignal(context),
           offline,
           hostServices: createToolHostServices(context, offline),
+          nameToolCall: (target) => inToolCall(() => nameEnclosingToolCall(target)),
         });
         return (output as { result?: unknown }).result;
       },
@@ -382,8 +395,19 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
   }
   if (description.systemFunction) {
     config.system = async () => {
-      const output = await run({ op: "resolve-system", exportName });
-      return (output as { system: AgentSystem }).system;
+      const output = getWorkerSystemPromptResultSchema().safeParse(
+        await run({ op: "resolve-system", exportName }),
+      );
+      if (!output.success) throw INVALID_ARGUMENT.create({ detail: "Invalid system prompt" });
+      const value = output.data.system ?? null;
+      // The size check is cheaper than the schema, so it goes first.
+      const bounded = snapshotBoundedJsonValue(value);
+      if (!bounded.success) {
+        throw INVALID_ARGUMENT.create({ detail: "The system prompt exceeds the size limit" });
+      }
+      const system = getWorkerSystemPromptSchema().nullable().safeParse(bounded.value);
+      if (!system.success) throw INVALID_ARGUMENT.create({ detail: "Invalid system prompt" });
+      return system.data as AgentSystem;
     };
   }
   if (unsupported.length > 0) {

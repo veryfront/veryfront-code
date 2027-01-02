@@ -191,55 +191,52 @@ function hasBlock(instructions: string, blockName: string): boolean {
   return privateTextIndexOf(instructions, `</${blockName}>`, openIndex) > openIndex;
 }
 
-function removeCompleteBlocks(instructions: string, blockName: string): string {
+/** Joins the text around removed blocks with one blank line, in a single pass over the text. */
+function removeBlocks(
+  instructions: string,
+  blockName: string,
+  shouldRemove?: (content: string) => boolean,
+): string {
   const openTag = `<${blockName}>`;
   const closeTag = `</${blockName}>`;
-  let result = instructions;
-  let openIndex = privateTextIndexOf(result, openTag);
+  let result = "";
+  let keptFrom = 0;
+  let removed = false;
+  let openIndex = privateTextIndexOf(instructions, openTag);
 
   while (openIndex >= 0) {
-    const closeIndex = privateTextIndexOf(result, closeTag, openIndex + openTag.length);
+    const contentIndex = openIndex + openTag.length;
+    const closeIndex = privateTextIndexOf(instructions, closeTag, contentIndex);
     if (closeIndex < 0) {
       break;
     }
-    const before = privateTextTrimEnd(privateTextSlice(result, 0, openIndex));
-    const after = privateTextTrimStart(privateTextSlice(result, closeIndex + closeTag.length));
-    result = before.length > 0 && after.length > 0 ? `${before}\n\n${after}` : `${before}${after}`;
-    openIndex = privateTextIndexOf(result, openTag);
+    const blockEnd = closeIndex + closeTag.length;
+    if (!shouldRemove || shouldRemove(privateTextSlice(instructions, contentIndex, closeIndex))) {
+      const kept = privateTextTrimEnd(privateTextSlice(instructions, keptFrom, openIndex));
+      result = joinKeptText(result, removed ? privateTextTrimStart(kept) : kept);
+      keptFrom = blockEnd;
+      removed = true;
+    }
+    openIndex = privateTextIndexOf(instructions, openTag, blockEnd);
   }
 
-  return result;
+  if (!removed) {
+    return instructions;
+  }
+  return joinKeptText(result, privateTextTrimStart(privateTextSlice(instructions, keptFrom)));
+}
+
+function joinKeptText(before: string, after: string): string {
+  return before.length > 0 && after.length > 0 ? `${before}\n\n${after}` : `${before}${after}`;
 }
 
 function removeGeneratedSkillCatalogBlocks(instructions: string): string {
-  const openTag = `<${AVAILABLE_SKILLS_BLOCK_NAME}>`;
-  const closeTag = `</${AVAILABLE_SKILLS_BLOCK_NAME}>`;
-  let result = instructions;
-  let searchIndex = 0;
-
-  while (searchIndex < result.length) {
-    const openIndex = privateTextIndexOf(result, openTag, searchIndex);
-    if (openIndex < 0) {
-      break;
-    }
-    const closeIndex = privateTextIndexOf(result, closeTag, openIndex + openTag.length);
-    if (closeIndex < 0) {
-      break;
-    }
-    const content = privateTextTrimStart(
-      privateTextSlice(result, openIndex + openTag.length, closeIndex),
-    );
-    if (!privateTextStartsWith(content, RUNTIME_GENERATED_SKILL_CATALOG_MARKER)) {
-      searchIndex = closeIndex + closeTag.length;
-      continue;
-    }
-    const before = privateTextTrimEnd(privateTextSlice(result, 0, openIndex));
-    const after = privateTextTrimStart(privateTextSlice(result, closeIndex + closeTag.length));
-    result = before.length > 0 && after.length > 0 ? `${before}\n\n${after}` : `${before}${after}`;
-    searchIndex = 0;
-  }
-
-  return result;
+  return removeBlocks(
+    instructions,
+    AVAILABLE_SKILLS_BLOCK_NAME,
+    (content) =>
+      privateTextStartsWith(privateTextTrimStart(content), RUNTIME_GENERATED_SKILL_CATALOG_MARKER),
+  );
 }
 
 function snapshotOwnEnumerableDataRecord(
@@ -314,8 +311,8 @@ function prepareStructuredInstructionMessages(input: {
       ? snapshotOwnEnumerableDataRecord(providerOptionsValue, `${label} providerOptions`)
       : undefined;
     const withoutGeneratedSkillContext = input.removeGeneratedSkillContext
-      ? removeCompleteBlocks(
-        removeCompleteBlocks(
+      ? removeBlocks(
+        removeBlocks(
           removeGeneratedSkillCatalogBlocks(contentValue),
           AUTHORIZED_SKILL_IDS_BLOCK_NAME,
         ),
@@ -758,7 +755,7 @@ function withoutRuntimeOwnedBlocks(
   let result = environmentContext;
   for (let nameIndex = 0; nameIndex < runtimeBlockNames.length; nameIndex++) {
     if (!hasOwn(runtimeBlockNames, nameIndex)) continue;
-    result = removeCompleteBlocks(result, runtimeBlockNames[nameIndex]!);
+    result = removeBlocks(result, runtimeBlockNames[nameIndex]!);
   }
   return result;
 }
@@ -841,8 +838,8 @@ export function buildAgentCallContext(input: BuildAgentCallContextInput): ChatSy
       removeStructuredCacheControls(splitMessages.after, anthropicProviderAlias),
     ], (messages) => messages);
   }
-  const sourceInstructions = input.skills === undefined ? input.instructions : removeCompleteBlocks(
-    removeCompleteBlocks(
+  const sourceInstructions = input.skills === undefined ? input.instructions : removeBlocks(
+    removeBlocks(
       removeGeneratedSkillCatalogBlocks(input.instructions),
       AUTHORIZED_SKILL_IDS_BLOCK_NAME,
     ),

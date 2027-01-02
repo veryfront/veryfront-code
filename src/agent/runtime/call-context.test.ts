@@ -1,4 +1,9 @@
-import { assertEquals, assertStringIncludes, assertThrows } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertStringIncludes,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { buildAgentCallContext } from "./call-context.ts";
 import type { RuntimeSkillDefinition } from "./skill-metadata.ts";
@@ -872,6 +877,33 @@ describe("agent/runtime/call-context", () => {
       assertStringIncludes(dynamic, 'branch: "branch-9"');
       // Everything the host adds on top of the duplicate survives.
       assertStringIncludes(dynamic, "<studio_tabs>\nActive tab: /projects\n</studio_tabs>");
+    });
+
+    it("keeps the text around every repeated block", () => {
+      const block = "<project_context>old</project_context>";
+      const dynamic = buildAgentCallContext({
+        instructions: "Base",
+        projectContext: { projectId: "project-1" },
+        environmentContext:
+          `one ${block} ${block}\n two \n${block}three <project_context> four${block}`,
+      })[1]?.content ?? "";
+
+      assertStringIncludes(dynamic, "one\n\ntwo\n\nthree");
+      assertEquals(dynamic.includes("old"), false);
+    });
+
+    it("removes many repeated blocks quickly", () => {
+      const environmentContext = "x<project_context>y</project_context>".repeat(27_000);
+      const start = performance.now();
+      const messages = buildAgentCallContext({
+        instructions: "Base",
+        projectContext: { projectId: "project-1" },
+        environmentContext,
+      });
+      const elapsed = performance.now() - start;
+
+      assertEquals(messages[1]?.content.match(/<project_context>/g)?.length, 1);
+      assert(elapsed < 500, `took ${Math.round(elapsed)} ms`);
     });
 
     it("keeps a host project block when the runtime renders none of its own", () => {

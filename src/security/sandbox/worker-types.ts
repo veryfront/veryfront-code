@@ -13,6 +13,8 @@ import type { ErrorCategory } from "#veryfront/errors";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 import type { WorkerSkillCatalog } from "#veryfront/skill/worker-catalog.ts";
 
+export type { NameToolCall } from "./worker-egress-types.ts";
+
 /**
  * Serialized request data that can cross the Worker boundary via postMessage.
  * We cannot send a full Request object (it's not structured-cloneable),

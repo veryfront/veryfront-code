@@ -8,7 +8,10 @@ import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpe
 import type { Agent, AgentConfig } from "#veryfront/agent/types.ts";
 import type { Resource } from "#veryfront/resource";
 import type { Prompt } from "#veryfront/prompt";
-import { JSON_VALUE_MAX_STRING_BYTES } from "#veryfront/schemas/json-value.ts";
+import {
+  JSON_VALUE_MAX_NODES,
+  JSON_VALUE_MAX_STRING_BYTES,
+} from "#veryfront/schemas/json-value.ts";
 import { createRuntimeAgentDefinitionFromAgent } from "#veryfront/agent/project/agent-runtime.ts";
 import { runWorkerAgentWork } from "./worker-agent-work.ts";
 import {
@@ -142,6 +145,56 @@ describe("project worker MCP results", () => {
       output = invalid;
       await assertRejects(() => greet.getContent(), Error, "Invalid prompt result");
     }
+  });
+});
+
+describe("project worker system prompts", () => {
+  it("accepts valid system prompts up to the size limit", async () => {
+    let system: unknown = "x".repeat(JSON_VALUE_MAX_STRING_BYTES);
+    const loaded = await loadWorkerAgentModule((work) =>
+      Promise.resolve(
+        work.op === "describe-module"
+          ? {
+            items: [{
+              kind: "agent",
+              exportNames: ["helper"],
+              config: { id: "long-prompt-agent", model: "test/model" },
+              systemFunction: true,
+              inlineTools: {},
+              unsupported: [],
+            }],
+          }
+          : { system },
+      )
+    );
+    const resolve = (loaded.helper as Agent).config.system as () => Promise<unknown>;
+
+    assertEquals(await resolve(), system);
+    system = "x".repeat(JSON_VALUE_MAX_STRING_BYTES + 1);
+    await assertRejects(resolve, Error, "The system prompt exceeds the size limit");
+
+    for (const invalid of [3, { content: "text" }, [{ role: "system" }]]) {
+      system = invalid;
+      await assertRejects(resolve, Error, "Invalid system prompt");
+    }
+
+    const messages = [{
+      role: "system",
+      content: "text",
+      providerOptions: { test: { cache: true } },
+      name: "kept",
+    }];
+    const loose = [{ content: "text" }, { content: "text", providerOptions: null }];
+    for (const valid of ["", null, [], messages, loose]) {
+      system = valid;
+      assertEquals(await resolve(), valid);
+    }
+    system = undefined;
+    assertEquals(await resolve(), null);
+
+    // The size is checked before the shape.
+    system = Array.from({ length: JSON_VALUE_MAX_NODES + 1 }, () => 0);
+    await assertRejects(resolve, Error, "The system prompt exceeds the size limit");
   });
 });
 

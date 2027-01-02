@@ -94,13 +94,15 @@ Buffered execution:
 ```ts
 const result = await sandbox.runCommand("ls -la");
 console.log(result.stdout, result.stderr, result.exitCode);
+if (result.workspaceWarning) console.warn(result.workspaceWarning);
 if (result.stdoutTruncated || result.stderrTruncated) {
   console.warn("The sandbox returned partial output.");
 }
 ```
 
 Check each flag for `false` when you need complete output. A missing flag means the sandbox
-did not report whether it cut that stream short.
+did not report whether it cut that stream short. `workspaceWarning`, when present, reports
+workspace storage usage from 80% of the limit and the consequence of exhaustion.
 
 Streaming execution:
 
@@ -108,7 +110,10 @@ Streaming execution:
 for await (const event of sandbox.streamCommand("npm test")) {
   if (event.type === "stdout") process.stdout.write(event.data ?? "");
   if (event.type === "stderr") process.stderr.write(event.data ?? "");
-  if (event.type === "exit") console.log("exit:", event.exitCode);
+  if (event.type === "exit") {
+    console.log("exit:", event.exitCode);
+    if (event.workspaceWarning) console.warn(event.workspaceWarning);
+  }
 }
 ```
 
