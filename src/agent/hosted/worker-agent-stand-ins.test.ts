@@ -8,7 +8,10 @@ import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpe
 import type { Agent, AgentConfig } from "#veryfront/agent/types.ts";
 import type { Resource } from "#veryfront/resource";
 import type { Prompt } from "#veryfront/prompt";
-import { JSON_VALUE_MAX_STRING_BYTES } from "#veryfront/schemas/json-value.ts";
+import {
+  JSON_VALUE_MAX_NODES,
+  JSON_VALUE_MAX_STRING_BYTES,
+} from "#veryfront/schemas/json-value.ts";
 import { createRuntimeAgentDefinitionFromAgent } from "#veryfront/agent/project/agent-runtime.ts";
 import { runWorkerAgentWork } from "./worker-agent-work.ts";
 import {
@@ -170,7 +173,7 @@ describe("project worker system prompts", () => {
     system = "x".repeat(JSON_VALUE_MAX_STRING_BYTES + 1);
     await assertRejects(resolve, Error, "The system prompt exceeds the size limit");
 
-    for (const invalid of [3, { content: "text" }, [{ role: "user", content: "text" }]]) {
+    for (const invalid of [3, { content: "text" }, [{ role: "system" }]]) {
       system = invalid;
       await assertRejects(resolve, Error, "Invalid system prompt");
     }
@@ -181,10 +184,17 @@ describe("project worker system prompts", () => {
       providerOptions: { test: { cache: true } },
       name: "kept",
     }];
-    for (const valid of ["", undefined, null, [], messages]) {
+    const loose = [{ content: "text" }, { content: "text", providerOptions: null }];
+    for (const valid of ["", null, [], messages, loose]) {
       system = valid;
       assertEquals(await resolve(), valid);
     }
+    system = undefined;
+    assertEquals(await resolve(), null);
+
+    // The size is checked before the shape.
+    system = Array.from({ length: JSON_VALUE_MAX_NODES + 1 }, () => 0);
+    await assertRejects(resolve, Error, "The system prompt exceeds the size limit");
   });
 });
 

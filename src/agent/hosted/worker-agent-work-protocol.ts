@@ -147,18 +147,12 @@ export const getWorkerPromptRenderResultSchema = defineSchema((v) =>
 
 /** A function that returns no prompt leaves the agent its default one. */
 export const getWorkerSystemPromptResultSchema = defineSchema((v) =>
-  v.object({
-    system: v.union([
-      v.string(),
-      v.array(
-        v.object({
-          role: v.literal("system"),
-          content: v.string(),
-          providerOptions: v.record(v.string(), getJsonValueSchema()).optional(),
-        }).passthrough(),
-      ),
-    ]).nullable().optional(),
-  }).strict()
+  v.object({ system: v.unknown().optional() }).strict()
+);
+
+/** The agent loop reads only the text and passes other properties on. */
+export const getWorkerSystemPromptSchema = defineSchema((v) =>
+  v.union([v.string(), v.array(v.object({ content: v.string() }).passthrough())])
 );
 
 const getToolDescriptionSchema = defineSchema((v) => {

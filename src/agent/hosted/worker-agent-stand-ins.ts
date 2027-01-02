@@ -50,6 +50,7 @@ import {
   getWorkerPromptRenderResultSchema,
   getWorkerResourceReadResultSchema,
   getWorkerSystemPromptResultSchema,
+  getWorkerSystemPromptSchema,
   type WorkerAgentModuleDescription,
   type WorkerAgentToolContext,
   type WorkerAgentToolDescription,
@@ -397,11 +398,15 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
         await run({ op: "resolve-system", exportName }),
       );
       if (!output.success) throw INVALID_ARGUMENT.create({ detail: "Invalid system prompt" });
-      const { system } = output.data;
-      if (system && !snapshotBoundedJsonValue(system).success) {
+      const value = output.data.system ?? null;
+      // The size check is cheaper than the schema, so it goes first.
+      const bounded = snapshotBoundedJsonValue(value);
+      if (!bounded.success) {
         throw INVALID_ARGUMENT.create({ detail: "The system prompt exceeds the size limit" });
       }
-      return system as AgentSystem;
+      const system = getWorkerSystemPromptSchema().nullable().safeParse(bounded.value);
+      if (!system.success) throw INVALID_ARGUMENT.create({ detail: "Invalid system prompt" });
+      return system.data as AgentSystem;
     };
   }
   if (unsupported.length > 0) {
