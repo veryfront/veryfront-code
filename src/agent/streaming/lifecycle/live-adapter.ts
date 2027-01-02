@@ -148,14 +148,29 @@ export function createStreamLifecycleLiveAdapter(
           tools.delete(event.toolCallId);
           return events;
         }
-        case "tool_input_rejected":
-          return event.reason === "unavailable" ? [] : [{
+        case "tool_input_rejected": {
+          const { toolCallId, toolName } = event;
+          const tool = tools.get(toolCallId);
+          tools.delete(toolCallId);
+          if (event.reason === "unavailable") return [];
+          const events: ChatStreamEvent[] = [];
+          if (event.errorText !== undefined && !tool?.announced) {
+            pushPrivateArray(events, {
+              type: "tool-input-start",
+              toolCallId,
+              toolName,
+              ...(tool?.dynamic ? { dynamic: true } : {}),
+            });
+          }
+          pushPrivateArray(events, {
             type: "tool-input-error",
-            toolCallId: event.toolCallId,
-            toolName: event.toolName,
+            toolCallId,
+            toolName,
             input: null,
-            errorText: "Tool input was rejected before handoff",
-          }];
+            errorText: event.errorText ?? "Tool input was rejected before handoff",
+          });
+          return events;
+        }
         case "provider_tool_start":
           return [];
         case "provider_tool_result":
@@ -215,13 +230,19 @@ function isAvailableTool(tool: StreamToolSnapshot): boolean {
   return tool.rejectionReason !== "unavailable";
 }
 
+function hasLocalInputError(tool: StreamToolSnapshot): boolean {
+  return tool.phase === "input_rejected" && tool.error !== undefined;
+}
+
 function isInputAvailable(tool: StreamToolSnapshot): boolean {
+  if (hasLocalInputError(tool)) return true;
   return tool.phase !== "input_open" &&
     tool.phase !== "input_streaming" &&
     tool.phase !== "input_rejected";
 }
 
-function isProviderToolTerminal(tool: StreamToolSnapshot): boolean {
+export function hasTerminalToolResult(tool: StreamToolSnapshot): boolean {
+  if (hasLocalInputError(tool)) return true;
   return tool.providerExecuted === true && (
     tool.phase === "succeeded" ||
     tool.phase === "failed" ||
@@ -257,13 +278,13 @@ export function applyLifecycleSnapshotToChatStreamState(
     });
   }
   state.toolResults = mapPrivateArray(
-    filterPrivateArray(snapshot.tools, isProviderToolTerminal),
+    filterPrivateArray(snapshot.tools, hasTerminalToolResult),
     (tool): StreamingToolResult => ({
       toolCallId: tool.id,
       toolName: tool.name,
       ...(tool.output !== undefined ? { output: tool.output } : {}),
       ...(tool.error !== undefined ? { error: tool.error } : {}),
-      providerExecuted: true,
+      providerExecuted: tool.providerExecuted === true,
       ...(tool.dynamic !== undefined ? { dynamic: tool.dynamic } : {}),
       ...(tool.preliminary !== undefined ? { preliminary: tool.preliminary } : {}),
     }),

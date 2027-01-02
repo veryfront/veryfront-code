@@ -1161,6 +1161,37 @@ const report = await runEval(definition, {
 });
 ```
 
+## Check definitions and summarize records
+
+Use `isEvalDefinition` to check a value loaded from a module before running it.
+Use `summarizeEvalRecords` to recalculate totals for a subset of a report without
+running the eval again. This example selects the English replies.
+
+```ts
+import {
+  datasets,
+  evalDataset,
+  isEvalDefinition,
+  metrics,
+  runEval,
+  summarizeEvalRecords,
+} from "veryfront/eval";
+
+const definition: unknown = evalDataset({
+  id: "eval:refunds",
+  dataset: datasets.inline([
+    { id: "en", input: "Refund sent. #42", metadata: { locale: "en" } },
+    { id: "de", input: "Erstattung gesendet. #42", metadata: { locale: "de" } },
+  ]),
+  metrics: [metrics.answer.contains({ text: "#42" }).gate()],
+});
+
+if (!isEvalDefinition(definition)) throw new Error("Invalid eval definition");
+const report = await runEval(definition, { adapters: {} });
+const english = report.records.filter((record) => record.metadata.locale === "en");
+console.log(summarizeEvalRecords(english).passed); // 1
+```
+
 ## Discovery
 
 Eval files are discovered from `evals/`:
@@ -1175,15 +1206,10 @@ Set `ai.evals.discovery.paths` in project config to use a different directory.
 
 ## Studio editing
 
-Studio can list eval definitions, show source location, and expose form fields
-for stable parts of the definition: name, target, dataset source, repetitions,
-tags, metadata, and metrics. If code is dynamic, including a tool eval `input`
-mapper, Studio should fall back to source editing for the same file.
-
-Use `createEvalSourceDocument(discoveredEval)` to normalize a discovered eval
-for Studio panels. The document exposes `editableFields`, `dynamicFields`,
-`source.filePath`, `source.exportName`, dataset metadata, metric metadata, and
-the eval capabilities required by the panel.
+Studio lists discovered evals with their source file and export name. You can
+edit fields such as the target, dataset source, repetitions, tags, metadata
+and metrics in the form. For dynamic fields such as a tool eval's `input`
+function, edit the source file directly.
 
 Use `project.evals.read` for listing reports and definitions. Use
 `project.evals.write` for editing eval source definitions. Source documents that

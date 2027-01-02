@@ -76,6 +76,7 @@
       "veryfront/security": ["./src/security/index.ts"],
       "veryfront/internal/security": ["./src/security/internal.ts"],
       "veryfront/internal/errors": ["./src/errors/internal.ts"],
+      "veryfront/internal/eval": ["./src/eval/internal.ts"],
       "veryfront/internal/agent/executor-runtime": ["./src/agent/hosted/executor-runtime-entrypoint.ts"],
       "veryfront/internal/agent/managed-broker": ["./src/agent/service/managed-broker.ts"],
       "veryfront/internal/agent/trusted-broker": ["./src/agent/service/trusted-managed-broker.ts"],
