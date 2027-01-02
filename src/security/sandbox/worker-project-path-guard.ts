@@ -9,8 +9,14 @@ import {
 
 const apply = Reflect.apply;
 const NativeError = Error;
-const NativeNotFound = Deno.errors.NotFound;
-const denoRealPath = Deno.realPath.bind(Deno);
+const NativeNotFound = typeof Deno === "undefined"
+  ? class extends NativeError {}
+  : Deno.errors.NotFound;
+const denoRealPath = typeof Deno === "undefined"
+  ? async (_path: string | URL): Promise<string> => {
+    throw new NativeError("Project filesystem access requires Deno");
+  }
+  : Deno.realPath.bind(Deno);
 const functionHasInstance = Function.prototype[Symbol.hasInstance];
 const stringStartsWith = String.prototype.startsWith;
 const arrayPush = Array.prototype.push;

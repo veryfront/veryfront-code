@@ -77,6 +77,7 @@ const ALLOWED_FILES = new Set([
   "src/sandbox/sandbox.test-helpers.ts",
   // Sandbox worker script — needs direct Deno API access (env, fs)
   "src/security/sandbox/worker-script.ts",
+  "src/security/sandbox/worker-project-path-guard.ts",
   // Proxy modules — Deno-native network proxy layer
   "src/proxy/env.ts",
   "src/proxy/logger.ts",
