@@ -8,7 +8,9 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
-import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
+import { runWithCacheDir } from "#veryfront/utils/cache-dir.ts";
+import { extractFrameworkBundlePaths } from "../../../shared/framework-bundle-paths.ts";
+import { makeTempDir, withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
 import { fromFileUrl, join, toFileUrl } from "#veryfront/compat/path/index.ts";
@@ -198,6 +200,38 @@ describe("transformFrameworkCode depth-limit fallback", {
       await Deno.remove(directory, { recursive: true });
     }
   });
+
+  for (const specifier of ["./hash-utils.ts", "#veryfront/utils/hash-utils.ts"]) {
+    for (const removeParent of [true, false]) {
+      const deleted = removeParent ? "parent and child" : "child only";
+      it(`restores missing bundles under ${specifier} (${deleted})`, async () => {
+        await withTempDir((projectDir) =>
+          runWithCacheDir(projectDir, async () => {
+            const sourcePath = join(FRAMEWORK_ROOT, "src/utils/graph-fixture.ts");
+            const ctx = { reactVersion: "19.2.4", projectDir, fs: createFileSystem() };
+            const transform = () =>
+              transformFrameworkCode(
+                `export { fnv1aHash } from "${specifier}";`,
+                sourcePath,
+                ctx,
+              );
+            const [parent] = extractFrameworkBundlePaths(await transform());
+            assert(parent);
+            const code = await Deno.readTextFile(parent);
+            const [child] = extractFrameworkBundlePaths(code);
+            assert(child);
+            const dependency = await Deno.readTextFile(child);
+            await Deno.remove(child);
+            if (removeParent) await Deno.remove(parent);
+
+            assertEquals(extractFrameworkBundlePaths(await transform()), [parent]);
+            assertEquals(await Deno.readTextFile(parent), code);
+            assertEquals(await Deno.readTextFile(child), dependency);
+          })
+        );
+      });
+    }
+  }
 
   it("reads a shared source once per graph and refreshes it for the next graph", async () => {
     const tmp = await makeTempDir({ prefix: "vf-graph-source-" });
@@ -757,6 +791,33 @@ describe("transformFrameworkCode depth-limit fallback", {
     } finally {
       await Deno.remove(tmp, { recursive: true });
     }
+  });
+
+  it("rebuilds an embedded fallback dependency with a deleted import", async () => {
+    await withTempDir((projectDir) =>
+      runWithCacheDir(projectDir, async () => {
+        const src = join(projectDir, "src");
+        await Deno.mkdir(src);
+        await Deno.writeTextFile(join(src, "parent.ts.src"), 'export { value } from "./child.js";');
+        await Deno.writeTextFile(join(src, "child.ts.src"), "export const value = 7;");
+        const transform = () =>
+          transformFrameworkCode(
+            'export { value } from "./parent.js";',
+            join(src, "owner.ts.src"),
+            { reactVersion: "19.2.4", projectDir, fs: createFileSystem() },
+            false,
+            MAX_RELATIVE_IMPORT_DEPTH + 1,
+          );
+        const [parent] = extractFrameworkBundlePaths(await transform());
+        assert(parent);
+        const [child] = extractFrameworkBundlePaths(await Deno.readTextFile(parent));
+        assert(child);
+        const code = await Deno.readTextFile(child);
+        await Deno.remove(child);
+        assertEquals(extractFrameworkBundlePaths(await transform()), [parent]);
+        assertEquals(await Deno.readTextFile(child), code);
+      })
+    );
   });
 
   it("does not poison frameworkFileCache with fallback output", async () => {

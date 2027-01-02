@@ -28,7 +28,7 @@ import { getHttpBundleCacheDir, getMdxEsmCacheDir } from "#veryfront/utils/cache
 import { cacheHttpImportsToLocal } from "../../../esm/http-cache.ts";
 import { loadImportMap } from "#veryfront/modules/import-map/index.ts";
 import { getReactImportMap } from "../../../import-rewriter/url-builder.ts";
-import { findMissingFrameworkBundlePaths } from "../../../shared/framework-bundle-paths.ts";
+import { extractFrameworkBundlePaths } from "../../../shared/framework-bundle-paths.ts";
 import { findRelativeImports } from "./import-finder.ts";
 import {
   resolveRelativeFrameworkImport,
@@ -145,15 +145,36 @@ export function isCyclePlaceholder(code: string): boolean {
   return code.startsWith(CYCLE_PLACEHOLDER_PREFIX);
 }
 
-async function cachedFileUrlExists(
-  fileUrl: string,
-  fs: ReturnType<typeof createFileSystem>,
-): Promise<boolean> {
-  try {
-    return (await fs.stat(fromFileUrl(fileUrl))).isFile;
-  } catch {
-    return false;
+// Content-addressed paths have immutable imports. Eviction forces a fresh transform
+// instead of reading every generated module back from disk on a warm cache hit.
+const bundleImports = new LRUCache<string, string[]>({ maxEntries: 2000 });
+
+async function bundlesAvailable(paths: string[], ctx: TransformContext): Promise<boolean> {
+  const verified = ctx.graphSources!.verifiedBundles ??= new Set<string>();
+  const pending = new Set(paths.filter((path) => !verified.has(path)));
+  // Set iteration visits newly added dependencies and stops at shared edges and cycles.
+  for (const path of pending) {
+    const imports = bundleImports.get(path);
+    if (!imports) return false;
+    for (const dependency of imports) {
+      if (!verified.has(dependency)) pending.add(dependency);
+    }
   }
+  const files = await Promise.all([...pending].map(async (path) => {
+    try {
+      return (await ctx.fs.stat(path)).isFile;
+    } catch {
+      return false;
+    }
+  }));
+  if (!files.every(Boolean)) return false;
+  for (const path of pending) verified.add(path);
+  return true;
+}
+
+async function canReuseTransform(code: string, ctx: TransformContext): Promise<boolean> {
+  return !isCyclePlaceholder(code) &&
+    await bundlesAvailable(extractFrameworkBundlePaths(code), ctx);
 }
 
 /**
@@ -186,6 +207,8 @@ export async function cacheTransformedCode(
   // Use Singleflight to prevent concurrent writes to the same file
   return await frameworkWriteFlight.do(cachePath, async () => {
     await fs.mkdir(frameworkCacheDir, { recursive: true });
+
+    bundleImports.set(cachePath, extractFrameworkBundlePaths(transformed));
 
     // Check if file already exists to avoid unnecessary writes
     if (await fs.exists(cachePath)) {
@@ -307,11 +330,11 @@ async function transformAndCacheFallbackDep(
   // a placeholder into a cache file, an importer would silently see
   // `export {}` and any named import would be `undefined` at runtime.
   const mainCached = frameworkFileCache.get(transformKey);
-  if (mainCached && !isCyclePlaceholder(mainCached)) {
+  if (mainCached && await canReuseTransform(mainCached, ctx)) {
     return await cacheTransformedCode(mainCached, resolvedPath, ctx.fs);
   }
   const fallbackCached = fallbackTransformCache.get(transformKey);
-  if (fallbackCached) {
+  if (fallbackCached && await canReuseTransform(fallbackCached, ctx)) {
     return await cacheTransformedCode(fallbackCached, resolvedPath, ctx.fs);
   }
   visited.add(resolvedPath);
@@ -554,10 +577,7 @@ async function transformFrameworkCodeUncoalesced(
   const cached = frameworkFileCache.get(transformKey);
   if (cached) {
     // A cached parent can outlive the framework files its imports point to.
-    if (
-      isCyclePlaceholder(cached) ||
-      (await findMissingFrameworkBundlePaths(cached, (path) => ctx.fs.exists(path))).length > 0
-    ) {
+    if (!await canReuseTransform(cached, ctx)) {
       logger.debug(`${LOG_PREFIX} Invalidating stale framework transform`, {
         sourcePath: sourcePath.slice(-60),
       });
@@ -696,9 +716,9 @@ async function transformFrameworkCodeUncoalesced(
             ctx.importMapFingerprint,
             await (ctx.reactRuntimeScope ??= getSSRReactRuntimeCacheScope(ctx.reactPeers)),
           );
-          const existingFileUrl = frameworkFileCache.get(dependencyTransformKey);
-          if (existingFileUrl) {
-            const cachePath = await cacheTransformedCode(existingFileUrl, resolvedPath, ctx.fs);
+          const cachedDependency = frameworkFileCache.get(dependencyTransformKey);
+          if (cachedDependency && await canReuseTransform(cachedDependency, ctx)) {
+            const cachePath = await cacheTransformedCode(cachedDependency, resolvedPath, ctx.fs);
             relativeReplacements.set(specifier, `file://${cachePath}`);
             continue;
           }
@@ -838,11 +858,11 @@ export async function resolveAndTransformVeryfrontImport(
     );
     const cached = veryfrontTransformCache.get(transformKey);
     if (cached) {
-      if (await cachedFileUrlExists(cached, ctx.fs)) {
+      if (await bundlesAvailable([fromFileUrl(cached)], ctx)) {
         ctx.onProgress?.({ phase: "framework:specifier-cache-hit", filePath: sourcePath });
         return cached;
       }
-      logger.debug(`${LOG_PREFIX} Cached #veryfront file URL is missing, invalidating`, {
+      logger.debug(`${LOG_PREFIX} Invalidating stale #veryfront bundle graph`, {
         specifier,
         sourcePath: sourcePath.slice(-60),
       });
