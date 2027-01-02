@@ -13,6 +13,8 @@ import type { ErrorCategory } from "#veryfront/errors";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 import type { WorkerSkillCatalog } from "#veryfront/skill/worker-catalog.ts";
 
+export type { NameToolCall } from "./worker-egress-types.ts";
+
 /**
  * Serialized request data that can cross the Worker boundary via postMessage.
  * We cannot send a full Request object (it's not structured-cloneable),
@@ -700,12 +702,6 @@ export interface WorkerPreparedModuleCapacityResponse {
 export type WorkerHostServices = Readonly<
   Record<string, (payload: unknown, context: WorkerHostServiceContext) => Promise<unknown>>
 >;
-
-/**
- * Names the approved tool call that a request to `target` is made inside, as the
- * value of its request header. Undefined when there is none to name.
- */
-export type NameToolCall = (target: URL) => string | undefined;
 
 /** What the host tells a service about the call it is running. */
 export interface WorkerHostServiceContext {

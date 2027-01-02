@@ -48,12 +48,12 @@ import {
   type RequestAttempt,
 } from "#veryfront/platform/compat/http/request-timing.ts";
 import type {
+  NameToolCall,
   ResolveWorkerHost,
   WorkerEgressFetch,
   WorkerEgressPinnedFetch,
   WorkerEgressRedirect,
 } from "./worker-egress-types.ts";
-import type { NameToolCall } from "./worker-types.ts";
 import type { ProvisionalRenderGate } from "./provisional-render.ts";
 import { currentRenderMark } from "./worker-render-mark.ts";
 import { fetchWithPinnedAddresses } from "#veryfront/platform/compat/http/pinned-fetch.ts";
