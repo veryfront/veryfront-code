@@ -124,7 +124,7 @@ async function loadTracingExporter(): Promise<TracingExporter | null> {
       ])
     ) {
       proxyLogger.warn(
-        `[otel] Tracing disabled: ${TRACING_EXTENSION_PACKAGE} is not installed; install it alongside veryfront to export traces`,
+        `[otel] Tracing disabled: ${TRACING_EXTENSION_PACKAGE} is missing or outdated; install the version that matches veryfront to export traces`,
       );
       return null;
     }

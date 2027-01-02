@@ -91,6 +91,8 @@ type OpenTelemetryRuntime = {
   semanticConventions: typeof import("@opentelemetry/semantic-conventions");
 };
 
+type OtelResource = ReturnType<OpenTelemetryRuntime["resources"]["resourceFromAttributes"]>;
+
 type SdkMeterProvider = InstanceType<
   typeof import("@opentelemetry/sdk-metrics").MeterProvider
 >;
@@ -153,11 +155,8 @@ const NOOP_TRACER = {
     contextOrFn?: unknown,
     fn?: (span: typeof NOOP_SPAN) => unknown,
   ) {
-    const callback = typeof optionsOrFn === "function"
-      ? optionsOrFn
-      : typeof contextOrFn === "function"
-      ? contextOrFn
-      : fn;
+    if (typeof optionsOrFn === "function") return optionsOrFn(NOOP_SPAN);
+    const callback = typeof contextOrFn === "function" ? contextOrFn : fn;
     return callback?.(NOOP_SPAN);
   },
 };
@@ -387,9 +386,9 @@ function resolveLlmObservabilityHeaders(
   }
   setHeaderValue(headers, "dd-otlp-source", "llmobs");
 
-  const mlApp = read("DD_LLMOBS_ML_APP")?.trim() ||
-    getHeaderValue(headers, "dd-ml-app")?.trim() ||
-    mlAppFallback?.trim();
+  const mlApp = [read("DD_LLMOBS_ML_APP"), getHeaderValue(headers, "dd-ml-app"), mlAppFallback]
+    .map((value) => value?.trim())
+    .find(Boolean);
   if (mlApp) {
     setHeaderValue(headers, "dd-ml-app", mlApp);
   }
@@ -471,7 +470,9 @@ const CONTEXT_LOG_ATTRIBUTE_ALIASES: Readonly<Record<string, readonly string[]>>
   tool_call_id: TOOL_CALL_ID_LOG_ALIASES,
 };
 
-function isLogAttributeValue(value: unknown): value is string | number | boolean {
+type LogAttributeValue = string | number | boolean;
+
+function isLogAttributeValue(value: unknown): value is LogAttributeValue {
   return typeof value === "string" || typeof value === "number" || typeof value === "boolean";
 }
 
@@ -486,9 +487,9 @@ function hexToUnsignedDecimal(value: string | undefined): string | undefined {
 }
 
 function addLogAttributeAliases(
-  attributes: Record<string, string | number | boolean>,
+  attributes: Record<string, LogAttributeValue>,
   key: string,
-  value: string | number | boolean,
+  value: LogAttributeValue,
 ): void {
   const aliases = LOG_ATTRIBUTE_ALIASES[key] ?? CONTEXT_LOG_ATTRIBUTE_ALIASES[key];
   for (const alias of aliases ?? []) {
@@ -505,34 +506,29 @@ function addLogAttributeAliases(
   }
 }
 
+const STRUCTURED_LOG_RECORD_KEYS = new Set(["timestamp", "level", "message", "context", "error"]);
+
+function addLogAttributes(
+  attributes: Record<string, LogAttributeValue>,
+  entries: [string, unknown][],
+  prefix = "",
+): void {
+  for (const [key, value] of entries) {
+    if (!isLogAttributeValue(value)) continue;
+    attributes[`${prefix}${key}`] = value;
+    addLogAttributeAliases(attributes, key, value);
+  }
+}
+
 export function logAttributes(
   record: NodeTelemetryLogRecord,
-): Record<string, string | number | boolean> {
-  const attributes: Record<string, string | number | boolean> = {};
-  for (const [key, value] of Object.entries(record)) {
-    if (
-      key === "timestamp" ||
-      key === "level" ||
-      key === "message" ||
-      key === "context" ||
-      key === "error"
-    ) {
-      continue;
-    }
-    if (isLogAttributeValue(value)) {
-      attributes[key] = value;
-      addLogAttributeAliases(attributes, key, value);
-    }
-  }
-
-  if (record.context) {
-    for (const [key, value] of Object.entries(record.context)) {
-      if (isLogAttributeValue(value)) {
-        attributes[`context.${key}`] = value;
-        addLogAttributeAliases(attributes, key, value);
-      }
-    }
-  }
+): Record<string, LogAttributeValue> {
+  const attributes: Record<string, LogAttributeValue> = {};
+  addLogAttributes(
+    attributes,
+    Object.entries(record).filter(([key]) => !STRUCTURED_LOG_RECORD_KEYS.has(key)),
+  );
+  if (record.context) addLogAttributes(attributes, Object.entries(record.context), "context.");
 
   if (record.error && typeof record.error === "object") {
     const error = record.error as Record<string, unknown>;
@@ -746,7 +742,7 @@ function cloneResourceWithAttributes(
     enumerable: true,
     writable: true,
     value: {
-      ...(resource.attributes ?? {}),
+      ...resource.attributes,
       ...attributes,
     },
   });
@@ -758,7 +754,7 @@ function cloneInstrumentationScopeWithName(
   name: string,
 ): ReadableSpanLike["instrumentationScope"] {
   return {
-    ...(instrumentationScope ?? {}),
+    ...instrumentationScope,
     name,
   };
 }
@@ -869,7 +865,7 @@ export function collectorAgent(signal: "TRACES" | "METRICS" | "LOGS") {
 }
 
 export class OtlpTracingExporter implements TracingExporter {
-  private projectProviders = new ProviderSet<ProjectTraceProvider>();
+  private readonly projectProviders = new ProviderSet<ProjectTraceProvider>();
 
   async createProjectProvider(options: ProjectTraceProviderOptions): Promise<ProjectTraceProvider> {
     const { createProjectTraceProvider } = await import("./project-provider.ts");
@@ -914,167 +910,182 @@ export class OtlpTracingExporter implements TracingExporter {
       deploymentEnvironment: cfg.deploymentEnvironment,
     }));
 
-    if (cfg.tracesEnabled || cfg.llmObservabilityEnabled) {
-      if (cfg.tracesEnabled && !cfg.tracesUrl) {
-        throw new Error(
-          "OTEL_TRACES_ENABLED=true requires OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-        );
-      }
+    if (cfg.tracesEnabled || cfg.llmObservabilityEnabled) this.startTracing(otel, resource, cfg);
+    if (cfg.metricsEnabled) this.startMetrics(otel, resource, cfg);
+    if (cfg.logsEnabled) this.startLogs(otel, resource, cfg);
+  }
 
-      if (cfg.llmObservabilityEnabled && !cfg.llmObservabilityUrl) {
-        throw new Error(
-          "DD_LLMOBS_ENABLED=true requires OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, or OTEL_EXPORTER_OTLP_LLMOBS_ENDPOINT",
-        );
-      }
+  private startTracing(
+    otel: OpenTelemetryRuntime,
+    resource: OtelResource,
+    cfg: ResolvedOtlpExtensionConfig,
+  ): void {
+    if (cfg.tracesEnabled && !cfg.tracesUrl) {
+      throw new Error(
+        "OTEL_TRACES_ENABLED=true requires OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+      );
+    }
 
-      const spanProcessors = [];
+    if (cfg.llmObservabilityEnabled && !cfg.llmObservabilityUrl) {
+      throw new Error(
+        "DD_LLMOBS_ENABLED=true requires OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, or OTEL_EXPORTER_OTLP_LLMOBS_ENDPOINT",
+      );
+    }
 
-      if (cfg.tracesEnabled && cfg.tracesUrl) {
-        spanProcessors.push(
-          new otel.sdkTraceBase.BatchSpanProcessor(
+    const spanProcessors = [];
+
+    if (cfg.tracesEnabled && cfg.tracesUrl) {
+      spanProcessors.push(
+        new otel.sdkTraceBase.BatchSpanProcessor(
+          new otel.traceExporter.OTLPTraceExporter({
+            httpAgentOptions: collectorAgent("TRACES"),
+            url: cfg.tracesUrl,
+            headers: cfg.tracesHeaders,
+          }),
+        ),
+      );
+    }
+
+    if (cfg.llmObservabilityEnabled && cfg.llmObservabilityUrl) {
+      spanProcessors.push(
+        new otel.sdkTraceBase.BatchSpanProcessor(
+          new FilteringSpanExporter(
             new otel.traceExporter.OTLPTraceExporter({
               httpAgentOptions: collectorAgent("TRACES"),
-              url: cfg.tracesUrl,
-              headers: cfg.tracesHeaders,
-            }),
-          ),
-        );
-      }
-
-      if (cfg.llmObservabilityEnabled && cfg.llmObservabilityUrl) {
-        spanProcessors.push(
-          new otel.sdkTraceBase.BatchSpanProcessor(
-            new FilteringSpanExporter(
-              new otel.traceExporter.OTLPTraceExporter({
-                httpAgentOptions: collectorAgent("TRACES"),
-                url: cfg.llmObservabilityUrl,
-                headers: cfg.llmObservabilityHeaders,
-              }) as SpanExporterLike,
-              isGenAiSpan,
-              otel.core.ExportResultCode.SUCCESS,
-            ) as never,
-          ),
-        );
-      }
-
-      const provider = new otel.sdkTraceBase.BasicTracerProvider({
-        resource,
-        spanProcessors,
-      });
-
-      // Wire OTel SDK globals so the real API delegates to this provider.
-      // The shim also gets wired separately in bootstrap.ts via getProvider().
-      otel.api.trace.setGlobalTracerProvider(provider);
-
-      const contextManager = new otel.contextAsyncHooks.AsyncLocalStorageContextManager();
-      contextManager.enable();
-
-      const propagator = new otel.core.W3CTraceContextPropagator();
-
-      otel.api.propagation.setGlobalPropagator(propagator);
-      otel.api.context.setGlobalContextManager(contextManager);
-
-      this.sdkProvider = provider;
-      this.propagator = propagator;
-      this.traceApi = {
-        getActiveSpan: () => otel.api.trace.getActiveSpan(),
-        getSpan: (ctx) =>
-          otel.api.trace.getSpan(ctx as Parameters<typeof otel.api.trace.getSpan>[0]),
-        setSpan: (ctx, span) =>
-          otel.api.trace.setSpan(
-            ctx as Parameters<typeof otel.api.trace.setSpan>[0],
-            span as Parameters<typeof otel.api.trace.setSpan>[1],
-          ),
-      };
-      this.contextApi = {
-        active: () => otel.api.context.active(),
-        with: (ctx, fn) =>
-          otel.api.context.with(
-            ctx as Parameters<typeof otel.api.context.with>[0],
-            fn,
-          ),
-      };
+              url: cfg.llmObservabilityUrl,
+              headers: cfg.llmObservabilityHeaders,
+            }) as SpanExporterLike,
+            isGenAiSpan,
+            otel.core.ExportResultCode.SUCCESS,
+          ) as never,
+        ),
+      );
     }
 
-    if (cfg.metricsEnabled) {
-      if (!cfg.metricsUrl) {
-        throw new Error(
-          "OTEL_METRICS_ENABLED=true requires OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
-        );
-      }
+    const provider = new otel.sdkTraceBase.BasicTracerProvider({
+      resource,
+      spanProcessors,
+    });
 
-      const metricReader = new otel.sdkMetrics.PeriodicExportingMetricReader({
-        exporter: new otel.metricsExporter.OTLPMetricExporter({
-          httpAgentOptions: collectorAgent("METRICS"),
-          url: cfg.metricsUrl,
-          headers: cfg.metricsHeaders,
-          temporalityPreference: metricTemporalityPreference(
-            otel,
-            cfg.metricsTemporalityPreference,
-          ),
-        }),
-        exportIntervalMillis: cfg.metricsExportIntervalMillis,
-      });
+    // Wire OTel SDK globals so the real API delegates to this provider.
+    // The shim also gets wired separately in bootstrap.ts via getProvider().
+    otel.api.trace.setGlobalTracerProvider(provider);
 
-      // Each cumulative exporter has its own running totals. Keep its stream distinct.
-      const instanceId = cfg.metricsServiceInstanceId ??
-        (cfg.metricsTemporalityPreference === "cumulative" ? crypto.randomUUID() : undefined);
-      this.meterProvider = new otel.sdkMetrics.MeterProvider({
-        resource: instanceId
-          ? resource.merge(
-            otel.resources.resourceFromAttributes({ "service.instance.id": instanceId }),
-          )
-          : resource,
-        readers: [metricReader],
-      });
-      otel.api.metrics.setGlobalMeterProvider(this.meterProvider);
-      this.metricsApi = otel.api.metrics;
+    const contextManager = new otel.contextAsyncHooks.AsyncLocalStorageContextManager();
+    contextManager.enable();
+
+    const propagator = new otel.core.W3CTraceContextPropagator();
+
+    otel.api.propagation.setGlobalPropagator(propagator);
+    otel.api.context.setGlobalContextManager(contextManager);
+
+    this.sdkProvider = provider;
+    this.propagator = propagator;
+    this.traceApi = {
+      getActiveSpan: () => otel.api.trace.getActiveSpan(),
+      getSpan: (ctx) => otel.api.trace.getSpan(ctx as Parameters<typeof otel.api.trace.getSpan>[0]),
+      setSpan: (ctx, span) =>
+        otel.api.trace.setSpan(
+          ctx as Parameters<typeof otel.api.trace.setSpan>[0],
+          span as Parameters<typeof otel.api.trace.setSpan>[1],
+        ),
+    };
+    this.contextApi = {
+      active: () => otel.api.context.active(),
+      with: (ctx, fn) =>
+        otel.api.context.with(
+          ctx as Parameters<typeof otel.api.context.with>[0],
+          fn,
+        ),
+    };
+  }
+
+  private startMetrics(
+    otel: OpenTelemetryRuntime,
+    resource: OtelResource,
+    cfg: ResolvedOtlpExtensionConfig,
+  ): void {
+    if (!cfg.metricsUrl) {
+      throw new Error(
+        "OTEL_METRICS_ENABLED=true requires OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+      );
     }
 
-    if (cfg.logsEnabled) {
-      if (!cfg.logsUrl) {
-        throw new Error(
-          "OTEL_LOGS_ENABLED=true requires OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
-        );
-      }
+    const metricReader = new otel.sdkMetrics.PeriodicExportingMetricReader({
+      exporter: new otel.metricsExporter.OTLPMetricExporter({
+        httpAgentOptions: collectorAgent("METRICS"),
+        url: cfg.metricsUrl,
+        headers: cfg.metricsHeaders,
+        temporalityPreference: metricTemporalityPreference(
+          otel,
+          cfg.metricsTemporalityPreference,
+        ),
+      }),
+      exportIntervalMillis: cfg.metricsExportIntervalMillis,
+    });
 
-      this.logProvider = new otel.sdkLogs.LoggerProvider({
-        resource,
-        processors: [
-          new otel.sdkLogs.BatchLogRecordProcessor({
-            exporter: new otel.logsExporter.OTLPLogExporter({
-              httpAgentOptions: collectorAgent("LOGS"),
-              url: cfg.logsUrl,
-              headers: cfg.logsHeaders,
-            }),
+    // Each cumulative exporter has its own running totals. Keep its stream distinct.
+    const instanceId = cfg.metricsServiceInstanceId ??
+      (cfg.metricsTemporalityPreference === "cumulative" ? crypto.randomUUID() : undefined);
+    this.meterProvider = new otel.sdkMetrics.MeterProvider({
+      resource: instanceId
+        ? resource.merge(
+          otel.resources.resourceFromAttributes({ "service.instance.id": instanceId }),
+        )
+        : resource,
+      readers: [metricReader],
+    });
+    otel.api.metrics.setGlobalMeterProvider(this.meterProvider);
+    this.metricsApi = otel.api.metrics;
+  }
+
+  private startLogs(
+    otel: OpenTelemetryRuntime,
+    resource: OtelResource,
+    cfg: ResolvedOtlpExtensionConfig,
+  ): void {
+    if (!cfg.logsUrl) {
+      throw new Error(
+        "OTEL_LOGS_ENABLED=true requires OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+      );
+    }
+
+    this.logProvider = new otel.sdkLogs.LoggerProvider({
+      resource,
+      processors: [
+        new otel.sdkLogs.BatchLogRecordProcessor({
+          exporter: new otel.logsExporter.OTLPLogExporter({
+            httpAgentOptions: collectorAgent("LOGS"),
+            url: cfg.logsUrl,
+            headers: cfg.logsHeaders,
           }),
-        ],
-      });
-      otel.apiLogs.logs.setGlobalLoggerProvider(this.logProvider);
-      const otelLogger = otel.apiLogs.logs.getLogger(cfg.serviceName, cfg.serviceVersion);
-      this.logRecordEmitter = (record) => {
-        otelLogger.emit({
-          timestamp: record.timestamp ? new Date(record.timestamp) : new Date(),
-          severityNumber: logSeverityNumber(otel, record.level),
-          severityText: record.level?.toUpperCase() ?? "INFO",
-          body: record.message,
-          attributes: logAttributes(record),
-        });
-      };
+        }),
+      ],
+    });
+    otel.apiLogs.logs.setGlobalLoggerProvider(this.logProvider);
+    const otelLogger = otel.apiLogs.logs.getLogger(cfg.serviceName, cfg.serviceVersion);
+    this.logRecordEmitter = (record) => {
       otelLogger.emit({
-        severityNumber: otel.apiLogs.SeverityNumber.INFO,
-        severityText: "INFO",
-        body: "OpenTelemetry log export initialized",
-        attributes: {
-          "service.name": cfg.serviceName,
-          "service.version": cfg.serviceVersion,
-          "deployment.environment.name": cfg.deploymentEnvironment,
-          service: cfg.serviceName,
-          version: cfg.serviceVersion,
-          env: cfg.deploymentEnvironment,
-        },
+        timestamp: record.timestamp ? new Date(record.timestamp) : new Date(),
+        severityNumber: logSeverityNumber(otel, record.level),
+        severityText: record.level?.toUpperCase() ?? "INFO",
+        body: record.message,
+        attributes: logAttributes(record),
       });
-    }
+    };
+    otelLogger.emit({
+      severityNumber: otel.apiLogs.SeverityNumber.INFO,
+      severityText: "INFO",
+      body: "OpenTelemetry log export initialized",
+      attributes: {
+        "service.name": cfg.serviceName,
+        "service.version": cfg.serviceVersion,
+        "deployment.environment.name": cfg.deploymentEnvironment,
+        service: cfg.serviceName,
+        version: cfg.serviceVersion,
+        env: cfg.deploymentEnvironment,
+      },
+    });
   }
 
   // eslint-disable-next-line require-await
