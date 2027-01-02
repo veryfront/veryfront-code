@@ -1680,6 +1680,11 @@ async function* mapReadableStream(
   const reader = stream.getReader();
   let completed = false;
   let cleanupContinuesInBackground = false;
+  let writing = false;
+  const activity = (active: boolean) => ({
+    type: "data-veryfront.tool_input_activity",
+    data: { active },
+  });
 
   const cancel = () => {
     if (cleanupContinuesInBackground) return;
@@ -1693,20 +1698,28 @@ async function* mapReadableStream(
       const part = await reader.read();
       if (part.done) {
         completed = true;
+        if (writing) yield activity(false);
         return;
       }
       const value = materializeProviderStreamPart(part.value) as RuntimeStreamPart;
       const rejection = checkInput?.(value);
+      if (rejection && value.type !== "finish") cancel();
+      // Announce only the aggregate state. Tool identities and arguments remain provisional.
+      const active = !rejection && checkInput?.isWriting() === true;
+      if (writing !== active) {
+        writing = active;
+        yield activity(active);
+      }
       if (!rejection) {
         yield value;
         continue;
       }
-      if (value.type !== "finish") cancel();
       yield* rejection;
       if (cleanupContinuesInBackground) return;
     }
   } catch (error) {
     cancel();
+    if (writing) yield activity(false);
     yield* recoverProviderTruncation(error, checkInput);
   } finally {
     if (!cleanupContinuesInBackground) {

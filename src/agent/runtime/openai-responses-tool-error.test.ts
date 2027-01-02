@@ -132,6 +132,18 @@ function recoveryFixture(args: string, options: {
   return { runtime, lookup, assertReplay, writes };
 }
 
+function assertActivity(body: string) {
+  const events = body.split("\n").filter((line) =>
+    line.includes("data-veryfront.tool_input_activity")
+  );
+  assertEquals(events.map((line) => JSON.parse(line.slice(6))), [
+    { type: "data-veryfront.tool_input_activity", data: { active: true } },
+    { type: "data-veryfront.tool_input_activity", data: { active: false } },
+  ]);
+  assert(body.indexOf(events[0]!) < body.indexOf('"type":"tool-input-start"'));
+  assert(body.indexOf(events[1]!) < body.indexOf("Recovered."));
+}
+
 describe("OpenAI Responses tool recovery", () => {
   for (const mode of ["legacy", "shadow", "active"] as const) {
     it(`${mode} recovers from length-truncated arguments and keeps usage`, async () => {
@@ -165,6 +177,7 @@ describe("OpenAI Responses tool recovery", () => {
       assertEquals(usage[0], 16384);
       assert(!body.includes("never replay"));
       assertReplay("smaller");
+      assertActivity(body);
     });
 
     it(`${mode} cancels a runaway argument without aborting the next step`, async () => {
@@ -204,6 +217,7 @@ describe("OpenAI Responses tool recovery", () => {
       assert(body.includes("Recovered."), body.slice(-600));
       assert(!body.includes("xxxxxxxx"));
       assertReplay("smaller");
+      assertActivity(body);
     });
 
     for (const args of ['{"id":', '{}{"id":1}', "[]", ""]) {
@@ -239,6 +253,8 @@ describe("OpenAI Responses tool recovery", () => {
       const body = await new Response(await runtime.stream([], {})).text();
       assertEquals(writes.map((write) => write.length), [size]);
       assertEquals(writes, [content]);
+      if (limit) assertActivity(body);
+      else assert(!body.includes("tool_input_activity"));
       assert(body.includes("Recovered."));
     });
   }

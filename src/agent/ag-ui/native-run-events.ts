@@ -508,6 +508,14 @@ export function buildNativeRunEventFrame(
         value: { approval_id: approvalId, tool_call_id: toolCallId },
       });
     }
+    case "veryfront.tool_input_activity":
+      return typeof record.active === "boolean"
+        ? buildRuntimeEventRecordedEvent({
+          runtime: "veryfront",
+          kind: "tool_input_activity",
+          value: { active: record.active },
+        })
+        : null;
     case "veryfront.runtime_context":
       // The one producer (runtime/index.ts's #streamWithinTurn) always sends
       // the whole AgentRunRuntimeContext snapshot as the chunk's `data`, so
