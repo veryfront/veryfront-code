@@ -1326,7 +1326,8 @@ export class AgentRuntime {
       context,
       abortSignal,
       transactionalAdmission,
-      (...args) => this.prepareTurnMessages(...args),
+      (messages, turnContext, signal, admission) =>
+        this.prepareTurnMessages(messages, turnContext, signal, admission),
     );
   }
 
