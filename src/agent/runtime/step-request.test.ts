@@ -88,7 +88,7 @@ describe("runtime step request", () => {
       description: "Look up a value",
       parameters: {
         type: "object" as const,
-        properties: { id: { type: "string", default: "private-default" } },
+        properties: { id: { type: "string" as const, default: "private-default" } },
         required: ["id"],
       },
     }));
