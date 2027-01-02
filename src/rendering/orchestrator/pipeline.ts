@@ -1563,8 +1563,10 @@ export class RenderPipeline {
       };
       // A try starts a missing worker and leaves the page to the host, which then
       // loads it beside the data, as it does without a try.
+      const isWorkerStarted = async () =>
+        await awaitAbortable(this.isTrialWorkerStarted(pageInfo, options), options.abortSignal);
       const needsHost = !isolatedRender &&
-        (!trial || trial.isUnlikely || !await this.isTrialWorkerStarted(pageInfo, options));
+        (!trial || trial.isUnlikely || !await isWorkerStarted());
       const earlyPreload = needsHost ? preloadOnHost() : undefined;
       // Nobody awaits it when the worker answers after all.
       if (trial) earlyPreload?.page.catch(() => {});

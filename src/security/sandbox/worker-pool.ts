@@ -4192,6 +4192,14 @@ function getHostPoolLimits(maxPoolSize: number): Partial<WorkerPoolLimitConfig> 
 /** Lazy singleton — created on first use when isolation is enabled */
 let _pool: WorkerPool | null = null;
 
+/**
+ * Whether a provisional render will probably find its worker started. Asking
+ * creates no pool, whose timers would keep running.
+ */
+export function isProvisionalWorkerStarted(callerId: string): boolean {
+  return _pool?.hasStartedWorkerForProvisional(callerId) === true;
+}
+
 export function getWorkerPool(): WorkerPool {
   if (!_pool) {
     const maxPoolSize = getHostEnvInteger(

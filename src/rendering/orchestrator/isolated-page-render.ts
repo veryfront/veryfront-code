@@ -50,7 +50,10 @@ import {
   type PageMetadataContext,
   readIsolatedPageMetadata,
 } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
-import { getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  getWorkerPool,
+  isProvisionalWorkerStarted,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import type { GiveWay } from "../spare-build.ts";
 import type { ProvisionalRender } from "#veryfront/security/sandbox/provisional-render.ts";
 import { collectHeadFromWorkerRegistrations } from "#veryfront/react/head-collector.ts";
@@ -433,7 +436,7 @@ export async function isPageWorkerStarted(
     { modulePath, projectDir, workerScope, sourceGeneration },
     "ssr",
   );
-  return getWorkerPool().hasStartedWorkerForProvisional(workerId);
+  return isProvisionalWorkerStarted(workerId);
 }
 
 /**
