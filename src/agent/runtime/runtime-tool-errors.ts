@@ -1,3 +1,6 @@
+import { readToolResultOwnDataProperty } from "#veryfront/tool/result.ts";
+import type { RuntimeStreamPart } from "./runtime-tool-types.ts";
+
 const INVALID_TOOL_INPUT_ERROR_NAME = "AI_InvalidToolInputError";
 const NO_SUCH_TOOL_ERROR_NAME = "AI_NoSuchToolError";
 
@@ -43,4 +46,15 @@ export function createInvalidToolInputErrorForTest(options: {
     toolInput: options.toolInput,
     toolName: options.toolName,
   });
+}
+
+/** A rejected local call already has a result and must never be dispatched. */
+export function readToolInputRejection(part: RuntimeStreamPart): string | undefined {
+  if (
+    part.type !== "tool-result" || part.providerExecuted !== false ||
+    part.isError !== true || part.preliminary === true
+  ) return undefined;
+  if (readToolResultOwnDataProperty(part.result, "type") !== "invalid-tool-input") return undefined;
+  const error = readToolResultOwnDataProperty(part.result, "error");
+  return typeof error === "string" ? error : undefined;
 }

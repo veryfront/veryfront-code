@@ -1,5 +1,6 @@
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { isDynamicTool } from "#veryfront/agent/runtime/tool-helpers.ts";
+import { readToolInputRejection } from "#veryfront/agent/runtime/runtime-tool-errors.ts";
 import type { RuntimeStreamPart } from "#veryfront/agent/runtime/runtime-tool-types.ts";
 import {
   pickDefinedUsageFields,
@@ -397,6 +398,17 @@ function providerToolTerminalSignals(
     return [];
   }
   const dynamic = resolveDynamic(typed.dynamic, typed.toolName, options);
+  const errorText = readToolInputRejection(typed);
+  if (errorText !== undefined) {
+    const { toolCallId, toolName } = typed;
+    const rejected: StreamSignal = {
+      kind: "protocol",
+      event: { type: "tool_input_rejected", toolCallId, toolName, reason: "malformed", errorText },
+    };
+    if (tool) return [rejected];
+    const start = toolStartSignal({ type: "tool-input-start", id: toolCallId, toolName }, options);
+    return isToolAvailable(toolName, options) ? [start, rejected] : [start];
+  }
   const rawOutput = typed.type === "tool-error"
     ? typed.error
     : (typed.isError ?? typed.error !== undefined)

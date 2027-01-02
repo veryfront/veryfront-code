@@ -6,6 +6,7 @@ import {
   assertRejects,
   assertStrictEquals,
 } from "#veryfront/testing/assert.ts";
+import { EVAL_REPORT_SCHEMA_VERSION } from "./report.ts";
 import { runHostedEval } from "./runner.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import { getVeryfrontCloudBootstrap } from "#veryfront/platform/cloud/resolver.ts";
@@ -17,7 +18,6 @@ import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import {
   compareEvalModelReports,
   datasets,
-  EVAL_REPORT_SCHEMA_VERSION,
   evalAgent,
   evalDataset,
   type EvalMetric,

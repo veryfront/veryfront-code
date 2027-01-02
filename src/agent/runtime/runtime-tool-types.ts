@@ -20,6 +20,8 @@ export interface RuntimeGenerateToolResult {
   toolName: string;
   result: unknown;
   isError?: boolean;
+  /** A rejected local call has no executable input, even for replacement tools. */
+  inputRejected?: true;
   providerExecuted?: boolean;
 }
 

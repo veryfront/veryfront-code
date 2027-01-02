@@ -6,6 +6,52 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: `veryfront/eval` exports only supported eval APIs
+
+Replace imports of the 27 names below before you upgrade. Hosted projects
+can still import them. You can now rely on `isEvalDefinition` to check a
+loaded definition and `summarizeEvalRecords` to recalculate report totals.
+
+- Run `veryfront eval --list` to find eval IDs. In application code, import
+  your definition directly and pass it to `runEval`.
+- Use `runEval` to generate the run ID and dataset metadata. If you call
+  `createEvalReport` directly, supply a unique string for `runId`. You can
+  omit `dataset`. Read the schema version from the report.
+  Read provenance from `report.metadata?.provenance` when available.
+  Use `compareEvalModelReports` for comparison data and format it yourself.
+- Edit definitions in Studio or in the source file. The Studio document
+  types, patch types and schema builders have no public replacement.
+
+Affected exports
+
+- `./eval#createEvalDatasetMetadata export-removed`
+- `./eval#createEvalModelComparisonMarkdown export-removed`
+- `./eval#createEvalRunId export-removed`
+- `./eval#createEvalRunProvenance export-removed`
+- `./eval#createEvalSourceDocument export-removed`
+- `./eval#CreateEvalSourceDocumentOptions export-removed`
+- `./eval#deriveEvalId export-removed`
+- `./eval#DiscoveredEval export-removed`
+- `./eval#discoverEvals export-removed`
+- `./eval#EVAL_REPORT_SCHEMA_VERSION export-removed`
+- `./eval#EvalDiscoveryOptions export-removed`
+- `./eval#EvalDiscoveryResult export-removed`
+- `./eval#EvalEditableField export-removed`
+- `./eval#EvalRun export-removed`
+- `./eval#EvalSourceDocument export-removed`
+- `./eval#EvalSourcePatch export-removed`
+- `./eval#EvalSourceReference export-removed`
+- `./eval#EvalStudioCapability export-removed`
+- `./eval#findEvalById export-removed`
+- `./eval#getEvalEditableFieldSchema export-removed`
+- `./eval#getEvalRunSchema export-removed`
+- `./eval#getEvalSourceDocumentSchema export-removed`
+- `./eval#getEvalSourcePatchSchema export-removed`
+- `./eval#getEvalSourceReferenceSchema export-removed`
+- `./eval#getEvalStudioCapabilitySchema export-removed`
+- `./eval#getEvalTargetKindSchema export-removed`
+- `./eval#resolveEvalRunProvenance export-removed`
+
 ### Added: Agents can limit output per model call
 
 Set `maxStepOutputTokens` in TypeScript or `max-step-output-tokens` in Markdown

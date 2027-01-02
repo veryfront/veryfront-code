@@ -70,101 +70,65 @@ Run through this checklist when reviewing code for performance. Flag items that 
 
 ## Part 2: Benchmarking
 
-### Quick Profiling (No Setup)
+### Start with the harness
+
+Use `deno task perf` for framework work. It measures without the profiler, captures CPU profiles in a separate pass, and compares against a baseline. See [the performance workflow](../../../scripts/perf/README.md) for scenarios and limits. The harness runs only on the Deno version in `.tool-versions`.
 
 ```bash
-# Time a single request
-time curl -s -o /dev/null http://localhost:3000/
-
-# Multiple requests with timing
-for i in {1..10}; do
-  curl -s -o /dev/null -w "%{time_total}\n" http://localhost:3000/
-done | awk '{sum+=$1; count++} END {printf "avg: %.3fs, count: %d\n", sum/count, count}'
-
-# Request with detailed timing breakdown
-curl -w "\n  DNS: %{time_namelookup}s\n  Connect: %{time_connect}s\n  TTFB: %{time_starttransfer}s\n  Total: %{time_total}s\n" -o /dev/null -s http://localhost:3000/
+deno task perf --scenario=http-ssr --label=before --json
+# Make one focused change and run its tests.
+deno task perf --scenario=http-ssr --label=after --baseline=.cache/perf/before/results.json --json
 ```
 
-### Deno Built-in Profiling
+Read `.cache/perf/after/summary.md` first. Open `index.html` for flamegraphs. Keep everything under `.cache/perf/`, which is ignored.
+
+If no scenario reproduces the complaint, fix the reproduction before you optimize. The harness does not cover browser hydration, heap growth, or concurrent load. Use `deno task bench` for the `*.bench.ts` microbenchmarks.
+
+### Change loop
+
+1. State the metric, the target, and the tests that must stay green.
+2. Name the limiter from a profile. Do not infer it from source.
+3. Choose the cheapest fix that meets the target, in this order: remove the work, do it once, do it less often, do it later, do it concurrently, make it cheaper.
+4. Make one change.
+5. Measure again and run the tests.
+6. Keep the change only if the delta exceeds the trial spread and the tests pass. Otherwise revert all of it.
+7. Record each attempt, kept or reverted, in `.cache/perf/decisions.tsv`: hypothesis, before, after, verdict.
+
+### Check the number before you report it
+
+- **Limiter:** Which resource or function bounds the result?
+- **Configuration:** Do both sides use production mode, the same data, and the same cache state?
+- **Plausibility:** Removing work that takes 10% of a run saves at most 10%. Treat a larger gain as a measurement error.
+- **Errors:** Did every request succeed with correct output? Failures are often fast.
+- **Repeatability:** Use at least 5 trials per side. Repeat in reverse order. A delta within the spread is inconclusive.
+- **Relevance:** What share of the full request does this change affect?
+- **Work done:** Did the work run inside the timed region, and was its result used?
+
+### Profile a process directly
+
+Use this when the harness has no matching scenario.
 
 ```bash
-# CPU profile (generates V8 .cpuprofile)
-deno run --allow-all --v8-flags=--prof src/index.ts
-# Then process with: deno run --v8-flags=--prof-process isolate-*.log > profile.txt
+# CPU profile. Writes .cache/perf/manual/*.cpuprofile when the process exits.
+deno run --allow-all --cpu-prof --cpu-prof-dir=.cache/perf/manual <ENTRYPOINT>
 
-# Heap snapshot
-deno run --allow-all --inspect src/index.ts
-# Connect Chrome DevTools to deno inspect URL, take heap snapshot
+# Heap snapshot. Open chrome://inspect, then the Memory tab.
+deno run --allow-all --inspect <ENTRYPOINT>
 ```
 
-### Structured Benchmark (Before/After)
+Load a `.cpuprofile` in Chrome DevTools, or parse its JSON. For a leak, compare snapshots taken before and after repeating the operation, then follow the retainers of the objects that grew. Heap snapshots can contain secrets and customer data. Do not share or commit them.
 
-When measuring an optimization, follow this protocol:
-
-```
-1. BASELINE: Run benchmark on main branch
-2. CHANGE: Apply optimization
-3. MEASURE: Run same benchmark on feature branch
-4. COMPARE: Report delta with confidence
-```
-
-#### Benchmark Script Template
-
-```typescript
-// bench/name.bench.ts
-const WARMUP = 50;
-const ITERATIONS = 500;
-
-async function benchmark(name: string, fn: () => Promise<void> | void): Promise<void> {
-  // Warmup
-  for (let i = 0; i < WARMUP; i++) await fn();
-
-  // Measure
-  const times: number[] = [];
-  for (let i = 0; i < ITERATIONS; i++) {
-    const start = performance.now();
-    await fn();
-    times.push(performance.now() - start);
-  }
-
-  times.sort((a, b) => a - b);
-  const p50 = times[Math.floor(times.length * 0.5)];
-  const p95 = times[Math.floor(times.length * 0.95)];
-  const p99 = times[Math.floor(times.length * 0.99)];
-  const avg = times.reduce((a, b) => a + b, 0) / times.length;
-
-  console.log(`${name}: avg=${avg.toFixed(2)}ms p50=${p50.toFixed(2)}ms p95=${p95.toFixed(2)}ms p99=${p99.toFixed(2)}ms`);
-}
-```
-
-#### Deno Bench (Built-in)
-
-```typescript
-// name.bench.ts — run with: deno bench --allow-all
-Deno.bench("operation name", async () => {
-  // code to benchmark
-});
-
-Deno.bench({
-  name: "operation with setup",
-  fn: async () => { /* measured code */ },
-  group: "feature-name",
-  baseline: true,
-});
-```
-
-### Load Testing
+### Load testing
 
 ```bash
-# Simple load test with hey (install: go install github.com/rakyll/hey@latest)
+# Simple load test with hey
 hey -n 1000 -c 50 http://localhost:3000/
 
-# With wrk (if available)
-wrk -t4 -c100 -d30s http://localhost:3000/
-
-# Watch memory during load test
-watch -n1 'curl -s http://localhost:3000/_vf_internal/health | grep -o "heap[^,]*"'
+# Resident memory in KB during the load test
+while sleep 1; do ps -o rss= -p <SERVER_PID>; done
 ```
+
+Check the status code distribution in the `hey` output before you read the latency.
 
 ### Binary Size Tracking
 

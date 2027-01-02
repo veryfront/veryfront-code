@@ -7,13 +7,8 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import {
-  createEvalSourceDocument,
-  datasets,
-  evalAgent,
-  isEvalDefinition,
-  runEval,
-} from "veryfront/eval";
+import { createEvalSourceDocument } from "#veryfront/eval/studio.ts";
+import { datasets, evalAgent, isEvalDefinition, runEval } from "veryfront/eval";
 import { createAgentServiceEvalAdapter } from "../../../../../src/eval/agent-service.ts";
 import { createEvalDatasetMetadata } from "../../../../../src/eval/report.ts";
 import { getInternalAgentStudioRunContext } from "../../../../../src/internal-agents/run-system-prompt.ts";
