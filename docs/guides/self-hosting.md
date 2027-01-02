@@ -224,9 +224,9 @@ runs the model and the tools. These limits apply:
 - The input, the messages and the response must have a JSON form of at most 10 MiB.
   A message the middleware changes counts as a new message.
 - `context.data` holds the fields a hook receives. Reading another field of the
-  caller, and changing `context.data`, fails the turn with an error. So does copying
-  all of `context.data` while the caller added such a field. A copy leaves out the
-  fields the server sets and does not send, without an error.
+  caller, and changing or replacing `context.data`, fails the turn with an error. So
+  does copying all of `context.data` while the caller added such a field. A copy
+  leaves out the fields the server sets and does not send, without an error.
 - `securityMiddleware` with `input` rules is refused. Use the agent's `security`
   setting, or check `context.input` in your own middleware.
 - The middleware may run for 60 seconds in a turn, with the wait for its worker and

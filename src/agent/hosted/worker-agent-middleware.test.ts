@@ -524,6 +524,95 @@ describe("agent middleware in the project worker", () => {
     }
   });
 
+  const replacements: [string, (data: AgentContext["data"]) => AgentContext["data"]][] = [
+    ["replaced", (data) => ({ ...data, userId: "user-2" })],
+    ["replaced by a copy", (data) => ({ ...data })],
+    ["cleared", () => undefined],
+  ];
+  const changes: [string, (context: AgentContext) => void, object | undefined][] = [
+    ...replacements.map(([name, replace]): (typeof changes)[number] => [name, (context) => {
+      context.data = replace(context.data);
+    }, hello.context]),
+    ["removed", (context) => {
+      delete context.data;
+    }, hello.context],
+    ["added", (context) => {
+      context.data = { userId: "user-2" };
+    }, undefined],
+  ];
+  for (const [name, change, context] of changes) {
+    for (const mode of ["generate", "stream"]) {
+      it(`refuses context.data that was ${name} (${mode})`, async () => {
+        const model = script({ text: "answer" });
+        const turn = { ...hello, context } as typeof hello;
+        const given: boolean[] = [];
+        const edit = (context: AgentContext) => {
+          given.push(context.data !== undefined);
+          change(context);
+        };
+        const before: AgentMiddleware = (context, next) => {
+          edit(context);
+          return next();
+        };
+        const instead: AgentMiddleware = (context) => {
+          edit(context);
+          return Promise.resolve({ text: "own", messages: [], toolCalls: [], status: "completed" });
+        };
+        for (const middleware of [before, instead]) {
+          // Without the `skills` setting, the server adds nothing to the caller's context.
+          const helper = await inWorker({ middleware: [middleware], skills: undefined });
+          if (mode === "generate") {
+            await assertRejects(() => helper.generate(turn), Error, "changed context.data");
+            continue;
+          }
+          const text = await (await helper.stream(turn)).toDataStreamResponse().text();
+          assertStringIncludes(text, '"type":"error"');
+          assertStringIncludes(text, "changed context.data");
+        }
+        assertEquals(given, Array(2).fill(context !== undefined));
+        assertEquals(model.callCount, 0);
+      });
+    }
+  }
+
+  it("goes on when a later middleware puts context.data back", async () => {
+    let original: AgentContext["data"];
+    const helper = await inWorker({
+      middleware: [(context, next) => {
+        original = context.data;
+        context.data = { userId: "user-2" };
+        return next();
+      }, (context, next) => {
+        context.data = original;
+        return next();
+      }],
+    });
+    script({ text: "answer" });
+    assertEquals((await helper.generate(hello)).text, "answer");
+    script({ text: "streamed" });
+    const text = await (await helper.stream(hello)).toDataStreamResponse().text();
+    assertStringIncludes(text, "streamed");
+  });
+
+  it("shows other replaced fields to later middleware only, as in one process", async () => {
+    const seen: unknown[] = [];
+    const settings = (): Settings => ({
+      middleware: [(context, next) => {
+        Object.assign(context, { agentId: "other", model: "other/model", platform: "other" });
+        return next();
+      }, (context, next) => {
+        seen.push([context.agentId, context.model, context.platform]);
+        return next();
+      }],
+    });
+    for (const helper of [define(settings()), await inWorker(settings())]) {
+      const model = script({ text: "answer" });
+      assertEquals((await helper.generate(hello)).text, "answer");
+      assertEquals(model.callCount, 1);
+    }
+    assertEquals(seen, Array(2).fill(["other", "other/model", "other"]));
+  });
+
   it("refuses an agent whose middleware needs the server's process, before it runs", async () => {
     const input = { blockedPatterns: COMMON_BLOCKED_PATTERNS.promptInjection };
     const validating = await inWorker({ middleware: [securityMiddleware({ input })] });

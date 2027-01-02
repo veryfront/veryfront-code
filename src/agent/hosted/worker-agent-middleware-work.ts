@@ -159,7 +159,7 @@ class WorkerTurn {
         detail: `A project worker cannot run this ${VALIDATING_MIDDLEWARE}`,
       });
     }
-    if (isDataChanged(this.#data, this.#given.data)) {
+    if (this.context.data !== this.#data || isDataChanged(this.#data, this.#given.data)) {
       throw NOT_SUPPORTED.create({
         detail: "Agent middleware changed context.data. " +
           "In a project worker such a change cannot reach the run",

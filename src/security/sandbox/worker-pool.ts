@@ -2467,7 +2467,7 @@ export class WorkerPool {
   ): Promise<void> {
     if (entry.activeRequests === 0 || entry.healthCheckInFlight || !guard.startPing()) return;
     entry.healthCheckInFlight = true;
-    let answers = true;
+    let answers: boolean;
     try {
       answers = await entry.worker.isHealthy(HOST_WAIT_WINDOW_MS);
     } catch {
