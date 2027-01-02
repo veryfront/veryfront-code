@@ -231,6 +231,8 @@ defineConfig({
 });
 ```
 
+Projects that `veryfront init` creates from a built-in template start with `rsc` on. In other projects it is off until you set it.
+
 With `experimental.rsc: true`, an App Router server page can render interactive components from modules marked `"use client"`. The server page stays on the server and each client boundary receives JSON-compatible props in the browser. Pass text, HTML elements or other client components as boundary children. If a boundary receives unsupported props or server-owned component children, Veryfront preserves its server-rendered HTML and reports a warning.
 
 Independent roots do not share context from server-owned providers. Place the provider and its consumers in the same client component tree. Server pages beneath a client layout retain the existing whole-page hydration behavior where available. To use a client layout and its context in Preview, use a client page.

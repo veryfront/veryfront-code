@@ -13,7 +13,7 @@ import {
   SOURCE_SNAPSHOT_HEADER,
 } from "veryfront/internal/platform";
 import { join, relative, resolve } from "veryfront/internal/platform/path";
-import { isWithinDirectory, normalizePath } from "veryfront/internal/utils";
+import { isRSCEnabled, isWithinDirectory, normalizePath } from "veryfront/internal/utils";
 import {
   HOSTED_ENVIRONMENT_NAMES,
   isHostedEnvironmentName,
@@ -21,6 +21,7 @@ import {
 } from "veryfront/server";
 import {
   describeReadyReleaseAssetManifestRejection,
+  hasUseClientDirective,
   isSafeBoundedText,
   parseReadyReleaseAssetManifestResponse,
   readUntrustedOwnDataProperty,
@@ -981,12 +982,13 @@ export async function verifyDeployment(
 
 async function getProjectRouteDirectories(
   projectDir: string,
-): Promise<{ app: string; pages: string }> {
+): Promise<{ app: string; pages: string; serverComponents: boolean }> {
   const adapter = await runtime.get();
   const config = await getConfig(projectDir, adapter);
   return {
     app: normalizeConfiguredRouteDirectory(config.directories?.app ?? "app"),
     pages: normalizeConfiguredRouteDirectory(config.directories?.pages ?? "pages"),
+    serverComponents: isRSCEnabled(config),
   };
 }
 
@@ -1066,10 +1068,18 @@ function compareCodeUnits(left: string, right: string): number {
   return 0;
 }
 
-async function collectProjectPageRoutes(projectDir: string): Promise<string[]> {
+interface ProjectPageRoutes {
+  /** Every page route, sorted. */
+  all: string[];
+  /** Routes whose page stays on the server, so their release has no browser modules. */
+  serverOnly: ReadonlySet<string>;
+}
+
+async function collectProjectPageRoutes(projectDir: string): Promise<ProjectPageRoutes> {
   const fs = createFileSystem();
   const directories = await getProjectRouteDirectories(projectDir);
   const routes = new Set<string>();
+  const serverOnly = new Set<string>();
 
   async function walk(rootDir: string, dir: string, routeRoot: "app" | "pages"): Promise<void> {
     let entries;
@@ -1094,7 +1104,14 @@ async function collectProjectPageRoutes(projectDir: string): Promise<string[]> {
         continue;
       }
       const route = routeForPage(`${routeRoot}/${relativePath}`);
-      if (route) routes.add(route);
+      if (!route) continue;
+      routes.add(route);
+      if (
+        directories.serverComponents && routeRoot === "app" &&
+        !hasUseClientDirective(await fs.readTextFile(path), path)
+      ) {
+        serverOnly.add(route);
+      }
     }
   }
 
@@ -1105,13 +1122,14 @@ async function collectProjectPageRoutes(projectDir: string): Promise<string[]> {
     walk(pagesDir, pagesDir, "pages"),
   ]);
 
-  return [...routes].sort(compareCodeUnits);
+  return { all: [...routes].sort(compareCodeUnits), serverOnly };
 }
 
 function assertReadyManifestCoversPageRoutes(
   releaseId: string,
   result: ReleaseAssetManifestResponse,
   expectedRoutes: string[],
+  serverOnlyRoutes: ReadonlySet<string>,
 ): void {
   const manifest = result.manifest;
   if (!manifest) {
@@ -1123,9 +1141,10 @@ function assertReadyManifestCoversPageRoutes(
   const moduleCount = Object.keys(manifest.modules).length;
   const missingRoutes = expectedRoutes.filter((route) => {
     const modules = manifest.routes[route]?.modules;
-    return !modules || modules.length === 0;
+    return !modules || (modules.length === 0 && !serverOnlyRoutes.has(route));
   });
-  if (expectedRoutes.length > 0 && (moduleCount === 0 || missingRoutes.length > 0)) {
+  const needsModules = expectedRoutes.some((route) => !serverOnlyRoutes.has(route));
+  if (missingRoutes.length > 0 || (needsModules && moduleCount === 0)) {
     throw new Error(
       `Release assets for ${releaseId} are ready but do not include browser modules for this app. ${
         missingRoutes.length > 0 ? `Missing routes: ${missingRoutes.join(", ")}. ` : ""
@@ -1217,6 +1236,8 @@ export async function waitForReleaseAssetManifest(
   releaseId: string,
   options: {
     expectedRoutes?: string[];
+    /** Expected routes that may have no browser modules, because their page stays on the server. */
+    serverOnlyRoutes?: ReadonlySet<string>;
     pollIntervalMs?: number;
     timeoutMs?: number;
   } = {},
@@ -1227,6 +1248,7 @@ export async function waitForReleaseAssetManifest(
     options.timeoutMs ?? DEFAULT_RELEASE_ASSET_MANIFEST_TIMEOUT_MS,
   );
   const expectedRoutes = options.expectedRoutes ?? [];
+  const serverOnlyRoutes = options.serverOnlyRoutes ?? new Set<string>();
   const deadline = Date.now() + timeoutMs;
   let lastState = "missing";
   let lastTransientFailure: string | null = null;
@@ -1283,7 +1305,7 @@ export async function waitForReleaseAssetManifest(
             context: { releaseId },
           });
         }
-        assertReadyManifestCoversPageRoutes(releaseId, result, expectedRoutes);
+        assertReadyManifestCoversPageRoutes(releaseId, result, expectedRoutes, serverOnlyRoutes);
         return result;
       }
       if (state === "partial") {
@@ -2537,7 +2559,7 @@ export function createDeployProject(options: {
       // because whether this deploy needs a hosted address at all decides
       // whether an unroutable environment name is fatal to it.
       const expectedPageRoutes = await collectProjectPageRoutes(request.projectDir);
-      const readinessRoute = expectedPageRoutes.find((route) => !route.includes("[")) ?? null;
+      const readinessRoute = expectedPageRoutes.all.find((route) => !route.includes("[")) ?? null;
 
       const environment = await step(observer, "resolve-target", async () => {
         if (!project) project = await controlPlane.getProject(projectApiReference(config));
@@ -2773,7 +2795,8 @@ export function createDeployProject(options: {
 
       await step(observer, "wait-release-assets", async () => {
         await waitForReleaseAssetManifest(controlPlane, project!.slug, release.id, {
-          expectedRoutes: expectedPageRoutes,
+          expectedRoutes: expectedPageRoutes.all,
+          serverOnlyRoutes: expectedPageRoutes.serverOnly,
           pollIntervalMs: polling.assetManifestPollIntervalMs,
           timeoutMs: polling.assetManifestTimeoutMs,
         });
