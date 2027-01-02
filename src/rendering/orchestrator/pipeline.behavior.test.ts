@@ -7,7 +7,14 @@ import {
   assertStrictEquals,
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
-import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import * as React from "react";
+import * as ReactDOMServer from "react-dom/server";
+import {
+  __setServerModuleLoaderForTests,
+  resetReactCache,
+} from "#veryfront/react/compat/ssr-adapter/server-loader.ts";
+import { inFlightHttpFetches } from "#veryfront/transforms/esm/in-flight-manager.ts";
 import { profilePhase } from "#veryfront/observability";
 import {
   getCSSImportReferences,
@@ -211,7 +218,19 @@ function findModuleFailureLog(entries: LogEntry[], path: string): LogEntry | und
 describe("RenderPipeline behavior", () => {
   const originalLogLevel = getHostEnv("LOG_LEVEL");
 
+  beforeEach(() => {
+    resetReactCache();
+    // A render also starts a React download that it does not wait for. Left running, it can
+    // clear a timer in a later test's fake clock, because every fake clock reuses the same ids.
+    __setServerModuleLoaderForTests((_url, label) =>
+      Promise.resolve(label === "React" ? React : ReactDOMServer)
+    );
+  });
+
   afterEach(() => {
+    const unfinishedDownloads = [...inFlightHttpFetches.keys()];
+    __setServerModuleLoaderForTests(null);
+    resetReactCache();
     Deno.env.delete("VERYFRONT_ENABLE_SERVER_TIMING");
     resetRequestProfiles();
     clearReleaseAssetManifestCache();
@@ -220,6 +239,7 @@ describe("RenderPipeline behavior", () => {
     __resetLoggerConfigForTests();
     __resetLogRecordEmitterForTests();
     __resetStaleMdxEsmRecoveryStateForTests();
+    assertEquals(unfinishedDownloads, [], "a test must not leave a module download running");
   });
 
   describe("page and provider preload", () => {
