@@ -53,9 +53,9 @@
  * middleware and, separately, to all other work, so neither side waits for a
  * slot the other holds.
  *
- * When a project has just one slot, an API worker waiting for agent metadata
- * would otherwise wait on itself. The pool shares one extra slot across all
- * such projects for module descriptions requested during route admission.
+ * Cold API routes can occupy every slot while waiting for agent metadata.
+ * All projects share one extra slot for module descriptions requested during
+ * route admission. The usual memory, timeout and queue limits still apply.
  *
  * Runaway work: each request has a wall-time budget (`requestWallTimeMs`).
  * When it is exceeded the pool terminates that project's worker, rejects the
@@ -1557,17 +1557,7 @@ export class WorkerPool {
         new TypeError("A provisional render cannot use host services"),
       );
     }
-    // A cold route cannot release its worker until its hook has run. With a
-    // single slot, allow only its module descriptions to share one separate
-    // slot across the pool. Never run tools or the agent itself in this slot.
-    const discovery = this.config.maxWorkersPerProject === 1 &&
-      request.type === "run-work" && request.kind === "agent" &&
-      options.describesModule && routeAgentDiscovery.getStore();
-    const projectId = discovery
-      ? `${callerId}${DESCRIPTION_KEY_SUFFIX}`
-      : provisional
-      ? `${callerId}${PROVISIONAL_KEY_SUFFIX}`
-      : callerId;
+    const projectId = provisional ? `${callerId}${PROVISIONAL_KEY_SUFFIX}` : callerId;
     const signal = provisional
       ? AbortSignal.any([provisional.signal, ...(options.signal ? [options.signal] : [])])
       : options.signal;
@@ -1589,7 +1579,7 @@ export class WorkerPool {
         const admittedReadPaths = renderer ? [...readPaths, ...renderer.readPaths] : readPaths;
         const projectKey = callerProjectKey ??
           projectKeyOf(callerKey, normalizeReadPaths(readPaths));
-        const kind = discovery ? "agent-description" : workKindOf(request);
+        const kind = workKindOf(request);
         const canRetryCapacity = hasPreparedModule(request);
         let capacityRolloverConsumed = false;
         if (provisional?.options.needsStartedWorker) {
@@ -1636,6 +1626,7 @@ export class WorkerPool {
               signal,
               callBudget,
               provisional !== undefined || options.givesWay === true,
+              options.describesModule,
             );
             if (callBudget !== undefined && admitted instanceof Promise) queuedAt = Date.now();
             // Immediate admission stays synchronous so the worker receives the
@@ -3047,6 +3038,7 @@ export class WorkerPool {
     queueTimeoutMs = this.config.queueTimeoutMs,
     /** For a render that can also run elsewhere: it neither waits nor costs others a worker. */
     provisional = false,
+    describesModule = false,
   ): PoolEntry | Promise<PoolEntry> {
     let waitReason: Error;
     try {
@@ -3066,6 +3058,25 @@ export class WorkerPool {
         provisional,
       );
     } catch (error) {
+      // A cold route holds its worker until its hook finishes. Use the shared
+      // description slot only when regular worker slots are exhausted. No
+      // module ran yet, and calls to tools or agents never take this path.
+      if (
+        kind === "agent" && describesModule && routeAgentDiscovery.getStore() &&
+        error instanceof WorkerPoolLimitError &&
+        (error.reason === "project_worker_limit" || error.reason === "pool_capacity")
+      ) {
+        return this.acquire(
+          workerKey + DESCRIPTION_KEY_SUFFIX,
+          readPaths,
+          renderer,
+          projectKey,
+          "agent-description",
+          signal,
+          queueTimeoutMs,
+          provisional,
+        );
+      }
       if (
         provisional || requiresImmediateWorkerAdmission() ||
         !this.canWaitOut(error, workerKey, kind)

@@ -1765,6 +1765,56 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     await Promise.all([first, second]);
   });
 
+  it("serves queued descriptions while concurrent routes occupy all regular slots", async () => {
+    const controlled = createControlledPool({
+      maxPoolSize: 2,
+      maxWorkersPerProject: 2,
+      maxQueuedRequestsPerProject: 2,
+      queueTimeoutMs: 1000,
+    });
+    pool = controlled.pool;
+    const roots = ["/tmp"];
+    const api = (projectKey: string) =>
+      controlled.pool.execute(projectKey, roots, makeRequest(projectKey), { projectKey });
+    const first = api("a");
+    const second = api("b");
+    const describe = (projectKey: string) =>
+      runWithRouteAgentDiscovery(() =>
+        controlled.pool.execute("work-" + projectKey, roots, {
+          ...makeWorkRequest(projectKey),
+          input: JSON.stringify({ op: "describe-module" }),
+        }, { projectKey, describesModule: true })
+      );
+    const firstDescription = describe("a");
+    const secondDescription = describe("b");
+    assertEquals(controlled.pool.getMetrics().queuedRequests, 1);
+    latestWorker(controlled.workers, "work-a#agent-description").complete("a");
+    await firstDescription;
+    await waitForWorkerGeneration(controlled.workers, "work-b#agent-description", 1);
+    latestWorker(controlled.workers, "work-b#agent-description").complete("b");
+    await secondDescription;
+    latestWorker(controlled.workers, "a").complete("a");
+    latestWorker(controlled.workers, "b").complete("b");
+    await Promise.all([first, second]);
+  });
+
+  it("uses free regular workers for concurrent route discovery", async () => {
+    const controlled = createControlledPool({ maxPoolSize: 4, maxWorkersPerProject: 2 });
+    pool = controlled.pool;
+    const describe = (projectKey: string) =>
+      runWithRouteAgentDiscovery(() =>
+        controlled.pool.execute(projectKey, ["/tmp"], {
+          ...makeWorkRequest(projectKey),
+          input: JSON.stringify({ op: "describe-module" }),
+        }, { projectKey, describesModule: true })
+      );
+    const first = describe("a");
+    const second = describe("b");
+    latestWorker(controlled.workers, "a").complete("a");
+    latestWorker(controlled.workers, "b").complete("b");
+    await Promise.all([first, second]);
+  });
+
   it("keeps slots for the code behind middleware", async () => {
     const controlled = createControlledPool({ maxPoolSize: 1, maxWorkersPerProject: 1 });
     pool = controlled.pool;

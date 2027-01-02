@@ -220,8 +220,8 @@ has middleware. The middleware behaves as it does elsewhere, with these limits:
 
 `WORKER_MAX_PER_PROJECT` and `WORKER_MAX_POOL_SIZE` count middleware workers
 separately from API workers. API routes behind middleware also need
-`WORKER_ISOLATION_API=1`. If either limit is one, the pool can start one
-additional process to describe agent modules while a route waits for them.
+`WORKER_ISOLATION_API=1`. When all regular slots are busy,
+the pool can start one extra process to describe agent modules for waiting routes.
 All projects share this slot. Agent runs and tool calls use the regular limits.
 
 The project worker also runs the project's tasks. A module's tasks are listed
