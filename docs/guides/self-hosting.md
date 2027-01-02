@@ -138,9 +138,13 @@ limits of other results. For example, a schema whose transform returns a `Date`
 fails the run.
 
 A hook receives the request without credentials. Its `context` holds the fields a
-tool receives, not other fields a caller added. Fields that `resolveRuntimeState`
-adds to `context` reach the later hooks and tools of the run. It cannot change the
-fields the server sets, such as `userId` or `projectId`. Return new state instead
+tool receives. It does not hold other fields a caller added, nor the `threadId`,
+`state`, `context` and `forwardedProps` of an AG-UI run. Fields that
+`resolveRuntimeState` adds to `context` reach the later hooks and tools of the run.
+Return them together with the fields it received, as in `{ ...context, plan }`. The
+run fails with an error that names the field when the hook changes or leaves out a
+field the server sets, such as `userId` or `projectId`, or sets one of the AG-UI
+fields that the run already has. Return new state instead
 of changing the messages, the tool result or a value in `context` in place: such a
 change fails the hook. A tool gets a copy of the added fields, so its changes to
 them do not reach the run.

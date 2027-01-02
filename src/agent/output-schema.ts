@@ -31,6 +31,7 @@ import {
   tryCompileJsonSchemaValidator,
 } from "#veryfront/schemas/json-schema.ts";
 import { AGENT_ERROR, getErrorMessage } from "#veryfront/errors";
+import { limitDiagnosticText } from "#veryfront/errors/diagnostic-policy.ts";
 import { UncompilableOutputSchemaValidationError } from "#veryfront/schemas/validation-errors.ts";
 
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
@@ -149,9 +150,17 @@ export function createExternalOutputSchema(
   return schema;
 }
 
+/** Whether the check of this schema runs somewhere else, so that it can end without an answer. */
+export function isCheckedExternally({ declaration }: ResolvedAgentOutputSchema): boolean {
+  return typeof declaration === "object" && declaration !== null &&
+    weakMapRead(externalChecks, declaration) !== undefined;
+}
+
 const mismatchReasons = new WeakMap<object, string>();
 
-function outputMismatch(agentId: string, reason: string): never {
+function outputMismatch(agentId: string, message: string): never {
+  // A schema can name every part of a long answer.
+  const reason = limitDiagnosticText(message);
   const error = AGENT_ERROR.create({
     detail: `Agent "${agentId}" returned output that failed outputSchema validation: ${reason}`,
   });

@@ -78,6 +78,13 @@ export function sanitizeBoundedDiagnosticText(value: unknown): string {
   );
 }
 
+/** Bound a text that an error repeats. One that fits stays as it is. */
+export function limitDiagnosticText(value: string): string {
+  return value.length <= ERROR_DIAGNOSTIC_MAX_LENGTH_CHARS
+    ? value
+    : sanitizeBoundedDiagnosticText(value);
+}
+
 /** Redact and bound a stack while retaining its line structure. */
 export function sanitizeBoundedStackText(value: unknown): string {
   if (typeof value !== "string") return REDACTED;

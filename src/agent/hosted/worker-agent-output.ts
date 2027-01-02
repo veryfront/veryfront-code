@@ -6,6 +6,7 @@
 
 import { createExternalOutputSchema } from "#veryfront/agent/output-schema.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
+import { limitDiagnosticText } from "#veryfront/errors/diagnostic-policy.ts";
 import type { JsonSchema } from "#veryfront/extensions/schema/index.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import type { RunWorkerAgentWork } from "./worker-agent-stand-ins.ts";
@@ -27,6 +28,8 @@ export function createWorkerOutputSchema(
     if (!answer?.success) {
       throw INVALID_ARGUMENT.create({ detail: "Invalid result of the output schema" });
     }
-    return answer.data.success ? { success: true, data: answer.data.data } : answer.data;
+    return answer.data.success
+      ? { success: true, data: answer.data.data }
+      : { success: false, message: limitDiagnosticText(answer.data.message) };
   });
 }

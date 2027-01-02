@@ -12,7 +12,9 @@ import type {
   RuntimeStateRequest,
   ToolExecutionResultRequest,
 } from "#veryfront/agent/types.ts";
+import { tryGetCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { INVALID_ARGUMENT, NOT_SUPPORTED } from "#veryfront/errors";
+import { limitDiagnosticText } from "#veryfront/errors/diagnostic-policy.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import type { WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
@@ -73,6 +75,9 @@ const SERVER_CONTEXT_FIELDS: ReadonlySet<string> = new Set([
   "veryfront_invocation_context",
 ]);
 
+/** Fields of an AG-UI run that do not reach the worker. A run without them leaves the names free. */
+const AG_UI_CONTEXT_FIELDS = ["threadId", "state", "context", "forwardedProps", "agUi"];
+
 const isServerField = (name: string) =>
   SERVER_CONTEXT_FIELDS.has(name) || name.startsWith("__vf") || name.startsWith("__veryfront");
 
@@ -83,6 +88,14 @@ export function readWorkerHookState(
   return (context as { [HOOK_STATE]?: Record<string, JsonValue> } | undefined)?.[HOOK_STATE];
 }
 
+function refuseContextChange(change: "set" | "remove", name: string): never {
+  throw NOT_SUPPORTED.create({
+    detail: `resolveRuntimeState cannot ${change} "${
+      limitDiagnosticText(name)
+    }" of the context in a project worker`,
+  });
+}
+
 /** The run's context with the fields a hook returned. The server's own fields stay as they are. */
 function withHookState(
   context: Record<string, unknown> | undefined,
@@ -91,14 +104,15 @@ function withHookState(
 ): Record<string, unknown> {
   const { skill, state: _state, ...named } = sent ?? {};
   const given: Record<string, unknown> = { ...named, ...skill };
+  for (const [name, value] of Object.entries(given)) {
+    if (value !== undefined && !Object.hasOwn(returned, name)) refuseContextChange("remove", name);
+  }
+  const hidden = AG_UI_CONTEXT_FIELDS.filter((name) => context?.[name] !== undefined);
   const state = new Map<string, JsonValue>();
   for (const [name, value] of Object.entries(returned)) {
+    if (hidden.includes(name)) refuseContextChange("set", name);
     if (!isServerField(name)) state.set(name, value);
-    else if (!isDeepStrictEqual(value, given[name])) {
-      throw NOT_SUPPORTED.create({
-        detail: `resolveRuntimeState cannot set "${name}" of the context in a project worker`,
-      });
-    }
+    else if (!isDeepStrictEqual(value, given[name])) refuseContextChange("set", name);
   }
   return { ...context, [HOOK_STATE]: Object.fromEntries(state) };
 }
@@ -145,7 +159,12 @@ function createRuntimeStateHook(
         context: sent,
       }, {
         signal: readRuntimeStateSignal(received),
-        hostServices: createProjectApiServices(context ?? {}),
+        // The project that a tool call of the run gets.
+        hostServices: createProjectApiServices({
+          ...context,
+          projectId: tryGetCacheKeyContext()?.projectId ??
+            (context as ToolExecutionContext | undefined)?.projectId,
+        }),
       }),
     );
     if (!output.success) {

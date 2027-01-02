@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { agent } from "#veryfront/agent/factory.ts";
+import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
 import type {
   Agent,
@@ -11,17 +12,22 @@ import type {
 } from "#veryfront/agent/types.ts";
 import { clearModelProviders, registerModelProvider } from "#veryfront/provider";
 import type { JsonSchema } from "#veryfront/extensions/schema/index.ts";
+import { deleteEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { JSON_VALUE_MAX_STRING_BYTES } from "#veryfront/schemas/json-value.ts";
 import { tool } from "#veryfront/tool";
 import { generateWithStepSchema } from "#veryfront/workflow/executor/step-output-schema.ts";
+import { StepExecutor } from "#veryfront/workflow/executor/step-executor.ts";
 import {
   assertWorkerAgentSupported,
   loadWorkerAgentModule,
   type RunWorkerAgentWork,
 } from "./worker-agent-stand-ins.ts";
 import { runWorkerAgentWork } from "./worker-agent-work.ts";
-import type { WorkerAgentWorkInput } from "./worker-agent-work-protocol.ts";
+import {
+  AGENT_SANDBOX_REQUEST_SERVICE,
+  type WorkerAgentWorkInput,
+} from "./worker-agent-work-protocol.ts";
 
 const MODEL = "hooks/model";
 
@@ -232,6 +238,101 @@ describe("agent hooks in the project worker", () => {
     });
   }
 
+  for (const name of ["threadId", "state", "context", "forwardedProps"]) {
+    it(`does not let a hook replace the ${name} of a run`, async () => {
+      const authored = define({
+        resolveRuntimeState: ({ context }) => ({ context: { ...context, [name]: "other" } }),
+      });
+      const standIn = await loadStandIn(authored);
+      script({ text: "not reached" });
+      await assertRejects(
+        () => standIn.generate({ input: "Go", context: { [name]: "given" } }),
+        Error,
+        `cannot set "${name}"`,
+      );
+      // A run without the field has nothing to replace.
+      script({ text: "done" });
+      assertEquals((await standIn.generate({ input: "Go" })).text, "done");
+    });
+  }
+
+  it("names a field of the run that a hook leaves out", async () => {
+    for (
+      const resolveRuntimeState of [
+        () => ({ context: { plan: 1 } }),
+        ({ context }: RuntimeStateRequest) => {
+          delete context!.userId;
+          return undefined;
+        },
+      ]
+    ) {
+      const standIn = await loadStandIn(define({ resolveRuntimeState }));
+      const model = script({ text: "not reached" });
+      await assertRejects(
+        () => standIn.generate({ input: "Go", context: { userId: "user-1" } }),
+        Error,
+        'cannot remove "userId"',
+      );
+      assertEquals(model.callCount, 0);
+    }
+  });
+
+  it("keeps the error for a long field name short", async () => {
+    const name = `__vf${"a.".repeat(8_000)}`;
+    const standIn = await loadStandIn(
+      define({ resolveRuntimeState: () => ({ context: { [name]: 1 } }) }),
+    );
+    script({ text: "not reached" });
+    const message = await standIn.generate({ input: "Go" }).catch((error) => error.message);
+    assert(message.includes('cannot set "__vf'), message.slice(0, 200));
+    assert(message.length < 4_096, String(message.length));
+  });
+
+  it("lets a hook name the run's project for a sandbox as a tool does", async () => {
+    const answers: Record<string, unknown> = {};
+    const standIn = await loadStandIn(
+      define({ resolveRuntimeState: () => undefined }),
+      [],
+      async (_work, options) => {
+        for (const project of ["own", "other"]) {
+          const answer = await options!.hostServices![AGENT_SANDBOX_REQUEST_SERVICE]!(
+            JSON.stringify({
+              id: crypto.randomUUID(),
+              request: { method: "GET", path: `/sandboxes?project_reference=${project}` },
+            }),
+            { signal: new AbortController().signal },
+          );
+          answers[project] = JSON.parse(answer as string);
+        }
+        return {};
+      },
+    );
+    const api = Deno.serve(
+      { port: 0, hostname: "127.0.0.1", onListen: () => {} },
+      () => Response.json([]),
+    );
+    setEnv("VERYFRONT_API_URL", `http://127.0.0.1:${api.addr.port}`);
+    try {
+      await runWithCacheKeyContext(
+        { projectId: "own", mode: "preview", versionId: "main" },
+        () =>
+          standIn.config.resolveRuntimeState!({
+            agentId: standIn.id,
+            mode: "generate",
+            step: 0,
+            system: "Start.",
+            messages: [],
+            context: { authToken: "run" },
+          }),
+      );
+    } finally {
+      deleteEnv("VERYFRONT_API_URL");
+      await api.shutdown();
+    }
+    assert(JSON.stringify(answers.own).includes('"status":200'), JSON.stringify(answers.own));
+    assert(JSON.stringify(answers.other).includes("sandboxes of its own project"));
+  });
+
   it("keeps the context a hook changes in place", async () => {
     const seenByTool: unknown[] = [];
     const authored = define({
@@ -437,6 +538,76 @@ describe("agent output schemas in the project worker", () => {
       const { error } = await outcome(standIn, '{"total":2}');
       assert(error?.includes("Invalid result of the output schema"), error);
     }
+  });
+
+  it("keeps the error for a long message of the check short", async () => {
+    const message = "a.".repeat(50_000);
+    const authored = define({ outputSchema: getTotalSchema() });
+    const standIn = await loadStandIn(
+      authored,
+      [],
+      () => Promise.resolve({ success: false, message }),
+    );
+    const { error } = await outcome(standIn, '{"total":2}');
+    assert(error?.includes("failed outputSchema validation: a.a."), error?.slice(0, 200));
+    assert(error!.length < 4_096);
+    const { events } = await outcome(standIn, '{"total":2}', "stream");
+    assert(events?.length && events.join("").length < 16_384);
+  });
+
+  it("masks a password before it shortens the message of the check", async () => {
+    const message = `${"x".repeat(2_000)} https://user:${"secret".repeat(50)}@host.test/`;
+    const standIn = await loadStandIn(
+      define({ outputSchema: getTotalSchema() }),
+      [],
+      () => Promise.resolve({ success: false, message }),
+    );
+    const { error } = await outcome(standIn, '{"total":2}');
+    assert(error?.includes("https://user:"), error);
+    assertEquals(error!.includes("secret"), false);
+  });
+
+  it("fails a run at its step limit when the check gives no answer", async () => {
+    const turn = {
+      content: [
+        { type: "text", text: '{"total":2}' },
+        { type: "tool-call", toolCallId: "call-1", toolName: "lookup", input: '{"query":"a"}' },
+      ],
+      finishReason: "tool-calls",
+    } as Parameters<typeof script>[0];
+    const authored = define({ outputSchema: getTotalSchema(), maxSteps: 1 });
+    const answerWith = (check: () => Promise<unknown>) =>
+      loadStandIn(
+        authored,
+        [],
+        (work) => work.op === "check-output" ? check() : Promise.resolve({ result: "found" }),
+      );
+    const runStep = (target: Agent) => {
+      script(turn);
+      return new StepExecutor({
+        agentRegistry: { get: () => target, has: () => true } as never,
+      }).execute(
+        { id: "total", config: { type: "step", agent: target.id, input: "Go" } } as never,
+        { input: "Go" },
+      );
+    };
+
+    const lost = await answerWith(() => Promise.reject(new Error("The process ended")));
+    script(turn);
+    await assertRejects(() => lost.generate({ input: "Go" }), Error, "The process ended");
+    script(turn);
+    const body = await (await lost.stream({ input: "Go" })).toDataStreamResponse().text();
+    assertEquals(body.includes("message-finish"), false);
+    const step = await runStep(lost);
+    assertEquals(step.success, false);
+    assert(step.error?.includes("The process ended"), step.error);
+
+    // An answer that refuses the output keeps the partial result.
+    const refused = await answerWith(() => Promise.resolve({ success: false, message: "no" }));
+    script(turn);
+    const { metadata, text } = await refused.generate({ input: "Go" });
+    assertEquals(text, '{"total":2}');
+    assert(String(metadata?.outputSchemaError).includes("validation: no"));
   });
 
   it("uses the schema of a workflow step instead of the agent's own", async () => {

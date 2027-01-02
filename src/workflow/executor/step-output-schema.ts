@@ -47,8 +47,8 @@ function replyError({ nodeId, agentId }: StepSchema, reason: string): Error {
 class StepReplyChecker {
   /** The schema to send along with the request. */
   readonly requested: AgentOutputSchema;
-  // The agent runtime can record a failed check instead of throwing it, as it does at its step
-  // limit. A check that got no answer must still end the step as an interrupted call.
+  // An agent object or middleware can swallow a failed check. A check that got no answer must
+  // still end the step as an interrupted call.
   #unanswered?: { error: unknown };
 
   constructor(private readonly step: StepSchema) {
