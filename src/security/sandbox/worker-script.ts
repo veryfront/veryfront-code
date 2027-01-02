@@ -64,8 +64,6 @@ import {
   MAX_WORKER_HOST_CALL_NAME_CHARS,
   MAX_WORKER_REQUEST_ID_CHARS,
   MAX_WORKER_ROUTE_STREAM_FRAME_BYTES,
-  MAX_WORKER_SSR_CHUNK_BYTES,
-  MAX_WORKER_SSR_OUTPUT_BYTES,
   MAX_WORKER_SSR_OUTPUT_CHUNKS,
   PAGES_FILE_SERVICE,
 } from "./worker-types.ts";
@@ -190,6 +188,15 @@ import {
 } from "./worker-route-data-request.ts";
 
 import { snapshotRunWorkRequest } from "./worker-work-request.ts";
+import {
+  consumeSSRByteStream,
+  copyTightSSRFrame,
+  type FixedUint8View,
+  frameBuffer,
+  inspectFixedUint8View,
+  WORKER_SSR_OUTPUT_BYTE_LIMIT_ERROR,
+  WORKER_SSR_OUTPUT_CHUNK_LIMIT_ERROR,
+} from "./worker-stream-frames.ts";
 import { initializeIsolatedSsrRenderer } from "./worker-ssr-renderer.ts";
 
 import { serializeError } from "./worker-error-serialization.ts";
@@ -218,7 +225,6 @@ const eventCurrentTargetGetter = getOwnPropertyDescriptor(Event.prototype, "curr
 const eventIsTrustedGetter = getOwnPropertyDescriptor(Event.prototype, "isTrusted")?.get;
 const eventPreventDefault = Event.prototype.preventDefault;
 const messageEventDataGetter = getOwnPropertyDescriptor(MessageEvent.prototype, "data")?.get;
-const getPrototypeOf = Object.getPrototypeOf;
 const objectEntries = Object.entries;
 const isArray = Array.isArray;
 const NativeDate = Date;
@@ -240,26 +246,6 @@ const NativeTypeError = TypeError;
 const NativeUint8Array = Uint8Array;
 const NativeURL = URL;
 const NativeURLSearchParams = URLSearchParams;
-const uint8ArrayPrototype = NativeUint8Array.prototype;
-const typedArrayPrototype = getPrototypeOf(uint8ArrayPrototype);
-const typedArrayBufferGetter = typedArrayPrototype
-  ? getOwnPropertyDescriptor(typedArrayPrototype, "buffer")?.get
-  : undefined;
-const typedArrayByteLengthGetter = typedArrayPrototype
-  ? getOwnPropertyDescriptor(typedArrayPrototype, "byteLength")?.get
-  : undefined;
-const typedArrayByteOffsetGetter = typedArrayPrototype
-  ? getOwnPropertyDescriptor(typedArrayPrototype, "byteOffset")?.get
-  : undefined;
-const arrayBufferPrototype = ArrayBuffer.prototype;
-const arrayBufferByteLengthGetter = getOwnPropertyDescriptor(
-  arrayBufferPrototype,
-  "byteLength",
-)?.get;
-const arrayBufferResizableGetter = getOwnPropertyDescriptor(
-  arrayBufferPrototype,
-  "resizable",
-)?.get;
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
 const decodeText = TextDecoder.prototype.decode;
 const setBytes = NativeUint8Array.prototype.set;
@@ -675,13 +661,6 @@ async function serializeResponse(
 // ---------------------------------------------------------------------------
 // SSR Stream Credits
 // ---------------------------------------------------------------------------
-
-const WORKER_SSR_OUTPUT_BYTE_LIMIT_ERROR = new NativeError(
-  "Isolated SSR output exceeded its byte boundary",
-);
-const WORKER_SSR_OUTPUT_CHUNK_LIMIT_ERROR = new NativeError(
-  "Isolated SSR output exceeded its chunk boundary",
-);
 
 function closeForSSRProtocolViolation(): void {
   try {
@@ -1222,105 +1201,6 @@ async function handleRenderSSR(
   );
 }
 
-interface FixedUint8View {
-  readonly buffer: ArrayBuffer;
-  readonly byteOffset: number;
-  readonly byteLength: number;
-}
-
-function inspectFixedUint8View(value: unknown): FixedUint8View {
-  if (
-    value === null ||
-    typeof value !== "object" ||
-    isProxy(value) ||
-    getPrototypeOf(value) !== uint8ArrayPrototype ||
-    !typedArrayBufferGetter ||
-    !typedArrayByteLengthGetter ||
-    !typedArrayByteOffsetGetter ||
-    !arrayBufferByteLengthGetter
-  ) {
-    throw new NativeTypeError("SSR renderer emitted a non-native byte chunk");
-  }
-
-  const buffer = apply(typedArrayBufferGetter, value, []) as unknown;
-  if (
-    buffer === null ||
-    typeof buffer !== "object" ||
-    getPrototypeOf(buffer) !== arrayBufferPrototype
-  ) {
-    throw new NativeTypeError("SSR renderer emitted a shared byte chunk");
-  }
-  if (
-    arrayBufferResizableGetter &&
-    apply(arrayBufferResizableGetter, buffer, []) === true
-  ) {
-    throw new NativeTypeError("SSR renderer emitted a resizable byte chunk");
-  }
-
-  const byteOffset = apply(typedArrayByteOffsetGetter, value, []) as number;
-  const byteLength = apply(typedArrayByteLengthGetter, value, []) as number;
-  const bufferByteLength = apply(arrayBufferByteLengthGetter, buffer, []) as number;
-  if (
-    !numberIsSafeInteger(byteOffset) ||
-    !numberIsSafeInteger(byteLength) ||
-    byteOffset < 0 ||
-    byteLength < 0 ||
-    byteOffset > bufferByteLength ||
-    byteLength > bufferByteLength - byteOffset
-  ) {
-    throw new NativeTypeError("SSR renderer emitted an invalid byte view");
-  }
-  return {
-    buffer: buffer as ArrayBuffer,
-    byteOffset,
-    byteLength,
-  };
-}
-
-function copyTightSSRFrame(
-  source: FixedUint8View,
-  relativeOffset: number,
-  byteLength: number,
-): Uint8Array {
-  if (
-    byteLength <= 0 ||
-    byteLength > MAX_WORKER_SSR_CHUNK_BYTES ||
-    relativeOffset < 0 ||
-    relativeOffset > source.byteLength ||
-    byteLength > source.byteLength - relativeOffset
-  ) {
-    throw new NativeTypeError("Invalid isolated SSR frame slice");
-  }
-  const sourceSlice = new NativeUint8Array(
-    source.buffer,
-    source.byteOffset + relativeOffset,
-    byteLength,
-  );
-  const frame = new NativeUint8Array(byteLength);
-  apply(setBytes, frame, [sourceSlice]);
-
-  const frameBuffer = typedArrayBufferGetter
-    ? apply(typedArrayBufferGetter, frame, []) as ArrayBuffer
-    : undefined;
-  const frameOffset = typedArrayByteOffsetGetter
-    ? apply(typedArrayByteOffsetGetter, frame, []) as number
-    : -1;
-  const frameBufferBytes = frameBuffer && arrayBufferByteLengthGetter
-    ? apply(arrayBufferByteLengthGetter, frameBuffer, []) as number
-    : -1;
-  if (
-    !frameBuffer ||
-    getPrototypeOf(frameBuffer) !== arrayBufferPrototype ||
-    frameOffset !== 0 ||
-    frameBufferBytes !== byteLength ||
-    (arrayBufferResizableGetter &&
-      apply(arrayBufferResizableGetter, frameBuffer, []) === true)
-  ) {
-    throw new NativeError("Unable to allocate a fixed isolated SSR frame");
-  }
-  return frame;
-}
-
 async function sendStreamFrame(
   execution: SSRExecutionContext,
   frame: Uint8Array,
@@ -1329,7 +1209,7 @@ async function sendStreamFrame(
   const nextSequence = sequence + 1;
   const credit = waitForStreamCredit(execution, nextSequence);
   try {
-    const buffer = apply(typedArrayBufferGetter!, frame, []) as ArrayBuffer;
+    const buffer = frameBuffer(frame);
     const message: WorkerStreamFrame = {
       type: "stream-frame",
       id: execution.id,
@@ -1345,85 +1225,6 @@ async function sendStreamFrame(
     throw error;
   }
   await credit;
-}
-
-/**
- * Bound framework-owned SSR retention after the renderer yields each source chunk.
- *
- * This worker shares a process with the renderer and project code. Either may
- * therefore allocate a large value before the framework can observe,
- * split, account, cancel, or release it. A hard pre-allocation memory boundary
- * requires process/container isolation rather than a same-process Worker.
- */
-async function consumeSSRByteStream(
-  stream: ReadableStream<Uint8Array>,
-  onFrame: (frame: Uint8Array) => Promise<void> | void,
-): Promise<number> {
-  const reader = apply(
-    readableStreamGetReader,
-    stream,
-    [],
-  ) as ReadableStreamDefaultReader<Uint8Array>;
-  let completed = false;
-  let outputBytes = 0;
-  let outputFrames = 0;
-  let sourceChunks = 0;
-
-  try {
-    while (true) {
-      const { done, value } = await apply(
-        readableStreamReaderRead,
-        reader,
-        [],
-      ) as ReadableStreamReadResult<Uint8Array>;
-      if (done) {
-        completed = true;
-        return outputBytes;
-      }
-
-      sourceChunks += 1;
-      if (sourceChunks > MAX_WORKER_SSR_OUTPUT_CHUNKS) {
-        throw WORKER_SSR_OUTPUT_CHUNK_LIMIT_ERROR;
-      }
-      const source = inspectFixedUint8View(value);
-      if (source.byteLength > MAX_WORKER_SSR_OUTPUT_BYTES - outputBytes) {
-        throw WORKER_SSR_OUTPUT_BYTE_LIMIT_ERROR;
-      }
-      outputBytes += source.byteLength;
-
-      let offset = 0;
-      while (offset < source.byteLength) {
-        outputFrames += 1;
-        if (outputFrames > MAX_WORKER_SSR_OUTPUT_CHUNKS) {
-          throw WORKER_SSR_OUTPUT_CHUNK_LIMIT_ERROR;
-        }
-        const frameBytes = Math.min(
-          MAX_WORKER_SSR_CHUNK_BYTES,
-          source.byteLength - offset,
-        );
-        const frame = copyTightSSRFrame(source, offset, frameBytes);
-        await onFrame(frame);
-        offset += frameBytes;
-      }
-    }
-  } finally {
-    if (!completed) {
-      try {
-        await (apply(
-          readableStreamReaderCancel,
-          reader,
-          ["Isolated SSR rendering stopped"],
-        ) as Promise<void>);
-      } catch {
-        // The worker request failure remains authoritative.
-      }
-    }
-    try {
-      apply(readableStreamReaderReleaseLock, reader, []);
-    } catch {
-      // The worker request failure remains authoritative.
-    }
-  }
 }
 
 /**
@@ -1824,7 +1625,7 @@ async function sendRouteStreamChunk(
       chunk: frame,
     };
     state.sequence += 1;
-    sendControlMessage(message, [apply(typedArrayBufferGetter!, frame, []) as ArrayBuffer]);
+    sendControlMessage(message, [frameBuffer(frame)]);
     offset += frameBytes;
   }
 }
