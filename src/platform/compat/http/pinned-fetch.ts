@@ -1355,6 +1355,9 @@ export async function fetchWithPinnedAddresses(
         // destroy the request before anything is written if a member changed.
         request.once("socket", (socket: Socket) => {
           activeSocket = socket;
+          // An early response can detach node:http's listener before the
+          // pending upload fails. This socket belongs to just this attempt.
+          socket.on("error", rejectBeforeResponse);
           try {
             assertNodeRequestMembersUnchanged(intrinsics);
             lockCredentialSocketInstance(intrinsics, socket);
