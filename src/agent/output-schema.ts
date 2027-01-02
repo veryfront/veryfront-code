@@ -101,6 +101,11 @@ export function outputSchemaCacheKey(context?: Record<string, unknown>): string 
   return context ? weakMapRead(contextSchemaKeys, context) ?? "" : "";
 }
 
+/** Give a copy of a middleware context the schema partition of the original. */
+export function setOutputSchemaCacheKey(context: Record<string, unknown>, key: string): void {
+  weakMapWrite(contextSchemaKeys, context, key);
+}
+
 const OUTPUT_SCHEMA_PARSER = Symbol("veryfront.agent.outputSchemaParser");
 
 type OutputSchemaParserHost = {

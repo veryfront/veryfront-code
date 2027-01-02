@@ -73,6 +73,8 @@ export interface ProjectWorkOptions
   describes?: boolean;
   /** Stop this invocation's private worker before returning, including after cancellation. */
   disposable?: boolean;
+  /** Run as this kind of work instead, in workers that the module's other work does not use. */
+  kind?: ProjectWorkKind;
   /** Always use a private worker without a general network broker. */
   offline?: boolean;
 }
@@ -189,7 +191,10 @@ export async function prepareProjectWork(
     config: ctx.config ?? undefined,
   });
 
-  return async (input, { timeoutMs, describes = false, disposable = false, ...options }) => {
+  return async (
+    input,
+    { timeoutMs, describes = false, disposable = false, kind: ownKind, ...options },
+  ) => {
     // Middleware decides about a visitor, as a route does. A run selects its own environment.
     if (kind === "middleware" && isProjectEnvUnavailable(getProjectEnvSnapshot())) {
       throw PROJECT_EXECUTION_UNAVAILABLE.create({
@@ -200,7 +205,12 @@ export async function prepareProjectWork(
       await snapshotWorkerContext(describes);
     const identity = snapshotWorkerGenerationIdentity(
       scopeId,
-      JSON.stringify([describes, environment.environmentId ?? null, generation]),
+      JSON.stringify([
+        describes,
+        environment.environmentId ?? null,
+        generation,
+        ...(ownKind === undefined ? [] : [ownKind]),
+      ]),
     );
     if (!identity) throw UNKNOWN_ERROR.create({ detail: "The project worker has no identity" });
     const { workerId } = await resolveWorkerGeneration("work", identity);
@@ -211,7 +221,7 @@ export async function prepareProjectWork(
     const response = await execute(workerId, [projectDir], {
       type: "run-work",
       id: crypto.randomUUID(),
-      kind,
+      kind: ownKind ?? kind,
       module,
       input: JSON.stringify(input),
       timeoutMs,

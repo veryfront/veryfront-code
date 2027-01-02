@@ -227,10 +227,12 @@ import {
 import { MiddlewareChain } from "../middleware/chain.ts";
 import { runProjectAgentCode, runWithConsoleRun } from "./project-console.ts";
 import {
+  bindTurnControl,
   getTurnInputValidator,
   getTurnMessageProjectionValidator,
   getTurnMessageValidator,
   getTurnProviderRequestValidator,
+  isTurnStopped,
   markStatefulTurn,
 } from "#veryfront/agent/middleware/turn-validation.ts";
 import { tryGetCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
@@ -1625,6 +1627,12 @@ export class AgentRuntime {
         };
 
         bindOutputSchemaCacheKey(agentContext, outputSchema);
+        bindTurnControl(agentContext, {
+          signal: callerSignal,
+          outputSchema,
+          controller: terminalControl.controller,
+          storeInput: () => turnPersistence.persist(),
+        });
 
         // Persist only after the middleware chain accepted this turn. Committing
         // to memory first would store a rejected (hostile) message, and the next
@@ -1800,13 +1808,17 @@ export class AgentRuntime {
     const callerAbortSignal = abortSignal;
     const callerSignal = eitherSignal(readSignal(context), callerAbortSignal);
     let streamSignal: AbortSignal | undefined;
+    let userSignal = callerSignal;
     // A tool that ended the run also ends the stream's signal, and its answer is still checked.
+    // So is the answer of middleware that did not wait for the model.
     const outputSchema = this.resolveOutputSchema(
       options?.outputSchema,
-      () =>
-        streamSignal === undefined || isTerminalRunControlError(streamSignal.reason)
+      () => {
+        if (isTurnStopped(streamSignal)) return userSignal;
+        return streamSignal === undefined || isTerminalRunControlError(streamSignal.reason)
           ? callerSignal
-          : streamSignal,
+          : streamSignal;
+      },
     );
     const terminalControl = createTerminalRunControl(
       context,
@@ -1843,6 +1855,9 @@ export class AgentRuntime {
       const streamAbortSignal = abortScope.signal;
       const contextSignal = readSignal(context);
       streamSignal = eitherSignal(contextSignal, streamAbortSignal);
+      // The stream's own signal stays as it is once a tool ended the run, so a later stop needs this one.
+      const streamCancel = new AbortController();
+      userSignal = eitherSignal(callerSignal, streamCancel.signal);
       const streamCacheCtx = tryGetCacheKeyContext();
       // The caller's own terminal associations, when it has any, win over
       // this invocation's, as its other fields do.
@@ -1900,6 +1915,12 @@ export class AgentRuntime {
         platform: detectPlatform(),
       };
       bindOutputSchemaCacheKey(agentContext, outputSchema);
+      bindTurnControl(agentContext, {
+        signal: userSignal,
+        outputSchema,
+        controller: terminalControl.controller,
+        storeInput: () => turnPersistence.persist(),
+      });
       const chain = new MiddlewareChain(this.config.middleware);
 
       // Persist only after the middleware chain accepted this turn, so a
@@ -1951,6 +1972,9 @@ export class AgentRuntime {
           lifetime.producerStarted = true;
           let streamedResponseText = "";
           let terminalCompleted = false;
+          // Middleware that ended the model and the tools has not cancelled the turn.
+          const readTurnSignal = () =>
+            isTurnStopped(streamAbortSignal) ? userSignal : streamAbortSignal;
           try {
             throwIfAborted(streamAbortSignal);
             this.status = "streaming";
@@ -2093,9 +2117,9 @@ export class AgentRuntime {
             await turnPersistence.commit();
             response = await turnPersistence.captureSlots(
               response,
-              terminalCompleted ? callerSignal : streamAbortSignal,
+              terminalCompleted ? callerSignal : readTurnSignal(),
             );
-            throwIfAborted(terminalCompleted ? callerAbortSignal : streamAbortSignal);
+            throwIfAborted(terminalCompleted ? callerAbortSignal : readTurnSignal());
             if (
               response.text.length > 0 &&
               (terminalCompleted || streamedResponseText.length === 0) &&
@@ -2112,7 +2136,7 @@ export class AgentRuntime {
               sendSSE(controller, encoder, { type: "text-end", id: responseTextId });
             }
             callbacks?.onFinish?.(response);
-            throwIfAborted(terminalCompleted ? callerAbortSignal : streamAbortSignal);
+            throwIfAborted(terminalCompleted ? callerAbortSignal : readTurnSignal());
 
             const finishUsage = buildStreamFinishUsage(response.usage);
             const finishReason = getResponseFinishReason(response);
@@ -2152,7 +2176,7 @@ export class AgentRuntime {
             // neutral default rather than surfacing the raw abort reason.
             const aborted = isAbortError(
               error,
-              terminalCompleted ? callerAbortSignal : streamAbortSignal,
+              terminalCompleted ? userSignal : readTurnSignal(),
             );
             const errorEvent = aborted ? undefined : resolveRuntimeExecutionErrorEvent(error);
             // The relay writes a PUBLIC RunError, so it takes only curated
@@ -2209,6 +2233,7 @@ export class AgentRuntime {
             // Aborting an already-aborted controller, or a synchronous reject
             // from a signal consumer, is a no-op for cancellation purposes.
           }
+          streamCancel.abort(reason);
           if (inFlight) {
             void IntrinsicReflectApply(PromiseThen, inFlight, [undefined, () => {}]);
           }

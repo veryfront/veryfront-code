@@ -16,7 +16,13 @@
  * @module agent/middleware/turn-validation
  */
 
-import type { AgentContext, AgentSystem, Message } from "#veryfront/agent/types.ts";
+import type { ResolvedAgentOutputSchema } from "#veryfront/agent/output-schema.ts";
+import type {
+  AgentContext,
+  AgentMiddleware,
+  AgentSystem,
+  Message,
+} from "#veryfront/agent/types.ts";
 
 /**
  * Validate the resolved post-middleware input for one turn.
@@ -66,6 +72,58 @@ export function markStatefulTurn(context: AgentContext): void {
 /** @internal Stateful turns cannot reuse a response without replaying its memory writes. */
 export function isStatefulTurn(context: AgentContext): boolean {
   return statefulTurns.has(context);
+}
+
+const validatingMiddleware = new WeakSet<AgentMiddleware>();
+
+/** @internal Mark middleware that registers validators, which only the runtime's process can call. */
+export function markTurnValidatingMiddleware<T extends AgentMiddleware>(middleware: T): T {
+  validatingMiddleware.add(middleware);
+  return middleware;
+}
+
+/** @internal Whether {@link markTurnValidatingMiddleware} marked `middleware`. */
+export function isTurnValidatingMiddleware(middleware: AgentMiddleware): boolean {
+  return validatingMiddleware.has(middleware);
+}
+
+/** @internal Whether middleware registered a validator for this turn. */
+export function hasTurnValidator(context: AgentContext): boolean {
+  return turnInputValidators.has(context) || turnMessageValidators.has(context) ||
+    turnMessageProjectionValidators.has(context) || turnProviderRequestValidators.has(context);
+}
+
+/** What the host may do with a turn while its middleware runs somewhere else. */
+export interface TurnControl {
+  /** Aborts when the caller cancels, also after a tool ended the model and the tools. */
+  readonly signal: AbortSignal | undefined;
+  readonly outputSchema: ResolvedAgentOutputSchema | undefined;
+  /** Ends the model and the tools of this turn only. A tool that ends its run uses it too. */
+  readonly controller: AbortController;
+  /** Settles once the input of the turn is stored. */
+  readonly storeInput: () => Promise<unknown>;
+}
+
+/** Why `controller` aborts when the middleware ended and left the model and the tools running. */
+export class TurnStoppedError extends Error {
+  override readonly name = "TurnStoppedError";
+}
+
+/** @internal Whether only the model and the tools were stopped, and the turn itself goes on. */
+export function isTurnStopped(signal: AbortSignal | undefined): boolean {
+  return signal?.reason instanceof TurnStoppedError;
+}
+
+const turnControls = new WeakMap<AgentContext, TurnControl>();
+
+/** @internal Give middleware of the host control over the turn of `context`. */
+export function bindTurnControl(context: AgentContext, control: TurnControl): void {
+  turnControls.set(context, control);
+}
+
+/** @internal The control that {@link bindTurnControl} gave. */
+export function getTurnControl(context: AgentContext): TurnControl | undefined {
+  return turnControls.get(context);
 }
 
 /**

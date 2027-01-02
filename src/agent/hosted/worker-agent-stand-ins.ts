@@ -4,8 +4,8 @@
  * Discovery receives stand-ins instead of the project's own objects. A
  * stand-in is an ordinary agent, tool, resource or prompt built from the
  * worker's description. The server runs the agent loop, approvals and
- * persistence. Tool calls, resource reads, prompt functions, agent hooks and
- * output schemas run in the worker.
+ * persistence. Tool calls, resource reads, prompt functions, agent hooks,
+ * agent middleware and output schemas run in the worker.
  *
  * A description is project data. It is parsed, and only settings listed here
  * take effect. An agent or tool that needs anything else is still listed, but
@@ -33,6 +33,7 @@ import { defineSchema, type JsonValue } from "#veryfront/schemas/index.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import { nameEnclosingToolCall } from "#veryfront/integrations/integration-transport.ts";
 import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
+import type { HostWaitClock } from "#veryfront/security/sandbox/host-wait-guard.ts";
 import type { NameToolCall, WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
 import { markWorkerAgentRefusal, setAgentStartCheck } from "./worker-agent-refusal.ts";
 import { confirmToolStart } from "#veryfront/tool/approval-start-gate.ts";
@@ -55,6 +56,7 @@ import {
   type HookOptions,
   readWorkerHookState,
 } from "./worker-agent-hooks.ts";
+import { createWorkerAgentMiddleware } from "./worker-agent-middleware.ts";
 import { createWorkerOutputSchema } from "./worker-agent-output.ts";
 import { createProjectApiServices } from "./worker-agent-project-services.ts";
 import {
@@ -82,6 +84,8 @@ export type RunWorkerAgentWork = (
     offline?: boolean;
     /** The time for the work, with the wait for a worker. The runner has a default. */
     timeoutMs?: number;
+    /** Tells when the work has nothing to do until the host answers. */
+    hostWait?: HostWaitClock;
   },
 ) => Promise<unknown>;
 
@@ -470,6 +474,7 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
     config,
     createWorkerAgentHooks(description.hooks ?? [], calls),
   );
+  if (description.middleware) config.middleware = [createWorkerAgentMiddleware(calls)];
   if (checksOutput) {
     config.outputSchema = createWorkerOutputSchema(outputSchema, exportName, run);
   } else if (outputSchema !== undefined) {
