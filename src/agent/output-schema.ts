@@ -1,4 +1,4 @@
-import { privateJsonStringify } from "#veryfront/security/private-json.ts";
+import { canonicalJsonSchema } from "#veryfront/schemas/schema-identity.ts";
 import { isDeepStrictEqual } from "node:util";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 /**
@@ -15,7 +15,11 @@ import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
  * @module agent/output-schema
  */
 
-import type { JsonSchema, JsonSchemaValidationIssue } from "#veryfront/extensions/schema/index.ts";
+import type {
+  JsonSchema,
+  JsonSchemaValidationIssue,
+  Schema,
+} from "#veryfront/extensions/schema/index.ts";
 import type { RuntimeResponseFormat } from "#veryfront/provider/types.ts";
 import {
   isContractSchema,
@@ -67,27 +71,32 @@ export interface ResolvedAgentOutputSchema {
   parseOutput(text: string): Promise<unknown>;
 }
 
-const contextSchemaKeys = new WeakMap<object, string>();
+const contextSchemaKeys = new WeakMap<Record<string, unknown>, string>();
 const schemaIdentities = new WeakMap<object, number>();
 let nextSchemaIdentity = 0;
 
 /** Bind the effective schema to a middleware context without exposing its parser. */
 export function bindOutputSchemaCacheKey(
-  context: object,
+  context: Record<string, unknown>,
   schema: ResolvedAgentOutputSchema | undefined,
 ): void {
   if (!schema) return;
   const declaration = schema.declaration;
   let identity = 0;
   if (typeof declaration === "object" && declaration !== null) {
-    identity = weakMapRead(schemaIdentities, declaration) ?? ++nextSchemaIdentity;
-    weakMapWrite(schemaIdentities, declaration, identity);
+    // External checks belong to one invocation. Only the cache shares the source declaration.
+    const source = weakMapRead(externalChecks, declaration)?.source ?? declaration;
+    identity = weakMapRead(schemaIdentities, source) ?? ++nextSchemaIdentity;
+    weakMapWrite(schemaIdentities, source, identity);
   }
-  weakMapWrite(contextSchemaKeys, context, privateJsonStringify([identity, schema.responseFormat]));
+  // The document alone can occupy the full schema depth and node budget.
+  const format = schema.responseFormat;
+  const document = format.type === "json_schema" ? canonicalJsonSchema(format.schema) : format.type;
+  weakMapWrite(contextSchemaKeys, context, `${identity}:${document}`);
 }
 
 /** The effective schema partition for a stateless response cache. */
-export function outputSchemaCacheKey(context?: object): string {
+export function outputSchemaCacheKey(context?: Record<string, unknown>): string {
   return context ? weakMapRead(contextSchemaKeys, context) ?? "" : "";
 }
 
@@ -117,7 +126,10 @@ export type ExternalOutputSchemaAnswer =
 
 type CheckExternalOutput = (value: unknown) => Promise<ExternalOutputSchemaAnswer>;
 
-const externalChecks = new WeakMap<object, CheckExternalOutput>();
+const externalChecks = new WeakMap<object, {
+  check: CheckExternalOutput;
+  source?: Schema<unknown>;
+}>();
 
 /**
  * An `outputSchema` whose document goes to the model and whose check runs somewhere else.
@@ -127,9 +139,10 @@ const externalChecks = new WeakMap<object, CheckExternalOutput>();
 export function createExternalOutputSchema(
   document: JsonSchema,
   check: CheckExternalOutput,
+  source?: Schema<unknown>,
 ): JsonSchema {
   const schema = objectFreeze({ ...document }) as JsonSchema;
-  weakMapWrite(externalChecks, schema as object, check);
+  weakMapWrite(externalChecks, schema, { check, source });
   return schema;
 }
 
@@ -222,7 +235,7 @@ export function resolveAgentOutputSchema(
   if (outputSchema === undefined || outputSchema === null) return undefined;
 
   const checkExternal = typeof outputSchema === "object"
-    ? weakMapRead(externalChecks, outputSchema)
+    ? weakMapRead(externalChecks, outputSchema)?.check
     : undefined;
   if (checkExternal) {
     return {

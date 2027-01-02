@@ -77,7 +77,7 @@ class StepReplyChecker {
         // The schema itself threw, which refuses the value as it does in this process.
       }
       return { success: false, message: "the value does not match" };
-    });
+    }, schema);
   }
 
   /** Run `work`, and report a reply it refuses without repeating the reply. */

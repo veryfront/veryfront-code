@@ -407,6 +407,29 @@ describe("a step outputSchema whose project code runs in another process", () =>
     return built.steps[0]!;
   }
 
+  it("reuses replies for the same remote declaration and checks each invocation", async () => {
+    const cache = cacheMiddleware({ strategy: "memory" });
+    const { model, agent } = writer([{ text: MATCHING }, { text: MATCHING }], {
+      middleware: [cache],
+    });
+    let revision = 1;
+    const versioned = defineSchema((v) =>
+      v.object({ included: v.array(v.number()).transform(() => revision) })
+    )();
+    try {
+      const node = await remoteStep(agent, versioned);
+      assertEquals(objectOf(await run(node)), { included: 1 });
+      revision = 2;
+      assertEquals(objectOf(await run(node)), { included: 2 });
+      assertEquals(model.callCount, 1);
+      const other = await remoteStep(agent, getReportSchema());
+      assertEquals(objectOf(await run(other)), { included: [12137, 12136] });
+      assertEquals(model.callCount, 2);
+    } finally {
+      cache.destroy();
+    }
+  });
+
   it("sends its document to the model and returns what the schema returned", async () => {
     const { model, agent } = writer([{ text: MATCHING }]);
     const schema = defineSchema((v) =>

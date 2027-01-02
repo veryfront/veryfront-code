@@ -13,6 +13,7 @@ import { beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { register, reset } from "#veryfront/extensions/contracts.ts";
 import type { SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import { createZodAdapter } from "../../extensions/ext-schema-zod/src/adapter.ts";
+import { JSON_VALUE_MAX_DEPTH, JSON_VALUE_MAX_NODES } from "#veryfront/schemas/json-value.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type {
   ModelRuntime,
@@ -24,7 +25,12 @@ import { skillRegistryInternal } from "#veryfront/skill/registry.ts";
 import type { BaseAgentResponse } from "./types.ts";
 import { agentRegistry } from "./composition/index.ts";
 import { agent } from "./factory.ts";
-import { resolveAgentOutputSchema } from "./output-schema.ts";
+import {
+  bindOutputSchemaCacheKey,
+  createExternalOutputSchema,
+  outputSchemaCacheKey,
+  resolveAgentOutputSchema,
+} from "./output-schema.ts";
 import { UncompilableOutputSchemaValidationError } from "#veryfront/schemas/validation-errors.ts";
 
 const getTemperatureSchema = defineSchema((v) => v.object({ city: v.string(), tempC: v.number() }));
@@ -85,6 +91,26 @@ describe("agent output schema", () => {
   });
 
   describe("resolveAgentOutputSchema", () => {
+    for (const limit of ["node", "depth"]) {
+      it(`accepts schemas at the ${limit} limit in cache keys`, () => {
+        let value: unknown = 0;
+        if (limit === "node") {
+          // The root, type and default array each occupy one node.
+          value = Array(JSON_VALUE_MAX_NODES - 3).fill(0);
+        } else {
+          for (let i = 0; i < JSON_VALUE_MAX_DEPTH - 1; i++) value = [value];
+        }
+        const external = createExternalOutputSchema(
+          { type: "number", default: value },
+          (data) => Promise.resolve({ success: true, data }),
+        );
+        const schema = resolveAgentOutputSchema(external, "report");
+        const context = {};
+        bindOutputSchemaCacheKey(context, schema);
+        assertStringIncludes(outputSchemaCacheKey(context), "default");
+      });
+    }
+
     it("should emit a json_schema response format for a contract schema", () => {
       const resolved = resolveAgentOutputSchema(getTemperatureSchema(), "weather");
       assertEquals(resolved?.responseFormat.type, "json_schema");

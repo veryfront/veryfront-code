@@ -1,6 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { finalizeConversationAgentRun } from "#veryfront/agent/conversation/durable.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { observeFetchRequestInit } from "#veryfront/testing/mock-fetch.ts";
 
@@ -10,7 +10,7 @@ const AUTH_TOKEN = "token-123";
 const CONVERSATION_ID = "11111111-1111-4111-a111-111111111111";
 
 describe("durable terminal serialization", () => {
-  it("preserves terminal output when a project defines Object.prototype.toJSON", async () => {
+  async function finalize(output: unknown) {
     const terminalAuthToken = `header.${
       btoa(JSON.stringify({
         runId: "run_root_1",
@@ -42,13 +42,36 @@ describe("durable terminal serialization", () => {
         conversationId: CONVERSATION_ID,
         runId: "run_root_1",
         status: "completed",
-        output: { included: [1, 2] },
+        model: "example-model",
+        provider: "example-provider",
+        output,
       });
     } finally {
       if (original) Object.defineProperty(Object.prototype, "toJSON", original);
       else Reflect.deleteProperty(Object.prototype, "toJSON");
     }
-    assertEquals(JSON.parse(String(body)), {
+    return JSON.parse(String(body));
+  }
+
+  it("sends large terminal arrays without truncating them", async () => {
+    const output = { included: Array(120_000).fill(1) };
+    assertEquals(await finalize(output), { status: "completed", output });
+  });
+
+  it("refuses accessors without running project code", async () => {
+    let calls = 0;
+    const output = {
+      get included() {
+        calls++;
+        return [1];
+      },
+    };
+    await assertRejects(() => finalize(output), TypeError, "requires data properties");
+    assertEquals(calls, 0);
+  });
+
+  it("preserves terminal output when a project defines Object.prototype.toJSON", async () => {
+    assertEquals(await finalize({ included: [1, 2] }), {
       status: "completed",
       output: { included: [1, 2] },
     });

@@ -311,7 +311,8 @@ reply.
 - A tool step cannot have one.
 - `cacheMiddleware` separates replies by the effective `outputSchema`, also on a
   `retry`. A reply cached for another schema does not replace a new model call.
-  Reuse the same schema declaration to reuse its cached replies.
+  Reuse the same schema declaration to reuse its cached replies. If you wrap
+  `cacheMiddleware`, pass the original middleware context so it can identify the schema.
 - When a run resumes, a finished step keeps its checked value. Veryfront does not
   ask the agent or run the schema again. Return plain JSON from the schema, as for
   any step output.

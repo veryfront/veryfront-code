@@ -2,6 +2,7 @@ import {
   readEmbeddingCallDescriptor,
   selectRunEventAppendEndpoint,
 } from "#veryfront/runtime/embedding-model-call-context.ts";
+import { JSON_VALUE_MAX_SERIALIZED_BYTES } from "#veryfront/schemas/json-value.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { privateByteLength } from "#veryfront/security/private-bytes.ts";
 import { encodePrivateText } from "#veryfront/security/private-text.ts";
@@ -1711,7 +1712,12 @@ async function controlPlaneJson<T>(input: {
         "Content-Type": "application/json",
         ...input.headers,
       },
-      ...(input.body !== undefined ? { body: privateJsonStringify(input.body) } : {}),
+      // Each output value consumes at least one byte, including the brackets of empty arrays.
+      ...(input.body !== undefined
+        ? {
+          body: privateJsonStringify(input.body, null, undefined, JSON_VALUE_MAX_SERIALIZED_BYTES),
+        }
+        : {}),
       signal: timedAbort.signal,
     });
 
