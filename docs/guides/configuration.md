@@ -138,7 +138,10 @@ defineConfig({
 #### Layouts that render their own `<html>`
 
 A layout can render a whole document: `<html>`, `<head>` and `<body>`. By
-default, Veryfront places that document inside its own, so the page has two.
+default, Veryfront places that document inside its own, so the page has two. On
+a deployed site, the browser can then ignore the layout's `lang` and `<title>`.
+Set titles and descriptions with [`Head`](./head-and-seo.md), which works with
+and without the setting below.
 
 A server merges the two documents when its environment sets
 `VERYFRONT_LAYOUT_DOCUMENTS=1`. The setting is off by default and is read by
@@ -150,15 +153,23 @@ the server, not from `veryfront.config.ts`. With it on:
   over the layout, and the layout over Veryfront's defaults.
 - Rendered pages are cached apart from pages rendered with the setting off, so
   servers with different settings can share a cache.
-- With the setting on, every navigation between pages loads a whole document,
-  as a direct visit does. Whether a layout renders its own `<html>` is known only
-  once a page is rendered, so the browser no longer swaps pages in place. This is
-  how the layout's attributes, scripts and stylesheets apply only where the
-  layout does.
+- A link to or from a page that renders its own `<html>` loads the whole
+  document. This keeps its attributes, scripts and stylesheets on the right
+  pages. Pages that return ordinary markup such as `<main>` keep their usual
+  navigation when their wrappers also return ordinary markup.
+- The server checks the destination page, its layouts and the Pages Router
+  App component before running project code. If it cannot tell what a component
+  returns, it loads the whole document. Examples include Markdown and MDX,
+  components that delegate their root to another component, early returns
+  inside branches and files longer than 20,000 characters.
 
-One known exception: when the layout also runs in the browser and puts a
-provider around `<html>` or sits in a route group, its head tags can appear
-twice on pages that have no release files.
+Two limits apply to a layout that also runs in the browser:
+
+- Its `<title>` needs the same text on the server and in the browser. If the text
+  differs, for example because it contains the current time, the tab can show the
+  layout's title instead of the page's.
+- If it puts a provider around `<html>` or sits in a route group, its head tags
+  can appear twice on pages that have no release files.
 
 ### Browser files that a page lists
 

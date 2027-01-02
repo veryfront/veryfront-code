@@ -13,7 +13,7 @@
  *   deno task docs:errors:check   (fail if the committed page is stale)
  */
 
-import { ERROR_REGISTRY, getAllSlugs } from "../../src/errors/error-registry.ts";
+import { DOCUMENTED_ERRORS } from "../../src/errors/documented-errors.ts";
 import { ERROR_DOCS_BASE_URL } from "../../src/errors/diagnostic-policy.ts";
 import type { ErrorCategory } from "../../src/errors/types.ts";
 
@@ -97,8 +97,7 @@ interface RegistryEntry {
 }
 
 function registryEntries(): RegistryEntry[] {
-  const registry = ERROR_REGISTRY as unknown as Record<string, RegistryEntry>;
-  return getAllSlugs().map((slug) => registry[slug as string]);
+  return Object.values(DOCUMENTED_ERRORS);
 }
 
 /**
@@ -211,7 +210,7 @@ async function main(): Promise<void> {
         );
         Deno.exit(1);
       }
-      console.log(`docs/guides/errors.md is current (${getAllSlugs().length} errors).`);
+      console.log(`docs/guides/errors.md is current (${registryEntries().length} errors).`);
     } finally {
       await Deno.remove(tempPath).catch(() => {});
     }
@@ -221,6 +220,6 @@ async function main(): Promise<void> {
   await Deno.writeTextFile(OUTPUT_PATH, page);
   await formatMarkdown(OUTPUT_PATH);
   console.log(
-    `Wrote docs/guides/errors.md (${getAllSlugs().length} errors, linked from ${ERROR_DOCS_BASE_URL}).`,
+    `Wrote docs/guides/errors.md (${registryEntries().length} errors, linked from ${ERROR_DOCS_BASE_URL}).`,
   );
 }

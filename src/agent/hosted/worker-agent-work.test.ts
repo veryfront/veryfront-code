@@ -78,13 +78,14 @@ describe("agent/hosted/worker-agent-work", () => {
       system: () => "Help.",
       tools: { find: lookup, other: true },
       onToolResult: () => undefined,
+      middleware: [(_context, next) => next()],
     });
     const [item] = await describeModule({ helper });
     if (item?.kind !== "agent") throw new Error("expected an agent");
     assertEquals([item.config.id, item.systemFunction], ["helper", true]);
     assertEquals(item.config.tools, { other: true });
     assertEquals(Object.keys(item.inlineTools), ["find"]);
-    assertEquals(item.unsupported, ["onToolResult"]);
+    assertEquals([item.hooks, item.unsupported], [["onToolResult"], ["middleware"]]);
     assertEquals(await run({ helper }, { op: "resolve-system", exportName: "helper" }), {
       system: "Help.",
     });

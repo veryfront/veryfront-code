@@ -26,6 +26,7 @@ import { apiKeysHelp } from "../commands/api-keys/command-help.ts";
 import { projectHelp } from "../commands/project/command-help.ts";
 import { uploadsHelp } from "../commands/uploads/command-help.ts";
 import { filesHelp } from "../commands/files/command-help.ts";
+import { sandboxHelp } from "../commands/sandbox/command-help.ts";
 import { knowledgeHelp } from "../commands/knowledge/command-help.ts";
 import { mergeHelp } from "../commands/merge/command-help.ts";
 import { deployHelp } from "../commands/deploy/command-help.ts";
@@ -85,6 +86,7 @@ export const COMMANDS: CommandRegistry = {
   uploads: uploadsHelp,
   files: filesHelp,
   knowledge: knowledgeHelp,
+  sandbox: sandboxHelp,
   merge: mergeHelp,
   deploy: deployHelp,
   env: envHelp,

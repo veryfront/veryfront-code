@@ -75,6 +75,11 @@ coverage before its first upload, then accepts only a `ready` acknowledgement
 for the exact manifest version. This prevents an incomplete build from leaving
 unreferenced immutable assets or silently delegating selected entries to JIT.
 
+The manifest lists every uploaded file. A dependency file that no import
+specifier names, such as a framework module imported only by another one, is
+listed under its `__dependencies__/` path. The API refuses files of a protected
+release that its manifest doesn't list.
+
 Before uploading, the executor asks the optional `lookupReleaseAssets()` client
 method which hashes the project's latest published release already includes, and
 uploads only the others. The lookup only saves uploads: if it fails, every asset
@@ -151,7 +156,10 @@ in `src/server/runtime-extensions.ts`. Local servers and local CLI proxies
 omit it. Its provider, `vendorHostedHttpImports` in
 `dependency-artifact-builder.ts`, uses the strict artifact graph builder.
 Only HTTPS requests to `esm.sh` on the default port without credentials are
-allowed, including redirects and nested imports. Bare React imports resolve
+allowed, including redirects and nested imports. One build downloads each URL
+once and reuses that source in every later call, so a different upstream answer
+mid-build cannot give one library two versions. That source cache is limited in
+size; a library that doesn't fit is downloaded again. Bare React imports resolve
 to the release's React URLs. Each call shares the builder's byte, module,
 depth and time limits across its roots, and downloads up to 16 modules at a
 time. The trailing source map comment that `esm.sh` adds is dropped. A denied

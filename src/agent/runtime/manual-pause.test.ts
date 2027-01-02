@@ -8,6 +8,7 @@ import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { ModelRuntime } from "#veryfront/provider/types.ts";
 import { tool } from "#veryfront/tool";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
+import { InMemorySlotProvider } from "../memory/slots.ts";
 import { AgentRuntime } from "./index.ts";
 import { markRuntimeLocalTool } from "./local-tool.ts";
 import type { AgentConfig, Message } from "../types.ts";
@@ -20,6 +21,74 @@ function userMessage(text: string): Message[] {
 }
 
 describe("agent manual pause", () => {
+  it("recalls fresh slots on resume without saving them in checkpoints or history", async () => {
+    const provider = new InMemorySlotProvider();
+    const scope = { type: "team", key: "design" } as const;
+    await provider.write(scope, { name: "format", value: "old-format" });
+    const model = scriptedModel([
+      { toolCalls: [{ id: "read-1", name: "read", input: {} }] },
+      { text: "Done" },
+    ]);
+    const config = {
+      memory: { type: "conversation" as const, slots: { provider, scope } },
+      model: "test/manual-pause",
+      system: "Write a report.",
+      tools: {
+        read: tool({
+          id: "read",
+          description: "Read the report",
+          inputSchema: defineSchema((v) => v.object({}))(),
+          execute: () => "Report",
+        }),
+      },
+      resolveModelTransport: () => ({ model }),
+    };
+    const messages = userMessage("Go");
+    let saved: unknown = null;
+    const boundaries: unknown[] = [];
+    const paused = new AgentRuntime("pause-slots", config, {
+      persistRecoveryBoundary: async (boundary) => {
+        boundaries.push(structuredClone(boundary));
+      },
+      manualPause: {
+        load: async () => null,
+        acknowledge: async (checkpoint) => {
+          if (checkpoint.nextStep !== 1) return false;
+          saved = structuredClone(checkpoint);
+          return true;
+        },
+      },
+    });
+    await new Response(await paused.stream(messages)).text();
+    assertEquals(saved !== null, true);
+    assertEquals(boundaries.length > 0, true);
+    assertEquals(JSON.stringify(model.calls[0]?.prompt).includes("old-format"), true);
+    await provider.delete(scope, "format");
+    await provider.write(scope, { name: "format", value: "new-format" });
+
+    const resumed = new AgentRuntime("pause-slots", config, {
+      manualPause: { load: async () => saved, acknowledge: async () => false },
+    });
+    let transcript: Message[] | undefined;
+    await new Response(
+      await resumed.stream(messages, undefined, {
+        onFinish: (response) => {
+          transcript = response.messages;
+        },
+      }),
+    ).text();
+    assertEquals(transcript !== undefined, true);
+    const history = await resumed.getMemory().getMessages();
+    assertEquals(
+      JSON.stringify([history, transcript, saved, boundaries]).includes("-format"),
+      false,
+    );
+    assertEquals(history.some((message) => message.role === "tool"), true);
+    const prompt = JSON.stringify(model.calls[1]?.prompt);
+    assertEquals(prompt.includes("old-format"), false);
+    assertEquals(prompt.includes("new-format"), true);
+  });
+
   for (const [pauseStep, exhaustBudget] of [[1, false], [2, false], [1, true]] as const) {
     const terminalWinner = pauseStep === 2 && !exhaustBudget;
     it(

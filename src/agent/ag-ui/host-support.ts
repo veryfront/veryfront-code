@@ -557,6 +557,26 @@ export async function parseAgUiRequestOrError(
   );
 }
 
+/**
+ * Drop the parts of provider-owned tools from messages that are already
+ * normalized. A project API worker does not know the agent's provider tools,
+ * so a `beforeStream` that ran there can return parts the host leaves out.
+ */
+export function withoutProviderOwnedToolParts<
+  T extends { role: string; parts: Message["parts"] },
+>(messages: T[], providerOwnedToolNames: readonly string[]): T[] {
+  const names = new Set(providerOwnedToolNames);
+  if (names.size === 0) return messages;
+  const callIds = new Set<string>();
+  return messages.flatMap((message) => {
+    if (message.role === "user" || message.role === "system") callIds.clear();
+    const parts = message.parts.filter((part) =>
+      shouldKeepProviderVisibleToolPart(part, names, callIds)
+    );
+    return parts.length > 0 ? [{ ...message, parts }] : [];
+  });
+}
+
 /** Normalizes AG-UI messages. */
 export function normalizeAgUiMessages(
   messages: AgUiRequest["messages"],

@@ -554,6 +554,24 @@ describe("agent/conversation-run-events", () => {
     );
   });
 
+  it("keeps provisional tool input activity anonymous in durable events", () => {
+    const encoder = new ConversationRunEventEncoder();
+    for (const active of [true, false]) {
+      assertEquals(
+        encoder.encode({
+          type: "data-veryfront.tool_input_activity",
+          data: { active, toolCallId: "pending", input: "private" },
+        }),
+        [{
+          type: "RUNTIME_EVENT_RECORDED",
+          runtime: "veryfront",
+          kind: "tool_input_activity",
+          value: { active },
+        }],
+      );
+    }
+  });
+
   it("encodes native runtime event chunks as native durable records", () => {
     const encoder = new ConversationRunEventEncoder();
     assertEquals(

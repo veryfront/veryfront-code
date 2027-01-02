@@ -509,12 +509,15 @@ for (const [specifier, name] of [
   ["veryfront/eval", "discoverEvals"],
   ["veryfront/integrations", "executeRemoteIntegrationTool"],
   ["veryfront/mcp", "getMCPRegistry"],
+  ["veryfront/skill", "parseSkillFrontmatter"],
+  ["veryfront/tool", "isToolVisibleTo"],
   ["veryfront/oauth", "OAuthTokensSchema"],
   ["veryfront/provider", "resolveVeryfrontCloudModelId"],
   ["veryfront/schedule", "discoverSchedules"],
   ["veryfront/security", "validatePathSync"],
   ["veryfront/task", "deriveTaskId"],
   ["veryfront/webhook", "discoverWebhooks"],
+  ["veryfront/workflow", "getWorkflowTenant"],
 ]) {
   if (!(name in await import(resolveEarlierFrameworkImport(specifier)))) {
     throw new Error("earlier framework name missing: " + specifier + "#" + name);

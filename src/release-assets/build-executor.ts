@@ -138,6 +138,10 @@ import {
 } from "./manifest-schema.ts";
 import type { CompileProjectCssResult } from "./css-compile.ts";
 import { materializeReleaseDependencyGraph } from "./dependency-artifact-graph.ts";
+import {
+  createDependencySourceCache,
+  type DependencySourceCache,
+} from "./dependency-source-cache.ts";
 import { createProjectDiscoveryConfig } from "#veryfront/discovery/project-discovery-config.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { classifyBrowserModuleSourcePath } from "#veryfront/modules/server/browser-module-admission.ts";
@@ -287,6 +291,11 @@ export type ReleaseAssetHttpDependencyVendor = (
   options: {
     tempDir: string;
     reactVersion?: string;
+    /**
+     * Library sources already downloaded in this build. Every vendor call of
+     * one build shares it, so one URL has one source per build.
+     */
+    sourceModules?: DependencySourceCache;
   },
 ) => Promise<ReleaseAssetVendorResult>;
 
@@ -1510,6 +1519,25 @@ function mergePreparedAssetRecords(
     }
   }
   return merged;
+}
+
+/**
+ * Add the queued dependency files that no import specifier names, such as a framework
+ * module imported only by another one. The API serves a protected release's file only
+ * when the manifest lists it. Call this while the queue holds only dependency files.
+ */
+function listUnnamedDependencyAssets(
+  dependencies: Record<string, PreparedAsset>,
+  uploadQueue: readonly PreparedAsset[],
+): Record<string, PreparedAsset> {
+  const named = new Set(Object.values(dependencies).map((asset) => asset.contentHash));
+  return mergePreparedAssetRecords(
+    dependencies,
+    Object.fromEntries(
+      uploadQueue.filter((asset) => !named.has(asset.contentHash))
+        .map((asset) => [asset.logicalPath, asset]),
+    ),
+  );
 }
 
 export function buildReleaseAssetDependencyUrlMap(
@@ -3375,7 +3403,11 @@ async function runBuildInner(
   const transformAdapter = await createMaterializedReleaseTransformAdapter(input.adapter, tempDir);
   const vendorDependencies = input.dependencyMode === "immutable";
   const configuredVendor = input.vendorHttpImports;
-  const vendorHttpImports = vendorDependencies ? configuredVendor : undefined;
+  const sourceModules = createDependencySourceCache();
+  const vendorHttpImports: ReleaseAssetHttpDependencyVendor | undefined =
+    vendorDependencies && typeof configuredVendor === "function"
+      ? (code, options) => configuredVendor(code, { ...options, sourceModules })
+      : undefined;
   const configFile = VERYFRONT_CONFIG_FILES.find((candidate) => sourceByPath.has(candidate));
   const releaseConfig = await input.loadConfig(
     configFile
@@ -3912,9 +3944,9 @@ async function runBuildInner(
     { uploadQueue, pendingBytes, gaps },
   );
   addFrameworkDependencyUrlAliases(dependencyUrls, frameworkDependencies);
-  const dependencies = mergePreparedAssetRecords(
-    frameworkDependencies,
-    httpDependencies,
+  const dependencies = listUnnamedDependencyAssets(
+    mergePreparedAssetRecords(frameworkDependencies, httpDependencies),
+    uploadQueue,
   );
   if (Object.keys(dependencies).length > RELEASE_ASSET_MANIFEST_LIMITS.dependencyEntries) {
     throw new Error(

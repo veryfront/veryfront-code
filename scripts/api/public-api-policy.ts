@@ -40,14 +40,21 @@ export type EntryStatus = "stable" | "beta" | "internal" | "remove";
 
 export interface EntryPolicy {
   status: EntryStatus;
-  /** When set, only these exports of a stable entry point are stable. */
-  stableExports?: string[];
-  /** Exports of a stable entry point that are not stable yet. */
-  unstableExports?: string[];
 }
 
 export interface PublicApiPolicy {
   entries: Record<string, EntryPolicy>;
+}
+
+/** Policy read from a release tag, including its partial stability promises. */
+export interface ReleasedPublicApiPolicy {
+  entries: Record<
+    string,
+    EntryPolicy & {
+      stableExports?: string[];
+      unstableExports?: string[];
+    }
+  >;
 }
 
 export interface ApprovedBreaks {
@@ -89,16 +96,12 @@ export function policyProblems(
     if (!STATUSES.has(value.status)) {
       problems.push(`${entry} has an unknown status "${value.status}".`);
     }
-    if (value.stableExports && value.unstableExports) {
-      problems.push(
-        `${entry} lists both stableExports and unstableExports. Use one.`,
-      );
-    }
-    if (
-      value.status !== "stable" &&
-      (value.stableExports || value.unstableExports)
-    ) {
-      problems.push(`${entry} lists exports but is not stable.`);
+    for (const field of ["stableExports", "unstableExports"]) {
+      if (field in value) {
+        problems.push(
+          `${entry} uses ${field}, which is not supported. Every export of a stable entry point is promised.`,
+        );
+      }
     }
   }
   return problems;
@@ -109,7 +112,7 @@ export function policyProblems(
  * status still applies, and dropping it is itself a break.
  */
 export function demotions(
-  previous: PublicApiPolicy | undefined,
+  previous: ReleasedPublicApiPolicy | undefined,
   next: PublicApiPolicy,
 ): PublicBreak[] {
   const breaks: PublicBreak[] = [];
@@ -122,31 +125,6 @@ export function demotions(
         kind: "no-longer-stable",
         detail: `The status is now ${after?.status ?? "missing"}, was stable.`,
         digest: after?.status ?? REMOVED,
-      });
-      continue;
-    }
-    const names = new Set([
-      ...before.stableExports ?? [],
-      ...after.stableExports ?? [],
-      ...after.unstableExports ?? [],
-    ]);
-    for (const name of names) {
-      if (isStable(previous!, entry, name) && !isStable(next, entry, name)) {
-        breaks.push({
-          entry,
-          name,
-          kind: "no-longer-stable",
-          detail: "The export was stable.",
-          digest: REMOVED,
-        });
-      }
-    }
-    if (!before.stableExports && after.stableExports) {
-      breaks.push({
-        entry,
-        kind: "no-longer-stable",
-        detail: "Only the listed exports are still stable.",
-        digest: textDigest(after.stableExports.join("\n")),
       });
     }
   }
@@ -184,6 +162,14 @@ export function stableEntries(policy: PublicApiPolicy): string[] {
 export function isStable(
   policy: PublicApiPolicy,
   entry: string,
+): boolean {
+  return policy.entries[entry]?.status === "stable";
+}
+
+/** Read the promises recorded in a release, including partial lists. */
+export function isReleasedStable(
+  policy: ReleasedPublicApiPolicy,
+  entry: string,
   name: string | undefined,
 ): boolean {
   const value = policy.entries[entry];
@@ -191,6 +177,17 @@ export function isStable(
   if (name === undefined) return true;
   if (value.stableExports) return value.stableExports.includes(name);
   return !value.unstableExports?.includes(name);
+}
+
+/** Guard new promises immediately and retain released promises after a demotion. */
+export function isGuardedExport(
+  current: PublicApiPolicy,
+  released: ReleasedPublicApiPolicy | undefined,
+  entry: string,
+  name: string | undefined,
+): boolean {
+  return isStable(current, entry) ||
+    (released !== undefined && isReleasedStable(released, entry, name));
 }
 
 export function breakKey({ entry, name, kind }: PublicBreak): string {

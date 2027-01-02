@@ -1499,6 +1499,47 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     }
   });
 
+  for (const versioned of [false, true]) {
+    const kind = versioned ? "versioned" : "unversioned";
+    it(`reads once and serves the next ${kind} production module request after a failed read`, async () => {
+      if (versioned) setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
+      await withTempDir(async (projectDir) => {
+        const releaseId = crypto.randomUUID();
+        await writePageImporting(projectDir, "app.ts");
+        await Deno.writeTextFile(`${projectDir}/app.ts`, "export const app = true;");
+        let reads = 0;
+        registerManifestFetcherForRelease(releaseId, async () => {
+          if (++reads === 1) throw new TypeError("Connection reset");
+          return {
+            state: "ready",
+            manifest_version: 1,
+            manifest: manifest({}, releaseId, "source", {
+              "app.ts": { contentHash: "a".repeat(64), size: 1, contentType: "text/javascript" },
+            }),
+          };
+        });
+
+        const { serveModule } = await import("./module-server.ts");
+        const query = versioned ? `?vf_release=${releaseId}&vf_runtime=${VERSION}` : "";
+        const request = () =>
+          serveModule(new Request(`http://localhost:3000/_vf_modules/app.js${query}`), {
+            projectId: "test",
+            projectDir,
+            adapter: denoAdapter,
+            dev: false,
+            mode: "production",
+            releaseId,
+          });
+        const first = await request();
+        assertEquals(reads, 1);
+        assertEquals(first.status, 503);
+        assertEquals(first.headers.get("cache-control"), "no-store");
+        assertEquals((await request()).status, 200);
+        assertEquals(reads, 2);
+      });
+    });
+  }
+
   it("fails closed while a production browser manifest is unavailable", async () => {
     const projectDir = await Deno.makeTempDir({ prefix: "vf-browser-module-manifest-wait-" });
     const releaseId = `rel-browser-wait-${crypto.randomUUID()}`;

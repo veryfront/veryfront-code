@@ -9,11 +9,8 @@ import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json
 import { exitProcessAfterOutput, logError, logSuccess, logWarning } from "#cli/utils";
 import { createFileSystem } from "veryfront/internal/platform";
 import { basename, resolve } from "veryfront/internal/platform/path";
-import {
-  isValidStrictSkillName,
-  parseSkillFrontmatter,
-  validateSkillFileMetadata,
-} from "veryfront/skill";
+import { parseSkillFrontmatter, validateSkillFileMetadata } from "../../../src/skill/parser.ts";
+import { isValidStrictSkillName } from "../../../src/skill/types.ts";
 
 interface ValidationIssue {
   severity: "error" | "warning";

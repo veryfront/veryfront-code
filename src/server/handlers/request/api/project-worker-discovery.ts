@@ -87,9 +87,9 @@ export function createProjectWorkerModuleLoader(
       loadWorkerAgentModule((work, options) =>
         work.op === "describe-module" ? requestModuleDescription(run) : run(work, {
           ...options,
-          // Each tool call, resource read and prompt render owns its module state and background work.
+          // Each of these owns its module state and background work.
           disposable: work.op === "call-tool" || work.op === "read-resource" ||
-            work.op === "render-prompt",
+            work.op === "render-prompt" || work.op === "call-hook" || work.op === "check-output",
           timeoutMs: work.op === "call-tool" ? TOOL_CALL_TIMEOUT_MS : PREPARATION_TIMEOUT_MS,
         })
       ),

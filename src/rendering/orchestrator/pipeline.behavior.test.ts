@@ -14,6 +14,10 @@ import {
   registerCSSImport,
 } from "#veryfront/modules/react-loader/css-import-collector.ts";
 import { FakeTime } from "#std/testing/time";
+import type { LayoutItem } from "#veryfront/types";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import { withEnv } from "#veryfront/testing/deno-compat.ts";
+import { LAYOUT_DOCUMENTS_ENV } from "../layout-documents-setting.ts";
 import { RenderPipeline, type RenderPipelineConfig } from "./pipeline.ts";
 import type { RenderOptions, RenderResult } from "./types.ts";
 import { isTenantBuildFailure, markBuildFailure } from "./module-loader/build-failure.ts";
@@ -81,7 +85,10 @@ const SNAPSHOT_B_PIN_KEY = cacheKeyForDependencies(SNAPSHOT_B_DEPENDENCIES);
 
 function createPipeline(
   pagePath: string,
-  overrides: Partial<RenderPipelineConfig> = {},
+  { pageSource, nestedLayouts = [], ...overrides }: Partial<RenderPipelineConfig> & {
+    pageSource?: string;
+    nestedLayouts?: LayoutItem[];
+  } = {},
   preparePageBundles?: RenderPipelineConfig["pageRenderer"]["preparePageBundles"],
 ): RenderPipeline {
   const config: RenderPipelineConfig = {
@@ -90,6 +97,7 @@ function createPipeline(
         ({
           entity: {
             path: pagePath,
+            content: pageSource,
             frontmatter: {},
           },
         }) as any,
@@ -107,7 +115,7 @@ function createPipeline(
     } as any,
     layoutOrchestrator: {
       preloadFrameworkProviders: async () => {},
-      collectLayouts: async () => ({ layoutBundle: undefined, nestedLayouts: [] }),
+      collectLayouts: async () => ({ layoutBundle: undefined, nestedLayouts }),
       preloadLayoutModules: async () => ({
         tsxTotal: 0,
         tsxSuccess: 0,
@@ -2359,6 +2367,61 @@ describe("RenderPipeline behavior", () => {
     });
 
     assertEquals(pageData.releaseId, "rel-1");
+  });
+
+  it("keeps ordinary destinations eligible for middleware with layout documents on", async () => {
+    const adapter = createMockAdapter();
+    const componentPath = "/project/layouts/root.tsx";
+    const pipeline = createPipeline("/project/pages/about.tsx", {
+      isLocalProject: false,
+      adapter,
+      pageSource: "export default () => <article />",
+      nestedLayouts: [{ kind: "tsx", componentPath }],
+    });
+    let reads = 0;
+    const readFile = adapter.fs.readFile.bind(adapter.fs);
+    adapter.fs.readFile = (path, options) => {
+      reads++;
+      return readFile(path, options);
+    };
+    await withEnv({ [LAYOUT_DOCUMENTS_ENV]: "" }, async () => {
+      assertEquals(await pipeline.opensAsDocument("about", {}), false);
+      assertEquals(reads, 0);
+    });
+    adapter.fs.files.set(componentPath, "export default () => <main />");
+    await withEnv({ [LAYOUT_DOCUMENTS_ENV]: "1" }, async () => {
+      assertEquals(await pipeline.opensAsDocument("about", {}), false);
+      assertEquals(await pipeline.opensAsDocument("about", { containers: [] }), true);
+      adapter.fs.files.set(componentPath, "export default () => <html><body /></html>");
+      assertEquals(await pipeline.opensAsDocument("about", {}), true);
+    });
+  });
+
+  it("checks the page and only the applicable App wrapper before middleware", async () => {
+    const adapter = createMockAdapter();
+    const document = "export default () => <html><body /></html>";
+    const pageSource = "export default () => <main />";
+    const pages = "/project/pages/about.tsx";
+    const app = "/project/app/about/page.tsx";
+    const options = { adapter, pageSource, isLocalProject: false };
+    await withEnv({ [LAYOUT_DOCUMENTS_ENV]: "1" }, async () => {
+      const own = createPipeline(pages, { ...options, pageSource: document });
+      assertEquals(await own.opensAsDocument("about", {}), true);
+      adapter.fs.files.set("/project/components/app.tsx", document);
+      assertEquals(await createPipeline(pages, options).opensAsDocument("about", {}), true);
+      assertEquals(await createPipeline(app, options).opensAsDocument("about", {}), false);
+      const hidden = createPipeline("/project/pages/.hidden/about.tsx", options);
+      assertEquals(await hidden.opensAsDocument(".hidden/about", {}), false);
+      const disabled = createPipeline(pages, { ...options, config: { app: false } });
+      assertEquals(await disabled.opensAsDocument("about", {}), false);
+      adapter.fs.files.set("/project/components/app.tsx", "export default p => p.children");
+      assertEquals(await createPipeline(pages, options).opensAsDocument("about", {}), false);
+      const missing = createPipeline(pages, { ...options, config: { app: "missing.tsx" } });
+      assertEquals(await missing.opensAsDocument("about", {}), true);
+      adapter.fs.files.set("/project/custom.tsx", document);
+      const configured = createPipeline(pages, { ...options, config: { app: "custom.tsx" } });
+      assertEquals(await configured.opensAsDocument("about", {}), true);
+    });
   });
 
   it("compares hosted preview content across replicas with different metadata ages", async () => {

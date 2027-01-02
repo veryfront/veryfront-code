@@ -45,8 +45,13 @@ import {
   createNativeRequestInit,
 } from "#veryfront/platform/compat/http/native-request-init.ts";
 
-/** Default timeout for a single outbound remote MCP request. */
+/** Timeout for one remote MCP request that does not run a tool, such as tools/list. */
 const REMOTE_MCP_REQUEST_TIMEOUT_MS = 30_000;
+/**
+ * Timeout for one remote MCP tools/call. A platform tool can run for up to
+ * 55 seconds, and its answer still has to arrive.
+ */
+const REMOTE_MCP_TOOL_CALL_TIMEOUT_MS = 60_000;
 /** Maximum serialized JSON-RPC request admitted at the remote MCP boundary. */
 const MAX_REMOTE_MCP_REQUEST_BYTES = 4 * 1024 * 1024;
 /** Maximum successful tools/list response body. */
@@ -853,6 +858,7 @@ interface RemoteMcpRequestSignalScope {
 
 function createRequestSignalScope(
   callerSignal: AbortSignal | undefined,
+  timeoutMs: number,
 ): RemoteMcpRequestSignalScope {
   const controller = new AbortController();
   const forwardCallerAbort = () => controller.abort(callerSignal?.reason);
@@ -861,11 +867,11 @@ function createRequestSignalScope(
     timedOut = true;
     controller.abort(
       new DOMException(
-        `Remote MCP request timed out after ${REMOTE_MCP_REQUEST_TIMEOUT_MS}ms`,
+        `Remote MCP request timed out after ${timeoutMs}ms`,
         "TimeoutError",
       ),
     );
-  }, REMOTE_MCP_REQUEST_TIMEOUT_MS);
+  }, timeoutMs);
 
   if (callerSignal) {
     callerSignal.addEventListener("abort", forwardCallerAbort, { once: true });
@@ -937,6 +943,7 @@ async function postJsonRpc(
   requestFetch: typeof fetch,
   callerSignal: AbortSignal | undefined,
   maxResponseBytes: number,
+  timeoutMs: number,
   onResponse?: (response: Response) => void,
   onText?: (text: string) => void,
 ): Promise<unknown> {
@@ -945,7 +952,7 @@ async function postJsonRpc(
     throw new TypeError("Remote MCP JSON-RPC request id must be a non-empty string");
   }
   const serializedBody = serializeJsonRpcRequest(body);
-  const requestScope = createRequestSignalScope(callerSignal);
+  const requestScope = createRequestSignalScope(callerSignal, timeoutMs);
 
   try {
     requestScope.signal.throwIfAborted();
@@ -1010,7 +1017,7 @@ async function postJsonRpc(
     if (requestScope.signal.aborted) {
       if (requestScope.didTimeout()) {
         throw TIMEOUT_ERROR.create({
-          detail: `Remote MCP request timed out after ${REMOTE_MCP_REQUEST_TIMEOUT_MS}ms`,
+          detail: `Remote MCP request timed out after ${timeoutMs}ms`,
         });
       }
       throw NETWORK_ERROR.create({
@@ -1323,7 +1330,7 @@ async function deleteMcpSession(
   getRequestFetch: (endpoint: string) => typeof fetch,
   budget: AbortSignal,
 ): Promise<unknown> {
-  const scope = createRequestSignalScope(budget);
+  const scope = createRequestSignalScope(budget, REMOTE_MCP_REQUEST_TIMEOUT_MS);
   try {
     const headers = copyNativeHeaders(cleanup.headers);
     reflectApply(HeadersPrototypeDelete, headers, ["Mcp-Method"]);
@@ -1717,6 +1724,7 @@ function createRemoteMCPToolSourceWithFetch(
         requestFetch,
         signal,
         MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,
+        REMOTE_MCP_REQUEST_TIMEOUT_MS,
         (response) => {
           sessionId = reflectApply(HeadersPrototypeGet, response.headers, ["Mcp-Session-Id"]) ??
             undefined;
@@ -1770,6 +1778,7 @@ function createRemoteMCPToolSourceWithFetch(
         requestFetch,
         signal,
         MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,
+        REMOTE_MCP_REQUEST_TIMEOUT_MS,
       );
       sessions.set(key, session);
       recordProtocol(identityKey, endpoint, "legacy");
@@ -1813,6 +1822,7 @@ function createRemoteMCPToolSourceWithFetch(
         requestFetch,
         signal,
         maxBytes,
+        operation === "execution" ? REMOTE_MCP_TOOL_CALL_TIMEOUT_MS : REMOTE_MCP_REQUEST_TIMEOUT_MS,
         undefined,
         options.onText,
       );
@@ -2064,8 +2074,8 @@ function createRemoteMCPToolSourceWithFetch(
  *
  * The source does not attach the hosted run's writer token or the tool call's
  * admission receipt, also when a cloud agent service's `createRemoteToolSource`
- * builds it. Use {@link claimPlatformRemoteMCPToolSourceFactory} for the
- * deployment's platform sources.
+ * builds it. Veryfront's own services create those platform sources through
+ * `veryfront/internal/agent`.
  */
 export function createRemoteMCPToolSource(
   config: RemoteMCPToolSourceConfig,
@@ -2123,7 +2133,12 @@ export function claimPlatformRemoteMCPToolSourceFactory(): (
 
 /** Deployment-owned transport policy for trusted MCP endpoint roots. */
 export interface RemoteMCPToolSourceTransportOptions {
-  /** Complete endpoint URLs allowed to use {@link requestFetch}. */
+  /**
+   * Complete endpoint URLs allowed to use {@link requestFetch}. An endpoint
+   * whose path ends in `/mcp` also allows its project routes, for example
+   * `/projects/<id>/mcp` next to `/mcp`. The query string of a request is not
+   * compared.
+   */
   trustedEndpoints: readonly string[];
   /** Host transport captured by the trusted deployment at startup. */
   requestFetch: typeof fetch;
@@ -2223,6 +2238,7 @@ function createTransportSourceFactory(
   options: RemoteMCPToolSourceTransportOptions,
   platformAdmission: boolean,
 ): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
+  const { requestFetch } = options;
   const trustedEndpoints = new Set<string>();
   const trustedEndpointUrls: ParsedTrustedEndpoint[] = [];
   for (const value of options.trustedEndpoints) {
@@ -2239,7 +2255,7 @@ function createTransportSourceFactory(
       config,
       (endpoint) =>
         isTrustedDeploymentMcpEndpoint(endpoint, trustedEndpoints, trustedEndpointUrls)
-          ? options.requestFetch
+          ? requestFetch
           : guardedOutboundFetch,
       platformAdmission,
     );

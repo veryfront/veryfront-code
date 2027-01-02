@@ -4619,6 +4619,43 @@ describe("release asset build executor", () => {
     });
   }
 
+  it("packages a shared library once when the upstream answers differently mid-build", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const requests = new Map<string, number>();
+    const fetchModule: typeof fetch = (input) => {
+      const name = new URL(String(input)).pathname.slice(1);
+      const request = (requests.get(name) ?? 0) + 1;
+      requests.set(name, request);
+      const sources: Record<string, string> = {
+        first: 'export * from "./shared"; export const first = true;',
+        second: 'export * from "./shared"; export const second = true;',
+        shared: `export const marker = "shared-library-${request}";`,
+      };
+      const code = sources[name] ?? "export default {};";
+      return Promise.resolve(
+        new Response(code, { headers: { "content-type": "application/javascript" } }),
+      );
+    };
+    const files = ["first", "second"].map((name) => ({
+      path: `pages/${name}.tsx`,
+      content: `export * from "https://esm.sh/${name}";`,
+    }));
+    const input = {
+      ...baseInput(makeClient(files, rec), (source: string) => Promise.resolve(source)),
+      dependencyMode: "immutable" as const,
+      vendorHttpImports: createHostedHttpImportVendor(fetchModule),
+    };
+
+    const result = await runReleaseAssetBuild(input, await tmp());
+
+    assertEquals(result.success, true, JSON.stringify(result.coverageFailures));
+    assertExists(parseReleaseAssetManifest(rec.manifest));
+    assertEquals(
+      rec.uploads.filter((upload) => upload.text.includes("shared-library-")).length,
+      1,
+    );
+  });
+
   it("finalizes dependency-pinned project module paths", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const pinnedChild =
@@ -4721,6 +4758,45 @@ describe("release asset build executor", () => {
     );
 
     assertCoverageFailure(result, rec, "module-rewrite-failed:pages/index.tsx");
+  });
+
+  it("lists every uploaded framework module in the manifest, including transitive ones", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const fontsUrl = "/_vf_modules/_veryfront/react/fonts/index.js";
+    const files = [{
+      path: "pages/fonts.tsx",
+      content: 'import { FontHead } from "veryfront/fonts"; export default FontHead;',
+    }];
+    const transform = (_source: string, sourceFile: string) => {
+      if (sourceFile.endsWith("pages/fonts.tsx")) {
+        return Promise.resolve(`import { FontHead } from "${fontsUrl}"; export default FontHead;`);
+      }
+      if (sourceFile.endsWith("src/react/fonts/index.ts")) {
+        return Promise.resolve(
+          'import { InternalHead } from "../components/Head.js"; export const FontHead = InternalHead;',
+        );
+      }
+      return Promise.resolve("export function InternalHead() { return null; }");
+    };
+
+    const result = await runReleaseAssetBuild(
+      baseInput(makeClient(files, rec), transform),
+      await tmp(),
+    );
+
+    assertEquals(result.success, true);
+    const manifest = parseReleaseAssetManifest(rec.manifest);
+    assertExists(manifest);
+    assert(rec.uploads.some((upload) => upload.text.includes("InternalHead() { return null; }")));
+    // The API serves a protected release's file only when its manifest lists it.
+    const listed = new Set(
+      [
+        ...Object.values(manifest.modules),
+        ...Object.values(manifest.dependencies),
+        ...manifest.css,
+      ].map((entry) => entry.contentHash),
+    );
+    assertEquals(rec.uploads.filter((upload) => !listed.has(upload.hash)), []);
   });
 
   it("rewrites transitive framework dependency imports to immutable assets", async () => {

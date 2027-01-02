@@ -207,7 +207,12 @@ export function getToolResultError(result: unknown): string | undefined {
   return "Tool execution failed";
 }
 
-/** Result returned from is errored tool execution. */
+/**
+ * Check whether a tool result object reports a failure: it, or its `output`,
+ * has a string `error` or `isError: true`. A request to connect an
+ * integration account also counts. Results serialized as JSON strings are not
+ * parsed, and provider-specific error payloads are not recognized.
+ */
 export function isErroredToolExecutionResult(result: unknown): boolean {
   if (hasToolExecutionErrorMarker(result)) {
     return true;

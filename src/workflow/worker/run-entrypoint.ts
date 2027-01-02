@@ -77,8 +77,7 @@ export const EXIT_CODES = {
  * ```typescript
  * // workflow-runner.ts - Container entrypoint
  * import { RedisBackend } from "veryfront/workflow";
- * import { WorkflowExecutor } from "veryfront/workflow";
- * import { runWorkflowRun } from "veryfront/workflow/worker";
+ * import { runWorkflowRun, WorkflowExecutor } from "veryfront/workflow/worker";
  * import { getEnv } from "veryfront";
  * import { workflows } from "./workflows.ts";
  *

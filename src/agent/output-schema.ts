@@ -31,6 +31,7 @@ import {
   tryCompileJsonSchemaValidator,
 } from "#veryfront/schemas/json-schema.ts";
 import { AGENT_ERROR, getErrorMessage } from "#veryfront/errors";
+import { limitDiagnosticText } from "#veryfront/errors/diagnostic-policy.ts";
 import { UncompilableOutputSchemaValidationError } from "#veryfront/schemas/validation-errors.ts";
 
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
@@ -124,7 +125,10 @@ export type ExternalOutputSchemaAnswer =
   | { success: true; data: unknown }
   | { success: false; message: string };
 
-type CheckExternalOutput = (value: unknown) => Promise<ExternalOutputSchemaAnswer>;
+type CheckExternalOutput = (
+  value: unknown,
+  signal?: AbortSignal,
+) => Promise<ExternalOutputSchemaAnswer>;
 
 const externalChecks = new WeakMap<object, {
   check: CheckExternalOutput;
@@ -144,6 +148,43 @@ export function createExternalOutputSchema(
   const schema = objectFreeze({ ...document }) as JsonSchema;
   weakMapWrite(externalChecks, schema, { check, source });
   return schema;
+}
+
+/** Whether the check of this schema runs somewhere else, so that it can end without an answer. */
+export function isCheckedExternally({ declaration }: ResolvedAgentOutputSchema): boolean {
+  return typeof declaration === "object" && declaration !== null &&
+    weakMapRead(externalChecks, declaration) !== undefined;
+}
+
+const mismatchReasons = new WeakMap<object, string>();
+
+function outputMismatch(agentId: string, message: string): never {
+  // A schema can name every part of a long answer.
+  const reason = limitDiagnosticText(message);
+  const error = AGENT_ERROR.create({
+    detail: `Agent "${agentId}" returned output that failed outputSchema validation: ${reason}`,
+  });
+  weakMapWrite(rejections, error, "mismatch");
+  weakMapWrite(mismatchReasons, error, reason);
+  throw error;
+}
+
+/** Check a parsed value against `outputSchema`, for a process that holds only the schema. */
+export async function checkOutputSchemaValue(
+  outputSchema: unknown,
+  value: unknown,
+): Promise<ExternalOutputSchemaAnswer> {
+  const resolved = resolveAgentOutputSchema(outputSchema, "");
+  if (!resolved) throw new TypeError("No outputSchema is declared");
+  try {
+    return { success: true, data: await resolved.parseOutput(JSON.stringify(value)) };
+  } catch (error) {
+    const reason = typeof error === "object" && error !== null
+      ? weakMapRead(mismatchReasons, error)
+      : undefined;
+    if (reason === undefined) throw error;
+    return { success: false, message: reason };
+  }
 }
 
 function outputSchemaError(
@@ -231,6 +272,8 @@ export function resolveAgentOutputSchema(
   outputSchema: unknown,
   agentId: string,
   runContractParser: (fn: () => unknown) => unknown = (fn) => fn(),
+  /** Read at each check: ends one that runs somewhere else. */
+  readCheckSignal?: () => AbortSignal | undefined,
 ): ResolvedAgentOutputSchema | undefined {
   if (outputSchema === undefined || outputSchema === null) return undefined;
 
@@ -243,13 +286,12 @@ export function resolveAgentOutputSchema(
       responseFormat: buildResponseFormat(outputSchema as JsonSchema),
       enforcement: "enforced",
       async parseOutput(text: string): Promise<unknown> {
-        const answer = await checkExternal(parseOutputJson(text, agentId));
-        if (answer.success) return answer.data;
-        outputSchemaError(
-          agentId,
-          `returned output that failed outputSchema validation: ${answer.message}`,
-          "mismatch",
+        const answer = await checkExternal(
+          parseOutputJson(text, agentId),
+          readCheckSignal?.(),
         );
+        if (answer.success) return answer.data;
+        outputMismatch(agentId, answer.message);
       },
     };
   }
@@ -272,11 +314,7 @@ export function resolveAgentOutputSchema(
         try {
           return await runContractParser(() => Reflect.apply(parse, schema, [value]));
         } catch (error) {
-          outputSchemaError(
-            agentId,
-            `returned output that failed outputSchema validation: ${getErrorMessage(error)}`,
-            "mismatch",
-          );
+          outputMismatch(agentId, getErrorMessage(error));
         }
       },
     };
@@ -306,13 +344,7 @@ export function resolveAgentOutputSchema(
         const value = parseOutputJson(text, agentId);
         const result = await validate(value);
         if (result.success) return result.value;
-        outputSchemaError(
-          agentId,
-          `returned output that failed outputSchema validation: ${
-            formatValidationIssues(result.errors)
-          }`,
-          "mismatch",
-        );
+        outputMismatch(agentId, formatValidationIssues(result.errors));
       },
     };
   }

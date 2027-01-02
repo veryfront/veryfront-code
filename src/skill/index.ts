@@ -11,10 +11,14 @@
  *
  * @example
  * ```ts
- * import { parseSkillFrontmatter, validateSkillMetadata } from "veryfront/skill";
+ * import { getSkill, registerSkill } from "veryfront/skill";
  *
- * const parsed = await parseSkillFrontmatter("---\nname: review\ndescription: Review code\n---\n");
- * validateSkillMetadata(parsed.frontmatter, "review");
+ * registerSkill("review", {
+ *   id: "review",
+ *   metadata: { name: "review", description: "Review code" },
+ *   rootPath: "/app/skills/review",
+ * });
+ * const skill = getSkill("review");
  * ```
  */
 

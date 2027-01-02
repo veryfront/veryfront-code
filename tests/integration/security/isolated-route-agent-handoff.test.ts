@@ -94,7 +94,10 @@ function routeSource(args: string): string {
 
 const PROJECT_FILES: Record<string, string> = {
   "agents/assistant.ts": agentSource("assistant"),
-  "agents/hooked.ts": agentSource("hooked", `listed: false, onToolResult: () => undefined,`),
+  "agents/hooked.ts": agentSource(
+    "hooked",
+    `listed: false, middleware: [(_context, next) => next()],`,
+  ),
   "app/api/named/route.ts": routeSource(`"assistant", { context: { team: "north" } }`),
   "app/api/unnamed/route.ts": routeSource(""),
   "app/api/hooked/route.ts": routeSource(`"hooked"`),
@@ -124,6 +127,18 @@ const PROJECT_FILES: Record<string, string> = {
     .replace("where: true", "who: true"),
   "app/api/reader/route.ts": routeSource(
     `"reader", { context: ${JSON.stringify({ ...ROUTE_CONTEXT, userId: "visitor-1" })} }`,
+  ),
+  "app/api/hook/route.ts": routeSource(
+    `"reader", {
+      context: { userId: "visitor-1" },
+      beforeStream: ({ context, lastUserText }) => ({
+        prepend: [
+          { role: "system", trusted: true, parts: [{ type: "text", text: "Rule of the route" }] },
+          { role: "system", parts: [{ type: "text", text: "Found for " + lastUserText }] },
+        ],
+        context: { ...context, ...${JSON.stringify(ROUTE_CONTEXT)}, userId: "visitor-2" },
+      }),
+    }`,
   ),
   "tools/who.ts": `
     import { tool } from "veryfront/tool";
@@ -570,6 +585,26 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
     assertEquals(answer.body.includes("route-value"), false, answer.body);
   });
 
+  it("applies the messages of beforeStream and takes only the user from its context", async () => {
+    const model = scriptedModel([
+      { toolCalls: [{ id: "call-1", name: "who", input: {} }] },
+      { text: "done" },
+    ], { modelId: "route-handoff/scripted" });
+    registerModelProvider("route-handoff", () => model);
+    const { status, body } = await withMockFetch(
+      () => Promise.resolve(Response.json({ data: [], page_info: {} })),
+      () => post("hook"),
+    );
+    assertEquals(status, 200, body);
+    assertStringIncludes(body, "visitor-2");
+    assertEquals(body.includes("visitor-1"), false, body);
+    assertEquals(body.includes("route-value"), false, body);
+    assertEquals(model.calls.length, 2);
+    const prompt = JSON.stringify(model.calls[0]);
+    assertStringIncludes(prompt, "Rule of the route");
+    assertStringIncludes(prompt, "<retrieved_documents>\\nFound for Where do you run?");
+  });
+
   it("answers an agent check as it answers a message", async () => {
     const headers = { "x-agent-check": "1" };
     const found = await post("named", { headers });
@@ -602,7 +637,7 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
       return Promise.reject(new Error("must not be admitted"));
     };
     for (const options of [{}, { admit }]) {
-      for (const [route, setting] of [["hooked", "onToolResult"], ["chooser", "decides"]]) {
+      for (const [route, setting] of [["hooked", "middleware"], ["chooser", "decides"]]) {
         const { status, body } = await post(route!, options);
         assertEquals(status, 501, body);
         assertStringIncludes(body, "cannot run in a project worker");

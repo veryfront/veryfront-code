@@ -21,10 +21,12 @@ import {
   breakKey,
   contractTestBreaks,
   demotions,
-  isStable,
+  isGuardedExport,
   judge,
+  policyProblems,
   type PublicApiPolicy,
   type PublicBreak,
+  type ReleasedPublicApiPolicy,
   stableEntries,
   unreleasedApprovals,
 } from "./public-api-policy.ts";
@@ -156,6 +158,12 @@ async function main(): Promise<number> {
   const policy: PublicApiPolicy = JSON.parse(
     Deno.readTextFileSync(join(ROOT, POLICY_PATH)),
   );
+  const config = JSON.parse(Deno.readTextFileSync(join(ROOT, "deno.json")));
+  const problems = policyProblems(policy, Object.keys(config.exports));
+  if (problems.length) {
+    console.error(problems.join("\n"));
+    return 1;
+  }
   let approvals: ApprovedBreaks[] = JSON.parse(
     Deno.readTextFileSync(join(ROOT, APPROVALS_PATH)),
   );
@@ -172,7 +180,10 @@ async function main(): Promise<number> {
     previousVersion = previous.version;
     const tag = `v${previousVersion}`;
     await ensureReleaseTag(tag);
-    const before = await releasedJson<PublicApiPolicy>(tag, POLICY_PATH);
+    const before = await releasedJson<ReleasedPublicApiPolicy>(
+      tag,
+      POLICY_PATH,
+    );
     approvals = unreleasedApprovals(
       approvals,
       await releasedJson<ApprovedBreaks[]>(tag, APPROVALS_PATH) ?? [],
@@ -186,9 +197,7 @@ async function main(): Promise<number> {
       previous,
       next,
       guarded,
-      (entry, name) =>
-        isStable(policy, entry, name) ||
-        (before !== undefined && isStable(before, entry, name)),
+      (entry, name) => isGuardedExport(policy, before, entry, name),
     );
     breaks = [
       ...comparison.breaks,

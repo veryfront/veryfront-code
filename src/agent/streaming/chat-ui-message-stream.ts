@@ -471,7 +471,7 @@ function observeChatStreamEvent(input: {
       return;
     }
     default: {
-      if (!event.type.startsWith("data-")) {
+      if (event.type === "data-veryfront.tool_input_activity" || !event.type.startsWith("data-")) {
         return;
       }
       if (!("data" in event)) {

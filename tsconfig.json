@@ -92,6 +92,7 @@
       "veryfront/internal/server/http-host": ["./src/server/isolated-http/hosted-http-composition.ts"],
       "veryfront/events/ag-ui": ["./src/events/ag-ui/public.ts"],
       "veryfront/metrics": ["./src/metrics/public.ts"],
+      "veryfront/workflow/backend": ["./src/workflow/backends/contract.ts"],
       "veryfront/workflow/registry": ["./src/workflow/registry-public.ts"],
       "veryfront/provider/openai-reasoning": ["./src/provider/shared/openai-reasoning.ts"],
       "veryfront/head": ["./src/react/runtime/core.ts"],

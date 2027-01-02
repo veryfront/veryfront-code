@@ -65,6 +65,7 @@ import {
   type AgUiRequest,
   normalizeAgUiMessages,
   parseAgUiRequestOrError,
+  withoutProviderOwnedToolParts,
 } from "./host-support.ts";
 import {
   boundAgUiRequestBody,
@@ -85,6 +86,11 @@ import {
   createApplicationRequest,
 } from "#veryfront/security/http/application-request.ts";
 import { createHostAgentHandoffResponse, isHostAgentHandoffEnabled } from "./host-agent-handoff.ts";
+import {
+  createHostAgentBeforeStream,
+  type HostAgentBeforeStream,
+  type HostAgentRunIds,
+} from "./host-agent-before-stream.ts";
 import { AGENT_CHECK_ID_HEADER, isAgentCheckRequest } from "./agent-check.ts";
 
 export {
@@ -879,9 +885,10 @@ async function createAgUiDirectStreamResponse(
   onComplete?: AgUiOnComplete,
   restrictions?: AgUiRuntimeRestrictions,
   stored?: StoredChatInput,
+  handedOffIds?: HostAgentRunIds,
 ): Promise<Response> {
-  const threadId = request.threadId ?? crypto.randomUUID();
-  const runId = request.runId ?? generateRunId();
+  const threadId = request.threadId ?? handedOffIds?.threadId ?? crypto.randomUUID();
+  const runId = request.runId ?? handedOffIds?.runId ?? generateRunId();
   const context = buildStreamContext(request, baseContext, threadId, runId);
   let messages = normalizeAgUiMessages(request.messages, {
     providerOwnedToolNames: getProviderToolNames(agent),
@@ -895,6 +902,9 @@ async function createAgUiDirectStreamResponse(
   });
   if (isResponseLike(beforeStreamResult)) return beforeStreamResult;
   messages = applyBeforeStreamResult(messages, beforeStreamResult ?? undefined);
+  if (handedOffIds) {
+    messages = withoutProviderOwnedToolParts(messages, getProviderToolNames(agent));
+  }
 
   const connectedRuntime = getConnectedLocalRuntime();
   const localRun = await connectedRuntime?.admit({
@@ -1238,9 +1248,37 @@ function mergeConfig(
   return { ...options, ...config, authorize: config.authorize ?? options.authorize };
 }
 
+/** Run the route's `beforeStream` in the worker, for the host to apply to the run. */
+async function runBeforeStreamForHost(
+  beforeStream: AgUiBeforeStream,
+  parsed: AgUiRequest,
+  request: Request,
+  baseContext: Record<string, unknown>,
+): Promise<HostAgentBeforeStream | Response> {
+  const threadId = parsed.threadId ?? crypto.randomUUID();
+  const runId = parsed.runId ?? generateRunId();
+  const messages = normalizeAgUiMessages(parsed.messages);
+  const result = await beforeStream({
+    request,
+    messages,
+    context: buildStreamContext(parsed, baseContext, threadId, runId),
+    lastUserText: extractLastUserText(messages),
+  });
+  if (isResponseLike(result)) return result;
+  return createHostAgentBeforeStream({ threadId, runId }, result ?? undefined) ??
+    Response.json(
+      {
+        error: "beforeStream must return plain data of at most 10 MiB, with text, tool, image " +
+          "or file message parts, to run an agent from an isolated API route",
+      },
+      { status: 500 },
+    );
+}
+
 /**
  * Resolve, inside a project API worker, what the host cannot: the route's
- * handler context. The host owns the agent and runs it for this request.
+ * handler context and its `beforeStream`. The host owns the agent and runs it
+ * for this request.
  *
  * The worker parses the request first so a malformed body fails here exactly
  * as it does on the host, and calls a `context` function with the same
@@ -1256,10 +1294,7 @@ async function handOffAgUiRequestToHost(
   // An agent check runs nothing here: only the host knows whether the agent exists.
   if (isAgentCheckRequest(request)) return createHostAgentHandoffResponse({ agentId, request });
 
-  if (
-    options?.beforeStream || options?.onComplete || options?.runtimeRestrictions ||
-    options?.durable
-  ) {
+  if (options?.onComplete || options?.runtimeRestrictions || options?.durable) {
     return Response.json(
       { error: HOST_AGENT_HANDOFF_UNSUPPORTED_OPTIONS },
       { status: 501 },
@@ -1299,14 +1334,24 @@ async function handOffAgUiRequestToHost(
         );
       }
     }
-    return createHostAgentHandoffResponse({ agentId, request, context });
+    if (!options?.beforeStream) {
+      return createHostAgentHandoffResponse({ agentId, request, context });
+    }
+    const beforeStream = await runBeforeStreamForHost(
+      options.beforeStream,
+      parsed,
+      parseRequest,
+      context ?? {},
+    );
+    if (isResponseLike(beforeStream)) return beforeStream;
+    return createHostAgentHandoffResponse({ agentId, request, context, beforeStream });
   } catch (error) {
     return createAgUiRequestErrorResponse(error);
   }
 }
 
 const HOST_AGENT_HANDOFF_UNSUPPORTED_OPTIONS =
-  "beforeStream, onComplete, runtimeRestrictions, durable and injected tools are not supported " +
+  "onComplete, runtimeRestrictions, durable and injected tools are not supported " +
   "for an agent referenced by id from an isolated API route";
 
 /**
@@ -1385,6 +1430,7 @@ async function answerAgUiRequest(
   request: Request,
   options: AgUiHandlerOptions | undefined,
   routeContext: unknown,
+  handedOffIds: HostAgentRunIds | undefined,
 ): Promise<Response> {
   try {
     if (options?.durable && request.method !== "POST") {
@@ -1405,7 +1451,15 @@ async function answerAgUiRequest(
     const error = getModelOverrideError(agent.config, parsed.model);
     if (error) return Response.json({ error }, { status: 403 });
 
-    return await runAgUiRequest(audience, agent, parsed, request, options, routeContext);
+    return await runAgUiRequest(
+      audience,
+      agent,
+      parsed,
+      request,
+      options,
+      routeContext,
+      handedOffIds,
+    );
   } catch (error) {
     return createAgUiRequestErrorResponse(error);
   }
@@ -1433,6 +1487,7 @@ async function runAgUiRequest(
   request: Request,
   options: AgUiHandlerOptions | undefined,
   routeContext: unknown,
+  handedOffIds: HostAgentRunIds | undefined,
 ): Promise<Response> {
   if (parsed.tools.length > 0 && !options?.durable) {
     const rejection = checkInjectedAgUiRequest(options);
@@ -1471,6 +1526,7 @@ async function runAgUiRequest(
       options?.onComplete,
       options?.runtimeRestrictions,
       stored,
+      handedOffIds,
     );
   if (!options?.durable) return await stream(parsed);
   const chat = await openDurableChat(request, routeContext);
@@ -1538,10 +1594,24 @@ async function resolveRouteAgent(
   return agent ? { agent } : notFound();
 }
 
+/**
+ * @internal Run an agent on the host for a route whose project API worker
+ * handed its request back. `beforeStream` is the outcome of the route's own,
+ * which already ran in the worker with the ids in `runIds`.
+ */
+export function createHandedOffAgUiHandler(
+  agentId: string | undefined,
+  options: Pick<AgUiHandlerOptions, "context" | "beforeStream">,
+  runIds?: HostAgentRunIds,
+): (requestOrCtx: unknown) => Promise<Response> {
+  return buildAgUiHandler("client", agentId, options, runIds);
+}
+
 function buildAgUiHandler(
   audience: "client" | "eval",
   agentIdOrConfig?: string | AgUiHandlerConfigWithAgent | AgUiHandlerOptions,
   options?: AgUiHandlerOptions,
+  handedOffIds?: HostAgentRunIds,
 ) {
   // `createAgUiHandler(options)`: an object without an `agent` names no agent,
   // so it is the options, and the route resolves its agent per request.
@@ -1597,6 +1667,7 @@ function buildAgUiHandler(
       applicationRequest,
       options,
       routeInput,
+      handedOffIds,
     );
   };
 }

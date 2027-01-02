@@ -4,6 +4,7 @@ import { buildEsmShUrl } from "#veryfront/transforms/import-rewriter/url-builder
 import { looksLikeHtmlContent } from "#veryfront/transforms/esm/html-content.ts";
 import { computeHashBytes, serverLogger } from "#veryfront/utils";
 import type { ReleaseAssetHttpDependencyVendor } from "./build-executor.ts";
+import type { DependencySourceCache } from "./dependency-source-cache.ts";
 import { RELEASE_ASSET_MAX_SIZE_BYTES } from "./constants.ts";
 import type {
   DependencyArtifactBuildResultBody,
@@ -485,6 +486,7 @@ async function fetchSourceModules(
   fetcher: typeof fetch,
   limits: DependencyArtifactBuildLimits,
   callerSignal?: AbortSignal,
+  sharedModules?: DependencySourceCache,
 ): Promise<Map<string, DependencyArtifactSourceModule>> {
   const modules = new Map<string, DependencyArtifactSourceModule>();
   const received: ReceivedBytes = { total: 0 };
@@ -575,9 +577,9 @@ async function fetchSourceModules(
     }
   }
 
-  async function fetchSourceModule(
+  async function downloadSourceModule(
     moduleId: string,
-  ): Promise<{ module: DependencyArtifactSourceModule; importedIds: string[] }> {
+  ): Promise<DependencyArtifactSourceModule> {
     const { response, finalUrl } = await fetchAllowedModule(moduleId);
     callerSignal?.throwIfAborted();
 
@@ -614,12 +616,24 @@ async function fetchSourceModules(
       );
     }
 
-    const module: DependencyArtifactSourceModule = {
+    return {
       id: moduleId,
       code: contentType === "text/javascript" ? stripTrailingSourceMapComment(code) : code,
       contentType,
       resolutionBaseId: finalUrl,
     };
+  }
+
+  async function fetchSourceModule(
+    moduleId: string,
+  ): Promise<{ module: DependencyArtifactSourceModule; importedIds: string[] }> {
+    let module = sharedModules?.get(moduleId);
+    if (!module) {
+      const downloaded = await downloadSourceModule(moduleId);
+      // Two calls can download one URL at the same time. Both use the first
+      // finished copy, because the upstream may answer them differently.
+      module = sharedModules?.add(moduleId, downloaded) ?? downloaded;
+    }
     const importedIds: string[] = [];
     for (const specifier of await readDependencyArtifactModuleSpecifiers(module)) {
       callerSignal?.throwIfAborted();
@@ -834,6 +848,7 @@ export function createHostedHttpImportVendor(
         fetchModule,
         DEFAULT_LIMITS,
         deadline.signal,
+        options.sourceModules,
       );
       ({ assets } = await deadline.race(() =>
         materializeDependencyArtifactEntries({

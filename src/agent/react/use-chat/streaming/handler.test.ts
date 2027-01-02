@@ -1,7 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { handleAgUiStreamingResponse, handleStreamingResponse } from "./handler.ts";
+import {
+  createChatStreamMessageProjection,
+  handleAgUiStreamingResponse,
+  handleStreamingResponse,
+} from "./handler.ts";
 import type { StreamingCallbacks } from "./types.ts";
 import type { ChatMessage, ChatMessagePart, OnToolCallArg } from "../types.ts";
 
@@ -341,6 +345,24 @@ describe("use-chat streaming handler", () => {
       rec.callbacks,
     );
     assertEquals(rec.data, [{ a: 1 }, { b: 2 }]);
+  });
+
+  it("forwards provisional tool activity without retaining it in the transcript", async () => {
+    const rec = recorder();
+    await handleStreamingResponse(
+      sseStream([
+        { type: "message-start", messageId: "msg-input" },
+        { type: "data-veryfront.tool_input_activity", data: { active: true } },
+        { type: "data-veryfront.tool_input_activity", data: { active: false } },
+        { type: "message-finish" },
+      ]),
+      rec.callbacks,
+    );
+    assertEquals(rec.data, [{ active: true }, { active: false }]);
+    assertEquals(rec.messages, []);
+    const projection = createChatStreamMessageProjection("msg-input");
+    projection.append({ type: "data-veryfront.tool_input_activity", data: { active: true } });
+    assertEquals(projection.snapshot().parts, []);
   });
 
   it("ignores custom data events without a JSON payload", async () => {

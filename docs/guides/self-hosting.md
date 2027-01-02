@@ -78,18 +78,24 @@ default, and `block` stops startup where it cannot apply.
 With `WORKER_ISOLATION_API=1`, API routes run in the project worker, but the
 project's agents stay registered in the host process. A route that serves an
 agent by id, such as `createAgUiHandler("assistant")`, resolves its `context`
-in the worker and then hands the request to the host, which runs the agent and
-streams the AG-UI response. The `context` value must be plain data. The
-`beforeStream`, `onComplete` and `runtimeRestrictions` options, and injected
-tools with a `sessionManager`, run route code during the stream, so an isolated
-route that uses them answers `501`.
+and runs its `beforeStream` in the worker. It then hands the request to the
+host, which runs the agent and streams the AG-UI response. The `onComplete` and
+`runtimeRestrictions` options, and injected tools with a `sessionManager`, are
+not supported there. An isolated route that uses them answers `501`.
+
+The `context` value and the result of `beforeStream` must be plain data, or the
+route answers `500`. `beforeStream` can return text, tool, image and file message
+parts, up to 10 MiB in total. Return changed messages or context: changes made
+in place do not reach the agent. `beforeStream` runs before the host looks up
+the agent and checks the requested model, so it also runs for a request that the
+host then refuses.
 
 A server that many projects share runs such an agent only with
 `WORKER_ISOLATION_AGENTS=1` and in a process of the project's own, as described
 below. Without them the route answers `503`. An agent with settings the project
 worker cannot provide answers `501`, and the host's log names them.
-Of the route's `context`, only `userId` reaches the run there; the server sets
-everything else.
+Of the route's `context`, and of a `context` that `beforeStream` returns, only
+`userId` reaches the run there; the server sets everything else.
 
 With `WORKER_ISOLATION_AGENTS=1`, the project worker evaluates agent, tool and
 prompt modules. The host runs the agent loop, model calls and tool approvals.
@@ -104,9 +110,9 @@ to `WORKER_STREAM_CANCEL_GRACE_MS` to finish cleanup before the worker stops.
 
 An agent run fails with an error that names the setting when the agent,
 one of its tools or an agent it delegates to
-uses something the worker cannot provide yet: agent hooks and middleware, a
-function in `mcpServers`, a sandbox endpoint, `outputSchema`, a tool `approval`
-function or delegated integration tools.
+uses something the worker cannot provide yet: `middleware`,
+`resolveModelTransport`, a function in `mcpServers`, a sandbox endpoint, a tool
+`approval` function or delegated integration tools.
 
 `mcpServers` works with fixed values: the URL, headers, bearer token and
 `toolPolicy` of up to 32 servers. The host connects to them, so the rules for
@@ -130,6 +136,23 @@ effect, and nothing is looked up.
 `memory`, `edge`, `projectContext` and `environmentContext` work when their
 values are valid plain data. The run fails with the same error for any other
 value, such as an unknown `memory` type.
+
+`onToolResult`, `resolveRuntimeState` and `outputSchema` work. Each call of a hook
+and each check of an answer starts a fresh worker, and may take up to 60 seconds.
+What a hook or a schema returns must have a JSON form and stay within the size
+limits of other results. For example, a schema whose transform returns a `Date`
+fails the run.
+
+A hook receives the request without credentials. Its `context` holds the fields a
+tool receives. It does not hold other fields a caller added, nor the `threadId`,
+`state`, `context` and `forwardedProps` of an AG-UI run. Fields that
+`resolveRuntimeState` adds to `context` reach the later hooks and tools of the run.
+The run fails with an error that names the field when the hook changes a field the
+server sets, such as `userId` or `projectId`, or sets one of the AG-UI fields that
+the run already has. Return new state instead
+of changing the messages, the tool result or a value in `context` in place: such a
+change fails the hook. A tool gets a copy of the added fields, so its changes to
+them do not reach the run.
 
 If an agent names an unknown tool, check the server log for the available tool
 names. Visitors receive a general configuration error in the AG-UI stream.
