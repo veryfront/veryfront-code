@@ -332,7 +332,7 @@ const CODE_LOADERS: Record<string, CodeLoader> = {
     loads: "Project modules, inside the project worker",
     count: 2,
   },
-  "src/security/sandbox/worker-script.ts": {
+  "src/security/sandbox/worker-ssr-renderer.ts": {
     code: "project",
     runsIn: "project process",
     loads:
