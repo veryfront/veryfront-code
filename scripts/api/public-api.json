@@ -599,39 +599,7 @@
       "status": "stable"
     },
     "./testing": {
-      "status": "stable",
-      "stableExports": [
-        "afterAll",
-        "afterEach",
-        "assert",
-        "assertEquals",
-        "assertExists",
-        "assertGreater",
-        "assertGreaterOrEqual",
-        "assertInstanceOf",
-        "assertLess",
-        "assertLessOrEqual",
-        "assertMatch",
-        "assertNotEquals",
-        "assertNotStrictEquals",
-        "assertObjectMatch",
-        "assertRejects",
-        "assertStrictEquals",
-        "assertStringIncludes",
-        "assertThrows",
-        "BddTestContext",
-        "beforeAll",
-        "beforeEach",
-        "describe",
-        "fail",
-        "it",
-        "test",
-        "TestOptions",
-        "waitFor",
-        "withEnv",
-        "withTempDir",
-        "withTempFile"
-      ]
+      "status": "stable"
     },
     "./testing/assert": {
       "status": "stable"

@@ -985,7 +985,7 @@ describe("normalizeExtensionPackageJson", () => {
 
     assertEquals(normalized.dependencies, {
       "bash-tool": "1.3.16",
-      "@deno/shim-deno": "~0.18.0",
+      "@deno/shim-deno": "0.18.0",
       "just-bash": "2.14.5",
     });
     assertEquals(normalized.peerDependencies, {
@@ -1110,7 +1110,7 @@ describe("normalizeExtensionPackageJson", () => {
     });
 
     assertEquals(normalized.dependencies, {
-      "@deno/shim-deno": "~0.18.0",
+      "@deno/shim-deno": "0.18.0",
       "@sentry/node": "10.68.0",
     });
     assertEquals("peerDependencies" in normalized, false);

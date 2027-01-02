@@ -536,6 +536,7 @@ for (const [extensionName, contractName] of [
   ["ext-css-tailwind", "CSSProcessor"],
   ["ext-dev-ui-react", "DevUiAssetProvider"],
   ["ext-node-websocket-ws", "NodeWebSocketServerProvider"],
+  ["ext-parser-babel", "CodeParser"],
 ]) {
   const candidate = createBuiltinExtensions().find(
     (entry) => entry.extension.name === extensionName,
@@ -592,6 +593,12 @@ const { runRootBundledSsrProbe } = await import(${JSON.stringify(
   new URL("./npm-root-bundled-ssr-probe.mjs", import.meta.url).href,
 )});
 await runRootBundledSsrProbe("./node_modules/veryfront/esm");
+
+// The testing module sets global test flags, so load it after the runtime probes.
+const testing = await import(resolveEarlierFrameworkImport("veryfront/testing"));
+if (typeof testing.getTestTimeScale !== "function") {
+  throw new Error("earlier framework name missing: veryfront/testing#getTestTimeScale");
+}
 `;
 	const child = new Deno.Command("node", {
 		args: [
