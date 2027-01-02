@@ -1,11 +1,9 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { join } from "#veryfront/compat/path";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
-import { mkdir, writeTextFile } from "#veryfront/platform/compat/fs.ts";
+import { exists } from "#veryfront/platform/compat/fs.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
 import { MAX_CLOUD_RAG_STORE_CALLS_PER_REQUEST } from "#veryfront/embedding/host-cloud-rag-store-executor.ts";
@@ -404,20 +402,13 @@ describe("cloud RAG store for hosted project workers", () => {
   });
 
   it("indexes published content from the API, not from the host's disk", async () => {
-    await withTempDir(async (dir) => {
-      await mkdir(join(dir, "content"), { recursive: true });
-      await writeTextFile(join(dir, "content", "secret.md"), "host file");
-      const cwd = Deno.cwd();
-      Deno.chdir(dir);
-      try {
-        await withHostedStore({}, { contentDir: "content" }, async (store) => {
-          await store.indexContentDir();
-          const documents = await store.listDocuments();
-          assertEquals(documents.map((document) => document.source), ["content/guide.md"]);
-        });
-      } finally {
-        Deno.chdir(cwd);
-      }
+    // This folder exists below the working directory, so a read of the host's disk would find it.
+    const contentDir = "docs/guides";
+    assert(await exists(`${contentDir}/build-a-rag-app.md`));
+    await withHostedStore({}, { contentDir }, async (store) => {
+      await store.indexContentDir();
+      const documents = await store.listDocuments();
+      assertEquals(documents.map((document) => document.source), ["content/guide.md"]);
     });
   });
 
