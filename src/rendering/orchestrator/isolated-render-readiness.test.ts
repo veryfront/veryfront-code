@@ -30,16 +30,14 @@ function input(path: string, overrides: Partial<IsolatedRenderSupportInput> = {}
   } as unknown as IsolatedRenderSupportInput;
 }
 
-/** An adapter whose file lookups fail, as the App component's lookup needs one. */
-function failingAdapter(onLookup: () => void) {
-  const adapter = createMockAdapter();
-  const lookup = () => {
-    onLookup();
-    return Promise.reject(new Error("unreadable project"));
+/** Options that fail when a check reads the packages of the project. */
+function failingOptions(onRead: () => void): IsolatedRenderSupportInput["options"] {
+  return {
+    get dependencyPinningCacheKey(): string {
+      onRead();
+      throw new Error("unreadable project");
+    },
   };
-  adapter.fs.exists = lookup;
-  adapter.fs.stat = lookup;
-  return adapter;
 }
 
 describe("isolated render readiness census", () => {
@@ -93,7 +91,7 @@ describe("isolated render readiness census", () => {
   it("keeps the features found before a check that fails", async () => {
     await noteIsolatedRenderReadiness(input("app/page.tsx", {
       nestedLayouts: [{ kind: "mdx" }] as unknown as LayoutItem[],
-      adapter: failingAdapter(() => {}),
+      options: failingOptions(() => {}),
     }));
     assertEquals(logged[0]?.context?.isolatedRenderBlockers, ["layouts without a file"]);
   });
@@ -199,19 +197,10 @@ describe("the first isolated render blocker", () => {
     );
   });
 
-  it("refuses a page of a project with an App component", async () => {
-    const adapter = createMockAdapter();
-    adapter.fs.files.set("/project/components/app.tsx", "export default function App() {}");
-    assertEquals(
-      await firstIsolatedRenderBlocker(input("pages/index.tsx", { adapter })),
-      "a custom App component",
-    );
-  });
-
   it("stops at the first feature, without running the later checks", async () => {
-    let lookups = 0;
-    const adapter = failingAdapter(() => lookups++);
-    await firstIsolatedRenderBlocker(input("app/page.unknown", { adapter }));
-    assertEquals(lookups, 0);
+    let reads = 0;
+    const options = failingOptions(() => reads++);
+    await firstIsolatedRenderBlocker(input("app/page.unknown", { options }));
+    assertEquals(reads, 0);
   });
 });

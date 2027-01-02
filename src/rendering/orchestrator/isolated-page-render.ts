@@ -8,8 +8,8 @@
  * imported in the host realm on this path.
  *
  * It supports TSX/JSX pages, client pages included, Markdown and MDX pages with
- * the metadata they export, the layouts of either kind, the App Router's
- * `loading` and `error` components, the framework's React components,
+ * the metadata they export, the layouts of either kind, the Pages Router's App
+ * component, the App Router's `loading` and `error` components, the framework's React components,
  * `react-dom` and npm packages that need no React of their own. Anything else
  * is refused with a typed 503 naming the missing feature: a page is never
  * rendered on the host instead.
@@ -68,6 +68,9 @@ import {
 } from "./isolated-render-blockers/index.ts";
 import { loadProjectReact } from "../isolated-dependencies.ts";
 import { clientErrorBoundaryProps } from "../rsc/page-island.ts";
+import { resolveAppComponentPath } from "../layouts/utils/app-resolver.ts";
+import { resolveRouterModeForPage } from "../router-detection.ts";
+import { isDotPath } from "./path-helpers.ts";
 import { findAppRouterComponents } from "./isolated-app-router.ts";
 import { errorBoundaryRendered, isSSRControlOutcome, resolveSSRFailure } from "../ssr-outcome.ts";
 import type { SSROrchestrator, SSRRenderingResult } from "./ssr-orchestrator.ts";
@@ -193,6 +196,16 @@ function pageFile(input: Pick<IsolatedPageRenderInput, "pageInfo" | "projectDir"
 
 function layoutFile(layout: LayoutItem): string {
   return (layout.kind === "tsx" ? layout.componentPath : layout.path)!;
+}
+
+/** The App component the host would put around the page: none for an App Router or a dot page. */
+async function findAppComponent(input: IsolatedPageModulesInput): Promise<string | undefined> {
+  const { adapter, config, pageInfo, projectDir } = input;
+  const { path: filePath, slug = "" } = pageInfo.entity;
+  const router = pageInfo.resolvedRouter ??
+    resolveRouterModeForPage(projectDir, filePath, config ?? {});
+  if (router === "app" || isDotPath({ slug, filePath, projectDir })) return undefined;
+  return await resolveAppComponentPath(projectDir, adapter, config) ?? undefined;
 }
 
 /**
@@ -326,11 +339,13 @@ export async function prepareIsolatedPageModules(
       givesWay: input.giveWay !== undefined || input.checkedSources !== undefined,
     },
   );
+  const appPath = await within(findAppComponent(input));
   const prepare = input.prepareModule ?? ((modulePath, layoutPaths) =>
     prepareRenderModule({
       projectDir: input.projectDir,
       modulePath,
       layoutPaths,
+      appPath,
       adapter: input.adapter,
       config: input.config,
       dependencies: input.options.dependencyPinningDependencies,

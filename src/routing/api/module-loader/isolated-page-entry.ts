@@ -137,12 +137,14 @@ export function readIsolatedPageMetadata(
  * that in a Suspense boundary when the last one is the route's `loading`
  * component. The element around a client page is the only markup it adds.
  * A Markdown or MDX module exports its component under the names the host reads
- * and receives `components` instead of page props.
+ * and receives `components` instead of page props. An App component goes around
+ * everything else and receives only what is inside it, also when it is MDX.
  * Specifiers are relative to the page's directory.
  */
 export function createIsolatedPageEntrySource(
   pageSpecifier: string,
   layoutSpecifiers: readonly string[],
+  appSpecifier?: string,
 ): string {
   const specifiers = [pageSpecifier, ...layoutSpecifiers];
   const imports = specifiers.map((specifier, index) =>
@@ -153,6 +155,12 @@ export function createIsolatedPageEntrySource(
     const choose = isContentModulePath(specifier) ? chooseContent : "component";
     return `${choose}(Module${index}, ${JSON.stringify(specifier)})`;
   });
+  const appImport = appSpecifier === undefined
+    ? ""
+    : `import * as AppModule from ${JSON.stringify(appSpecifier)};`;
+  const appComponent = appSpecifier === undefined
+    ? "undefined"
+    : `component(AppModule, ${JSON.stringify(appSpecifier)})`;
   const key = JSON.stringify(ISOLATED_LAYOUT_PROPS_KEY);
   const errorKey = JSON.stringify(ISOLATED_ERROR_KEY);
   const loadingKey = JSON.stringify(ISOLATED_LOADING_KEY);
@@ -161,6 +169,7 @@ export function createIsolatedPageEntrySource(
   const entryIdKey = JSON.stringify(ISOLATED_ENTRY_ID_KEY);
   return `import { createElement, Suspense, use } from "react";
 ${imports.join("\n")}
+${appImport}
 ${classifyComponentExport.toString()}
 const selectComponentExport = ${selectComponentExport.toString()};
 function component(namespace, specifier) {
@@ -214,6 +223,7 @@ function contentLayout(namespace) {
 const hasMetadata = (namespace) => Boolean(namespace.metadata || namespace.generateMetadata);
 const exportsMetadata = ${isContentModulePath(pageSpecifier)} && hasMetadata(Module0);
 const [Page, ...layouts] = [${components.join(", ")}];
+const App = ${appComponent};
 // Content receives \`components\` in place of props. A layout may add props to
 // the element it is given, so that element is the content itself.
 const isContent = ${JSON.stringify(specifiers.map(isContentModulePath))};
@@ -258,6 +268,7 @@ export default function VeryfrontIsolatedPage(props) {
     // A Markdown layout without content of its own adds nothing.
     if (layouts[index]) element = createElement(layouts[index], props, element);
   }
+  if (App) element = createElement(App, { children: element });
   return Loading
     ? createElement(Suspense, { fallback: createElement(Loading, {}) }, element)
     : element;

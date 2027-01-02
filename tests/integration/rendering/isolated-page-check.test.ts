@@ -749,12 +749,32 @@ describe("rendering/isolated-page-check", () => {
     });
   });
 
-  it("holds back every page of a project with its own App component", async () => {
-    const app = `${mark("app")}export default ({ children }) => children;\n`;
-    await inProject({ ...FILES, "components/app.tsx": app }, async (projectDir, renderer) => {
-      const problems = Object.values(await check(projectDir, renderer));
-      assertEquals(problems, problems.map(() => ["a custom App component"]));
-      assertEquals(takeEvaluatedOnHost(), []);
+  for (
+    const [name, app, problem] of [
+      ["works", "export default ({ children }) => children;\n", undefined],
+      ["does not build", "export default (\n", "a module that does not build"],
+    ] as const
+  ) {
+    it(`checks every page with the project's App component when it ${name}`, async () => {
+      const files = { ...FILES, "components/app.tsx": `${mark("app")}${app}` };
+      await inProject(files, async (projectDir, renderer) => {
+        const problems = Object.values(await check(projectDir, renderer));
+        assertEquals(problems.length > 0, true);
+        assertEquals(problems, problems.map(() => problem ? [problem] : []));
+        assertEquals(takeEvaluatedOnHost(), []);
+      });
+    });
+  }
+
+  it("holds back a page whose component only the App component may pass", async () => {
+    await inProject({
+      "pages/index.mdx": "# Given\n\n<Card />\n",
+      "components/app.tsx": `import { cloneElement } from "react";
+export default ({ children }) => cloneElement(children, { components: { Card: () => "card" } });\n`,
+    }, async (projectDir, renderer) => {
+      assertEquals(await check(projectDir, renderer), {
+        "pages/index.mdx": ['the component "Card" without an import in MDX'],
+      });
     });
   });
 
