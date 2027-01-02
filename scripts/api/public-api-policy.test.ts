@@ -1,15 +1,20 @@
-import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
+import { assertEquals, assertThrows } from "#std/assert";
+import { describe, it } from "#std/testing/bdd";
 import {
   contractTestBreaks,
   demotions,
+  isGuardedExport,
+  isReleasedStable,
   isStable,
   judge,
   policyProblems,
   type PublicApiPolicy,
   type PublicBreak,
+  type ReleasedPublicApiPolicy,
   unreleasedApprovals,
 } from "./public-api-policy.ts";
+
+import { comparePublicTypes, packageTree } from "./compare-public-types.ts";
 
 const removed: PublicBreak = {
   entry: "./tool",
@@ -34,8 +39,19 @@ describe("public API policy", () => {
     assertEquals(policyProblems(policy, ["./a", "./b"]).length, 3);
   });
 
-  it("limits a stable entry point to its listed exports", () => {
-    const policy: PublicApiPolicy = {
+  it("rejects partial export lists in the current policy", () => {
+    for (const field of ["stableExports", "unstableExports"]) {
+      for (const status of ["stable", "beta", "internal", "remove"] as const) {
+        const policy = { entries: { "./a": { status, [field]: [] } } };
+        assertEquals(policyProblems(policy, ["./a"]), [
+          `./a uses ${field}, which is not supported. Every export of a stable entry point is promised.`,
+        ]);
+      }
+    }
+  });
+
+  it("preserves the partial promises of historical releases", () => {
+    const policy: ReleasedPublicApiPolicy = {
       entries: {
         "./a": { status: "stable", stableExports: ["x"] },
         "./b": { status: "stable", unstableExports: ["x"] },
@@ -44,8 +60,8 @@ describe("public API policy", () => {
     };
     assertEquals(
       ["./a", "./b", "./c"].map((entry) => [
-        isStable(policy, entry, "x"),
-        isStable(policy, entry, "y"),
+        isReleasedStable(policy, entry, "x"),
+        isReleasedStable(policy, entry, "y"),
       ]),
       [[true, false], [false, true], [false, false]],
     );
@@ -59,10 +75,10 @@ describe("public API policy", () => {
       demotions(before, {
         entries: {
           "./a": { status: "beta" },
-          "./b": { status: "stable", unstableExports: ["x"] },
+          "./b": { status: "internal" },
         },
       }).map(({ entry, name }) => [entry, name]),
-      [["./a", undefined], ["./b", "x"]],
+      [["./a", undefined], ["./b", undefined]],
     );
     assertEquals(demotions(undefined, before), []);
   });
@@ -153,17 +169,58 @@ describe("public API policy", () => {
     assertEquals(["assert(1)", "assert(2)", undefined].map(open), [0, 1, 1]);
   });
 
-  it("does not let an approved list of stable exports shrink further", () => {
-    const before: PublicApiPolicy = {
+  it("promises every current stable export without demoting historical promises", () => {
+    const next: PublicApiPolicy = { entries: { "./a": { status: "stable" } } };
+    const before: ReleasedPublicApiPolicy = {
+      entries: { "./a": { status: "stable", stableExports: ["kept"] } },
+    };
+    assertEquals(isStable(next, "./a", "newName"), true);
+    assertEquals(isStable(next, "./missing", "newName"), false);
+    assertEquals(isReleasedStable(before, "./a", "oldUnpromised"), false);
+    assertEquals(isReleasedStable(before, "./a", "kept"), true);
+    assertEquals(demotions(before, next), []);
+  });
+
+  it("compares only historical promises, then guards all names after the next release", () => {
+    const current: PublicApiPolicy = {
       entries: { "./a": { status: "stable" } },
     };
-    const digests = [["x", "y"], ["x"]].map((stableExports) =>
-      demotions(before, {
-        entries: { "./a": { status: "stable", stableExports } },
-      }).find(({ name }) => name === undefined)?.digest
-    );
-    assertEquals(digests.filter(Boolean).length, 2);
-    assertEquals(digests[0] === digests[1], false);
+    const tree = (source: string) =>
+      packageTree(
+        new Map([
+          [
+            "/package.json",
+            JSON.stringify({
+              version: "0.1.0",
+              exports: { "./a": { types: "./entry.d.ts" } },
+            }),
+          ],
+          ["/entry.d.ts", source],
+        ]),
+      );
+    for (
+      const partial of [{ stableExports: ["kept"] }, {
+        unstableExports: ["helper"],
+      }]
+    ) {
+      const released: ReleasedPublicApiPolicy = {
+        entries: { "./a": { status: "stable", ...partial } },
+      };
+      const compare = (source: string) =>
+        comparePublicTypes(
+          tree("export declare const kept: 1; export declare const helper: 1;"),
+          tree(source),
+          ["./a"],
+          (entry, name) => isGuardedExport(current, released, entry, name),
+        ).breaks.map(({ name, kind }) => [name, kind]);
+      assertEquals(compare("export declare const kept: 1;"), []);
+      assertEquals(compare("export declare const helper: 1;"), [[
+        "kept",
+        "export-removed",
+      ]]);
+    }
+    assertEquals(isGuardedExport(current, current, "./a", "helper"), true);
+    assertEquals(isGuardedExport(current, undefined, "./a", "helper"), true);
   });
 
   it("needs a reason, and names approvals that match nothing", () => {

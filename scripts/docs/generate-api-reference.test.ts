@@ -2,7 +2,7 @@ import {
   assertEquals,
   assertMatch,
   assertStringIncludes,
-} from "#veryfront/testing/assert.ts";
+} from "#std/assert";
 import { describe, it } from "#std/testing/bdd";
 import { compile } from "npm:@mdx-js/mdx@3.1.1";
 import { parseBarrelJSDoc } from "./barrel-jsdoc.ts";
