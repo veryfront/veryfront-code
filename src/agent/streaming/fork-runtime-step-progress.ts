@@ -1,4 +1,5 @@
 import type { AgentResponse, Message as AgentMessage } from "../schemas/index.ts";
+import { MAX_STEPS_REACHED_METADATA_KEY } from "../runtime/run-step-budget.ts";
 import type { ForkRuntimeStep } from "./fork-runtime-types.ts";
 
 export interface ForkRuntimeProgress {
@@ -6,6 +7,18 @@ export interface ForkRuntimeProgress {
   currentMessages: AgentMessage[];
   accumulatedInputTokens: number;
   accumulatedOutputTokens: number;
+}
+
+/**
+ * Why the step ended. A fork step is a runtime run of one model turn, and the
+ * runtime marks a run whose turn still needs its tool results answered. That
+ * mark decides, not the provider's finish reason: OpenAI Responses finishes a
+ * turn that calls tools with "stop".
+ */
+function resolveForkStepFinishReason(response: AgentResponse): string | null {
+  if (response.metadata?.[MAX_STEPS_REACHED_METADATA_KEY] === true) return "tool-calls";
+  const finishReason = response.metadata?.finishReason;
+  return typeof finishReason === "string" ? finishReason : null;
 }
 
 /** Build a fork runtime step from an agent response. */
@@ -27,14 +40,13 @@ export function buildForkRuntimeStepFromResponse(response: AgentResponse): ForkR
       ]
       : []
   );
-  const finishReasonValue = response.metadata?.finishReason;
 
   return {
     text: response.text,
     messages: structuredClone(response.messages),
     toolCalls,
     toolResults,
-    finishReason: typeof finishReasonValue === "string" ? finishReasonValue : null,
+    finishReason: resolveForkStepFinishReason(response),
   };
 }
 

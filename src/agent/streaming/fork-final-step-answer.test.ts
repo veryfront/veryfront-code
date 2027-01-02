@@ -8,6 +8,7 @@ import {
   extractFinalStepFinishReason,
   extractFinalStepText,
 } from "#veryfront/chat/final-step-fallback.ts";
+import { createOpenAIResponsesRuntime } from "../../../extensions/ext-llm-openai/src/openai-provider.ts";
 import { startAgentRuntimeFork } from "./fork-runtime-stream.ts";
 
 const FINAL_ANSWER = "Answer built from the pages read so far.";
@@ -17,7 +18,11 @@ const FINAL_ANSWER = "Answer built from the pages read so far.";
  * does, and answers only when the request lets it call no tool. `answerOnCalls`
  * lists the 1-based calls on which it answers anyway.
  */
-function createToolHungryModel(answerOnCalls: readonly number[] = []): {
+function createToolHungryModel(
+  answerOnCalls: readonly number[] = [],
+  toolTurnFinishReason: "tool-calls" | "stop" = "tool-calls",
+  toolTurnText = "",
+): {
   model: ModelRuntime<ModelRuntimeCallOptions>;
   toolChoices: unknown[];
 } {
@@ -40,8 +45,9 @@ function createToolHungryModel(answerOnCalls: readonly number[] = []): {
           { type: "finish", finishReason: "stop", totalUsage: usage },
         ]
         : [
+          ...(toolTurnText ? [{ type: "text-delta", text: toolTurnText }] : []),
           { type: "tool-call", toolCallId: `call-${call}`, toolName: "fetch_page", input: {} },
-          { type: "finish", finishReason: "tool-calls", totalUsage: usage },
+          { type: "finish", finishReason: toolTurnFinishReason, totalUsage: usage },
         ];
       return Promise.resolve({
         stream: new ReadableStream<unknown>({
@@ -59,8 +65,13 @@ function createToolHungryModel(answerOnCalls: readonly number[] = []): {
 async function runFork(
   maxSteps: number,
   continuation?: { maxContinuationSteps: number; answerOnCalls: readonly number[] },
+  toolTurn: { finishReason?: "tool-calls" | "stop"; text?: string } = {},
 ) {
-  const { model, toolChoices } = createToolHungryModel(continuation?.answerOnCalls);
+  const { model, toolChoices } = createToolHungryModel(
+    continuation?.answerOnCalls,
+    toolTurn.finishReason,
+    toolTurn.text,
+  );
   const counter = { executions: 0 };
   const fetchPage = tool({
     id: "fetch_page",
@@ -132,5 +143,127 @@ describe("fork final step answer", () => {
     assertEquals(toolChoices, [undefined]);
     assertEquals(executions, 1);
     assertEquals(steps.length, 1);
+  });
+
+  // OpenAI Responses reports a turn that calls a tool as `completed`, which
+  // maps to "stop". The fork must still give the model the tool's result.
+  for (const text of ["", "Reading the page first."]) {
+    it(`answers after a tool call the provider finished with stop${text ? " and text" : ""}`, async () => {
+      const { toolChoices, executions, steps } = await runFork(3, undefined, {
+        finishReason: "stop",
+        text,
+      });
+
+      assertEquals(toolChoices, [undefined, undefined, "none"]);
+      assertEquals(executions, 2);
+      assertEquals(steps.length, 3);
+      assertEquals(extractFinalStepText(steps[2]), FINAL_ANSWER);
+    });
+  }
+
+  it("marks a last step that ends on a tool call, however the provider finished it", async () => {
+    const { steps } = await runFork(1, undefined, { finishReason: "stop" });
+
+    assertEquals(steps.length, 1);
+    assertEquals(extractFinalStepFinishReason(steps[0]), "tool-calls");
+  });
+
+  it("answers after a reasoning model's tool call over OpenAI Responses", async () => {
+    const event = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+    const completed = event({
+      type: "response.completed",
+      response: {
+        status: "completed",
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      },
+    });
+    const toolTurn = [
+      event({ type: "response.output_item.added", item: { id: "rs_1", type: "reasoning" } }),
+      event({
+        type: "response.reasoning_summary_text.delta",
+        item_id: "rs_1",
+        delta: "Read the page",
+      }),
+      event({
+        type: "response.output_item.done",
+        item: {
+          id: "rs_1",
+          type: "reasoning",
+          summary: [{ type: "summary_text", text: "Read the page" }],
+        },
+      }),
+      event({
+        type: "response.output_item.added",
+        item: { id: "fc_1", type: "function_call", call_id: "call_1", name: "fetch_page" },
+      }),
+      event({
+        type: "response.output_item.done",
+        item: {
+          id: "fc_1",
+          type: "function_call",
+          call_id: "call_1",
+          name: "fetch_page",
+          arguments: "{}",
+        },
+      }),
+      completed,
+    ].join("");
+    const answerTurn = [
+      event({
+        type: "response.output_item.added",
+        item: { id: "msg_1", type: "message", role: "assistant", content: [] },
+      }),
+      event({ type: "response.output_text.delta", item_id: "msg_1", delta: FINAL_ANSWER }),
+      event({
+        type: "response.output_item.done",
+        item: {
+          id: "msg_1",
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: FINAL_ANSWER }],
+        },
+      }),
+      completed,
+    ].join("");
+    const requestBodies: string[] = [];
+    const model = createOpenAIResponsesRuntime({
+      apiKey: "<API_KEY>",
+      baseURL: "https://example.openai.test/v1",
+      fetch: async (input, init) => {
+        requestBodies.push(await new Request(input, init).text());
+        return new Response(requestBodies.length === 1 ? toolTurn : answerTurn, {
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      },
+    }, "gpt-5.4-mini");
+    const fork = startAgentRuntimeFork({
+      createModelRuntimeResolver: () => () => model,
+      apiUrl: "http://localhost",
+      authToken: "<TOKEN>",
+      projectId: null,
+      model: "openai/gpt-5.4-mini",
+      maxSteps: 3,
+      prompt: "Read the docs.",
+      forkToolNames: ["fetch_page"],
+      runtimeTools: {
+        fetch_page: tool({
+          id: "fetch_page",
+          description: "Reads one page",
+          inputSchema: defineSchema((v) => v.object({}))(),
+          execute: () => ({ page: "page 1" }),
+        }),
+      },
+      reasoning: { enabled: true, effort: "medium" },
+      buildInstructions: () => "You read pages and answer.",
+    });
+    for await (const _part of fork.fullStream) {
+      // Drain the fork so every step runs.
+    }
+    const steps = await fork.steps;
+
+    assertEquals(steps.length, 2);
+    assertEquals(extractFinalStepText(steps[1]), FINAL_ANSWER);
+    // The second request gives the model the result of the tool it called.
+    assertEquals(requestBodies[1]?.includes("function_call_output"), true);
   });
 });
