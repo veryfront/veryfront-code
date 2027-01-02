@@ -2605,9 +2605,6 @@ async function resolveInstalledImport(
   specifier: string,
   requireCall: boolean,
 ): Promise<string | null> {
-  // Package imports belong to the importing package's scope, not a node_modules entry.
-  if (specifier.startsWith("#")) return resolveNativePackagePath(importer, specifier);
-
   const parts = specifier.split("/");
   const name = specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
   const { packageDir, manifest } = await installedPackageManifest(source, root, importer, name);
@@ -2648,13 +2645,31 @@ function createInstalledDependencyPlugin(
         if (args.path.startsWith("node:") || NODE_BUILTINS.some((name) => name === args.path)) {
           return { path: args.path, external: true };
         }
-        const target = await resolveInstalledImport(
-          source,
-          root,
-          args.importer,
-          args.path,
-          args.kind === "require-call",
-        );
+        let target: string | null | undefined;
+        if (args.path.startsWith("#")) {
+          // Keep the importing package's scope and conditions without re-entering this plugin.
+          if (args.kind === "require-call") {
+            target = await resolveNativePackagePath(args.importer, args.path);
+          } else {
+            if (!build.resolve) throw new TypeError("Package imports require bundler resolution");
+            const result = await build.resolve(args.path, {
+              importer: args.importer,
+              resolveDir: pathHelper.dirname(args.importer),
+              namespace: "vf-package-import",
+              kind: args.kind,
+            });
+            if (result.errors?.length) return { errors: result.errors };
+            target = result.path;
+          }
+        } else {
+          target = await resolveInstalledImport(
+            source,
+            root,
+            args.importer,
+            args.path,
+            args.kind === "require-call",
+          );
+        }
         if (!target) return projectBoundaryError(args.path, root);
         await source.readTextFile(target);
         const canonicalModules = await realPath(pathHelper.resolve(root, "node_modules"));

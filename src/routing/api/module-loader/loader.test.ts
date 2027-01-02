@@ -855,7 +855,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         await fs.remove(dependencyRoot, { recursive: true });
       }
     });
-    for (const specifier of ["../value.js", "#value"]) {
+    for (const specifier of ["../value.js", "#value", "#import-only", "#dual"]) {
       denoIt(
         `bundles installed React through ${specifier} and validates the target`,
         async () => {
@@ -874,12 +874,18 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
                 name: "react",
                 type: "module",
                 main: "lib/index.js",
-                imports: { "#value": "./value.js" },
+                imports: {
+                  "#value": "./value.js",
+                  "#import-only": { import: "./value.js" },
+                  "#dual": { require: "./require.cjs", import: "./value.js" },
+                },
               }),
             );
             await fs.writeTextFile(
               join(pkg, "lib", "index.js"),
-              `export { default } from "${specifier}";`,
+              specifier === "#dual"
+                ? 'import value from "#dual"; import other from "./other.cjs"; export default value + other;'
+                : `export { default } from "${specifier}";`,
             );
             await fs.mkdir(join(pkg, "node_modules", "scheduler"), { recursive: true });
             await fs.writeTextFile(
@@ -894,6 +900,11 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
               join(pkg, "node_modules", "scheduler", "index.js"),
               'export default "dependency-react";',
             );
+            await fs.writeTextFile(
+              join(pkg, "lib", "other.cjs"),
+              'module.exports = require("#dual");',
+            );
+            await fs.writeTextFile(join(pkg, "require.cjs"), 'module.exports = "require";');
             await fs.writeTextFile(join(pkg, "value.js"), 'export { default } from "scheduler";');
             const load = async (file: string) => {
               const modulePath = join(projectDir, file);
@@ -904,7 +915,10 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
               return loadHandlerModule({ projectDir, modulePath, adapter, dependencyRoot });
             };
             const target = join(pkg, "value.js");
-            assertEquals(await getText(await load("handler.ts")), "dependency-react");
+            assertEquals(
+              await getText(await load("handler.ts")),
+              specifier === "#dual" ? "dependency-reactrequire" : "dependency-react",
+            );
             await fs.writeTextFile(target, 'import "node:vm"; export default "blocked";');
             await assertRejects(() => load("forbidden.ts"), Error, "node:vm");
             await fs.remove(target);
