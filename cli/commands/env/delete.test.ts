@@ -12,6 +12,7 @@ function fixture(options: {
   detail?: string;
   interactive?: boolean;
   confirmed?: boolean;
+  deletedServers?: { id: string | null; short_id: string | null }[];
 } = {}) {
   const requests: { method: string; path: string; search: string }[] = [];
   const prompts: string[] = [];
@@ -46,7 +47,7 @@ function fixture(options: {
             Object.assign(new Error(options.detail), { status: options.status }),
           );
         }
-        return Promise.resolve({ id: "env-2" } as T);
+        return Promise.resolve({ id: "env-2", deleted_servers: options.deletedServers } as T);
       },
     }),
   };
@@ -112,6 +113,18 @@ describe("veryfront env delete", () => {
     assertEquals(test.requests.filter((r) => r.method === "DELETE"), []);
     assertStringIncludes(test.prompts.join(""), "preview-2");
     assertStringIncludes(test.prompts.join(""), "deployments, domains and variables");
+    assertStringIncludes(test.prompts.join(""), "server");
+  });
+  it("reports visible and redacted deleted servers", async () => {
+    const test = fixture({
+      deletedServers: [
+        { id: "server-1", short_id: "1234567890" },
+        { id: null, short_id: null },
+      ],
+    });
+    const output = (await test.run()).join(" ");
+    assertStringIncludes(output, "1234567890");
+    assertStringIncludes(output, "a server");
   });
   it("deletes after interactive confirmation", async () => {
     const test = fixture({ interactive: true });
