@@ -151,5 +151,16 @@
       "./eval#getEvalTargetKindSchema export-removed": "removed",
       "./eval#resolveEvalRunProvenance export-removed": "removed"
     }
+  },
+  {
+    "reason": "Validate a recovered agent step result before recording its outcome with an optional callback.",
+    "migration": "None. Existing runAgentNode callbacks and StepExecutorConfig objects need no changes.",
+    "compatible": true,
+    "breaks": [
+      "src/workflow/executor/step-executor#StepExecutorConfig changed"
+    ],
+    "digests": {
+      "src/workflow/executor/step-executor#StepExecutorConfig changed": "7553e5e289a6"
+    }
   }
 ]
