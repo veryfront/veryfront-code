@@ -1806,8 +1806,11 @@ export function createSearchKnowledgeTool(
       "Never write a cursor yourself."
     : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target.";
   const quoteRule = "For a query, browse mode lists files without matching passages. " +
+    "Use chat history to understand follow-ups. " +
+    "Summarize only results from this turn. Omit earlier results unless asked to recall or compare them. " +
     "Never quote earlier messages as search results. " +
     "If asked to use only matching passages and none are returned, say so without repeating past answers. " +
+    "When asked for a citation, quote a supporting sentence if available. " +
     "Copy every quote character for character from a single returned passage or document. " +
     "Never edit or add brackets inside quotation marks, even to fix grammar. " +
     "Rephrase your own sentence around the quote or quote a shorter exact span. " +
