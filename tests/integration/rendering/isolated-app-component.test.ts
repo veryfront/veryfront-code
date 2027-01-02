@@ -136,8 +136,6 @@ export default ({ children }) => (
   },
 };
 
-let sites = 0;
-
 async function documentOf(
   { router = "pages", files, app }: Site,
   isolated: boolean,
@@ -149,7 +147,7 @@ async function documentOf(
   }
   await __resetPoolForTests();
   // Each mode has its own site, so nothing one mode stored answers for the other.
-  const name = `app-component-${++sites}-${isolated ? "worker" : "server"}`;
+  const name = `app-component-${crypto.randomUUID().slice(0, 8)}`;
   let status = 0;
   let html = "";
   await withStoredSite({ name, router, environment, rsc: false, files, app }, async (request) => {
@@ -192,6 +190,20 @@ describe("App components in the project worker", () => {
       });
     }
   }
+
+  it("refuses one in a .md file, which the server reads as MDX", async () => {
+    const site = {
+      files: { "pages/index.tsx": PAGE, "components/app.md": "<main>{props.children}</main>\n" },
+      shows: [],
+    };
+    const server = await documentOf(site, false, "production");
+    assertStringIncludes(server.html, "<main><p>the page</p></main>");
+    takeEvaluatedOnHost();
+    const worker = await documentOf(site, true, "production");
+    assertEquals(takeEvaluatedOnHost(), []);
+    assertEquals(worker.status, 503);
+    assertStringIncludes(worker.html, "an App component in a .md file");
+  });
 
   for (
     const [name, files, app] of [

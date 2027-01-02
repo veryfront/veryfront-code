@@ -766,6 +766,16 @@ describe("rendering/isolated-page-check", () => {
     });
   }
 
+  it("holds back every page of a project with an App component in a .md file", async () => {
+    const files = { ...FILES, "components/app.md": "<main>{props.children}</main>\n" };
+    await inProject(files, async (projectDir, renderer) => {
+      const problems = Object.values(await check(projectDir, renderer));
+      assertEquals(problems.length > 0, true);
+      assertEquals(problems, problems.map(() => ["an App component in a .md file"]));
+      assertEquals(takeEvaluatedOnHost(), []);
+    });
+  });
+
   it("holds back a page whose component only the App component may pass", async () => {
     await inProject({
       "pages/index.mdx": "# Given\n\n<Card />\n",
