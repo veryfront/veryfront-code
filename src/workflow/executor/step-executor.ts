@@ -399,7 +399,9 @@ export class StepExecutor {
             });
             // A result without an execution here comes from a child run that finished earlier.
             if (!entered && result.success && hasOutputSchema(config, delegatedAgent)) {
-              assertStoredStepValue(node.id, result.output);
+              assertStoredStepValue(node.id, result.output, {
+                required: config.outputSchema !== undefined,
+              });
             }
             return { kind: "wrapped" as const, result };
           }
