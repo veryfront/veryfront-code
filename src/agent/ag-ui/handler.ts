@@ -1261,8 +1261,8 @@ async function runBeforeStreamForHost(
   ) ??
     Response.json(
       {
-        error: "beforeStream must return plain data of at most 10 MiB, with text, tool, image " +
-          "or file message parts, to run an agent from an isolated API route",
+        error: "In isolated API routes, beforeStream results and edits to context or messages " +
+          "must be plain data. Use at most 10 MiB of text, tool, image or file message parts.",
       },
       { status: 500 },
     );

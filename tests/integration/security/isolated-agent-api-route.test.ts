@@ -968,6 +968,14 @@ describe("agent-backed API routes in project workers", () => {
     assertEquals(failed.fake.messages.length, 0);
   });
 
+  it("names the context when a hook adds a function without returning a result", async () => {
+    const { fake, worker } = await runBeforeStream(`({context}) => { context.lookup = () => 1; }`);
+    assertEquals(worker.status, 500);
+    assertStringIncludes(worker.body!, "context");
+    assertStringIncludes(worker.body!, "plain data");
+    assertEquals(fake.messages.length, 1, "only the host path may run the agent");
+  });
+
   it("refuses a beforeStream result the host cannot take as data", async () => {
     for (
       const result of [
@@ -977,7 +985,8 @@ describe("agent-backed API routes in project workers", () => {
     ) {
       const { fake, worker } = await runBeforeStream(`() => (${result})`);
       assertEquals(worker.status, 500);
-      assertStringIncludes(worker.body!, "beforeStream must return plain data");
+      assertStringIncludes(worker.body!, "beforeStream results");
+      assertStringIncludes(worker.body!, "plain data");
       assertEquals(fake.messages.length, 1, "only the host path may run the agent");
     }
   });
