@@ -34,6 +34,10 @@ describe("bundledPackageDirectory", () => {
           "/cache/npm/registry.npmjs.org/ms/2.1.3",
         ],
         [
+          "/cache/npm/npm.example.com/ms/2.1.3/index.js",
+          "/cache/npm/npm.example.com/ms/2.1.3",
+        ],
+        [
           "/repo/node_modules/.deno/@babel+parser@7.29.2/node_modules/@babel/parser/lib/index.js",
           "/repo/node_modules/.deno/@babel+parser@7.29.2/node_modules/@babel/parser",
         ],

@@ -29,8 +29,8 @@ const REQUIRE_BANNER = 'import{createRequire as __veryfrontCreateRequire}from"no
   "const require=__veryfrontCreateRequire(import.meta.url);\n";
 
 const BUNDLED_PACKAGE_PATTERNS = [
-  // Deno's npm cache: <registry>/<name>/<version>/...
-  /^.*\/registry\.npmjs\.org\/(?:@[^/]+\/)?[^/]+\/\d+\.\d+\.\d+[^/]*(?=\/)/,
+  // Deno's npm cache: npm/<registry>/<name>/<version>/...
+  /^.*\/npm\/[^/]+\/(?:@[^/]+\/)?[^/]+\/\d+\.\d+\.\d+[^/]*(?=\/)/,
   // A local node_modules directory: .deno/<id>/node_modules/<name>/...
   /^.*\/node_modules\/\.deno\/[^/]+\/node_modules\/(?:@[^/]+\/)?[^/]+(?=\/)/,
 ];
