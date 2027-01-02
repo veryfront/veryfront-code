@@ -999,6 +999,29 @@ describe("agent/runtime-step", () => {
     assertEquals(secondSystemPrompt.startsWith("Base\n\nSuffix\n\n"), true);
   });
 
+  it("removes every integration discovery status block and keeps the text around them", () => {
+    const block = "Integration tool discovery status: x End integration tool discovery status.";
+    const remove = (text: string) => withIntegrationToolDiscoveryStatus(text, undefined);
+    for (
+      const [text, expected] of [
+        [` Base \n${block}\n ${block} \n Suffix `, " Base\n\nSuffix "],
+        [`${block} A ${block} B ${block}`, "A\n\nB"],
+        [`${block}${block}`, ""],
+        [" Integration tool discovery status: open ", " Integration tool discovery status: open "],
+        [
+          `A ${block} Integration tool discovery status: open `,
+          "A\n\nIntegration tool discovery status: open ",
+        ],
+      ] as const
+    ) {
+      assertEquals(remove(text), expected);
+    }
+    const count = 60_000;
+    const started = performance.now();
+    assertEquals(remove(`x${block}`.repeat(count)), Array(count).fill("x").join("\n\n"));
+    assertEquals(performance.now() - started < 5_000, true);
+  });
+
   it("does not report unavailable discovery when forwarded integration tools remain usable", async () => {
     const forwardedTool = toolDefinition("gmail__list_emails");
     const prepared = await prepareAgentRuntimeStep({
