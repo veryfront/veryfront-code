@@ -1875,9 +1875,10 @@ describe("agent/hosted/delegated-user-tools user_deployment_promote and user_acc
     ],
   };
   const PROMOTE_PATH = "/projects/bright-mountain/deployments";
+  const MAIN_DEPLOY_PATH = "/projects/bright-mountain/approved-main-deploys";
   const INVITE_PATH = `/accounts/${ACCOUNT_ID}/invitations`;
   const ACCESS_INVITE_PATH = `/accounts/${ACCOUNT_ID}/access-invitations`;
-  const CHANGE_PATHS = [PROMOTE_PATH, INVITE_PATH, ACCESS_INVITE_PATH];
+  const CHANGE_PATHS = [PROMOTE_PATH, MAIN_DEPLOY_PATH, INVITE_PATH, ACCESS_INVITE_PATH];
   const ALL = [...PHASE_1, ...PHASE_2, ...PHASE_3];
 
   /** The invitation the API answers, with the acceptance token it returns exactly once. */
@@ -2139,6 +2140,63 @@ describe("agent/hosted/delegated-user-tools user_deployment_promote and user_acc
     }
   });
 
+  it("releases and deploys the main branch when no release is named, once the person approves", async () => {
+    const { calls, tools } = approvalApi([
+      () => approvalStatus("pending"),
+      () =>
+        approvalStatus("executed", {
+          http_status: 200,
+          body: {
+            status: "deployed",
+            release_id: RELEASE_ID,
+            environment_id: ENVIRONMENT_ID,
+            deployment_id: PUBLICATION_ID,
+          },
+        }),
+    ]);
+    const result = await execute(tools, "user_deployment_promote", {
+      project_reference: "bright-mountain",
+    });
+    assertEquals(result, {
+      status: "executed",
+      changed:
+        "Deployed the main branch of project bright-mountain to Production after the person approved it.",
+      undo:
+        "The agent cannot roll back a deployment. To undo, the person deploys the previous release in Studio.",
+      deployment: { id: PUBLICATION_ID, release_id: RELEASE_ID, environment_id: ENVIRONMENT_ID },
+    });
+    assertEquals(
+      changes(calls).map((call) => [call.url.pathname, JSON.parse(call.body!)]),
+      [[MAIN_DEPLOY_PATH, {}]],
+    );
+  });
+
+  it("says what to do next when the approved main branch did not reach Production", async () => {
+    const ids = { release_id: RELEASE_ID, environment_id: ENVIRONMENT_ID };
+    const again = `release_id ${RELEASE_ID} and environment_id ${ENVIRONMENT_ID}`;
+    const outcomes: Array<[unknown, string[]]> = [
+      [{ status: "changed" }, ["Nothing was released or deployed", "Call this tool again"]],
+      [{ status: "preparing", ...ids }, ["Production is unchanged", "still being prepared", again]],
+      [{ status: "build_failed", ...ids }, ["Production is unchanged", "without a release"]],
+      [{ status: "refused", ...ids }, ["Production is unchanged", "who can use", again]],
+      // A status this version does not know, or none at all, says to check first.
+      [{ status: "later", ...ids }, ["may or may not have been deployed"]],
+      [{ status: "refused" }, ["may or may not have been deployed"]],
+      [undefined, ["may or may not have been deployed"]],
+    ];
+    for (const [body, parts] of outcomes) {
+      const { tools } = approvalApi([
+        () => approvalStatus("failed", { http_status: 200, body }),
+      ]);
+      const error = await assertRejects(
+        () => execute(tools, "user_deployment_promote", { project_reference: "bright-mountain" }),
+        Error,
+      );
+      const { message } = error as Error;
+      for (const part of parts) assert(message.includes(part), message);
+    }
+  });
+
   it("returns the approval refusal on a denial or an expiry, and does not try again", async () => {
     const inputs: Record<string, unknown> = {
       user_deployment_promote: PROMOTE_INPUT,
@@ -2217,11 +2275,13 @@ describe("agent/hosted/delegated-user-tools user_deployment_promote and user_acc
   it("refuses input the API guards would refuse before anything is sent", () => {
     const { tools } = approvalApi([() => approvalStatus("pending")]);
     assert(accepts(tools, "user_deployment_promote", PROMOTE_INPUT));
+    assert(accepts(tools, "user_deployment_promote", { project_reference: "bright-mountain" }));
     for (
       const input of [
         { ...PROMOTE_INPUT, release_id: "latest" },
         { ...PROMOTE_INPUT, environment_id: "production" },
         { project_reference: "bright-mountain", release_id: RELEASE_ID },
+        { project_reference: "bright-mountain", environment_id: ENVIRONMENT_ID },
         { ...PROMOTE_INPUT, force: true },
       ]
     ) {
@@ -2501,7 +2561,12 @@ describe("agent/hosted/delegated-user-tools platform tool policy", () => {
   const API_SERVER = { kind: "veryfront-api" } as const;
   const STUDIO_SERVER = { kind: "veryfront-studio" } as const;
 
-  const DEPLOY_NAMES = ["create_deployment", "veryfront__create_deployment"];
+  const DEPLOY_NAMES = [
+    "create_deployment",
+    "veryfront__create_deployment",
+    "create_release",
+    "veryfront__create_release",
+  ];
   /** create_eval_run and run_eval, the name an older API still serves it under. */
   const EVAL_NAMES = [
     "create_eval_run",
@@ -2552,18 +2617,17 @@ describe("agent/hosted/delegated-user-tools platform tool policy", () => {
     return { names, refused, executed };
   }
 
-  it("hides create_deployment, under both names, when the grant carries deployments.promote", async () => {
+  it("hides create_deployment and create_release, under both names, when the grant carries deployments.promote", async () => {
     for (
       const server of [
         API_SERVER,
         { kind: "veryfront-api", toolPolicy: { deny: ["veryfront__delete_file"] } },
-        // An allow list naming create_deployment cannot reopen it.
+        // An allow list naming them cannot reopen them.
         {
           kind: "veryfront-api",
           toolPolicy: {
             allow: [
-              "create_deployment",
-              "veryfront__create_deployment",
+              ...DEPLOY_NAMES,
               "veryfront__list_deployments",
             ],
           },
@@ -2577,7 +2641,7 @@ describe("agent/hosted/delegated-user-tools platform tool policy", () => {
       ]);
       const { names, refused, executed } = await visible(policed!);
       assertEquals(names, ["veryfront__list_deployments"], JSON.stringify(server));
-      assertEquals(refused, ["create_deployment", "veryfront__create_deployment"]);
+      assertEquals(refused, DEPLOY_NAMES);
       assertEquals(executed, []);
       // The server's own denials stay.
       for (const name of server.toolPolicy?.deny ?? []) {
@@ -2609,9 +2673,13 @@ describe("agent/hosted/delegated-user-tools platform tool policy", () => {
     const denied = (capabilities: string[]) =>
       withDelegatedUserPlatformToolPolicy([API_SERVER], capabilities)[0]!.toolPolicy?.deny;
     assertEquals(denied(["evals.run"]), ["veryfront__create_eval_run"]);
-    assertEquals(denied(["deployments.promote"]), ["veryfront__create_deployment"]);
+    assertEquals(denied(["deployments.promote"]), [
+      "veryfront__create_deployment",
+      "veryfront__create_release",
+    ]);
     assertEquals(denied(["evals.run", "deployments.promote"]), [
       "veryfront__create_deployment",
+      "veryfront__create_release",
       "veryfront__create_eval_run",
     ]);
   });
@@ -2624,7 +2692,7 @@ describe("agent/hosted/delegated-user-tools platform tool policy", () => {
       assertEquals(withDelegatedUserPlatformToolPolicy(servers, capabilities), servers);
     }
     const { names } = await visible(API_SERVER);
-    assertEquals(names.length, 3);
+    assertEquals(names.length, DEPLOY_NAMES.length + 1);
 
     const policed = withDelegatedUserPlatformToolPolicy(servers, ["deployments.promote"]);
     assertEquals(policed[1], STUDIO_SERVER);

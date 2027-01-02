@@ -4,7 +4,7 @@ export const sandboxHelp: CommandHelp = {
   name: "sandbox",
   category: "development",
   description: "Run a command with your local Git changes in a running sandbox",
-  usage: "veryfront sandbox run [--sandbox <id>] -- <command...>",
+  usage: "veryfront sandbox run [--sandbox <id>] [--timeout <seconds>] -- <command...>",
   subcommands: ["run"],
   options: [
     {
@@ -12,9 +12,13 @@ export const sandboxHelp: CommandHelp = {
       description:
         "Select a running sandbox by ID. Defaults to the only running sandbox in your linked project.",
     },
+    {
+      flag: "--timeout <seconds>",
+      description: "Request a timeout in whole seconds (currently 1 to 55, default 30).",
+    },
   ],
   examples: [
-    "veryfront sandbox run -- pnpm test",
+    "veryfront sandbox run --timeout 45 -- pnpm test",
     "veryfront sandbox run --sandbox <id> -- sh -c 'pwd && ls'",
   ],
   notes: [

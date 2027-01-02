@@ -10,13 +10,14 @@ import { getSSRReactRuntimeCacheScope } from "#veryfront/transforms/esm/http-cac
  * @module build/transforms/mdx/esm-module-loader/loader-helpers
  */
 
-import { join, toFileUrl } from "#veryfront/compat/path";
+import { dirname, join, toFileUrl } from "#veryfront/compat/path";
 import { rendererLogger as logger } from "#veryfront/utils";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import { SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { getMdxEsmCacheDir } from "#veryfront/utils/cache-dir.ts";
-import { exists as fsExists } from "#veryfront/platform/compat/fs.ts";
+import { verifyCacheFileExists, writeCacheFile } from "#veryfront/utils/cache-file-ops.ts";
+import { collectFrameworkBundles } from "../../shared/framework-bundle-paths.ts";
 import { LOG_PREFIX_MDX_LOADER } from "./constants.ts";
 import { getLocalFs } from "./cache/index.ts";
 import { createStubModule, type DeferredImportErrorDescriptor } from "./utils/stub-module.ts";
@@ -44,23 +45,20 @@ import {
 } from "./module-fetcher/limits.ts";
 import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
 
-/**
- * Check which framework bundles are missing from disk.
- * Returns the list of missing file paths.
- */
-export async function findMissingFrameworkBundles(paths: string[]): Promise<string[]> {
-  const missing: string[] = [];
-  for (const path of paths) {
-    try {
-      if (!(await fsExists(path))) {
-        missing.push(path);
-      }
-    } catch (_) {
-      /* expected: file may not exist */
-      missing.push(path);
-    }
-  }
-  return missing;
+/** Restore only files generated in this cache, never a path supplied by a module. */
+export async function restoreFrameworkBundles(paths: string[]): Promise<string[]> {
+  const fs = getLocalFs();
+  const frameworkDir = join(getMdxEsmCacheDir(), "framework");
+  const results = await parallelMap(
+    [...collectFrameworkBundles(paths)],
+    async ([path, bundle]) => {
+      if (await verifyCacheFileExists(fs, path, "MDX-ESM-LOADER")) return;
+      if (!bundle || dirname(path) !== frameworkDir) return path;
+      if (!await writeCacheFile(fs, path, bundle.code, "MDX-ESM-LOADER")) return path;
+    },
+    { concurrency: MAX_MDX_MODULE_TRANSFORM_CONCURRENCY },
+  );
+  return results.filter((path): path is string => path !== undefined);
 }
 
 export function resolveProjectDir(context: MdxPreparationContext): string {

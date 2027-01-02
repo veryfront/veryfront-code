@@ -78,10 +78,20 @@ describe("hosted knowledge source binding", () => {
     }
   });
 
-  it("distinguishes browse listings and earlier answers from current search matches", () => {
+  it("distinguishes follow-up context from evidence in search summaries and quotes", () => {
     for (const knowledge of [true, "knowledge/**"]) {
       const { description } = frameworkTool(knowledge);
       assertStringIncludes(description, "browse mode lists files without matching passages");
+      assertStringIncludes(description, "Use chat history to understand follow-ups");
+      assertStringIncludes(description, "Summarize only results from this turn");
+      assertStringIncludes(
+        description,
+        "Omit earlier results unless asked to recall or compare them",
+      );
+      assertStringIncludes(
+        description,
+        "When asked for a citation, quote a supporting sentence if available",
+      );
       assertStringIncludes(description, "Never quote earlier messages as search results");
     }
     const custom = createSearchKnowledgeTool({ description: "Search my library." });

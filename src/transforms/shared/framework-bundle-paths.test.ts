@@ -4,6 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   extractFrameworkBundlePaths,
   findMissingFrameworkBundlePaths,
+  recordFrameworkBundle,
 } from "./framework-bundle-paths.ts";
 
 describe("transforms/shared/framework-bundle-paths", () => {
@@ -55,6 +56,33 @@ describe("transforms/shared/framework-bundle-paths", () => {
   });
 
   describe("findMissingFrameworkBundlePaths", () => {
+    it("checks shared dependencies once and terminates on cycles", async () => {
+      const first = "/cache/framework/vfmod-graph-first.mjs";
+      const second = "/cache/framework/vfmod-graph-second.mjs";
+      const leaf = "/cache/framework/vfmod-graph-leaf.mjs";
+      const source = (path: string) => `import "file://${path}";`;
+      recordFrameworkBundle(first, source(second) + source(leaf));
+      recordFrameworkBundle(second, source(first) + source(leaf));
+      recordFrameworkBundle(leaf, "export {};");
+      const visited: string[] = [];
+      const missing = await findMissingFrameworkBundlePaths(source(first), (path) => {
+        visited.push(path);
+        return path !== leaf;
+      }, { requireKnownImports: true });
+      assertEquals(visited, [first, second, leaf]);
+      assertEquals(missing, [leaf]);
+    });
+
+    it("invalidates an existing file without import metadata on a transform cache hit", async () => {
+      const path = "/cache/framework/vfmod-unknown.mjs";
+      const missing = await findMissingFrameworkBundlePaths(
+        `import "file://${path}";`,
+        () => true,
+        { requireKnownImports: true },
+      );
+      assertEquals(missing, [path]);
+    });
+
     it("returns only referenced framework bundle paths that do not exist", async () => {
       const existingPath = "/cache/framework/vfmod-existing.mjs";
       const missingPath = "/cache/framework/vfmod-missing.mjs";

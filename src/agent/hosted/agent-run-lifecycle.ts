@@ -37,7 +37,7 @@ export interface HostedAgentRunSpanFinalState {
    *
    * This span is **not** named `agent.run` in production. No caller passes
    * `operationName: "chat"` and none supplies `spanName`, so the name resolved below
-   * is always `invoke_agent <agentName>`; hosted runs were never part of a
+   * is always `invoke_agent`; hosted runs were never part of a
    * `{ name = "agent.run" }` spend sum and were never diluting one.
    *
    * What they were doing is reporting token counts with no spend at all, on every
@@ -81,10 +81,10 @@ export interface CreateHostedAgentRunSpanControllerInput {
 export function createHostedAgentRunSpanController(
   input: CreateHostedAgentRunSpanControllerInput,
 ): HostedAgentRunSpanController {
+  // Span metrics create one series per distinct span name, so the name stays constant.
+  // `gen_ai.agent.name` and `gen_ai.agent.id` identify the agent.
   const spanName = input.spanName ??
-    (input.operationName === "invoke_agent"
-      ? `invoke_agent ${input.agentName ?? input.agentId}`
-      : "agent.run");
+    (input.operationName === "invoke_agent" ? "invoke_agent" : "agent.run");
   const span = input.tracer.startSpan(spanName);
   let finalized = false;
 

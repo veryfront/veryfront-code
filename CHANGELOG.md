@@ -18,6 +18,15 @@ Pass a connected ioredis or node-redis client to `RedisSlotProvider` from
 between instances. Values do not expire unless you set `ttl`, so delete them
 when you no longer need them. Existing providers need no changes.
 
+### Changed: Hosted agent run spans use one name for every agent
+
+The span of a hosted agent run is now named `invoke_agent`. It was
+`invoke_agent <agent name>`, which gives each agent its own series when you
+derive metrics from span names. Read the agent from the `gen_ai.agent.name` and
+`gen_ai.agent.id` attributes, which earlier versions also set. If you filter on
+the old span name, filter on `gen_ai.agent.name` instead. A `spanName` that you
+pass is still used as is.
+
 ### Added: Share named memory slots across agent conversations
 
 Set `memory.slots` with a provider and scope to recall selected values across

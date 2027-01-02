@@ -146,6 +146,7 @@ export interface TransformContext {
   graphSources?: {
     reads: Map<string, Promise<string>>;
     probes: Map<string, Promise<boolean>>;
+    verifiedBundles?: Set<string>;
   };
   /** Physical peers captured once for this SSR graph. */
   reactPeers?: LocalReactPeerSnapshot;

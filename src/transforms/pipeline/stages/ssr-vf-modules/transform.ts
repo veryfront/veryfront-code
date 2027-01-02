@@ -22,13 +22,18 @@ import { publishCacheFile } from "#veryfront/utils/cache-file-ops.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
 import { IMPORT_RESOLUTION_ERROR } from "#veryfront/errors";
 import { parseImports, replaceSpecifiers } from "../../../esm/lexer.ts";
-import { hashCodeHex } from "#veryfront/utils/hash-utils.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
+import { hashCodeHex } from "#veryfront/utils/hash-utils.ts";
 import { getHttpBundleCacheDir, getMdxEsmCacheDir } from "#veryfront/utils/cache-dir.ts";
 import { cacheHttpImportsToLocal } from "../../../esm/http-cache.ts";
 import { loadImportMap } from "#veryfront/modules/import-map/index.ts";
 import { getReactImportMap } from "../../../import-rewriter/url-builder.ts";
-import { findMissingFrameworkBundlePaths } from "../../../shared/framework-bundle-paths.ts";
+import {
+  collectFrameworkBundles,
+  extractFrameworkBundlePaths,
+  hasFrameworkBundle,
+  recordFrameworkBundle,
+} from "../../../shared/framework-bundle-paths.ts";
 import { findRelativeImports } from "./import-finder.ts";
 import {
   resolveRelativeFrameworkImport,
@@ -145,15 +150,25 @@ export function isCyclePlaceholder(code: string): boolean {
   return code.startsWith(CYCLE_PLACEHOLDER_PREFIX);
 }
 
-async function cachedFileUrlExists(
-  fileUrl: string,
-  fs: ReturnType<typeof createFileSystem>,
-): Promise<boolean> {
-  try {
-    return (await fs.stat(fromFileUrl(fileUrl))).isFile;
-  } catch {
-    return false;
-  }
+async function bundlesAvailable(paths: string[], ctx: TransformContext): Promise<boolean> {
+  const verified = ctx.graphSources!.verifiedBundles ??= new Set<string>();
+  const graph = collectFrameworkBundles(paths, verified);
+  for (const bundle of graph.values()) if (!bundle) return false;
+  const files = await Promise.all([...graph.keys()].map(async (path) => {
+    try {
+      return (await ctx.fs.stat(path)).isFile;
+    } catch {
+      return false;
+    }
+  }));
+  if (!files.every(Boolean)) return false;
+  for (const path of graph.keys()) verified.add(path);
+  return true;
+}
+
+async function canReuseTransform(code: string, ctx: TransformContext): Promise<boolean> {
+  return !isCyclePlaceholder(code) &&
+    await bundlesAvailable(extractFrameworkBundlePaths(code), ctx);
 }
 
 /**
@@ -187,15 +202,13 @@ export async function cacheTransformedCode(
   return await frameworkWriteFlight.do(cachePath, async () => {
     await fs.mkdir(frameworkCacheDir, { recursive: true });
 
-    // Check if file already exists to avoid unnecessary writes
     if (await fs.exists(cachePath)) {
       logger.debug(`${LOG_PREFIX} Framework module cache hit`, { cachePath });
-      return cachePath;
+    } else {
+      await publishCacheFile(fs, cachePath, transformed);
+      logger.debug(`${LOG_PREFIX} Wrote framework module to cache`, { cachePath });
     }
-
-    await publishCacheFile(fs, cachePath, transformed);
-    logger.debug(`${LOG_PREFIX} Wrote framework module to cache`, { cachePath });
-
+    recordFrameworkBundle(cachePath, transformed);
     return cachePath;
   });
 }
@@ -307,11 +320,11 @@ async function transformAndCacheFallbackDep(
   // a placeholder into a cache file, an importer would silently see
   // `export {}` and any named import would be `undefined` at runtime.
   const mainCached = frameworkFileCache.get(transformKey);
-  if (mainCached && !isCyclePlaceholder(mainCached)) {
+  if (mainCached && await canReuseTransform(mainCached, ctx)) {
     return await cacheTransformedCode(mainCached, resolvedPath, ctx.fs);
   }
   const fallbackCached = fallbackTransformCache.get(transformKey);
-  if (fallbackCached) {
+  if (fallbackCached && await canReuseTransform(fallbackCached, ctx)) {
     return await cacheTransformedCode(fallbackCached, resolvedPath, ctx.fs);
   }
   visited.add(resolvedPath);
@@ -554,10 +567,7 @@ async function transformFrameworkCodeUncoalesced(
   const cached = frameworkFileCache.get(transformKey);
   if (cached) {
     // A cached parent can outlive the framework files its imports point to.
-    if (
-      isCyclePlaceholder(cached) ||
-      (await findMissingFrameworkBundlePaths(cached, (path) => ctx.fs.exists(path))).length > 0
-    ) {
+    if (!await canReuseTransform(cached, ctx)) {
       logger.debug(`${LOG_PREFIX} Invalidating stale framework transform`, {
         sourcePath: sourcePath.slice(-60),
       });
@@ -696,9 +706,9 @@ async function transformFrameworkCodeUncoalesced(
             ctx.importMapFingerprint,
             await (ctx.reactRuntimeScope ??= getSSRReactRuntimeCacheScope(ctx.reactPeers)),
           );
-          const existingFileUrl = frameworkFileCache.get(dependencyTransformKey);
-          if (existingFileUrl) {
-            const cachePath = await cacheTransformedCode(existingFileUrl, resolvedPath, ctx.fs);
+          const cachedDependency = frameworkFileCache.get(dependencyTransformKey);
+          if (cachedDependency && await canReuseTransform(cachedDependency, ctx)) {
+            const cachePath = await cacheTransformedCode(cachedDependency, resolvedPath, ctx.fs);
             relativeReplacements.set(specifier, `file://${cachePath}`);
             continue;
           }
@@ -805,6 +815,18 @@ async function transformFrameworkCodeUncoalesced(
   }
 }
 
+async function canReuseSpecifier(url: string, ctx: TransformContext): Promise<boolean> {
+  const path = fromFileUrl(url);
+  if (hasFrameworkBundle(path)) return await bundlesAvailable([path], ctx);
+  // The scoped specifier cache may outlive the import index. Only read its
+  // own entry, and require a complete graph for every referenced dependency.
+  try {
+    return await canReuseTransform(await ctx.fs.readTextFile(path), ctx);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Resolve a #veryfront/ import to a file:// path pointing to transformed JavaScript.
  * Recursively transforms dependencies and caches them for reuse.
@@ -838,11 +860,11 @@ export async function resolveAndTransformVeryfrontImport(
     );
     const cached = veryfrontTransformCache.get(transformKey);
     if (cached) {
-      if (await cachedFileUrlExists(cached, ctx.fs)) {
+      if (await canReuseSpecifier(cached, ctx)) {
         ctx.onProgress?.({ phase: "framework:specifier-cache-hit", filePath: sourcePath });
         return cached;
       }
-      logger.debug(`${LOG_PREFIX} Cached #veryfront file URL is missing, invalidating`, {
+      logger.debug(`${LOG_PREFIX} Invalidating stale #veryfront bundle graph`, {
         specifier,
         sourcePath: sourcePath.slice(-60),
       });
