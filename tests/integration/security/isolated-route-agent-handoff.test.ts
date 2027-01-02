@@ -571,7 +571,12 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
     assert(middlewarePid > 0 && middlewarePid !== Deno.pid);
     assertStringIncludes(body, "tool process ");
     assertStringIncludes(body, "done");
-    assertEquals((await post("hooked", { middleware: true })).status, 501);
+    // The agent's own middleware runs as well, behind that of the project.
+    scriptModel();
+    const hooked = await post("hooked", { middleware: true });
+    assertEquals(hooked.status, 200, hooked.body);
+    assertStringIncludes(hooked.body, "done");
+    assertEquals((await post("chooser", { middleware: true })).status, 501);
   });
 
   it("takes only the user from the route's context", async () => {
@@ -634,7 +639,8 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
     const headers = { "x-agent-check": "1" };
     const found = await post("named", { headers });
     assertEquals([found.status, found.headers.get("x-agent-id")], [204, "assistant"]);
-    assertEquals((await post("hooked", { headers })).status, 501);
+    assertEquals((await post("hooked", { headers })).status, 204);
+    assertEquals((await post("chooser", { headers })).status, 501);
   });
 
   it("takes a form answer while an agent or tool is missing", async () => {
@@ -662,13 +668,11 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
       return Promise.reject(new Error("must not be admitted"));
     };
     for (const options of [{}, { admit }]) {
-      for (const [route, setting] of [["hooked", "middleware"], ["chooser", "integrates"]]) {
-        const { status, body } = await post(route!, options);
-        assertEquals(status, 501, body);
-        assertStringIncludes(body, "cannot run in a project worker");
-        // Anyone can call the route, so only the server's log names the setting.
-        assertEquals(body.includes(setting!), false);
-      }
+      const { status, body } = await post("chooser", options);
+      assertEquals(status, 501, body);
+      assertStringIncludes(body, "cannot run in a project worker");
+      // Anyone can call the route, so only the server's log names the setting.
+      assertEquals(body.includes("integrates"), false);
     }
     assertEquals(admissions, 0);
     assertEquals(model.systemPrompts(), []);

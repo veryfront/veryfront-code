@@ -39,6 +39,7 @@ import {
   hasCallableApproval,
 } from "./worker-agent-approval-work.ts";
 import { callWorkerAgentHook } from "./worker-agent-hook-work.ts";
+import { describeMiddleware, runWorkerAgentMiddleware } from "./worker-agent-middleware-work.ts";
 import { NotJsonError, toJson } from "./worker-agent-json.ts";
 import { describeMcpServers, resolveWorkerMcpValues } from "./worker-agent-mcp-work.ts";
 import { checkWorkerAgentOutput, isUsableOutputSchema } from "./worker-agent-output-work.ts";
@@ -73,7 +74,12 @@ const { stringify } = JSON;
 const NativePromise = Promise;
 
 /** Described on their own, so they never count as settings that cannot leave the process. */
-const SEPARATE_AGENT_SETTINGS: ReadonlySet<string> = new Set(["system", "tools", "outputSchema"]);
+const SEPARATE_AGENT_SETTINGS: ReadonlySet<string> = new Set([
+  "system",
+  "tools",
+  "outputSchema",
+  "middleware",
+]);
 
 /** Tools the framework builds into an agent, by the name it gives them. */
 const SKILL_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -238,6 +244,7 @@ function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
   const settings = getAgentExecutionConfig(agent.config);
   const { config, unsupported, hooks } = describeSettings(settings);
   const inlineTools: Record<string, WorkerAgentToolDescription> = {};
+  const middleware = describeMiddleware(settings.middleware, unsupported);
 
   const systemFunction = typeof settings.system === "function";
   const system = systemFunction ? undefined : describeValue("system", settings.system, unsupported);
@@ -272,6 +279,7 @@ function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
     inlineTools,
     outputSchema: declaresOutput ? describeOutputSchema(outputSchema) : undefined,
     hooks,
+    middleware,
     unsupported,
   };
 }
@@ -397,6 +405,10 @@ export const runWorkerAgentWork: ProjectWorkHandler = async ({ module, input, si
         calls,
         () => context && createToolContext({ approved: false, context }, signal),
       );
+    }
+    case "run-middleware": {
+      const { middleware } = getAgentExecutionConfig(findAgent(module, work.exportName).config);
+      return await runWorkerAgentMiddleware(middleware, work.turn, signal);
     }
     case "check-output": {
       const { outputSchema } = getAgentExecutionConfig(findAgent(module, work.exportName).config);

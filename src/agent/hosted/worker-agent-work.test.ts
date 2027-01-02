@@ -85,7 +85,7 @@ describe("agent/hosted/worker-agent-work", () => {
     assertEquals([item.config.id, item.systemFunction], ["helper", true]);
     assertEquals(item.config.tools, { other: true });
     assertEquals(Object.keys(item.inlineTools), ["find"]);
-    assertEquals([item.hooks, item.unsupported], [["onToolResult"], ["middleware"]]);
+    assertEquals([item.hooks, item.middleware, item.unsupported], [["onToolResult"], true, []]);
     assertEquals(await run({ helper }, { op: "resolve-system", exportName: "helper" }), {
       system: "Help.",
     });

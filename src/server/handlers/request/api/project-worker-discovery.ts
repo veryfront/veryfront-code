@@ -19,6 +19,7 @@ import {
   isReportedByProjectWork,
   PREPARATION_TIMEOUT_MS,
   prepareProjectWork,
+  PROJECT_RUN_TIMEOUT_MS,
   type ProjectWorkOptions,
   requestModuleDescription,
   type RunProjectWork,
@@ -140,14 +141,17 @@ export function createProjectWorkerModuleLoader(
           return runWhenAdmitted(run, work, options, { waitMs: timeoutMs, runMs: timeoutMs })
             .catch(failForCaller);
         }
-        const output = run(work, {
-          ...options,
-          // Each of these owns its module state and background work.
-          disposable: work.op === "call-tool" || work.op === "read-resource" ||
-            work.op === "render-prompt" || work.op === "call-hook" ||
-            work.op === "check-output",
-          timeoutMs: work.op === "call-tool" ? TOOL_CALL_TIMEOUT_MS : timeoutMs,
-        });
+        // Middleware keeps its state in the worker that the turns of its agent share.
+        const output = work.op === "run-middleware"
+          ? run(work, { ...options, kind: "agent-middleware", timeoutMs: PROJECT_RUN_TIMEOUT_MS })
+          : run(work, {
+            ...options,
+            // Each of these owns its module state and background work.
+            disposable: work.op === "call-tool" || work.op === "read-resource" ||
+              work.op === "render-prompt" || work.op === "call-hook" ||
+              work.op === "check-output",
+            timeoutMs: work.op === "call-tool" ? TOOL_CALL_TIMEOUT_MS : timeoutMs,
+          });
         return output.catch(failForCaller);
       }),
   );
