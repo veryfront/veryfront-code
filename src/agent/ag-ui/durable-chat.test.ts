@@ -249,14 +249,14 @@ describe("durable chat route", () => {
     });
   });
 
-  it("recognizes a visitor by a signed cookie and ignores a changed one", async () => {
+  it("recognizes a visitor by a cookie and ignores a changed one", async () => {
     await withServer(async ({ handler }) => {
       const first = await handler(send("hello"), VISITOR);
       await first.text();
       const setCookie = first.headers.get("Set-Cookie")!;
       assertMatch(
         setCookie,
-        /^vf_chat_visitor=[0-9a-f]{64}\.[0-9a-f]{64}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+$/,
+        /^vf_chat_visitor=[0-9a-f]{64}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+$/,
       );
       const cookie = setCookie.split(";")[0]!;
       assertEquals((await onlyChat(handler, VISITOR, cookie)).messages.length, 2);
@@ -265,9 +265,8 @@ describe("durable chat route", () => {
       await again.text();
       assertEquals(again.headers.get("Set-Cookie"), null);
 
-      const [value, signature] = cookie.split(".");
-      const last = signature!.at(-1) === "0" ? "1" : "0";
-      for (const forged of [value!, `${value}.`, `${value}.${signature!.slice(0, -1)}${last}`]) {
+      const other = `${cookie.slice(0, -1)}${cookie.endsWith("0") ? "1" : "0"}`;
+      for (const forged of [cookie.slice(0, -1), `${cookie}0`, other]) {
         const list = await handler(call("GET", "", { cookie: forged }), VISITOR);
         assertEquals((await list.json()).chats, []);
       }

@@ -575,6 +575,11 @@ async function createAgUiStreamResponse(
      * finalized response — only when the run succeeded and produced one.
      */
     onComplete?: (response: AgentResponse) => void | Promise<void>;
+    /**
+     * Resolves once the reply of a saved chat is stored. The stream stays open until then, so
+     * the next message of the chat does not meet a run that is still ending.
+     */
+    savedBeforeClose?: Promise<void>;
   },
 ): Promise<Response> {
   const {
@@ -595,6 +600,7 @@ async function createAgUiStreamResponse(
     onToolCallSeen,
     onCancel,
     onComplete,
+    savedBeforeClose,
   } = options;
   const deliveredAvatarUrl = agentAvatarUrlForRunEvent(agentAvatarUrl);
 
@@ -699,9 +705,15 @@ async function createAgUiStreamResponse(
           message: error instanceof Error ? error.message : "Agent run failed",
         });
       } finally {
-        closeController(controller);
-        await recording?.settle();
+        if (!savedBeforeClose) closeController(controller);
+        const recorded = await recording?.settle();
+        // A saved reply that lost events did not complete, so its message can be sent again.
+        if (savedBeforeClose && recorded === false) onError?.(new Error("Agent run failed"));
         pendingTerminal?.();
+        if (savedBeforeClose) {
+          await savedBeforeClose;
+          closeController(controller);
+        }
         // Persist AFTER the stream is closed: a finalized response is required,
         // and a throwing callback is contained (logged, never rethrown).
         if (succeeded && onComplete) {
@@ -916,11 +928,15 @@ async function createAgUiDirectStreamResponse(
     signal: stored ? new AbortController().signal : rawRequest.signal,
     ...(stored ? { stored } : {}),
   });
-  const privateRuntime = localRun ? undefined : await getRequiredPrivateApplicationInferenceRuntime(
-    agent.id,
-    request.model ?? getAgentExecutionConfig(agent.config).model,
-    rawRequest.signal,
-  );
+  let privateRuntime: PrivateApplicationInferenceRuntime | undefined;
+  if (stored?.admitReply) privateRuntime = await stored.admitReply(agent.id);
+  else if (!localRun) {
+    privateRuntime = await getRequiredPrivateApplicationInferenceRuntime(
+      agent.id,
+      request.model ?? getAgentExecutionConfig(agent.config).model,
+      rawRequest.signal,
+    );
+  }
   try {
     const prepared = prepareAgUiStreamInput({
       messages,
@@ -1005,6 +1021,7 @@ async function createAgUiDirectStreamResponse(
         privateRuntime?.finish("cancelled");
         void localRun?.finish("cancelled").catch(() => {});
       },
+      savedBeforeClose: stored ? privateRuntime?.finished : undefined,
       onComplete: onComplete
         ? (response) =>
           onComplete({
@@ -1229,8 +1246,8 @@ export interface AgUiHandlerOptions {
    * sign-in, can reach only its own chats. The server then takes only the new user message from
    * a request and reads the earlier ones from the saved chat.
    *
-   * Available in `veryfront dev` with a linked project. Other servers answer HTTP 501. It
-   * cannot be combined with `beforeStream`.
+   * Available in a production deployment on Veryfront Cloud, and in `veryfront dev` with a
+   * linked project. Other servers answer HTTP 501. It cannot be combined with `beforeStream`.
    */
   durable?: boolean;
 }
@@ -1294,11 +1311,17 @@ async function handOffAgUiRequestToHost(
   // An agent check runs nothing here: only the host knows whether the agent exists.
   if (isAgentCheckRequest(request)) return createHostAgentHandoffResponse({ agentId, request });
 
-  if (options?.onComplete || options?.runtimeRestrictions || options?.durable) {
+  if (options?.onComplete || options?.runtimeRestrictions) {
     return Response.json(
       { error: HOST_AGENT_HANDOFF_UNSUPPORTED_OPTIONS },
       { status: 501 },
     );
+  }
+
+  // The host saves the chats: only it holds the credential and the verified user.
+  const durable = options?.durable ? { durable: true as const } : {};
+  if (options?.durable && request.method !== "POST") {
+    return createHostAgentHandoffResponse({ agentId, request, ...durable });
   }
 
   try {
@@ -1315,7 +1338,7 @@ async function handOffAgUiRequestToHost(
       }
       // The host refuses injected tools without a session manager before it
       // resolves any context, so none is resolved here either.
-      return createHostAgentHandoffResponse({ agentId, request });
+      return createHostAgentHandoffResponse({ agentId, request, ...durable });
     }
 
     const context = typeof options?.context === "function"
@@ -1335,7 +1358,7 @@ async function handOffAgUiRequestToHost(
       }
     }
     if (!options?.beforeStream) {
-      return createHostAgentHandoffResponse({ agentId, request, context });
+      return createHostAgentHandoffResponse({ agentId, request, context, ...durable });
     }
     const beforeStream = await runBeforeStreamForHost(
       options.beforeStream,
@@ -1351,7 +1374,7 @@ async function handOffAgUiRequestToHost(
 }
 
 const HOST_AGENT_HANDOFF_UNSUPPORTED_OPTIONS =
-  "onComplete, runtimeRestrictions, durable and injected tools are not supported " +
+  "onComplete, runtimeRestrictions and injected tools are not supported " +
   "for an agent referenced by id from an isolated API route";
 
 /**
@@ -1382,9 +1405,11 @@ async function resolveAppAgentForRequest(
   const requestedAgentId = await readRequestedAgentId(applicationRequest.clone());
   const resolution = resolveAppAgent(requestedAgentId);
 
-  if (resolution.kind === "agent") return { agent: resolution.agent };
+  const handOff = isHostAgentHandoffEnabled() &&
+    (resolution.kind === "unresolved" || (resolution.kind === "agent" && options?.durable));
+  if (resolution.kind === "agent" && !handOff) return { agent: resolution.agent };
 
-  if (resolution.kind === "unresolved" && isHostAgentHandoffEnabled()) {
+  if (handOff) {
     // A project API worker holds no agent registry. The handoff names no
     // agent, so the host resolves the app's agent for this request from its
     // own registry and refuses an id the app does not offer.
@@ -1582,7 +1607,7 @@ async function resolveRouteAgent(
     } catch {
       return notFound();
     }
-    if (!agent && isHostAgentHandoffEnabled()) {
+    if ((!agent || options?.durable) && isHostAgentHandoffEnabled()) {
       return { response: await handOffAgUiRequestToHost(agentId, request, options) };
     }
   } else {
@@ -1601,9 +1626,9 @@ async function resolveRouteAgent(
  */
 export function createHandedOffAgUiHandler(
   agentId: string | undefined,
-  options: Pick<AgUiHandlerOptions, "context" | "beforeStream">,
+  options: Pick<AgUiHandlerOptions, "context" | "beforeStream" | "durable">,
   runIds?: HostAgentRunIds,
-): (requestOrCtx: unknown) => Promise<Response> {
+): (requestOrCtx: unknown, routeContext?: unknown) => Promise<Response> {
   return buildAgUiHandler("client", agentId, options, runIds);
 }
 

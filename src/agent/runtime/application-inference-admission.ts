@@ -1,6 +1,7 @@
 import { resolveRuntimeModel, routesDirectWithoutCatalog } from "./model-resolution.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
+import { IntrinsicPromise } from "#veryfront/platform/compat/primordials/promise.ts";
 import { chainPrivatePromise } from "#veryfront/security/private-promise.ts";
 import { withResponseBodyScope } from "#veryfront/utils/response-body-scope.ts";
 import { createVeryfrontCloudInferenceModel } from "#veryfront/provider/veryfront-cloud/provider.ts";
@@ -14,6 +15,7 @@ import {
 } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import { resolveVeryfrontInferenceApiBaseUrlFromHostEnv } from "#veryfront/platform/cloud/resolver.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
+import type { DurableChatBackend } from "#veryfront/chat/backend/types.ts";
 import type { AgentRuntimeInternalOptions } from "./index.ts";
 import {
   createApplicationInferenceRuntimeAdmission,
@@ -58,12 +60,27 @@ export interface ApplicationInferenceAdmission {
   finalize: (status: ApplicationInferenceFinalizeStatus) => Promise<void> | void;
 }
 
+/** The stored message that a run answers in the saved chat of an app user. */
+export interface ApplicationChatTurn {
+  appUserId: string;
+  conversationId: string;
+  messageId: string;
+}
+
+/** The saved chats of a deployed app. */
+export interface ApplicationChats {
+  /** Open the chats of one user of the app. */
+  createChatBackend(owner: string): DurableChatBackend;
+}
+
 export type ApplicationInferenceAdmissionCallback = (
   agentId: string,
+  chat?: ApplicationChatTurn,
 ) => Promise<ApplicationInferenceAdmission>;
 
 interface ApplicationInferenceScope {
   readonly admit: ApplicationInferenceAdmissionCallback;
+  readonly chats?: ApplicationChats;
   readonly signal: AbortSignal;
   readonly expiresAtMs?: number;
   active: boolean;
@@ -74,6 +91,8 @@ export interface PrivateApplicationInferenceRuntime {
   signal: AbortSignal;
   runtimeOptions: AgentRuntimeInternalOptions;
   finish: (status: ApplicationInferenceFinalizeStatus) => void;
+  /** Resolves once the host was told how the run ended. Absent in a project worker. */
+  finished?: Promise<void>;
   onAbandon: () => void;
   prepareAgent<T>(fn: () => T): Promise<T>;
   /**
@@ -92,6 +111,7 @@ interface RetainedCredentialScope {
 
 interface RetainedAdmissionScope {
   readonly admit: ApplicationInferenceAdmissionCallback;
+  readonly chats?: ApplicationChats;
   readonly signal: AbortSignal;
   readonly expiresAtMs?: number;
 }
@@ -205,6 +225,10 @@ function createPrivateRuntime(
     () => finish("cancelled"),
     Number.isFinite(expiresAtMs) ? Math.max(0, expiresAtMs - DateNow()) : 0,
   );
+  let reportFinished = () => {};
+  const finished = new IntrinsicPromise<void>((resolve) => {
+    reportFinished = resolve;
+  });
   const finish = (status: ApplicationInferenceFinalizeStatus) => {
     if (finalized) return;
     finalized = true;
@@ -212,9 +236,11 @@ function createPrivateRuntime(
     close();
     try {
       const completion = admission.finalize(status);
-      if (completion) void chainPrivatePromise(completion, () => {}, () => {});
+      if (completion) void chainPrivatePromise(completion, reportFinished, reportFinished);
+      else reportFinished();
     } catch {
       // Reconciliation owns cleanup if the host finalizer cannot be reached.
+      reportFinished();
     }
   };
   const transport = createRetainedResolver({
@@ -238,6 +264,7 @@ function createPrivateRuntime(
   defineOwnDataProperty(runtime, "signal", controller.signal, { enumerable: true });
   defineOwnDataProperty(runtime, "runtimeOptions", runtimeOptions, { enumerable: true });
   defineOwnDataProperty(runtime, "finish", finish, { enumerable: true });
+  defineOwnDataProperty(runtime, "finished", finished, { enumerable: true });
   defineOwnDataProperty(runtime, "onAbandon", () => finish("failed"), { enumerable: true });
   defineOwnDataProperty(runtime, "prepareAgent", transport.prepareAgent, { enumerable: true });
   const runEventToken = admission.runEventToken;
@@ -274,6 +301,9 @@ function createApplicationInferenceScope(
   const scope = ObjectCreate(null) as ApplicationInferenceScope & { readonly then?: undefined };
   defineOwnDataProperty(scope, "admit", admissionScope.admit, { enumerable: true });
   defineOwnDataProperty(scope, "signal", admissionScope.signal, { enumerable: true });
+  if (admissionScope.chats) {
+    defineOwnDataProperty(scope, "chats", admissionScope.chats, { enumerable: true });
+  }
   if (admissionScope.expiresAtMs !== undefined) {
     defineOwnDataProperty(scope, "expiresAtMs", admissionScope.expiresAtMs, { enumerable: true });
   }
@@ -294,8 +324,9 @@ export async function runWithApplicationInferenceAdmission<T>(
   admit: ApplicationInferenceAdmissionCallback,
   fn: () => Promise<T> | T,
   signal: AbortSignal = unboundedScopeSignal,
+  chats?: ApplicationChats,
 ): Promise<T> {
-  const scope = createApplicationInferenceScope({ admit, signal });
+  const scope = createApplicationInferenceScope({ admit, signal, chats });
   // The scope stays active while a response body that `fn` returned streams:
   // the work producing it may still ask for admission.
   return await withResponseBodyScope(
@@ -362,13 +393,14 @@ async function admitPrivateApplicationInferenceRuntime(
   admissionScope: ApplicationInferenceScope,
   agentId: string,
   signal: AbortSignal | undefined,
+  chat?: ApplicationChatTurn,
 ): Promise<PrivateApplicationInferenceRuntime | undefined> {
   if (
     !isApplicationInferenceScopeActive(admissionScope) || isAbortSignalAborted(signal)
   ) {
     return undefined;
   }
-  return await chainPrivatePromise(admissionScope.admit(agentId), (admission) => {
+  return await chainPrivatePromise(admissionScope.admit(agentId, chat), (admission) => {
     if (
       !isApplicationInferenceScopeActive(admissionScope) || isAbortSignalAborted(signal)
     ) {
@@ -398,6 +430,41 @@ export async function getPrivateApplicationInferenceRuntimeOptions(
     | undefined;
   if (!isApplicationInferenceScopeActive(scope)) return undefined;
   return await admitPrivateApplicationInferenceRuntime(scope, agentId, signal);
+}
+
+/** The saved chats of the deployed app that answers the current request. */
+export interface CurrentApplicationChats extends ApplicationChats {
+  /** Admit the run that answers a stored message. It outlives the request. */
+  admitReply(
+    agentId: string,
+    chat: ApplicationChatTurn,
+  ): Promise<PrivateApplicationInferenceRuntime>;
+}
+
+/** Saved chats of the current request, or `undefined` when its host cannot save chats. */
+export function getApplicationChats(): CurrentApplicationChats | undefined {
+  const scope = IntrinsicReflectApply(AsyncLocalStorageGetStore, scopes, []) as
+    | ApplicationInferenceScope
+    | undefined;
+  const chats = scope?.chats;
+  if (!chats || !isApplicationInferenceScopeActive(scope)) return undefined;
+  const replyScope = createApplicationInferenceScope({
+    admit: scope.admit,
+    signal: unboundedScopeSignal,
+  });
+  return {
+    createChatBackend: (owner) => chats.createChatBackend(owner),
+    async admitReply(agentId, chat) {
+      const runtime = await admitPrivateApplicationInferenceRuntime(
+        replyScope,
+        agentId,
+        undefined,
+        chat,
+      );
+      if (!runtime) throw new Error("Application inference admission was cancelled");
+      return runtime;
+    },
+  };
 }
 
 /** Whether a run needs an admitted runtime, and the runtime when it was admitted. */

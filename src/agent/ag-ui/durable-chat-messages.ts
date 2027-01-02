@@ -1,5 +1,5 @@
 /** Messages of a saved chat, in the form the chat UI and the agent runtime read. */
-import type { ConversationMessage } from "#veryfront/conversations";
+import type { SavedChatMessage } from "#veryfront/chat/backend/types.ts";
 import { toRecord } from "#veryfront/chat/part-field-access.ts";
 import type { AgUiRequest } from "./host-support.ts";
 
@@ -8,7 +8,7 @@ type ChatPart = AgUiRequest["messages"][number]["parts"][number];
 const FAILED_STATUSES: readonly string[] = ["error", "failed", "cancelled", "stopped"];
 
 /** Whether a reply ended without an answer, so its message may be sent again. */
-export function isFailedReply(message: ConversationMessage): boolean {
+export function isFailedReply(message: Pick<SavedChatMessage, "status">): boolean {
   return FAILED_STATUSES.includes(message.status);
 }
 
@@ -36,7 +36,7 @@ export function toStoredUserParts(parts: readonly ChatPart[]): ChatPart[] | null
 }
 
 /** Stored parts as chat UI parts. A tool call and its result become one part. */
-export function toChatParts(message: ConversationMessage): ChatPart[] {
+export function toChatParts(message: SavedChatMessage): ChatPart[] {
   const results = new Map<unknown, Record<string, unknown>>();
   for (const part of message.parts) {
     if (part.type === "tool_result") results.set(part.tool_call_id, part);

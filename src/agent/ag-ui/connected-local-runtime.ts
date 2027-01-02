@@ -70,9 +70,9 @@ import { createConversationRunMirror } from "../conversation/run-mirror.ts";
 import { streamDataStreamEvents } from "../streaming/data-stream.ts";
 import type { ChatStreamEvent } from "#veryfront/chat/protocol.ts";
 import { createCloudChatBackend } from "#veryfront/chat/backend/cloud.ts";
+import type { ChatBackend } from "#veryfront/chat/backend/types.ts";
 import { createCanonicalVeryfrontApiTransport } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
-import { signChatVisitor } from "./chat-visitor.ts";
-import type { DurableChatBackend, StoredChatInput } from "./durable-chat.ts";
+import type { StoredChatInput } from "./durable-chat.ts";
 import { buildExplicitAgUiSourceTools } from "./tool-shared.ts";
 
 /** @internal Trusted CLI setup, never read from a project's environment. */
@@ -1030,7 +1030,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
      * Saved chats of one owner. Without `startRun`, which would run the agent on Cloud: the
      * caller admits each run here instead.
      */
-    createChatBackend(owner: string): DurableChatBackend {
+    createChatBackend(owner: string): Omit<ChatBackend, "startRun"> {
       const { startRun: _startRun, ...backend } = createCloudChatBackend({
         // The host policy keeps the developer's token away from a `fetch` that project code set.
         transport: createCanonicalVeryfrontApiTransport(
@@ -1045,8 +1045,6 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
       });
       return backend;
     },
-    /** A new login gives visitors new signatures, so they start without earlier chats. */
-    signChatVisitor: (visitorId: string) => signChatVisitor(options.apiToken, visitorId),
     /** Stop a run of this process now. Cloud alone would reach it at the next lease renewal. */
     async stopRun(runId: string): Promise<void> {
       await Promise.all(

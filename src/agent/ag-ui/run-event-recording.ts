@@ -11,9 +11,9 @@ export interface AgUiRunEventRecording {
   /**
    * Waits for every queued event to reach the run, once; later calls share the
    * first. A failure is logged, never thrown: the run still finishes, and its
-   * log says its events are incomplete.
+   * log says its events are incomplete. Resolves with whether every event did.
    */
-  settle(): Promise<void>;
+  settle(): Promise<boolean>;
 }
 
 function describe(error: unknown): string {
@@ -45,7 +45,7 @@ export function createAgUiRunEventRecording(
     fail(error);
   }
   let tail: Promise<void> = Promise.resolve();
-  let settled: Promise<void> | undefined;
+  let settled: Promise<boolean> | undefined;
 
   return {
     record(chunk) {
@@ -56,11 +56,11 @@ export function createAgUiRunEventRecording(
     settle() {
       settled ??= (async () => {
         const target = mirror;
-        if (!target) return;
+        if (!target) return !failed;
         mirror = undefined;
         try {
           await tail;
-          if (failed) return;
+          if (failed) return false;
           const snapshot = await target.flush({
             abortSignal: AbortSignal.timeout(RECORDING_SETTLE_TIMEOUT_MS),
             throwOnTimeoutRetry: true,
@@ -73,6 +73,7 @@ export function createAgUiRunEventRecording(
         } finally {
           target.dispose();
         }
+        return !failed;
       })();
       return settled;
     },

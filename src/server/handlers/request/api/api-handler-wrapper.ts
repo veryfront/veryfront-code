@@ -29,6 +29,7 @@ import {
 import { isPreflightRequest } from "#veryfront/security/http/cors/preflight.ts";
 import { getApplicationPreflightHeaders } from "#veryfront/security/http/application-request.ts";
 import { DEFAULT_CORS_METHODS, handleCORSPreflight } from "#veryfront/security";
+import { createHostApplicationChats } from "./application-chats.ts";
 import { createHostApplicationInferenceAdmission } from "./application-inference-admission.ts";
 import { runWithApplicationInferenceAdmission } from "#veryfront/agent/runtime/application-inference-admission.ts";
 
@@ -363,6 +364,7 @@ export class ApiHandlerWrapper extends BaseHandler {
     // route module is loaded or executed.
     const isOptionsRequest = req.method.toUpperCase() === "OPTIONS";
     const admitInference = createHostApplicationInferenceAdmission(req, ctx);
+    const chats = createHostApplicationChats(ctx);
     if (!isOptionsRequest) await discover();
 
     const executeRoute = () =>
@@ -383,7 +385,12 @@ export class ApiHandlerWrapper extends BaseHandler {
       );
 
     if (admitInference) {
-      return await runWithApplicationInferenceAdmission(admitInference, executeRoute, req.signal);
+      return await runWithApplicationInferenceAdmission(
+        admitInference,
+        executeRoute,
+        req.signal,
+        chats,
+      );
     }
     return await executeRoute();
   }

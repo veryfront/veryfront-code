@@ -55,6 +55,14 @@ describe("agent/ag-ui/host-agent-handoff", () => {
     assertEquals("context" in (takeHostAgentHandoff(withoutContext) ?? {}), false);
   });
 
+  it("tells the host to save the chats of a durable route", () => {
+    const request = agUiRequest();
+    const durable = createHostAgentHandoffResponse({ request, durable: true });
+    assertEquals(takeHostAgentHandoff(durable)?.durable, true);
+    const plain = createHostAgentHandoffResponse({ request });
+    assertEquals("durable" in (takeHostAgentHandoff(plain) ?? {}), false);
+  });
+
   it("finds no handoff on a response that never carried one", () => {
     assertEquals(takeHostAgentHandoff(Response.json({ error: "Agent not found" })), undefined);
     assertEquals(takeHostAgentHandoff(null), undefined);

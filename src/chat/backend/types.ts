@@ -141,3 +141,37 @@ export interface ChatBackend {
    */
   stopRun(runId: string, options?: ChatCallOptions): Promise<ChatRun>;
 }
+
+/** What the chat route reads of a stored conversation. */
+export type SavedChat = Pick<ConversationDetails, "id" | "title" | "createdAt" | "updatedAt">;
+
+/** What the chat route reads of a stored message. */
+export type SavedChatMessage = Pick<
+  ConversationMessage,
+  "id" | "parentId" | "role" | "parts" | "status" | "createdAt"
+>;
+
+/**
+ * The part of {@link ChatBackend} that a chat route uses. The route starts runs on its own agent
+ * runtime.
+ */
+export interface DurableChatBackend
+  extends
+    Pick<ChatBackend, "deleteConversation" | "getRun" | "getActiveRun" | "followRun" | "stopRun"> {
+  createConversation(
+    input: CreateChatConversationInput,
+    options?: ChatCallOptions,
+  ): Promise<SavedChat>;
+  listConversations(
+    params?: ChatPageParams,
+    options?: ChatCallOptions,
+  ): Promise<{ data: SavedChat[]; pageInfo: { next: string | null } }>;
+  getConversation(conversationId: string, options?: ChatCallOptions): Promise<SavedChat>;
+  /** Every message of the conversation, oldest first. */
+  readMessages(conversationId: string, options?: ChatCallOptions): Promise<SavedChatMessage[]>;
+  sendMessage(
+    conversationId: string,
+    input: SendChatMessageInput,
+    options?: ChatCallOptions,
+  ): Promise<Pick<ConversationMessage, "id">>;
+}

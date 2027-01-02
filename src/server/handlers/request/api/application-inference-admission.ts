@@ -6,6 +6,8 @@ import {
 } from "#veryfront/platform/compat/process.ts";
 import { resolveVeryfrontInferenceApiBaseUrlFromHostEnv } from "#veryfront/platform/cloud/resolver.ts";
 import { createHostInternalOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
+import { API_CLIENT_ERROR } from "#veryfront/errors/error-registry.ts";
+import type { ApplicationChatTurn } from "#veryfront/agent/runtime/application-inference-admission.ts";
 import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
 import { cancelPrivateStream, getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
 import {
@@ -31,23 +33,31 @@ const bodyGetter = getOwnPropertyDescriptor(Response.prototype, "body")!.get!;
 const okGetter = getOwnPropertyDescriptor(Response.prototype, "ok")!.get!;
 const statusGetter = getOwnPropertyDescriptor(Response.prototype, "status")!.get!;
 
+const CHAT_ADMISSION_TIMEOUT_MS = 30_000;
+
 const hostApplicationInferenceEncryptionKeyPair = generateApplicationInferenceEncryptionKeyPair();
 
-function responseBody(response: Response): ReadableStream<Uint8Array> | null {
+export function responseBody(response: Response): ReadableStream<Uint8Array> | null {
   return apply(bodyGetter, response, []);
 }
 
-async function discard(response: Response): Promise<void> {
+/** Cancel the unread body of a response. */
+export async function discard(response: Response): Promise<void> {
   const body = responseBody(response);
   if (body) await cancelPrivateStream(body);
 }
 
-function encodePayload(fields: Record<string, string | boolean>): string {
-  const payload = createObject(null);
+/** Copy fields to an object that inherits no `toJSON` from project code. */
+export function ownFields(fields: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const payload: Record<string, unknown> = createObject(null);
   for (const key of keys(fields)) {
     defineProperty(payload, key, { value: fields[key], enumerable: true });
   }
-  return stringifyJson(payload);
+  return payload;
+}
+
+function encodePayload(fields: Readonly<Record<string, unknown>>): string {
+  return stringifyJson(ownFields(fields));
 }
 
 const admissionSchema = lazySchema(defineSchema((v) => {
@@ -77,9 +87,10 @@ export type ApplicationInferenceAdmission = {
 };
 export type ApplicationInferenceAdmitter = (
   agentId: string,
+  chat?: ApplicationChatTurn,
 ) => Promise<ApplicationInferenceAdmission>;
 
-interface HostApplicationInferenceAdmissionOptions {
+export interface HostApplicationInferenceAdmissionOptions {
   readonly getHostEnv?: (key: string) => string | undefined;
   readonly createOriginBoundFetch?: (origin: string) => typeof fetch;
 }
@@ -104,13 +115,31 @@ function readOwnFunctionOption<Key extends keyof HostApplicationInferenceAdmissi
   return descriptor.value as HostApplicationInferenceAdmissionOptions[Key];
 }
 
-/** Captures host authority before authored route modules execute. */
-export function createHostApplicationInferenceAdmission(
-  request: Request,
+/** What the host may do for the application of one request. */
+export interface HostApplicationAuthority {
+  readonly transport: typeof fetch;
+  /** Start of every internal application URL. */
+  readonly baseUrl: string;
+  readonly source: {
+    readonly projectId: string;
+    readonly projectSlug: string;
+    readonly environmentName: string;
+    readonly releaseId: string;
+  };
+  readonly headers: Readonly<Record<string, string>>;
+  /** With the token that the API checks against the project. Absent when the request has none. */
+  readonly projectHeaders?: Readonly<Record<string, string>>;
+}
+
+/**
+ * Capture host authority before authored route modules execute. Returns `undefined` when the
+ * request is not for a production release, and `null` when the host has no credential.
+ */
+export function captureHostApplicationAuthority(
   context: HandlerContext,
   options: HostApplicationInferenceAdmissionOptions =
     EMPTY_HOST_APPLICATION_INFERENCE_ADMISSION_OPTIONS,
-): ApplicationInferenceAdmitter | undefined {
+): HostApplicationAuthority | null | undefined {
   if (
     context.isLocalProject === true || !context.projectId || !context.projectSlug ||
     !context.releaseId || !context.environmentName ||
@@ -120,9 +149,7 @@ export function createHostApplicationInferenceAdmission(
   const readHostEnv = readOwnFunctionOption(options, "getHostEnv") ?? getHostEnv;
   const username = readHostEnv("VERYFRONT_API_INTERNAL_USER");
   const password = readHostEnv("VERYFRONT_API_INTERNAL_PASS");
-  if (!username || !password) {
-    return () => Promise.reject(new Error("Application inference admission is unavailable"));
-  }
+  if (!username || !password) return null;
   const credentials = `${username}:${password}`;
   const authorization = `Basic ${encodeBasic(credentials)}`;
   const origin = getHostApiOriginExcludingEnvFile("VERYFRONT_API_INTERNAL_URL") ??
@@ -131,26 +158,44 @@ export function createHostApplicationInferenceAdmission(
     readOwnFunctionOption(options, "createOriginBoundFetch") ??
       createHostInternalOriginBoundOutboundFetch
   )(origin);
-  const source = {
-    projectId: context.projectId,
-    projectSlug: context.projectSlug,
-    environmentName: context.environmentName,
-    releaseId: context.releaseId,
-    routePath: new NativeURL(request.url).pathname,
-  };
-  const signal = request.signal;
-  const headers = objectFreeze({ authorization, "content-type": "application/json" });
   const projectToken = context.proxyToken ?? context.requestContext?.token;
-  // The API checks this token against the project the admission names.
-  const admissionHeaders = projectToken
-    ? objectFreeze({ authorization, "content-type": "application/json", "x-token": projectToken })
-    : headers;
-  return async (agentId) => {
+  return objectFreeze({
+    transport,
+    baseUrl: `${origin}/internal/application-agui-inference`,
+    source: objectFreeze({
+      projectId: context.projectId,
+      projectSlug: context.projectSlug,
+      environmentName: context.environmentName,
+      releaseId: context.releaseId,
+    }),
+    headers: objectFreeze({ authorization, "content-type": "application/json" }),
+    projectHeaders: projectToken
+      ? objectFreeze({ authorization, "content-type": "application/json", "x-token": projectToken })
+      : undefined,
+  });
+}
+
+/** Admit the runs of one request. Call it before authored route modules execute. */
+export function createHostApplicationInferenceAdmission(
+  request: Request,
+  context: HandlerContext,
+  options?: HostApplicationInferenceAdmissionOptions,
+): ApplicationInferenceAdmitter | undefined {
+  const authority = captureHostApplicationAuthority(context, options);
+  if (authority === undefined) return undefined;
+  if (authority === null) {
+    return () => Promise.reject(new Error("Application inference admission is unavailable"));
+  }
+  const { transport, baseUrl, headers } = authority;
+  const source = { ...authority.source, routePath: new NativeURL(request.url).pathname };
+  return async (agentId, chat) => {
+    // A saved reply continues when the browser leaves, so its request does not end the admission.
+    const signal = chat ? timeout(CHAT_ADMISSION_TIMEOUT_MS) : request.signal;
     const keyPair = hostApplicationInferenceEncryptionKeyPair;
     const admit = (runEventToken: boolean) =>
-      transport(`${origin}/internal/application-agui-inference/admissions`, {
+      transport(`${baseUrl}/admissions`, {
         method: "POST",
-        headers: admissionHeaders,
+        headers: authority.projectHeaders ?? headers,
         body: encodePayload({
           ...source,
           requestId: randomUUID(),
@@ -158,12 +203,14 @@ export function createHostApplicationInferenceAdmission(
           inferencePublicKey: keyPair.publicKey,
           // Asks for a token to append the run's events (its tool calls and citations).
           ...(runEventToken ? { runEventToken: true } : {}),
+          ...(chat ? { chat: ownFields({ ...chat }) } : {}),
         }),
         redirect: "error",
         signal,
       });
     let response = await admit(true);
-    if (apply(statusGetter, response, []) === 400) {
+    // A saved reply is built from the run's events, so a chat never runs without them.
+    if (!chat && apply(statusGetter, response, []) === 400) {
       // An API that predates run event tokens refuses the field before admitting
       // anything, so asking again without it admits the run exactly once.
       await discard(response);
@@ -171,6 +218,10 @@ export function createHostApplicationInferenceAdmission(
     }
     if (!apply(okGetter, response, [])) {
       await discard(response);
+      const status = apply(statusGetter, response, []);
+      if (chat && (status === 404 || status === 409)) {
+        throw API_CLIENT_ERROR.create({ detail: "The chat cannot be answered now", status });
+      }
       throw new Error("Application inference admission failed");
     }
     const stream = responseBody(response);
@@ -200,6 +251,7 @@ export function createHostApplicationInferenceAdmission(
         use: "run_event",
       })
       : undefined;
+    if (chat && !runEventToken) throw new Error("Application inference admission failed");
     const admission: ApplicationInferenceAdmission = {
       runId: admitted.runId,
       inferenceToken,
@@ -207,7 +259,7 @@ export function createHostApplicationInferenceAdmission(
       expiresAt: admitted.expiresAt,
       async finalize(status) {
         const finalized = await transport(
-          `${origin}/internal/application-agui-inference/runs/${admitted.runId}/finalize`,
+          `${baseUrl}/runs/${admitted.runId}/finalize`,
           {
             method: "POST",
             headers,

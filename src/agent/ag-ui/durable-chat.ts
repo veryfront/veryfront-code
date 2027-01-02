@@ -5,14 +5,22 @@
  * request. A reply belongs to the server: it continues when the browser leaves, and the
  * browser can follow it again or stop it.
  */
-import type { ChatBackend } from "#veryfront/chat/backend/types.ts";
+import type {
+  ChatBackend,
+  ChatRunStatus,
+  DurableChatBackend,
+  SavedChatMessage,
+} from "#veryfront/chat/backend/types.ts";
 import { chatOwnerOf, sha256Hex } from "#veryfront/chat/backend/owner.ts";
 import { isUuid } from "#veryfront/chat/conversation.ts";
-import type { ConversationMessage } from "#veryfront/conversations";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
 import type { RunStreamFrame } from "#veryfront/runs/target/client.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 import { agentLogger } from "#veryfront/utils";
+import {
+  getApplicationChats,
+  type PrivateApplicationInferenceRuntime,
+} from "../runtime/application-inference-admission.ts";
 import type { AgUiRequest } from "./host-support.ts";
 import { isFailedReply, toChatParts, toStoredUserParts } from "./durable-chat-messages.ts";
 import { type ChatVisitor, resolveChatVisitor } from "./chat-visitor.ts";
@@ -20,13 +28,12 @@ import { getConnectedLocalRuntime } from "./connected-local-runtime.ts";
 import { NATIVE_RUN_EVENTS } from "./native-run-events.ts";
 import { formatStandardAgUiEvent } from "./standard-event.ts";
 
-/** Backend operations of the route. The route starts runs on its own agent runtime. */
-export type DurableChatBackend = Omit<ChatBackend, "startRun">;
-
 /** Stored message that a run answers. */
 export interface StoredChatInput {
   conversationId: string;
   messageId: string;
+  /** Admit the run of a deployed app. Absent on a linked dev server, which admits its own. */
+  admitReply?: (agentId: string) => Promise<PrivateApplicationInferenceRuntime>;
 }
 
 /** The saved chats of the person who sent a request. */
@@ -42,6 +49,69 @@ export interface DurableChat {
 
 /** Conversations with a send in progress on this server. */
 const sending = new Set<string>();
+/** How to stop each reply that this deployed server is producing, by run ID. */
+const replies = new Map<string, () => Promise<void>>();
+
+/** Where this server saves chats. */
+interface ChatHost {
+  openBackend(owner: string): DurableChatBackend;
+  /** Stop a run that this process produces. Another process notices the stop by itself. */
+  stopRun(runId: string): Promise<void>;
+  admitReply?(
+    owner: string,
+    conversationId: string,
+    messageId: string,
+    agentId: string,
+  ): Promise<PrivateApplicationInferenceRuntime>;
+  /** Whether browsers always reach the app over HTTPS. */
+  secure: boolean;
+}
+
+function findChatHost(): ChatHost | undefined {
+  const runtime = getConnectedLocalRuntime();
+  if (runtime) {
+    return {
+      openBackend: (owner) => withReadMessages(runtime.createChatBackend(owner)),
+      stopRun: (runId) => runtime.stopRun(runId),
+      secure: false,
+    };
+  }
+  const chats = getApplicationChats();
+  if (!chats) return undefined;
+  return {
+    openBackend: (owner) => chats.createChatBackend(owner),
+    async stopRun(runId) {
+      await replies.get(runId)?.();
+    },
+    async admitReply(appUserId, conversationId, messageId, agentId) {
+      const reply = await chats.admitReply(agentId, { appUserId, conversationId, messageId });
+      replies.set(reply.runId, async () => {
+        reply.finish("cancelled");
+        await reply.finished;
+      });
+      void reply.finished?.then(() => replies.delete(reply.runId));
+      return reply;
+    },
+    secure: true,
+  };
+}
+
+/** Read the pages of a backend that lists messages oldest first. */
+function withReadMessages(backend: Omit<ChatBackend, "startRun">): DurableChatBackend {
+  return {
+    ...backend,
+    async readMessages(conversationId, options) {
+      const messages: SavedChatMessage[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await backend.listMessages(conversationId, { limit: 100, cursor }, options);
+        messages.push(...page.data);
+        cursor = page.pageInfo.next ?? undefined;
+      } while (cursor);
+      return messages;
+    },
+  };
+}
 
 /**
  * Open the saved chats of a request, or answer why there are none. `routeContext` is what
@@ -51,13 +121,13 @@ export async function openDurableChat(
   request: Request,
   routeContext: unknown,
 ): Promise<DurableChat | Response> {
-  const runtime = getConnectedLocalRuntime();
-  if (!runtime) {
+  const host = findChatHost();
+  if (!host) {
     return refuse(
       501,
       "DURABLE_CHAT_UNAVAILABLE",
-      "Durable chat needs `veryfront dev` with a linked project. Run veryfront login and link " +
-        "the project, or remove `durable` from createAgUiHandler.",
+      "Durable chat needs a production deployment on Veryfront Cloud, or `veryfront dev` with a " +
+        "linked project. Name the agent by its ID in createAgUiHandler, or remove `durable`.",
     );
   }
   const identity = readIdentity(routeContext);
@@ -72,8 +142,8 @@ export async function openDurableChat(
   }
   const visitor: ChatVisitor = identity
     ? { owner: await chatOwnerOf(identity) }
-    : await resolveChatVisitor(request, runtime.signChatVisitor);
-  const backend = runtime.createChatBackend(visitor.owner);
+    : await resolveChatVisitor(request, host.secure || new URL(request.url).protocol === "https:");
+  const backend = host.openBackend(visitor.owner);
   const answer = async (operation: () => Promise<Response>) => {
     let response: Response;
     try {
@@ -87,13 +157,15 @@ export async function openDurableChat(
   };
   return {
     async send(input, start) {
-      const response = await answer(() => sendMessage(backend, input, start));
+      const response = await answer(() =>
+        sendMessage(backend, input, start, host.admitReply?.bind(null, visitor.owner))
+      );
       // Only a send creates chats. A page that also reads at the same time keeps one visitor.
       if (visitor.setCookie) response.headers.append("Set-Cookie", visitor.setCookie);
       return response;
     },
     manage: (input, agentId) =>
-      answer(() => manageChats(backend, input, agentId, (runId) => runtime.stopRun(runId))),
+      answer(() => manageChats(backend, input, agentId, (runId) => host.stopRun(runId))),
   };
 }
 
@@ -107,6 +179,11 @@ async function sendMessage(
   backend: DurableChatBackend,
   request: AgUiRequest,
   start: (request: AgUiRequest, stored: StoredChatInput) => Promise<Response>,
+  admitReply?: (
+    conversationId: string,
+    messageId: string,
+    agentId: string,
+  ) => Promise<PrivateApplicationInferenceRuntime>,
 ): Promise<Response> {
   const message = request.messages.at(-1);
   if (message?.role !== "user") {
@@ -130,26 +207,34 @@ async function sendMessage(
     const activeRun = await backend.getActiveRun(conversationId);
     if (activeRun) return refuseBusy(conversationId, activeRun.id);
 
-    const idempotencyKey = await sha256Hex([message.id]);
-    const earlier = await readMessages(backend, conversationId);
-    const repeated = earlier.find((item) => item.idempotencyKey === idempotencyKey);
-    if (
-      repeated && earlier.some((item) => item.parentId === repeated.id && !isFailedReply(item))
-    ) {
+    // A repeated message keeps its record, and its replies say whether to answer it again.
+    const stored = await backend.sendMessage(conversationId, {
+      idempotencyKey: await sha256Hex([message.id]),
+      parts,
+    });
+    const messages = await backend.readMessages(conversationId);
+    if (messages.some((item) => item.parentId === stored.id && !isFailedReply(item))) {
       return refuse(409, "MESSAGE_ALREADY_ANSWERED", "This message already has a reply.", {
         threadId: conversationId,
       });
     }
-    const stored = await backend.sendMessage(conversationId, {
-      idempotencyKey,
-      parts,
-    });
-    const response = await start({
-      ...request,
-      threadId: conversationId,
-      messages: branchOf(stored, earlier),
-    }, { conversationId, messageId: stored.id });
-    return keepRunning(response);
+    const branch = branchOf(stored.id, messages);
+    if (branch.length === 0) return refuseConflict();
+    let reply: PrivateApplicationInferenceRuntime | undefined;
+    const response = await start(
+      { ...request, threadId: conversationId, messages: branch },
+      {
+        conversationId,
+        messageId: stored.id,
+        ...(admitReply
+          ? {
+            admitReply: async (agentId) =>
+              reply = await admitReply(conversationId, stored.id, agentId),
+          }
+          : {}),
+      },
+    );
+    return keepRunning(response, conversationId, reply);
   } finally {
     sending.delete(conversationId);
   }
@@ -171,29 +256,12 @@ async function openConversation(
   return (await backend.createConversation({ idempotencyKey })).id;
 }
 
-async function readMessages(
-  backend: DurableChatBackend,
-  conversationId: string,
-): Promise<ConversationMessage[]> {
-  const messages: ConversationMessage[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await backend.listMessages(conversationId, { limit: 100, cursor });
-    messages.push(...page.data);
-    cursor = page.pageInfo.next ?? undefined;
-  } while (cursor);
-  return messages;
-}
-
-/** The stored messages from the start of the chat to `last`, oldest first. */
-function branchOf(
-  last: ConversationMessage,
-  earlier: ConversationMessage[],
-): AgUiRequest["messages"] {
-  const byId = new Map(earlier.map((message) => [message.id, message]));
+/** The stored messages from the start of the chat to the message `lastId`, oldest first. */
+function branchOf(lastId: string, messages: SavedChatMessage[]): AgUiRequest["messages"] {
+  const byId = new Map(messages.map((message) => [message.id, message]));
   const branch: AgUiRequest["messages"] = [];
   for (
-    let message: ConversationMessage | undefined = last;
+    let message = byId.get(lastId);
     message;
     message = message.parentId ? byId.get(message.parentId) : undefined
   ) {
@@ -203,17 +271,40 @@ function branchOf(
   return branch.reverse();
 }
 
-/** Read a reply to its end even when the browser stops reading it. */
-function keepRunning(response: Response): Response {
-  const source = response.body;
+/**
+ * Read a reply to its end even when the browser stops reading it. Stopping the `reply` of a
+ * deployed app first stores the part that the agent wrote.
+ */
+function keepRunning(
+  response: Response,
+  threadId: string,
+  reply: PrivateApplicationInferenceRuntime | undefined,
+): Response {
+  const source = response.body?.getReader();
   if (!source) return response;
   let connected = true;
+  let stopped = false;
+  if (reply && replies.has(reply.runId)) {
+    replies.set(reply.runId, async () => {
+      stopped = true;
+      await source.cancel();
+      await reply.finished;
+    });
+  }
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       void (async () => {
         try {
-          for await (const chunk of source) if (connected) controller.enqueue(chunk);
-          if (connected) controller.close();
+          while (true) {
+            const { value, done } = await source.read();
+            if (done) break;
+            if (connected) controller.enqueue(value);
+          }
+          if (!connected) return;
+          if (stopped && reply) {
+            controller.enqueue(closingEvent("cancelled", { threadId, runId: reply.runId })!);
+          }
+          controller.close();
         } catch (error) {
           if (connected) controller.error(error);
           else agentLogger.warn("A reply failed after its browser left", { error });
@@ -257,7 +348,7 @@ async function manageChats(
     if (threadId) {
       const chat = await backend.getConversation(threadId);
       const activeRun = await backend.getActiveRun(threadId);
-      const messages = await readMessages(backend, threadId);
+      const messages = await backend.readMessages(threadId);
       return Response.json({
         ...summaryOf(chat),
         // Other stored fields can name the developer whose credential the server uses.
@@ -343,6 +434,7 @@ async function followRun(
     signal: AbortSignal.any([request.signal, disconnected.signal]),
   })[Symbol.asyncIterator]();
   const encoder = new TextEncoder();
+  let ended = false;
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       if (after !== undefined) return;
@@ -351,7 +443,14 @@ async function followRun(
     async pull(controller) {
       while (true) {
         const next = await frames.next();
-        if (next.done) return controller.close();
+        if (next.done) {
+          // A run can end before its closing event is stored.
+          const last = ended ? undefined : closingEvent((await backend.getRun(runId)).status, run);
+          if (last) controller.enqueue(last);
+          return controller.close();
+        }
+        const { type } = next.value.event.payload;
+        ended ||= type === "RUN_FINISHED" || type === "RUN_ERROR";
         const event = toBrowserEvent(next.value, run);
         if (!event) continue;
         if (next.value.id !== null) controller.enqueue(encoder.encode(`id: ${next.value.id}\n`));
@@ -364,6 +463,19 @@ async function followRun(
     },
   });
   return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+}
+
+/** The event that tells a browser how a run ended, or `undefined` while it is active. */
+function closingEvent(
+  status: ChatRunStatus,
+  run: { threadId: string; runId: string },
+): Uint8Array | undefined {
+  if (status === "completed") {
+    return formatStandardAgUiEvent("RunFinished", { ...run, metadata: {} }, run);
+  }
+  if (status !== "failed" && status !== "cancelled") return undefined;
+  const code = status === "cancelled" ? { code: "CANCELLED" } : {};
+  return formatStandardAgUiEvent("RunError", { message: "Agent run failed", ...code }, run);
 }
 
 function toBrowserEvent(
@@ -406,8 +518,13 @@ function refuseBusy(threadId: string, runId?: string): Response {
   });
 }
 
+function refuseConflict(): Response {
+  return refuse(409, "CHAT_CHANGED", "This chat changed meanwhile. Load it again.");
+}
+
 function refuseBackendError(error: VeryfrontError): Response {
   if (isNotFound(error)) return refuse(404, "NOT_FOUND", "Chat not found");
+  if (error.status === 409) return refuseConflict();
   if (error.status === 400 || error.status === 413) {
     return refuse(error.status, "INVALID_MESSAGE", "The message could not be saved.");
   }

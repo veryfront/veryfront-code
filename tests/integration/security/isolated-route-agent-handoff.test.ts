@@ -13,6 +13,9 @@ import {
   type ApplicationInferenceAdmissionCallback,
   runWithApplicationInferenceAdmission,
 } from "#veryfront/agent/runtime/application-inference-admission.ts";
+import { FakeDeployedChatApi } from "#veryfront/chat/backend/deployed-api.test-helpers.ts";
+import { chatOwnerOf } from "#veryfront/chat/backend/owner.ts";
+import { servedCatalogPayload } from "#veryfront/provider/veryfront-cloud/catalog-client.test-helpers.ts";
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { fromFileUrl } from "#veryfront/compat/path";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
@@ -42,6 +45,7 @@ import type { HandlerContext } from "#veryfront/types";
 
 const PROJECT_ID = "isolated-route-agent-handoff";
 const OTHER_PROJECT_ID = "isolated-route-mcp-other";
+const SAVED_PROJECT_ID = "33333333-3333-4333-8333-333333333333";
 const PROJECT_DIR = "/test/isolated-route-agent-handoff";
 const REPOSITORY_ROOT = fromFileUrl(new URL("../../../", import.meta.url)).replace(/\/$/, "");
 const LOADED = "globalThis.__vfHandoffProjectRan = true;";
@@ -100,6 +104,16 @@ const PROJECT_FILES: Record<string, string> = {
   ),
   "app/api/named/route.ts": routeSource(`"assistant", { context: { team: "north" } }`),
   "app/api/unnamed/route.ts": routeSource(""),
+  "agents/saver.ts": agentSource("saver", "listed: false,")
+    .replace("route-handoff/scripted", "veryfront-cloud/openai/gpt-test"),
+  "app/api/saved/route.ts": routeSource(`"saver", { durable: true }`) +
+    "export { POST as GET, POST as DELETE };",
+  "app/api/saved-object/route.ts": `
+    import { agent, createAgUiHandler } from "veryfront/agent";
+    ${LOADED}
+    const own = agent({ id: "own", model: "route-handoff/scripted", system: "Test agent." });
+    export const POST = createAgUiHandler({ agent: own, durable: true });
+  `,
   "app/api/hooked/route.ts": routeSource(`"hooked"`),
   "agents/chooser.ts": agentSource("chooser", `listed: false,`).replace("where", "decides"),
   "app/api/chooser/route.ts": routeSource(`"chooser"`),
@@ -239,11 +253,29 @@ interface PostOptions {
   middleware?: boolean;
   headers?: Record<string, string>;
   body?: Record<string, unknown>;
+  method?: string;
+  query?: string;
+  signal?: AbortSignal;
+  /** More of what the server knows about the request. */
+  context?: Partial<HandlerContext>;
   /** Admits the model calls of the request. */
   admit?: ApplicationInferenceAdmissionCallback;
 }
 
 async function post(
+  route: string,
+  options: PostOptions = {},
+): Promise<{ status: number; body: string; headers: Headers }> {
+  const response = await open(route, options);
+  // The agent streams after the handler has returned, outside its context.
+  return {
+    status: response.status,
+    body: await response.text(),
+    headers: response.headers,
+  };
+}
+
+async function open(
   route: string,
   {
     files = PROJECT_FILES,
@@ -253,20 +285,24 @@ async function post(
     unreadable,
     middleware,
     admit,
+    method = "POST",
+    query = "",
+    context,
     ...sent
-  }: PostOptions = {},
-): Promise<{ status: number; body: string; headers: Headers }> {
-  const ctx = createSharedContext(files, projectId, releaseId);
+  }: PostOptions,
+): Promise<Response> {
+  const ctx = { ...createSharedContext(files, projectId, releaseId), ...context };
   const { fs } = ctx.adapter;
   const readFile = fs.readFile.bind(fs);
   fs.readFile = (path) =>
     unreadable && path.endsWith(unreadable)
       ? Promise.reject(new Error("The source is not available"))
       : readFile(path);
-  const request = new Request(`https://example.com/api/${route}`, {
-    method: "POST",
+  const request = new Request(`https://example.com/api/${route}${query}`, {
+    method,
+    signal: sent.signal,
     headers: { "content-type": "application/json", ...sent.headers },
-    body: JSON.stringify(
+    body: method !== "POST" ? undefined : JSON.stringify(
       sent.body ?? {
         threadId: crypto.randomUUID(),
         runId: crypto.randomUUID(),
@@ -310,12 +346,7 @@ async function post(
       ),
   );
   assert(response, `No answer to ${route}`);
-  // The agent streams after the handler has returned, outside its context.
-  return {
-    status: response.status,
-    body: await response.text(),
-    headers: response.headers,
-  };
+  return response;
 }
 
 function scriptModel(): ReturnType<typeof scriptedModel> {
@@ -549,6 +580,95 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
     assertEquals((await post("hooked", { middleware: true })).status, 501);
   });
 
+  it("saves the chat of the verified user, also when the browser leaves", async () => {
+    setEnv("VERYFRONT_API_INTERNAL_USER", "host");
+    setEnv("VERYFRONT_API_INTERNAL_PASS", "host-password");
+    const ada = { issuer: "https://id.example.test", subject: "ada" };
+    const optionsFor = (subject: string): PostOptions => ({
+      projectId: SAVED_PROJECT_ID,
+      releaseId: "22222222-2222-4222-8222-222222222222",
+      context: {
+        environmentName: "production",
+        proxyToken: "project-token",
+        applicationIdentity: {
+          ...ada,
+          subject,
+          groups: [],
+          roles: [],
+          groupsComplete: true,
+          claims: {},
+        },
+      },
+    });
+    const api = new FakeDeployedChatApi();
+    const gate = Promise.withResolvers<void>();
+    let modelCalls = 0;
+    const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const { pathname } = new URL(request.url);
+      if (pathname === "/ai/models") return Response.json(servedCatalogPayload());
+      if (!pathname.includes("/chat/completions")) return await api.fetch(request);
+      modelCalls++;
+      if (modelCalls === 1) await gate.promise;
+      const delta = modelCalls === 1
+        ? {
+          tool_calls: [{
+            index: 0,
+            id: "call-1",
+            type: "function",
+            function: { name: "where", arguments: "{}" },
+          }],
+        }
+        : { content: "saved answer" };
+      const events = [
+        { choices: [{ delta }] },
+        { choices: [{ delta: {}, finish_reason: modelCalls === 1 ? "tool_calls" : "stop" }] },
+      ];
+      const body = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+      return new Response(`${body}data: [DONE]\n\n`, {
+        headers: { "content-type": "text/event-stream" },
+      });
+    };
+    try {
+      await withMockFetch(respond, async () => {
+        const browser = new AbortController();
+        const response = await open("saved", { ...optionsFor("ada"), signal: browser.signal });
+        assertEquals(response.status, 200, response.ok ? "" : await response.text());
+        browser.abort();
+        await response.body!.cancel();
+        gate.resolve();
+        for (let turn = 0; turn < 500 && api.runs[0]!.status === "running"; turn++) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        assertEquals(api.runs[0]!.status, "completed");
+        assertEquals(api.chats.map(({ owner }) => owner), [await chatOwnerOf(ada)]);
+        const results = api.runs[0]!.events.filter(({ type }) => type === "TOOL_CALL_RESULT");
+        const pid = Number(/tool process (\d+)/.exec(JSON.stringify(results))?.[1]);
+        assert(pid > 0 && pid !== Deno.pid, JSON.stringify(results));
+
+        const read = { method: "GET", query: `?threadId=${api.chats[0]!.id}` };
+        const own = await post("saved", { ...optionsFor("ada"), ...read });
+        assertEquals(own.status, 200, own.body);
+        assertStringIncludes(own.body, "saved answer");
+        assertEquals((await post("saved", { ...optionsFor("bob"), ...read })).status, 404);
+        const remove = { ...read, method: "DELETE" };
+        assertEquals((await post("saved", { ...optionsFor("bob"), ...remove })).status, 404);
+        assertEquals((await post("saved", { ...optionsFor("ada"), ...remove })).status, 204);
+        assertEquals(api.chats, []);
+
+        // An agent object exists only in the project's process, which cannot save chats.
+        const object = await post("saved-object", optionsFor("ada"));
+        assertEquals(object.status, 501, object.body);
+        assertStringIncludes(object.body, "Name the agent by its ID");
+      });
+    } finally {
+      gate.resolve();
+      deleteEnv("VERYFRONT_API_INTERNAL_USER");
+      deleteEnv("VERYFRONT_API_INTERNAL_PASS");
+      clearProjectDiscoveryCacheForProject(SAVED_PROJECT_ID);
+    }
+  });
+
   it("takes only the user from the route's context", async () => {
     const model = scriptedModel([
       { toolCalls: [{ id: "call-1", name: "veryfront__search_knowledge", input: { query: "a" } }] },
@@ -682,7 +802,7 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
 
   it("describes the agents only for a route that needs one", async () => {
     const broken = { ...PROJECT_FILES, "agents/assistant.ts": `throw new Error("broken");` };
-    for (const id of ["hooked", "chooser", "reader"]) {
+    for (const id of ["hooked", "chooser", "reader", "saver"]) {
       delete (broken as Record<string, string>)[`agents/${id}.ts`];
     }
     assertEquals((await post("plain", { files: broken })).status, 200);

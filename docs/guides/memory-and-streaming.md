@@ -139,9 +139,7 @@ function startConversation() {
         provider,
         scope,
         capture: ({ input }) =>
-          input === "Use bullet points"
-            ? { name: "format", value: "bullet points" }
-            : undefined,
+          input === "Use bullet points" ? { name: "format", value: "bullet points" } : undefined,
       },
     },
   });
@@ -377,9 +375,13 @@ export const GET = chat;
 export const DELETE = chat;
 ```
 
-This works in `veryfront dev` with a linked project. Your agent runs on your
-computer, and the chats and runs appear in Studio. A server without a linked project, including a
-deployed app, answers HTTP 501 and does not run the agent.
+This works in a production deployment on Veryfront Cloud, and in `veryfront dev` with a linked
+project. In `veryfront dev`, your agent runs on your computer, and the chats and runs appear in
+Studio. Those chats do not move to the deployed app. Any other server answers HTTP 501 and does not
+run the agent.
+
+Name the agent by its ID, as above. A deployed app cannot save the chats of an agent object that the
+route creates. A reply of a deployed app can take up to five minutes.
 
 The server takes only the new user message from a request and reads the earlier messages from the
 saved chat. Give each chat its own `threadId`:
@@ -402,9 +404,8 @@ These requests use the `threadId` from the list, which Veryfront creates. A `POS
 ID that your page chose. A chat answers one message at a time. A `POST` during a reply gets HTTP
 409 with the `runId` of that reply.
 
-Each signed-in user of your app can reach only their own chats. Without a sign-in, a signed cookie
-gives each browser its own chats. They are lost when the visitor deletes the cookie, and when you
-log in to Veryfront again.
+Each signed-in user of your app can reach only their own chats. Without a sign-in, a random
+cookie gives each browser its own chats. They are lost when the visitor deletes the cookie.
 
 `durable` cannot be combined with `beforeStream` or with tools from the browser. If you wrap the
 handler, pass it both arguments of your route, because the second one carries the signed-in user.

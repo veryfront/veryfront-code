@@ -1089,6 +1089,7 @@ async function runAgentHandoffOnHost(
   snapshot: AgentHandoffSnapshot,
   clientRequest: Request,
   selectHookContext: SelectHookContext,
+  identity: ApplicationIdentity | null,
 ): Promise<Response> {
   const { createHandedOffAgUiHandler } = await import("#veryfront/agent/ag-ui/handler.ts");
   const { beforeStream } = snapshot;
@@ -1099,6 +1100,7 @@ async function runAgentHandoffOnHost(
     snapshot.agentId,
     {
       ...(snapshot.context === undefined ? {} : { context: snapshot.context }),
+      ...(snapshot.durable ? { durable: true } : {}),
       // The route's own hook ran in the worker. The host applies what it returned.
       ...(beforeStream === undefined ? {} : {
         beforeStream: ({ context }) => ({
@@ -1113,7 +1115,8 @@ async function runAgentHandoffOnHost(
   );
   // The host rebuilt this request from the worker's fields; it answers for the client request.
   inheritLocalAdmission(clientRequest, snapshot.request);
-  return await handler(snapshot.request);
+  // Saved chats belong to the user the host verified, not to one the worker names.
+  return await handler(snapshot.request, { identity });
 }
 
 /**
@@ -1159,6 +1162,7 @@ async function answerAgentHandoff(
   clientRequest: Request,
   pathname: string,
   prepareAgentHandoff: PrepareAgentHandoff | undefined,
+  applicationIdentity: ApplicationIdentity | null,
 ): Promise<Response> {
   const snapshot = snapshotAgentHandoff(handoff, getRequestSignal(clientRequest));
   if (!snapshot) {
@@ -1171,12 +1175,18 @@ async function answerAgentHandoff(
   if (refusal === undefined) {
     // Only a server that may run the project's code itself takes the route's whole context.
     if (prepareAgentHandoff === agentsAlreadyRegistered) {
-      return await runAgentHandoffOnHost(snapshot, clientRequest, (returned) => returned);
+      return await runAgentHandoffOnHost(
+        snapshot,
+        clientRequest,
+        (returned) => returned,
+        applicationIdentity,
+      );
     }
     return await runAgentHandoffOnHost(
       { ...snapshot, context: selectRouteContext(snapshot.context) },
       clientRequest,
       selectUserOfHookContext,
+      applicationIdentity,
     );
   }
   const refused = createErrorResponseFromDefinition(PROJECT_EXECUTION_UNAVAILABLE, {
@@ -1194,6 +1204,7 @@ interface AgentHandoffSnapshot {
   request: Request;
   context?: Record<string, unknown>;
   beforeStream?: HostAgentBeforeStream;
+  durable?: true;
 }
 
 function snapshotAgentHandoff(
@@ -1224,6 +1235,9 @@ function snapshotAgentHandoff(
     : parseHostAgentBeforeStream(rawBeforeStream);
   if (rawBeforeStream !== undefined && !beforeStream) return null;
 
+  const durable = dataField(descriptors, "durable");
+  if (durable !== undefined && durable !== true) return null;
+
   const request = snapshotAgentHandoffRequest(dataField(descriptors, "request"), signal);
   if (!request) return null;
   return {
@@ -1231,6 +1245,7 @@ function snapshotAgentHandoff(
     request,
     ...(context === undefined ? {} : { context: context as Record<string, unknown> }),
     ...(beforeStream === undefined ? {} : { beforeStream }),
+    ...(durable ? { durable } : {}),
   };
 }
 
@@ -1493,7 +1508,14 @@ function executeAppRouteIsolated(
         const response = workerResponse.type === "agent-handoff"
           ? await runInProjectDir(
             handoffProjectDir,
-            () => answerAgentHandoff(workerResponse, request, pathname, prepareAgentHandoff),
+            () =>
+              answerAgentHandoff(
+                workerResponse,
+                request,
+                pathname,
+                prepareAgentHandoff,
+                applicationIdentity,
+              ),
           )
           : workerResponseToResponse(
             workerResponse,
@@ -1614,7 +1636,14 @@ function executePagesRouteIsolated(
         const response = workerResponse.type === "agent-handoff"
           ? await runInProjectDir(
             handoffProjectDir,
-            () => answerAgentHandoff(workerResponse, request, pathname, prepareAgentHandoff),
+            () =>
+              answerAgentHandoff(
+                workerResponse,
+                request,
+                pathname,
+                prepareAgentHandoff,
+                applicationIdentity,
+              ),
           )
           : workerResponseToResponse(
             workerResponse,
