@@ -240,5 +240,22 @@
       "./workflow#toolStep changed": "589937cae1d1",
       "src/workflow/types#StepNodeConfig changed": "a2b0ea46f20b"
     }
+  },
+  {
+    "reason": "Agents can set an optional maxStepOutputTokens per model call. The workflow declarations reference AgentConfig through Agent and inherit the optional field.",
+    "migration": "None. Existing agents and workflow steps keep their current output limits.",
+    "compatible": true,
+    "breaks": [
+      "./agent#AgentConfig changed",
+      "./workflow#StepOptions changed",
+      "./workflow#toolStep changed",
+      "src/workflow/types#StepNodeConfig changed"
+    ],
+    "digests": {
+      "./agent#AgentConfig changed": "37d0eb82ee95",
+      "./workflow#StepOptions changed": "b521eda0fffc",
+      "./workflow#toolStep changed": "756fee5fcc8c",
+      "src/workflow/types#StepNodeConfig changed": "a9561f1f5324"
+    }
   }
 ]
