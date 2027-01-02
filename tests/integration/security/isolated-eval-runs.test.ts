@@ -89,13 +89,14 @@ const PROJECT_FILES: Record<string, string> = {
   `,
   "tools/issues.ts": `
     import { tool } from "veryfront/tool";
+    import { runRemoteIntegrationTool } from "veryfront/integrations";
     import { defineSchema } from "veryfront/schemas";
     export default tool({
       id: "issues",
       description: "List issues",
       delegatedIntegrationTools: ["github__list_issues"],
       inputSchema: defineSchema((v) => v.object({}))(),
-      execute: () => [],
+      execute: (_input, context) => runRemoteIntegrationTool("github__list_issues", {}, context),
     });
   `,
   "evals/issues.eval.ts": `
@@ -399,7 +400,7 @@ describe("eval runs in the project worker", () => {
     assertStringIncludes(response.error ?? "", "Eval target changed");
   });
 
-  it("refuses a matching signed operation without a broker before grading or upload", async () => {
+  it("tells a tool under test that it cannot call its integration tools", async () => {
     grantsHostExecution = false;
     const response = await withEnv({
       WORKER_ISOLATION_PROCESS: "1",
@@ -414,9 +415,11 @@ describe("eval runs in the project worker", () => {
         },
       }));
     assertEquals(asked, []);
-    assertEquals(uploaded.length, 0);
     assertEquals(response.success, false);
-    assertStringIncludes(response.error ?? "", "delegatedIntegrationTools");
+    assertStringIncludes(
+      JSON.stringify(uploaded),
+      "Integration tools are not available in a tool test",
+    );
   });
 
   it("grades an agent's answers for a dataset file of the project", async () => {

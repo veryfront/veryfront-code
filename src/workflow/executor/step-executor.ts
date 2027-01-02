@@ -5,6 +5,7 @@ import {
 } from "#veryfront/agent/output-schema.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Agent, AgentOutputSchema, AgentResponse } from "#veryfront/agent/types.ts";
+import { runWithWorkflowStepCredential } from "#veryfront/agent/hosted/worker-run-credential.ts";
 import { getAgentInvocationCalls } from "#veryfront/agent/request-calls.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import {
@@ -649,16 +650,16 @@ export class StepExecutor {
     abortSignal?: AbortSignal,
   ): Promise<unknown> {
     abortSignal?.throwIfAborted();
-    if (config.agent) {
-      return this.executeAgent(
-        config.agent,
-        input,
-        context,
-        { nodeId, outputSchema: config.outputSchema },
-        abortSignal,
+    const { agent, tool, outputSchema } = config;
+    const tenant = context._tenant ?? getWorkflowTenant();
+    const withCredential = (execute: () => Promise<unknown>) =>
+      tenant ? runWithWorkflowStepCredential(tenant, abortSignal, execute) : execute();
+    if (agent) {
+      return withCredential(() =>
+        this.executeAgent(agent, input, context, { nodeId, outputSchema }, abortSignal)
       );
     }
-    if (config.tool) return this.executeTool(config.tool, input, context, abortSignal);
+    if (tool) return withCredential(() => this.executeTool(tool, input, context, abortSignal));
     throw INVALID_ARGUMENT.create({ detail: "Step must have either 'agent' or 'tool' specified" });
   }
 

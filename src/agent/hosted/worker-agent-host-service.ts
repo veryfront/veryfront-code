@@ -78,15 +78,16 @@ export function createAgentHostService(
 
 /**
  * Worker side: call a service of the running request and wait for its JSON
- * result. One place is kept free for `urgent` calls, which end other calls.
+ * result. One place is kept free for `urgent` calls, which end other calls. A
+ * call that still waits for a place when `signal` aborts is never sent.
  */
 export async function callAgentHostService(
   service: string,
   input: unknown,
-  { urgent = false } = {},
+  { urgent = false, signal }: { urgent?: boolean; signal?: AbortSignal } = {},
 ): Promise<unknown> {
   const maxActive = urgent ? MAX_WORKER_HOST_CALLS_PER_REQUEST : MAX_ORDINARY_HOST_CALLS;
-  const text = await callWorkerHost(service, JSON.stringify(input), maxActive) as string;
+  const text = await callWorkerHost(service, JSON.stringify(input), maxActive, signal) as string;
   const answer = JSON.parse(text) as {
     result?: unknown;
     error?: unknown;

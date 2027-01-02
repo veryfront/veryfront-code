@@ -1,7 +1,8 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertInstanceOf } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors";
+import { ERROR_REGISTRY, SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors";
+import { INTEGRATION_TOOL_CALL_REFUSED } from "#veryfront/errors/integration-tool-call-refused.ts";
 import { ERROR_DIAGNOSTIC_MAX_LENGTH_CHARS } from "#veryfront/errors/safe-diagnostics.ts";
 import { deserializeWorkerError } from "./worker-error-boundary.ts";
 
@@ -33,6 +34,18 @@ describe("worker error boundary", () => {
     assertEquals(error.message, "dependency overloaded");
     assert(error.stack?.includes("postgres://admin:[REDACTED]@db.internal/query"));
     assertEquals(error.stack?.includes("secret"), false);
+  });
+
+  it("keeps the identity of a refused integration call, which is not a public error", () => {
+    const { slug, category, title, suggestion } = INTEGRATION_TOOL_CALL_REFUSED;
+    const error = deserializeWorkerError({
+      message: "refused",
+      name: "VeryfrontError",
+      problem: { slug, category, title, suggestion, status: 422, detail: "refused" },
+    });
+    assertInstanceOf(error, VeryfrontError);
+    assertEquals([error.slug, error.status], ["integration-tool-call-refused", 422]);
+    assertEquals(Object.hasOwn(ERROR_REGISTRY, slug), false);
   });
 
   it("redacts and bounds every worker-controlled diagnostic field", () => {

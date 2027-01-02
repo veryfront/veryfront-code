@@ -617,37 +617,14 @@ describe("project worker delegated declarations", () => {
     }
   });
 
-  it("refuses integration dependencies even when the worker omits the refusal", async () => {
-    const loaded = await loadWorkerAgentModule(async (work) => {
-      if (work.op !== "describe-module") throw new Error("Project code must not execute");
-      return {
-        items: [{
-          kind: "tool",
-          exportNames: ["connected"],
-          tool: {
-            description: "Look up a connected record.",
-            parameters: {},
-            parsesInput: true,
-            delegatedIntegrationTools: ["github__search"],
-            unsupported: [],
-          },
-        }],
-      };
-    });
-    const connected = loaded.connected as Tool;
-    await assertRejects(() => connected.execute({}, {}), Error, "delegatedIntegrationTools");
-  });
-
-  it("preserves standalone and inline integration dependencies while refusing execution", async () => {
+  it("preserves standalone and inline integration dependencies", async () => {
     const dependencies = ["github__list_issues", "slack__search_messages"];
     const connected = tool({
       id: "worker-connected-lookup",
       description: "Look up connected records.",
       inputSchema: defineSchema((v) => v.object({}))(),
       delegatedIntegrationTools: dependencies,
-      execute: () => {
-        throw new Error("Project code must not execute");
-      },
+      execute: () => "done",
     });
     const helper = agent({
       id: "worker-connected-agent",
@@ -661,8 +638,8 @@ describe("project worker delegated declarations", () => {
       assertEquals(standIn.delegatedIntegrationTools, dependencies);
       assertEquals(Object.isFrozen(standIn.delegatedIntegrationTools), true);
       assertEquals(Reflect.set(standIn, "delegatedIntegrationTools", []), false);
-      assertEquals(describeWorkerToolRefusal(standIn)?.includes("delegatedIntegrationTools"), true);
-      await assertRejects(() => standIn.execute({}, {}), Error, "delegatedIntegrationTools");
+      assertEquals(describeWorkerToolRefusal(standIn), undefined);
+      assertEquals(await standIn.execute({}, {}), "done");
     }
   });
 

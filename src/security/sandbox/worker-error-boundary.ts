@@ -1,4 +1,5 @@
 import { ERROR_REGISTRY, type RegisteredError } from "#veryfront/errors";
+import { INTEGRATION_TOOL_CALL_REFUSED } from "#veryfront/errors/integration-tool-call-refused.ts";
 import {
   sanitizeDiagnosticText,
   sanitizeStackDiagnosticText,
@@ -14,6 +15,12 @@ const objectDefineProperty = Object.defineProperty;
 const objectPrototype = Object.prototype;
 const objectPrototypeHasOwnProperty = Object.prototype.hasOwnProperty;
 const isNativeProxy = nodeUtilTypes.isProxy;
+
+/** Errors that may cross the boundary under their slug. */
+const WORKER_ERRORS: Readonly<Record<string, RegisteredError>> = Object.freeze({
+  ...ERROR_REGISTRY,
+  [INTEGRATION_TOOL_CALL_REFUSED.slug]: INTEGRATION_TOOL_CALL_REFUSED,
+});
 
 const INVALID_WORKER_FIELD = Symbol("invalid-worker-field");
 type InvalidWorkerField = typeof INVALID_WORKER_FIELD;
@@ -92,12 +99,12 @@ function snapshotSerializedWorkerError(serialized: unknown): WorkerErrorSnapshot
   const slug = dataField(problemDescriptors, "slug");
   if (
     typeof slug !== "string" ||
-    !apply(objectPrototypeHasOwnProperty, ERROR_REGISTRY, [slug])
+    !apply(objectPrototypeHasOwnProperty, WORKER_ERRORS, [slug])
   ) {
     return { message, name, stack };
   }
 
-  const definition = ERROR_REGISTRY[slug as keyof typeof ERROR_REGISTRY];
+  const definition = WORKER_ERRORS[slug] as RegisteredError;
   const category = dataField(problemDescriptors, "category");
   const status = dataField(problemDescriptors, "status");
   const title = dataField(problemDescriptors, "title");
