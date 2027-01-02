@@ -16,12 +16,15 @@
 import { guardedOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { readHttpModuleText } from "#veryfront/transforms/shared/http-module-response.ts";
 import { signRequest } from "./sigv4.ts";
-import { defineError, type VeryfrontError } from "#veryfront/errors/types.ts";
+import { OBJECT_STORE_CONFIGURATION_ERROR } from "#veryfront/errors/error-registry/dependency-store.ts";
+import type { VeryfrontError } from "#veryfront/errors/types.ts";
 import {
   type DependencyStoreBackend,
   dependencyUnavailableError,
   isDependencyUnavailableError,
 } from "./store.ts";
+
+export { OBJECT_STORE_CONFIGURATION_ERROR };
 
 export interface ObjectStoreSettings {
   /** The object store's origin, such as `https://objects.example.com`. */
@@ -40,15 +43,6 @@ export interface ObjectStoreBackendOptions extends ObjectStoreSettings {
   readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
   readonly now?: () => Date;
 }
-
-/** The object store's settings are incomplete or malformed. */
-export const OBJECT_STORE_CONFIGURATION_ERROR = defineError({
-  slug: "dependency-store-misconfigured",
-  category: "CONFIG",
-  status: 500,
-  title: "The dependency store's object storage settings are incomplete or malformed",
-  suggestion: "Set every object storage variable of the dependency store, or none of them.",
-});
 
 function configurationError(message: string): VeryfrontError {
   return OBJECT_STORE_CONFIGURATION_ERROR.create({ message });

@@ -124,6 +124,13 @@ This project uses a different Veryfront API.
 - **HTTP status:** 400
 - **What to do:** Remove the API URL the project sets to use production, or set it in your shell to use the project's API
 
+### dependency-store-misconfigured
+
+The dependency store's object storage settings are incomplete or malformed.
+
+- **HTTP status:** 500
+- **What to do:** Set every object storage variable of the dependency store, or none of them.
+
 ## Build
 
 Raised while compiling, bundling, or transforming project source.
@@ -432,6 +439,20 @@ Lockfile could not be read safely.
 
 - **HTTP status:** 500
 - **What to do:** Check file access or restore a valid lockfile before retrying
+
+### dependency-integrity-mismatch
+
+A stored dependency does not match its recorded hash.
+
+- **HTTP status:** 500
+- **What to do:** The stored module was changed after it was written. Remove it from the store.
+
+### dependency-unavailable
+
+A dependency is not in the store and could not be built.
+
+- **HTTP status:** 503
+- **What to do:** Check the package name and version, then build again.
 
 ## Server
 
