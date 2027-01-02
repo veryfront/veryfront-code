@@ -166,7 +166,7 @@
     "./extensions/schema": "./src/extensions/schema/index.ts",
     "./extensions/observability": "./src/extensions/observability/index.ts",
     "./platform/env": "./src/platform/env.ts",
-    "./testing": "./src/testing/index.ts",
+    "./testing": "./src/testing/public.ts",
     "./testing/assert": "./src/testing/assert.ts",
     "./testing/bdd": "./src/testing/bdd.ts",
     "./cli": "./cli/main.ts",
