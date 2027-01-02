@@ -56,7 +56,7 @@ export async function deleteEnvironment(
     const confirmed = await (dependencies.confirm ?? confirmPrompt)(
       `Delete environment ${JSON.stringify(environment.name)} (${environment.id}) in project ${
         JSON.stringify(projectReference)
-      }? Its deployments, domains and variables are removed with it.`,
+      }? Its deployments, domains and variables are removed with it. A dedicated server running only this environment may also be permanently deleted.`,
       false,
     );
     if (!confirmed) {
@@ -64,17 +64,24 @@ export async function deleteEnvironment(
       return;
     }
   }
-  await client.delete(
+  const result = await client.delete<
+    { deleted_servers?: { id: string | null; short_id: string | null }[] }
+  >(
     `/projects/${encodedProjectReference}/environments/${encodeURIComponent(environment.id)}`,
   );
   if (isJsonMode()) {
     await outputJson(createSuccessEnvelope("env", {
       action: "delete",
       environment: { id: environment.id, name: environment.name },
+      ...(result?.deleted_servers === undefined ? {} : { deleted_servers: result.deleted_servers }),
     }));
     return;
   }
   console.log(`Deleted environment ${JSON.stringify(environment.name)} (${environment.id}).`);
+  for (const server of result?.deleted_servers ?? []) {
+    const label = server.id ? `server ${server.short_id ?? server.id}` : "a server";
+    console.log(`Also deleted ${label}.`);
+  }
 }
 
 const getEnvironmentVariableDeleteArgsSchema = defineSchema((v) =>
