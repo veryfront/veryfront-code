@@ -126,7 +126,7 @@ interface FetcherRegistration {
   fetcher: ReleaseAssetManifestFetcher;
   token: symbol;
   projectNames: () => readonly string[];
-  /** The clear that last emptied this release, also under an earlier owner. */
+  /** The last clear of this release, or the last of all when it was registered. */
   clearedAt: number;
 }
 
@@ -186,7 +186,7 @@ export function registerManifestFetcherForRelease(
     fetcher,
     token: Symbol(validReleaseId),
     projectNames,
-    clearedAt: fetcherRegistry.get(validReleaseId)?.clearedAt ?? 0,
+    clearedAt: clearCount,
   };
   fetcherRegistry.set(validReleaseId, registration);
   retireStaleInFlightFetches();
