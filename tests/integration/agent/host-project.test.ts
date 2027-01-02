@@ -7,7 +7,7 @@ import {
   runWithTrustedProjectEnv,
   type TrustedProjectEnvIdentity,
 } from "#veryfront/server/project-env/storage.ts";
-import { isHostProjectRun, recordServedProjects } from "./host-project.ts";
+import { isHostProjectRun, recordServedProjects } from "#veryfront/agent/runtime/host-project.ts";
 
 describe("isHostProjectRun before a server starts", () => {
   it("is true without a project identity", () => {

@@ -6,7 +6,7 @@ import {
   createWorkerAgentSandbox,
   getWorkerAgentSandboxSchema,
   resolveWorkerAgentSandbox,
-} from "./worker-agent-sandbox.ts";
+} from "#veryfront/agent/hosted/worker-agent-sandbox.ts";
 
 const OWN = "project-1";
 const SANDBOXES: Record<string, unknown> = {
