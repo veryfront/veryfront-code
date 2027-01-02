@@ -6,7 +6,7 @@ export const DEPENDENCY_INTEGRITY_ERROR = defineError({
   category: "MODULE",
   status: 500,
   title: "A stored dependency does not match its recorded hash",
-  suggestion: "The stored module was changed after it was written. Remove it from the store.",
+  suggestion: "Remove the invalid dependency entry from the store, then build again.",
 });
 
 /** A dependency is not stored and its build source could not provide it. */

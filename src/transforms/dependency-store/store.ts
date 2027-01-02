@@ -60,7 +60,11 @@ export interface DependencyEntry {
   readonly version: string;
   readonly subpath: string;
   readonly query: string;
-  /** Lowercase hex SHA-256 of `code`: the storage key and the integrity hash. */
+  /**
+   * Lowercase hex SHA-256 of `code`, used as the storage key. The hash detects
+   * a mismatch between the module and its index record. Anyone with
+   * write access to the store can replace both without triggering a mismatch.
+   */
   readonly sha256: string;
   readonly bytes: number;
   /** One ES module. Its only imports are `node:` built-ins and bare peers. */
@@ -211,8 +215,10 @@ export class DependencyStore {
   /**
    * The stored module for a request, building and storing it on first use.
    * Rejects with `dependency-integrity-mismatch` when the stored module does
-   * not match its recorded hash, and with `dependency-unavailable`
-   * when it is not stored and cannot be built.
+   * not match its recorded hash. The check cannot detect a replacement if
+   * someone with write access to the store also updates the recorded hash.
+   * Rejects with `dependency-unavailable` when the module is not stored and
+   * cannot be built.
    */
   async load(request: DependencyRequest): Promise<DependencyEntry> {
     const exact = { ...request, version: await this.#resolveVersion(request) };

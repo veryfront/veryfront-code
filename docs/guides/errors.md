@@ -445,7 +445,7 @@ Lockfile could not be read safely.
 A stored dependency does not match its recorded hash.
 
 - **HTTP status:** 500
-- **What to do:** The stored module was changed after it was written. Remove it from the store.
+- **What to do:** Remove the invalid dependency entry from the store, then build again.
 
 ### dependency-unavailable
 
