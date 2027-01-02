@@ -1017,7 +1017,9 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
       if (!query.trim()) return [];
       const context = getCloudStoreContext(config);
       const queryEmbedder = createEmbedder(config);
-      const vector = await queryEmbedder.embed(query);
+      const signal = currentRagStoreAbortSignal();
+      const vector = await queryEmbedder.embed(query, { signal });
+      signal?.throwIfAborted();
       const topK = options?.topK ?? DEFAULT_TOP_K;
       // Scope version 1 excludes manifests and padding before ranking.
       // Only unscoped responses need extra candidates for client-side filtering.

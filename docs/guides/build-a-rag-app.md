@@ -305,6 +305,25 @@ if (results.documentsNeedingRebuild) {
 
 The property is absent when there is nothing to report.
 
+### Hosted projects that run in a worker
+
+Veryfront Cloud can run API routes and data functions in an isolated worker. The
+worker holds no credential, so the server runs the store for it, with the project
+and token of the request. Your code does not change, with these limits:
+
+- The embedding model must start with `veryfront-cloud/`. Without `model` or
+  `cloudModel`, the store uses the default cloud model.
+- `backend: "local-json"` is refused. `storagePath` has no effect.
+- `contentDir` must be a relative path inside the project.
+- `filterDocument` chooses among the 100 best matches, so a search can return
+  fewer than `topK` results.
+- `batchSize` can be 1 to 1,000, a query up to 100,000 characters, and one request
+  can make up to 256 store calls.
+
+A search computes an embedding of the query, and the request's credential must be
+allowed to use AI models of the project. When it is not, the search fails and the
+error says that Veryfront Cloud refused to compute embeddings.
+
 ## Use raw Cloud APIs
 
 Use raw Cloud APIs when you are building outside a Veryfront app or need direct

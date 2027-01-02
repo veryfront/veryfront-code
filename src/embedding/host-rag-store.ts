@@ -6,7 +6,8 @@
  * permission, so the store cannot run there. Inside a project worker
  * `ragStore()` returns a store whose operations are sent to the host instead.
  * The host runs them against the store file inside that request's project
- * directory and returns the result.
+ * directory and returns the result. For a project the host does not serve from
+ * its own directory, the host uses that project's Veryfront Cloud store.
  *
  * Only the worker script enables the bridge. Everywhere else the store runs
  * in the current realm, and resolves its paths against the project directory
@@ -20,10 +21,13 @@ import { INVALID_ARGUMENT, RAG_STORE_CORRUPT, RAG_STORE_UNAVAILABLE } from "#ver
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import type {
   RagDocumentMeta,
+  RagDocumentScope,
   RagRefreshOptions,
   RagSearchOptions,
   RagSearchResult,
+  RagSearchResults,
   RagStore,
+  RagStoreBackend,
   RagStoreConfig,
 } from "./types.ts";
 
@@ -42,8 +46,24 @@ export const HOST_RAG_STORE_OPERATIONS = [
 
 export type HostRagStoreOperation = (typeof HOST_RAG_STORE_OPERATIONS)[number];
 
-/** Resolved store configuration sent with every call. Structured data only. */
-export type HostRagStoreConfig = Omit<RagStoreConfig, "cloudModel"> & { model: string };
+/**
+ * What the project configured, before the worker resolved it. A worker holds no
+ * cloud credential, so it cannot tell which backend and model its host will use.
+ */
+export interface HostRagStoreRequest {
+  backend: RagStoreBackend;
+  model?: string;
+  cloudModel?: string;
+}
+
+/**
+ * Store configuration sent with every call. Structured data only. `model` is
+ * the one a local store uses; a cloud store chooses from `requested`.
+ */
+export type HostRagStoreConfig = Omit<RagStoreConfig, "cloudModel"> & {
+  model: string;
+  requested?: HostRagStoreRequest;
+};
 
 /** One store operation sent from a project worker to its host. */
 export interface HostRagStoreCall {
@@ -52,13 +72,12 @@ export interface HostRagStoreCall {
   args: unknown[];
 }
 
-/**
- * Search options that cross the worker boundary. `documentScope` is for the
- * hosted backend; the local store does not read it, so it is not sent.
- */
+/** Search options that cross the worker boundary. */
 export interface HostRagSearchOptions {
   topK?: number;
   threshold?: number;
+  /** Applied by the cloud store. The local store does not read it. */
+  documentScope?: RagDocumentScope;
   /**
    * The caller's `filterDocument` decisions, evaluated in the worker against
    * one listing of the store. The host applies a decision only to a document
@@ -74,11 +93,13 @@ export interface HostRagEvaluatedDocument {
   admitted: boolean;
 }
 
-/** Result of a search that carried `evaluatedDocuments`. */
+/** Result of a search that carried `evaluatedDocuments`, or of any cloud search. */
 export interface HostRagFilteredSearchResult {
   results: RagSearchResult[];
   /** The searched store held a document that differs from what was evaluated. */
   documentsChanged: boolean;
+  /** As on {@link RagSearchResults}, which cannot carry it as structured data. */
+  documentsNeedingRebuild?: number;
 }
 
 /** How often a filtered search is evaluated again when documents changed under it. */
@@ -171,18 +192,38 @@ function toHostSearchOptions(
   return {
     ...(options.topK === undefined ? {} : { topK: options.topK }),
     ...(options.threshold === undefined ? {} : { threshold: options.threshold }),
+    ...(options.documentScope === undefined ? {} : { documentScope: options.documentScope }),
     ...(evaluatedDocuments === undefined ? {} : { evaluatedDocuments }),
   };
 }
 
 function requireFilteredSearchResult(value: unknown): HostRagFilteredSearchResult {
   if (typeof value === "object" && value !== null) {
-    const { results, documentsChanged } = value as Partial<HostRagFilteredSearchResult>;
+    const { results, documentsChanged, documentsNeedingRebuild } = value as Partial<
+      HostRagFilteredSearchResult
+    >;
     if (Array.isArray(results) && typeof documentsChanged === "boolean") {
-      return { results, documentsChanged };
+      return {
+        results,
+        documentsChanged,
+        ...(typeof documentsNeedingRebuild === "number" ? { documentsNeedingRebuild } : {}),
+      };
     }
   }
   throw RAG_STORE_UNAVAILABLE.create({ detail: "The host returned an invalid RAG store result." });
+}
+
+function toSearchResults(outcome: HostRagFilteredSearchResult): RagSearchResults {
+  const results: RagSearchResults = outcome.results;
+  if (outcome.documentsNeedingRebuild !== undefined) {
+    results.documentsNeedingRebuild = outcome.documentsNeedingRebuild;
+  }
+  return results;
+}
+
+/** Result of a search without a filter: the local store answers with the bare list. */
+function readSearchResults(value: unknown): RagSearchResults {
+  return Array.isArray(value) ? value : toSearchResults(requireFilteredSearchResult(value));
 }
 
 const FORWARDED_ERRORS = [INVALID_ARGUMENT, RAG_STORE_UNAVAILABLE, RAG_STORE_CORRUPT];
@@ -222,14 +263,14 @@ export function createHostRagStore(
     },
     async search(query, options) {
       if (options === undefined) {
-        return await call("search", [query]) as RagSearchResult[];
+        return readSearchResults(await call("search", [query]));
       }
       if (options.filterDocument !== undefined && typeof options.filterDocument !== "function") {
         throw INVALID_ARGUMENT.create({ detail: "filterDocument must be a function" });
       }
       const filterDocument = options.filterDocument;
       if (!filterDocument) {
-        return await call("search", [query, toHostSearchOptions(options)]) as RagSearchResult[];
+        return readSearchResults(await call("search", [query, toHostSearchOptions(options)]));
       }
       // A predicate cannot cross the worker boundary. Evaluate it here against
       // one listing of the store and send each decision with the metadata it
@@ -246,7 +287,7 @@ export function createHostRagStore(
         const outcome = requireFilteredSearchResult(
           await call("search", [query, toHostSearchOptions(options, evaluatedDocuments)]),
         );
-        if (!outcome.documentsChanged) return outcome.results;
+        if (!outcome.documentsChanged) return toSearchResults(outcome);
       }
       throw RAG_STORE_UNAVAILABLE.create({
         detail: "RAG store documents changed repeatedly during a filtered search. Retry.",
