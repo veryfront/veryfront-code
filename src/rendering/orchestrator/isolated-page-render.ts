@@ -206,8 +206,10 @@ async function findAppComponent(input: IsolatedPageModulesInput): Promise<string
     resolveRouterModeForPage(projectDir, filePath, config ?? {});
   if (router === "app" || isDotPath({ slug, filePath, projectDir })) return undefined;
   const appPath = await resolveAppComponentPath(projectDir, adapter, config) ?? undefined;
-  // The host reads it as MDX, but the worker's build reads it as Markdown, which shows no page.
-  if (appPath?.endsWith(".md")) throw isolatedRenderUnsupported("an App component in a .md file");
+  // The host compiles such a file unlike any other, so the worker's build could show another page.
+  if (appPath && isContentModulePath(appPath)) {
+    throw isolatedRenderUnsupported("an App component in Markdown or MDX");
+  }
   return appPath;
 }
 

@@ -73,14 +73,6 @@ ${SHELL}`,
     },
     shows: ["<nav><p>the page</p></nav>"],
   },
-  "in MDX": {
-    files: {
-      "pages/index.tsx": PAGE,
-      "components/app.mdx":
-        "---\ntitle: Shell\n---\n\n<section title={frontmatter.title}>\n{props.children}\n</section>\n",
-    },
-    shows: ['<section title="Shell">', "<p>the page</p>"],
-  },
   "that passes components to an MDX page": {
     files: {
       "pages/index.mdx": "# Given\n\n<Card />\n",
@@ -191,26 +183,28 @@ describe("App components in the project worker", () => {
     }
   }
 
-  it("refuses one in a .md file, which the server reads as MDX", async () => {
-    const site = {
-      files: { "pages/index.tsx": PAGE, "components/app.md": "<main>{props.children}</main>\n" },
-      shows: [],
-    };
-    const server = await documentOf(site, false, "production");
-    assertStringIncludes(server.html, "<main><p>the page</p></main>");
-    takeEvaluatedOnHost();
-    const worker = await documentOf(site, true, "production");
-    assertEquals(takeEvaluatedOnHost(), []);
-    assertEquals(worker.status, 503);
-    assertStringIncludes(worker.html, "an App component in a .md file");
-  });
+  for (const extension of ["md", "mdx"]) {
+    it(`refuses one in a .${extension} file, which the server renders`, async () => {
+      const app = "<main>{props.children}</main>\n";
+      const site = {
+        files: { "pages/index.tsx": PAGE, [`components/app.${extension}`]: app },
+        shows: [],
+      };
+      const server = await documentOf(site, false, "production");
+      assertStringIncludes(server.html, "<main><p>the page</p></main>");
+      takeEvaluatedOnHost();
+      const worker = await documentOf(site, true, "production");
+      assertEquals(takeEvaluatedOnHost(), []);
+      assertEquals(worker.status, 503);
+      assertStringIncludes(worker.html, "an App component in Markdown or MDX");
+    });
+  }
 
   for (
     const [name, files, app] of [
       ["throws", { "components/app.tsx": 'export default () => { throw new Error("no"); };\n' }],
       ["has no component", { "components/app.tsx": "export const size = 1;\n" }],
       ["does not build", { "components/app.tsx": "export default (\n" }],
-      ["needs a component nobody passes", { "components/app.mdx": "<Missing />\n" }],
       ["is configured but missing", {}, "shell/none.tsx"],
       ["is configured outside the project", {}, "../other/app.tsx"],
     ] as [string, Record<string, string>, string?][]

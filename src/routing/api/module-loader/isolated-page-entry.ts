@@ -138,7 +138,7 @@ export function readIsolatedPageMetadata(
  * component. The element around a client page is the only markup it adds.
  * A Markdown or MDX module exports its component under the names the host reads
  * and receives `components` instead of page props. An App component goes around
- * everything else and receives only what is inside it, also when it is MDX.
+ * everything else and receives only what is inside it.
  * Specifiers are relative to the page's directory.
  */
 export function createIsolatedPageEntrySource(
