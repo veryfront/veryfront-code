@@ -1,20 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { VeryfrontError } from "#veryfront/errors";
-import { resolveEvalById } from "./discovery.ts";
+import { deriveEvalId, discoverEvals, findEvalById, resolveEvalById } from "./discovery.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { FileSystemAdapter, RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { DiscoveryResult } from "#veryfront/discovery/types.ts";
 import { evalHandler } from "#veryfront/discovery/handlers/eval-handler.ts";
-import {
-  datasets,
-  deriveEvalId,
-  discoverEvals,
-  evalAgent,
-  evalTool,
-  findEvalById,
-  metrics,
-} from "veryfront/eval";
+import { datasets, evalAgent, evalTool, metrics } from "veryfront/eval";
 
 function createMockAdapter(files: Record<string, string>): FileSystemAdapter {
   const normalize = (path: string): string => path.replace(/^\/project\/?/, "").replace(/^\/+/, "");

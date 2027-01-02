@@ -168,11 +168,9 @@ console.log(report.summary.passRate);
 
 ## Studio integration
 
-Studio should discover evals through the project discovery API, not by parsing
-files directly. The eval source metadata includes `filePath` and `exportName` so
-Studio can show a form editor for structured fields and fall back to source
-editing when a definition is too dynamic. `createEvalSourceDocument` normalizes a
-discovered eval into the form-editable source document used by Studio panels.
+Studio uses project discovery to find each eval's source file and export name.
+You can edit structured fields in a form. For dynamic fields, open the source
+file and edit the definition directly.
 
 For implementation steps, see [Evals](../guides/evals.md). For exact APIs, see
 [veryfront/eval](../api-reference/veryfront/eval.md).

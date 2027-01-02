@@ -506,6 +506,7 @@ for (const [specifier, name] of [
   ["veryfront", "sanitizeData"],
   ["veryfront/index.client", "sanitizeData"],
   ["veryfront/agent", "bootstrapConversationAgentRun"],
+  ["veryfront/eval", "discoverEvals"],
   ["veryfront/integrations", "executeRemoteIntegrationTool"],
   ["veryfront/mcp", "getMCPRegistry"],
   ["veryfront/oauth", "OAuthTokensSchema"],
