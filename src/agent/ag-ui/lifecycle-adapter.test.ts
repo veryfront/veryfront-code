@@ -43,6 +43,21 @@ function requireStepId(value: unknown): string {
 }
 
 describe("lifecycle AG-UI adapter", () => {
+  it("forwards the rejected tool input error to the client", () => {
+    const adapter = createLifecycleAgUiAdapter({ messageId: "message-1" });
+    const errorText = "Expected a JSON object";
+    const events = adapter.encode(frame({
+      event: {
+        type: "tool_input_rejected",
+        reason: "malformed",
+        toolCallId: "call_1",
+        toolName: "lookup",
+        errorText,
+      },
+    }));
+    assertEquals(events.at(-1)?.payload.content, { error: errorText });
+  });
+
   it("emits producer-owned step ids only for matched lifecycle steps", () => {
     const adapter = createLifecycleAgUiAdapter({ messageId: "message-steps" });
     const orphan = adapter.encode(frame({ event: { type: "step_finish" } }));

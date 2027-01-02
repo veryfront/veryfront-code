@@ -35,6 +35,33 @@ describe("stream lifecycle shadow", () => {
     assertEquals(report, { count: 0, categories: [] });
   });
 
+  it("compares rejected local calls and their error text", () => {
+    const shadow = createStreamLifecycleShadow({
+      availableToolNames: ["lookup"],
+      providerExecutedToolNames: [],
+    });
+    const call = { toolCallId: "call_1", toolName: "lookup" };
+    const error = "Expected a JSON object";
+    shadow.observePart({
+      type: "tool-result",
+      ...call,
+      providerExecuted: false,
+      isError: true,
+      result: { type: "invalid-tool-input", error },
+    });
+    const state = createStreamState();
+    state.toolCalls.set(call.toolCallId, {
+      id: call.toolCallId,
+      name: call.toolName,
+      arguments: "{}",
+      inputAvailable: true,
+    });
+    state.toolResults = [{ ...call, error }];
+    assertEquals(shadow.compareLegacySnapshot(state), { count: 0, categories: [] });
+    state.toolResults = [{ ...call, error: "different" }];
+    assertEquals(shadow.compareLegacySnapshot(state), { count: 1, categories: ["tool_result"] });
+  });
+
   it("compares provider tool result semantics, not only IDs", () => {
     const shadow = createStreamLifecycleShadow({
       availableToolNames: ["web_search"],

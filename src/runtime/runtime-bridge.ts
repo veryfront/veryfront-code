@@ -45,6 +45,7 @@ import { recordErrorCount } from "#veryfront/observability/metrics/index.ts";
 import { recordOperatorFailureCode } from "#veryfront/observability/operator-failure-code.ts";
 import { serverLogger } from "#veryfront/utils";
 import { readCacheWrite1hShare } from "#veryfront/provider/runtime-usage.ts";
+import { readToolInputRejection } from "#veryfront/agent/runtime/runtime-tool-errors.ts";
 import type {
   RuntimeGenerateTextResult,
   RuntimeStreamPart,
@@ -1410,6 +1411,20 @@ async function buildGenerateResultFromStream(
         break;
 
       case "tool-result": {
+        const inputError = readToolInputRejection(part);
+        if (inputError !== undefined) {
+          // Pair the sanitized replay call with its terminal result before handing off.
+          const { toolCallId, toolName } = part;
+          toolCalls.set(toolCallId, { toolCallId, toolName, input: {} });
+          pushPrivateArray(toolResults, {
+            toolCallId,
+            toolName,
+            result: inputError,
+            isError: true,
+            inputRejected: true,
+          });
+          break;
+        }
         const result = part.result ?? part.output ?? part.error;
         pushPrivateArray(toolResults, {
           toolCallId: part.toolCallId,
