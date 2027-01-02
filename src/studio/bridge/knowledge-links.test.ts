@@ -24,3 +24,28 @@ describe("Knowledge preview references", () => {
     }
   });
 });
+
+it("only forwards bundle text references when Studio supports them", () => {
+  for (
+    const href of [
+      "/references/xml/order-schema.xml",
+      "/references/scripts/load.sh",
+      "/references/data.csv",
+    ]
+  ) {
+    assertEquals(knowledgeReference(href), null);
+    assertEquals(knowledgeReference(href, true), href);
+  }
+  for (
+    const href of [
+      "/references/../secret.xml",
+      "/references/%2e%2e/a.sh",
+      "/references/file.bin",
+      "//references/x.xml",
+      "/app/a.xml",
+      "https://example.com/references/a.xml",
+    ]
+  ) {
+    assertEquals(knowledgeReference(href, true), null);
+  }
+});

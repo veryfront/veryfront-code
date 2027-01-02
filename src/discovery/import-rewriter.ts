@@ -269,6 +269,7 @@ export async function rewriteDiscoveryImports(
         try {
           const pkgJson = JSON.parse(await fs.readTextFile(packageJsonPath));
           const exportPath = resolvePackageExportPath(pkgJson.exports, subpath);
+          if (exportPath === null) return null;
 
           const entryPoint = exportPath ??
             (subpath === "."

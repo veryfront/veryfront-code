@@ -6,9 +6,9 @@ import { resolveEarlierFrameworkImport } from "#veryfront/platform/compat/earlie
 import { isDeno, isNode } from "#veryfront/platform/compat/runtime.ts";
 import { rewriteNpmImports } from "#veryfront/transforms/npm-import-rewrites.ts";
 import {
-  pickPackageExportEntry,
   resolveContainedPackagePath,
   resolvePackageExportPath,
+  resolvePackageRoot,
 } from "#veryfront/transforms/import-rewriter/package-resolution.ts";
 import { parseImports, replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
 import {
@@ -24,7 +24,6 @@ import {
 import type {
   EsmDependencyLocation as RouteEsmDependencyLocation,
 } from "#veryfront/transforms/import-rewriter/route-adapter.ts";
-import { resolveExportEntry } from "./loader-helpers.ts";
 import {
   ProjectBoundaryViolationError,
   rethrowProjectBoundaryViolation,
@@ -133,16 +132,10 @@ export async function resolveNodePackageToFileUrl(
 
   try {
     const pkgJson = JSON.parse(await fs.readTextFile(packageJsonPath));
-    let entryPoint: string | undefined;
-
-    if (pkgJson.exports) {
-      entryPoint = resolveExportEntry(pkgJson.exports["."]);
-    }
-
-    entryPoint ||= pkgJson.module || pkgJson.main || "index.js";
+    const entryPoint = resolvePackageRoot(pkgJson);
     if (!entryPoint) return null;
-
-    return pathToFileURL(pathHelper.join(packagePath, entryPoint)).href;
+    const target = resolveContainedPackagePath(pathHelper.resolve(packagePath), entryPoint);
+    return target ? pathToFileURL(target).href : null;
   } catch (error) {
     rethrowProjectBoundaryViolation(error);
     /* expected: package.json may not exist or be invalid */
@@ -169,7 +162,7 @@ export async function resolveEsmUserDependencies(
 export async function loadVeryfrontExportsMap(
   projectDir: string,
   fs: SourceReader,
-): Promise<Record<string, { import?: string }>> {
+): Promise<Record<string, unknown>> {
   const vfPackagePath = pathHelper.join(projectDir, "node_modules", "veryfront");
   const vfPackageJsonPath = pathHelper.join(vfPackagePath, "package.json");
 
@@ -233,10 +226,11 @@ export async function rewriteNodeExternalImports(
         continue;
       }
       const key = subpath ? `.${subpath}` : ".";
-      let entry: string | null;
+      let entry: string | undefined;
       if (manifest.exports !== undefined) {
-        entry = resolvePackageExportPath(manifest.exports, key);
-        if (!entry && key === ".") entry = pickPackageExportEntry(manifest.exports);
+        const target = resolvePackageExportPath(manifest.exports, key);
+        if (target === null) continue;
+        entry = target;
       } else {
         entry = subpath ? `.${subpath}` : manifest.module || manifest.main || "index.js";
       }
@@ -326,21 +320,25 @@ export async function rewriteNodeExternalImports(
     // coincidence — a global install, an npx cache, or a hoisted monorepo store
     // all break it. The Deno path already resolves against the running package.
     const runningPackage = await (options.loadRunningPackage ?? loadRunningVeryfrontPackage)();
-    let projectExports: Record<string, { import?: string }> | undefined;
+    let projectExports: Record<string, unknown> | undefined;
 
     // Fallback for a subpath the running copy does not export — an older global
     // CLI against a newer project dependency. A split instance still beats a
     // bare specifier the temp handler module cannot resolve at all.
     const resolveFromProjectCopy = async (specifier: string, subpath: string): Promise<void> => {
       projectExports ??= await loadVeryfrontExportsMap(dependencyRoot, fs);
-      const exportEntry = projectExports[subpath];
-      if (!exportEntry?.import) {
+      const exportEntry = resolvePackageExportPath(projectExports, subpath);
+      if (!exportEntry) {
         if (subpath !== ".") logger.warn(`No export found for ${subpath}`);
         return;
       }
 
       const vfPackagePath = pathHelper.join(dependencyRoot, "node_modules", "veryfront");
-      const resolvedPath = pathHelper.join(vfPackagePath, exportEntry.import);
+      const resolvedPath = resolveContainedPackagePath(
+        pathHelper.resolve(vfPackagePath),
+        exportEntry,
+      );
+      if (!resolvedPath) return;
       if (options.dependencyRoot !== undefined) await fs.readTextFile(resolvedPath);
       logger.debug(`Resolved ${specifier} from the project's veryfront copy`);
       replacements.set(specifier, pathToFileURL(resolvedPath).href);
@@ -366,6 +364,7 @@ export async function rewriteNodeExternalImports(
           replacements.set(specifier, resolved);
           continue;
         } catch (error) {
+          if (error instanceof BlockedVeryfrontExport) continue;
           logger.warn(
             `Running package does not export ${specifier} (${redactedErrorMessage(error)}); ` +
               `falling back to the project copy`,
@@ -505,12 +504,17 @@ async function resolveDenoVeryfrontImport(
     resolveVeryfrontPackageExport(specifier, runningPackage);
 }
 
+class BlockedVeryfrontExport extends TypeError {}
+
 export function resolveVeryfrontPackageExport(
   specifier: string,
   runningPackage: RunningVeryfrontPackage,
 ): string {
   const exportKey = specifier === "veryfront" ? "." : `./${specifier.slice("veryfront/".length)}`;
-  const exportPath = resolveExportEntry(runningPackage.exports[exportKey]);
+  const exportPath = resolvePackageExportPath(runningPackage.exports, exportKey);
+  if (exportPath === null) {
+    throw new BlockedVeryfrontExport(`Veryfront package blocks ${exportKey}`);
+  }
   if (!exportPath) {
     throw new TypeError(`Veryfront package does not export ${exportKey}`);
   }

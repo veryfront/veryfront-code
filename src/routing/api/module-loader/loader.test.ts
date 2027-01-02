@@ -855,6 +855,41 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         await fs.remove(dependencyRoot, { recursive: true });
       }
     });
+    denoIt("uses the require condition for installed React when imports are blocked", async () => {
+      const projectDir = await makeTempDir();
+      const dependencyRoot = await makeTempDir();
+      try {
+        await fs.writeTextFile(
+          join(projectDir, "package.json"),
+          JSON.stringify({ dependencies: { react: "1" } }),
+        );
+        const pkg = join(dependencyRoot, "node_modules", "react");
+        await fs.mkdir(pkg, { recursive: true });
+        await fs.writeTextFile(
+          join(pkg, "package.json"),
+          JSON.stringify({
+            name: "react",
+            exports: { node: { import: null, require: "./value.cjs" }, import: "./inactive.js" },
+          }),
+        );
+        await fs.writeTextFile(join(pkg, "value.cjs"), 'module.exports = "require";');
+        const modulePath = join(projectDir, "handler.ts");
+        await fs.writeTextFile(
+          modulePath,
+          'const value = require("react"); export const GET = () => new Response(value);',
+        );
+        const handler = await loadHandlerModule({
+          projectDir,
+          modulePath,
+          adapter,
+          dependencyRoot,
+        });
+        assertEquals(await getText(handler), "require");
+      } finally {
+        await fs.remove(projectDir, { recursive: true });
+        await fs.remove(dependencyRoot, { recursive: true });
+      }
+    });
     for (const specifier of ["../value.js", "#value", "#import-only", "#dual"]) {
       denoIt(
         `bundles installed React through ${specifier} and validates the target`,
@@ -893,7 +928,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
               JSON.stringify({
                 name: "scheduler",
                 type: "module",
-                exports: { import: "./index.js" },
+                exports: { node: "./index.js", import: "./inactive.js" },
               }),
             );
             await fs.writeTextFile(
@@ -919,6 +954,11 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
               await getText(await load("handler.ts")),
               specifier === "#dual" ? "dependency-reactrequire" : "dependency-react",
             );
+            await fs.writeTextFile(
+              join(pkg, "node_modules", "scheduler", "package.json"),
+              JSON.stringify({ exports: { node: { import: null, require: "./index.js" } } }),
+            );
+            await assertRejects(() => load("blocked.ts"), Error, "Package export is blocked");
             await fs.writeTextFile(target, 'import "node:vm"; export default "blocked";');
             await assertRejects(() => load("forbidden.ts"), Error, "node:vm");
             await fs.remove(target);
@@ -7935,8 +7975,16 @@ describe("separate dependency root", () => {
           await fs.writeTextFile(
             join(pkg, "package.json"),
             JSON.stringify({
-              exports: { ".": { import: "./index.cjs" }, "./feature": "./index.cjs" },
+              exports: {
+                ".": { import: "./index.cjs" },
+                "./feature": { default: "./index.cjs", import: "./inactive.js" },
+                "./blocked": { import: null, require: "./index.cjs" },
+              },
             }),
+          );
+          assertEquals(
+            await rewrite("separate-root-package/blocked"),
+            'import value from "separate-root-package/blocked";',
           );
           for (const name of ["separate-root-package", "separate-root-package/feature"]) {
             assertEquals(

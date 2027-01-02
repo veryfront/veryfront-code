@@ -120,7 +120,7 @@ export function handleStudioMessage(event: MessageEvent): void {
   switch (message.action) {
     case "connectKnowledgeLinks":
       if (event.ports?.[0] && /^\/?knowledge\//.test(config.pagePath)) {
-        connectKnowledgeLinks(event.ports[0]);
+        connectKnowledgeLinks(event.ports[0], message.companionLinks === true);
       }
       return;
 
