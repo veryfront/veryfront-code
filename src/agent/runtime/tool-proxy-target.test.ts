@@ -107,6 +107,8 @@ describe("tool proxy targets", () => {
       undefined,
     );
     sensitive.exactInput = () => {
+      // A primitive failure exercises recovery from values thrown outside Error contracts.
+      // qlty-ignore: radarlint-js:typescript:S3696
       throw "fixture failure";
     };
     assertEquals(
