@@ -936,7 +936,7 @@
   },
   {
     "file": "src/tool/remote-mcp.ts",
-    "source": "setTimeout(() => {\n    timedOut = true;\n    controller.abort(\n      new DOMException(\n        `Remote MCP request timed out after ${REMOTE_MCP_REQUEST_TIMEOUT_MS}ms`,\n        \"TimeoutError\",\n      ),\n    );\n  }, REMOTE_MCP_REQUEST_TIMEOUT_MS)",
+    "source": "setTimeout(() => {\n    timedOut = true;\n    controller.abort(\n      new DOMException(\n        `Remote MCP request timed out after ${timeoutMs}ms`,\n        \"TimeoutError\",\n      ),\n    );\n  }, timeoutMs)",
     "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
   },
   {
