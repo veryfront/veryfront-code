@@ -30,16 +30,7 @@ export function pickPackageExportEntry(
   mode: "import" | "require" = "import",
 ): string | null | undefined {
   if (typeof entry === "string" || entry === null) return entry;
-  if (Array.isArray(entry)) {
-    if (!entry.length) return null;
-    let fallback: null | undefined;
-    for (const candidate of entry) {
-      const match = pickPackageExportEntry(candidate, mode);
-      if (match) return match;
-      if (match === null) fallback = null;
-    }
-    return fallback;
-  }
+  if (Array.isArray(entry)) return pickExportFallback(entry, mode);
   if (typeof entry === "object") {
     // The package author sets precedence by ordering the condition keys.
     for (const [condition, candidate] of Object.entries(entry)) {
@@ -49,6 +40,20 @@ export function pickPackageExportEntry(
     }
   }
   return undefined;
+}
+
+function pickExportFallback(
+  entries: unknown[],
+  mode: "import" | "require",
+): string | null | undefined {
+  if (!entries.length) return null;
+  let fallback: null | undefined;
+  for (const candidate of entries) {
+    const match = pickPackageExportEntry(candidate, mode);
+    if (match) return match;
+    if (match === null) fallback = null;
+  }
+  return fallback;
 }
 
 // Resolve a subpath (`.` or `./foo/bar`) against a `package.json#exports` map.
@@ -73,6 +78,14 @@ export function resolvePackageExportPath(
 
   if (subpath in map) return pickPackageExportEntry(map[subpath], mode);
 
+  return resolveExportPattern(map, subpath, mode);
+}
+
+function resolveExportPattern(
+  map: Record<string, unknown>,
+  subpath: string,
+  mode: "import" | "require",
+): string | null | undefined {
   let bestKey: string | null = null;
   let bestPrefixLen = -1;
   for (const key of Object.keys(map)) {
