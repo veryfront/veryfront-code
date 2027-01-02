@@ -153,6 +153,7 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
     temperature: v.number().min(0).max(2).optional(),
     parallelToolCalls: v.boolean().optional(),
     maxSteps: v.number().optional(),
+    maxStepOutputTokens: v.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     /** The answers a workflow step asks the agent for (`AgentConfig.answers`). */
     answers: v.array(v.string().min(1)).optional(),
     providerTools: v.array(v.string().min(1)).optional(),
@@ -402,6 +403,11 @@ export function parseRuntimeAgentMarkdownDefinition(
   const temperature = typeof attrs.temperature === "number" ? attrs.temperature : undefined;
   const parallelToolCalls = readOptionalAlias(attrs, "parallel-tool-calls", "parallelToolCalls");
   const maxSteps = typeof attrs["max-steps"] === "number" ? attrs["max-steps"] : undefined;
+  const maxStepOutputTokens = readOptionalAlias(
+    attrs,
+    "max-step-output-tokens",
+    "maxStepOutputTokens",
+  );
   const answers = Object.hasOwn(attrs, "answers")
     ? parseStringArray(attrs.answers, "answers")
     : undefined;
@@ -499,6 +505,7 @@ export function parseRuntimeAgentMarkdownDefinition(
     ...(temperature === undefined ? {} : { temperature }),
     ...(parallelToolCalls === undefined ? {} : { parallelToolCalls }),
     ...(maxSteps === undefined ? {} : { maxSteps }),
+    ...(maxStepOutputTokens === undefined ? {} : { maxStepOutputTokens }),
     ...(answers === undefined ? {} : { answers }),
     ...(providerTools ? { providerTools } : {}),
     ...(skills === undefined ? {} : { skills }),

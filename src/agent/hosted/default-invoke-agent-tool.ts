@@ -166,6 +166,7 @@ export type DefaultHostedChildAgentExecutionConfig = {
   /** Protections authored on the target agent. */
   security?: AgentSecurityConfig;
   maxSteps?: number;
+  maxStepOutputTokens?: number;
   thinking?: HostedChildForkToolInput["thinking"];
   toolNames?: string[];
   /**
@@ -794,6 +795,9 @@ async function executeForkTask<TContext extends DefaultHostedInvokeAgentContext>
         ? {}
         : { parallelToolCalls: runtimeOptions.childConfig.parallelToolCalls }),
       security,
+      ...(runtimeOptions.childConfig?.maxStepOutputTokens === undefined
+        ? {}
+        : { maxStepOutputTokens: runtimeOptions.childConfig.maxStepOutputTokens }),
       toolCallId: execution.toolCallId,
       contextModel: scopedOptions.context.model,
       defaultModel: options.defaultModel ?? DEFAULT_USER_AGENT_MODEL,

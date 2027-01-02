@@ -143,6 +143,7 @@ export type HostedChatRuntimeCreationOptions<TRuntimeAgentDefinition, TThinkingC
   temperature?: number;
   parallelToolCalls?: boolean;
   maxSteps?: number;
+  maxStepOutputTokens?: number;
   maxOutputTokens?: number;
   /**
    * @internal False when `maxOutputTokens` is the grant's allowance rather than

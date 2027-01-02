@@ -57,6 +57,8 @@ The file path provides the agent id. For example, `agents/support.md` registers
 `support` and can be invoked through the same project runtime and control-plane
 surfaces as `agents/support.ts`.
 
+Set `max-step-output-tokens` in a Markdown agent or `maxStepOutputTokens` in a TypeScript agent to cap the output of each model call. The cap includes provider thinking tokens and applies to caller overrides. Omit the setting to use the usual model and provider limits.
+
 ### Account publication and sub-agents
 
 Use the account publication API to publish or withdraw an agent. A published

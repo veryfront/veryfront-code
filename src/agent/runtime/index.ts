@@ -1228,6 +1228,15 @@ export class AgentRuntime {
     this.id = id;
     // Direct construction skips agent(), so resolve the eager fields here too.
     this.config = { ...normalizeEagerLoadingConfig(config) };
+    if (
+      this.config.maxStepOutputTokens !== undefined &&
+      (!Number.isSafeInteger(this.config.maxStepOutputTokens) ||
+        this.config.maxStepOutputTokens < 1)
+    ) {
+      throw CONFIG_INVALID.create({
+        detail: "maxStepOutputTokens must be a positive safe integer",
+      });
+    }
     const security = normalizeAgentSecurityConfig(this.config.security, id);
     if (this.config.security !== undefined) this.config.security = security;
     this.#streamMasking = readStreamMasking(security);
@@ -1906,10 +1915,11 @@ export class AgentRuntime {
         // chain resolves when the continuation never reached it.
         // Decide served-limit admission once, from one catalog snapshot, and
         // keep that decision for the whole turn (see admitWithoutServedLimit).
-        const servedAdmission = requiresServedModelAdmission(
-          transport.languageModel,
-          resolveRuntimeModel(resolvedModelString),
-        );
+        const servedAdmission = this.config.maxStepOutputTokens !== undefined ||
+          requiresServedModelAdmission(
+            transport.languageModel,
+            resolveRuntimeModel(resolvedModelString),
+          );
         const turnPersistence = this.createTurnPersistence(
           inputMessages,
           agentContext,
@@ -2169,10 +2179,11 @@ export class AgentRuntime {
       // chain resolves when the continuation never reached it.
       // Decide served-limit admission once, from one catalog snapshot, and
       // keep that decision for the whole turn (see admitWithoutServedLimit).
-      const servedAdmission = requiresServedModelAdmission(
-        transport.languageModel,
-        resolveRuntimeModel(transport.resolvedModelString),
-      );
+      const servedAdmission = this.config.maxStepOutputTokens !== undefined ||
+        requiresServedModelAdmission(
+          transport.languageModel,
+          resolveRuntimeModel(transport.resolvedModelString),
+        );
       const turnPersistence = this.createTurnPersistence(
         inputMessages,
         agentContext,
@@ -2786,6 +2797,7 @@ export class AgentRuntime {
           providerOptions,
           responseFormat: outputSchema?.responseFormat,
           requestedOutputTokens,
+          maxStepOutputTokens: this.config.maxStepOutputTokens,
           explicitOutputTokens: isMaxOutputTokensOverride(maxOutputTokensOverride),
           additionalOutputTokens,
           toolExposureState,
@@ -4434,6 +4446,7 @@ export class AgentRuntime {
         providerOptions,
         responseFormat: outputSchema?.responseFormat,
         requestedOutputTokens,
+        maxStepOutputTokens: this.config.maxStepOutputTokens,
         explicitOutputTokens: isMaxOutputTokensOverride(maxOutputTokensOverride),
         additionalOutputTokens,
         toolExposureState,
