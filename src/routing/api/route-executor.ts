@@ -1161,13 +1161,25 @@ const selectUserOfHookContext: SelectHookContext = (returned, current) => {
   return { ...serverContext, ...selectRouteContext(returned) };
 };
 
+async function serializeAdmissionResponse(response: Response) {
+  return { status: response.status, headers: [...response.headers], body: await response.text() };
+}
+
 /** Share discovery with the final handoff, which still checks the actual request. */
-function agentAdmissionForRoute(prepare: PrepareAgentHandoff | undefined, pathname: string) {
+function agentAdmissionForRoute(
+  prepare: PrepareAgentHandoff | undefined,
+  pathname: string,
+  isLocalProject: boolean,
+) {
   const inRequest = AsyncLocalStorage.snapshot();
   let registration: Promise<string | undefined> | undefined;
   const register: PrepareAgentHandoff | undefined = !prepare || prepare === agentsAlreadyRegistered
     ? prepare
-    : (input) => input.startsAgent ? registration ??= prepare(input) : prepare(input);
+    : (input) => {
+      if (!input.startsAgent) return prepare(input);
+      registration ??= prepare(input);
+      return registration;
+    };
   const check: WorkerHostServices[string] = (call, { signal }) =>
     inRequest(async () => {
       signal.throwIfAborted();
@@ -1185,20 +1197,22 @@ function agentAdmissionForRoute(prepare: PrepareAgentHandoff | undefined, pathna
       ) {
         throw new Error("Invalid agent admission");
       }
-      const refusal = register
-        ? await register({ startsAgent: true })
-        : "This runtime does not run a project's agents for an API route";
+      let refusal: string | undefined;
+      try {
+        refusal = register
+          ? await register({ startsAgent: true })
+          : "This runtime does not run a project's agents for an API route";
+      } catch (error) {
+        signal.throwIfAborted();
+        return serializeAdmissionResponse(handleAPIError(error, pathname, isLocalProject));
+      }
       signal.throwIfAborted();
       const { checkAgUiAgentForHook } = await import("#veryfront/agent/ag-ui/handler.ts");
       const response = refusal === undefined
         ? checkAgUiAgentForHook(agentId, requested, model)
         : refuseAgentHandoff(refusal, pathname);
       if (Array.isArray(response)) return response;
-      return {
-        status: response.status,
-        headers: [...response.headers],
-        body: await response.text(),
-      };
+      return serializeAdmissionResponse(response);
     });
   return { register, check };
 }
@@ -1486,7 +1500,7 @@ function executeAppRouteIsolated(
         const traceparent = parent && traceProvider?.importSpans
           ? formatTraceparent(parent)
           : undefined;
-        const admission = agentAdmissionForRoute(prepareAgentHandoff, pathname);
+        const admission = agentAdmissionForRoute(prepareAgentHandoff, pathname, isLocalProject);
         const serialized = await serializeRequest(request);
         const semanticContext = await snapshotWorkerSemanticContext();
         const workerApplicationIdentity = applicationIdentity === null
@@ -1599,7 +1613,7 @@ function executePagesRouteIsolated(
         const traceparent = parent && traceProvider?.importSpans
           ? formatTraceparent(parent)
           : undefined;
-        const admission = agentAdmissionForRoute(prepareAgentHandoff, pathname);
+        const admission = agentAdmissionForRoute(prepareAgentHandoff, pathname, isLocalProject);
         const serialized = await serializeRequest(request);
         const semanticContext = await snapshotWorkerSemanticContext();
         const workerApplicationIdentity = applicationIdentity === null

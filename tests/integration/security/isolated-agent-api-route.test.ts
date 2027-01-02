@@ -16,12 +16,14 @@ import {
   __snapshotAgentHandoffForTests,
   executeAppRoute,
   executePagesRoute,
+  executePreparedAppRoute,
 } from "#veryfront/routing/api/route-executor.ts";
 import type { WorkerAgentHandoffResponse } from "#veryfront/security/sandbox/worker-types.ts";
 import {
   __resetPoolForTests,
   __setWorkerPoolForTests,
   WorkerPool,
+  WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
@@ -387,6 +389,40 @@ describe("agent-backed API routes in project workers", () => {
       assertEquals(fake.contexts, []);
     });
   }
+
+  it("preserves discovery overload and retry headers before a route hook", async () => {
+    await enableApiIsolation();
+    const module = await prepareSource(appRouteSource(
+      `createAgUiHandler("assistant", { beforeStream: () => new Response("hook") })`,
+    ));
+    const match = {
+      route: { pattern: "/api/ag-ui", page: "app/api/ag-ui/route.ts" },
+      params: {},
+    } as unknown as Parameters<typeof executeAppRoute>[2];
+    const response = await runWithCacheKeyContext(
+      projectScope("project-a"),
+      () =>
+        runWithExactSourceIntegrationPolicy(
+          normalizeSourceIntegrationPolicy({ allow: {} }),
+          () =>
+            executePreparedAppRoute(agUiRequest(), match, "/api/ag-ui", {
+              module,
+              executionScopeId: "project-a",
+              modulePath: `${PROJECT_DIR}/app/api/ag-ui/route.ts`,
+              projectDir: PROJECT_DIR,
+              isLocalProject: false,
+              prepareAgentHandoff: () =>
+                Promise.reject(
+                  new WorkerPoolLimitError("project_queue_full", "project queue is full"),
+                ),
+            }),
+        ),
+    );
+    assertEquals(response.status, 503);
+    assertEquals(response.headers.get("retry-after"), "1");
+    assertEquals(response.headers.get("cache-control"), "no-store");
+    assertEquals((await response.json()).title, "Service overloaded");
+  });
 
   for (const allowed of [true, false]) {
     it(`${allowed ? "runs" : "refuses"} a handed-back agent of a route executed directly`, async () => {
