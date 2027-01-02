@@ -5,6 +5,7 @@ type WorkerOutcome = { value: unknown } | { error: Error };
 export async function runPermissionlessWorker(
   source: string,
   kind = "evaluator",
+  options: { separateCoverageDeadline?: boolean } = {},
 ): Promise<unknown> {
   const workerUrl = URL.createObjectURL(
     new Blob([`
@@ -24,6 +25,7 @@ export async function runPermissionlessWorker(
   const { port1, port2 } = new MessageChannel();
   const closed = Promise.withResolvers<boolean>();
   const name = `Permissionless ${kind} Worker`;
+  const timeoutMs = 5_000;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     port1.once("close", () => closed.resolve(true));
@@ -40,12 +42,12 @@ export async function runPermissionlessWorker(
         };
         worker.onmessage = (event: MessageEvent<unknown>) => resolve({ value: event.data });
 
-        // One deadline covers both phases. A worker that never yields can also
-        // prevent the transferred port from signaling its native teardown.
+        // A worker that never yields can prevent the transferred port
+        // from signaling its native teardown.
         timeout = setTimeout(() => {
           resolve({ error: new Error(`${name} timed out`) });
           closed.resolve(false);
-        }, 5_000);
+        }, timeoutMs);
         worker.postMessage(null, [port2]);
       });
     } finally {
@@ -53,6 +55,11 @@ export async function runPermissionlessWorker(
     }
     // The port stays in the worker resource table through native coverage
     // collection. terminate() alone only requests shutdown.
+    if (options.separateCoverageDeadline && "value" in outcome) {
+      // Only a successful reply starts a separate native profile flush phase.
+      clearTimeout(timeout);
+      timeout = setTimeout(() => closed.resolve(false), timeoutMs);
+    }
     const didClose = await closed.promise;
     if ("error" in outcome) throw outcome.error;
     if (!didClose) throw new Error(`${name} teardown timed out`);

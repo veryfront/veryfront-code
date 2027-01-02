@@ -114,7 +114,10 @@ describe("coverage shard collection", () => {
         `
         import { runPermissionlessWorker } from ${JSON.stringify(helper.href)};
         Deno.test("permissionless evaluator", async () => {
-          const result = await runPermissionlessWorker(${JSON.stringify(source)});
+          // Loading the graph and serializing its profile are separate expensive steps.
+          const result = await runPermissionlessWorker(${JSON.stringify(source)}, "evaluator", {
+            separateCoverageDeadline: true,
+          });
           if (result !== "coverage") throw new Error("Missing worker result");
         });
       `,
