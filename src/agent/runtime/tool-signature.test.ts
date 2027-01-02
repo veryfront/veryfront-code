@@ -46,6 +46,32 @@ it("summarizes the project member contracts without copying values or parameter 
   );
 });
 
+it("shows the range of a number, so a refused value can be corrected", () => {
+  const field = (schema: Record<string, unknown>) =>
+    signature({ type: "object", properties: { n: schema } } as ToolDefinition["parameters"]);
+  assertEquals(field({ type: "integer", minimum: 1, maximum: 55 }), "(n?: integer 1..55)");
+  assertEquals(field({ type: "number", minimum: 0 }), "(n?: number >=0)");
+  assertEquals(field({ type: "number", exclusiveMinimum: 0, maximum: 1 }), "(n?: number >0 <=1)");
+  assertEquals(field({ type: "integer", exclusiveMaximum: 9 }), "(n?: integer <9)");
+  assertEquals(
+    field({
+      type: "integer",
+      minimum: Number.MIN_SAFE_INTEGER,
+      maximum: Number.MAX_SAFE_INTEGER,
+    }),
+    "(n?: integer)",
+  );
+  assertEquals(field({ type: "string", minimum: 1, maximum: 2 }), "(n?: string)");
+  const wide = `n${"x".repeat(240)}`;
+  assertEquals(
+    signature({
+      type: "object",
+      properties: { [wide]: { type: "integer", minimum: 1, maximum: 55 } },
+    }),
+    `(${wide}?: integer)`,
+  );
+});
+
 it("omits signatures for open keys and conditional requirements", () => {
   const schema = {
     type: "object" as const,

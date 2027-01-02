@@ -23,6 +23,7 @@ const CONDITIONS = [
 ];
 const keys = Object.keys;
 const isArray = Array.isArray;
+const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
 
 type JsonRecord = Record<string, BoundedJsonValue>;
 
@@ -37,6 +38,33 @@ function literal(value: BoundedJsonValue | undefined): string | undefined {
   return value === null || typeof value === "number" || typeof value === "boolean"
     ? `${value}`
     : undefined;
+}
+
+/** A limit worth showing. Generated schemas bound every integer by the safe range, which says nothing. */
+function bound(value: BoundedJsonValue | undefined): number | undefined {
+  return typeof value === "number" && value > -MAX_SAFE_INTEGER && value < MAX_SAFE_INTEGER
+    ? value
+    : undefined;
+}
+
+/** The numbers a field takes: ` 1..55`, ` >=1`, ` >0`, or nothing when the schema sets no limit. */
+export function numberRange(schema: BoundedJsonValue | undefined): string {
+  if (!isRecord(schema) || (schema.type !== "integer" && schema.type !== "number")) return "";
+  const minimum = bound(schema.minimum);
+  const maximum = bound(schema.maximum);
+  const above = bound(schema.exclusiveMinimum);
+  const below = bound(schema.exclusiveMaximum);
+  if (
+    minimum !== undefined && maximum !== undefined && above === undefined && below === undefined
+  ) {
+    return ` ${minimum}..${maximum}`;
+  }
+  let text = "";
+  if (minimum !== undefined) text += ` >=${minimum}`;
+  if (above !== undefined) text += ` >${above}`;
+  if (maximum !== undefined) text += ` <=${maximum}`;
+  if (below !== undefined) text += ` <${below}`;
+  return text;
 }
 
 /** Joins the distinct choices of a union; `undefined` when one of them cannot be shown. */
@@ -78,7 +106,9 @@ function namedTypeOutline(schema: JsonRecord, depth: number): string {
   if (type === "array") {
     return `array<${depth < MAX_DEPTH ? typeOutline(schema.items, depth + 1) : "unknown"}>`;
   }
-  return typeof type === "string" && PRIMITIVES.has(type) ? type : "unknown";
+  return typeof type === "string" && PRIMITIVES.has(type)
+    ? `${type}${numberRange(schema)}`
+    : "unknown";
 }
 
 function typeOutline(schema: BoundedJsonValue | undefined, depth: number): string {
@@ -157,7 +187,7 @@ function fieldsOutline(
 
 /**
  * The inputs of a tool whose compact signature would be too long or would hide a rule: every field, nested ones
- * included, with its type and allowed values. Descriptions and defaults are left out. `undefined` when the inputs
+ * included, with its type, number range and allowed values. Descriptions and defaults are left out. `undefined` when the inputs
  * cannot be listed truthfully within the limit.
  */
 export function inputOutline(schema: BoundedJsonValue): string | undefined {

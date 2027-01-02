@@ -9,7 +9,7 @@ import type { ToolDefinition } from "#veryfront/tool";
 import { readOwnDataProperty } from "./data-property-descriptor.ts";
 import { isRuntimeProviderSchemaHiddenTool } from "./local-tool.ts";
 import { isProviderNativeToolExposureDefinition } from "./provider-native-tool-inventory.ts";
-import { inputOutline } from "./tool-input-outline.ts";
+import { inputOutline, numberRange } from "./tool-input-outline.ts";
 import type { ToolMetadataMatch, ToolSearchMatch } from "./tool-exposure.ts";
 
 const MAX_SIGNATURE_LENGTH = 256;
@@ -90,12 +90,15 @@ function fieldType(field: BoundedJsonValue | undefined): string {
 function inputSignature(schema: BoundedJsonValue): string | undefined {
   if (!isRecord(schema) || schema.type !== "object" || !isRecord(schema.properties)) return;
   if (hasDynamicInputs(schema)) return;
-  return formatSignature(schema.properties, schema.required);
+  // A range that would cost the whole signature its place is left out instead.
+  return formatSignature(schema.properties, schema.required, true) ??
+    formatSignature(schema.properties, schema.required, false);
 }
 
 function formatSignature(
   properties: Record<string, BoundedJsonValue>,
   requiredFields: BoundedJsonValue | undefined,
+  ranges: boolean,
 ): string | undefined {
   const names = keys(properties);
   const required = requiredNames(requiredFields, properties, names.length);
@@ -106,7 +109,7 @@ function formatSignature(
   for (let i = 0; i < names.length; i++) {
     const name = names[i]!;
     if (!testPrivateRegExp(/^[A-Za-z_]\w*$/, name)) return;
-    const type = fieldType(properties[name]);
+    const type = fieldType(properties[name]) + (ranges ? numberRange(properties[name]) : "");
     if (required.has(name)) mandatory += `${mandatory ? ", " : ""}${name}: ${type}`;
     else optional += `${optional || required.size ? ", " : ""}${name}?: ${type}`;
     if (mandatory.length + optional.length + 2 > MAX_SIGNATURE_LENGTH) return;
