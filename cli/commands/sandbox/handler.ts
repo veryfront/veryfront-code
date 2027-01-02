@@ -1,7 +1,7 @@
 import { realpath } from "node:fs/promises";
 import { stderr, stdout } from "node:process";
 import { getEnvironmentConfig } from "veryfront/config";
-import { INVALID_ARGUMENT } from "veryfront/errors";
+import { INVALID_ARGUMENT, NOT_SUPPORTED } from "veryfront/errors";
 import { cwd, join } from "veryfront/fs";
 import { Sandbox } from "veryfront/sandbox";
 import { parseArgsOrThrow } from "#cli/shared/args";
@@ -15,10 +15,35 @@ import { projectApiReference } from "#cli/shared/project-resolution";
 import type { ParsedArgs } from "#cli/shared/types";
 import { exitProcessAfterOutput } from "#cli/utils";
 import { sandboxHelp } from "./command-help.ts";
-import { parseSandboxArgs, runRemoteCommand, sandboxError, selectSandbox } from "./command.ts";
+import {
+  parseSandboxArgs,
+  parseSandboxSshArgs,
+  runRemoteCommand,
+  sandboxError,
+  selectSandbox,
+  sshForwardOptions,
+} from "./command.ts";
 import { repositoryRoot, syncCheckout } from "./sync.ts";
 
-export async function handleSandboxCommand(args: ParsedArgs): Promise<void> {
+type OpenSandboxSsh = (sandbox: string | undefined, options: string[]) => Promise<void>;
+
+export async function handleSandboxCommand(
+  args: ParsedArgs,
+  openSsh?: OpenSandboxSsh,
+): Promise<void> {
+  if (args._[1] === "ssh") {
+    const { L: forwards, ...rest } = args;
+    const { sandbox } = parseArgsOrThrow(parseSandboxSshArgs, "sandbox ssh", rest);
+    const options = sshForwardOptions(forwards);
+    if (args._.length !== 2 || isJsonMode() || args.output || args.o) {
+      throw INVALID_ARGUMENT.create({
+        detail: "Usage: veryfront sandbox ssh [--sandbox <id>] [-L <local>:<remote>]",
+      });
+    }
+    if (!openSsh) throw NOT_SUPPORTED.create({ detail: "Sandbox SSH is unavailable." });
+    return openSsh(sandbox, options);
+  }
+
   const { sandbox: id, timeout } = parseArgsOrThrow(parseSandboxArgs, "sandbox", args);
   if (args._[1] !== "run" || args._[2] !== "--" || !args._[3]) {
     throw INVALID_ARGUMENT.create({ detail: "Usage: " + sandboxHelp.usage });

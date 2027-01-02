@@ -277,7 +277,7 @@ export const CommonArgs = {
 // Low-level parser that converts process argv into a ParsedArgs object.
 // Used once in cli/main.ts before routing to individual command handlers.
 
-const ARRAY_FLAGS = new Set(["candidate-model"]);
+const ARRAY_FLAGS = new Set(["candidate-model", "L"]);
 const GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set(CommonArgs.output.keys);
 const COMMAND_VALUE_ARG_KEYS: Readonly<Record<string, readonly string[]>> = {
   "analyze-chunks": CommonArgs.projectDir.keys,
