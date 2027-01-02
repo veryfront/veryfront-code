@@ -119,12 +119,25 @@ describe("veryfront env delete", () => {
     const test = fixture({
       deletedServers: [
         { id: "server-1", short_id: "1234567890" },
+        { id: "server-2", short_id: null },
         { id: null, short_id: null },
       ],
     });
     const output = (await test.run()).join(" ");
     assertStringIncludes(output, "1234567890");
+    assertStringIncludes(output, "server-2");
     assertStringIncludes(output, "a server");
+  });
+  it("preserves deleted server identifiers in JSON", async () => {
+    setJsonMode(true);
+    try {
+      const deletedServers = [{ id: "server-1", short_id: null }, { id: null, short_id: null }];
+      const test = fixture({ deletedServers });
+      const output = await test.run(["--yes", "--json"]);
+      assertEquals(JSON.parse(output.join("")).data.deleted_servers, deletedServers);
+    } finally {
+      setJsonMode(false);
+    }
   });
   it("deletes after interactive confirmation", async () => {
     const test = fixture({ interactive: true });

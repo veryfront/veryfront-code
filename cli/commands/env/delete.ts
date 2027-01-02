@@ -79,9 +79,8 @@ export async function deleteEnvironment(
   }
   console.log(`Deleted environment ${JSON.stringify(environment.name)} (${environment.id}).`);
   for (const server of result?.deleted_servers ?? []) {
-    console.log(
-      `Also deleted ${server.id ? `server ${server.short_id ?? server.id}` : "a server"}.`,
-    );
+    const label = server.id ? `server ${server.short_id ?? server.id}` : "a server";
+    console.log(`Also deleted ${label}.`);
   }
 }
 
