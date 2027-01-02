@@ -226,8 +226,12 @@ export function ragStore(config: RagStoreConfig): RagStore {
   function getStore(): RagStore {
     const backend = resolveRagStoreBackend(config);
     const resolvedConfig = resolveRagStoreConfig(config);
-    // A project worker cannot write files, so its host runs the local store.
-    const hostBridge = backend === "local-json" ? getHostRagStoreBridge() : null;
+    // A project worker can neither write files nor hold a cloud credential, so
+    // its host runs the store. A worker whose project environment supplies a
+    // credential of its own still reaches the cloud directly.
+    const hostBridge = backend === "local-json" || !hasCloudProject()
+      ? getHostRagStoreBridge()
+      : null;
     const projectDir = backend === "local-json" && !hostBridge
       ? currentRagStoreProjectDir()
       : undefined;
@@ -241,10 +245,17 @@ export function ragStore(config: RagStoreConfig): RagStore {
     if (cached) return cached;
 
     let store: RagStore;
-    if (backend === "veryfront-cloud") {
+    if (hostBridge) {
+      store = createHostRagStore({
+        ...resolvedConfig,
+        requested: {
+          backend: resolveExplicitRagStoreBackend(config) ?? "auto",
+          ...(config.model === undefined ? {} : { model: config.model }),
+          ...(config.cloudModel === undefined ? {} : { cloudModel: config.cloudModel }),
+        },
+      }, hostBridge);
+    } else if (backend === "veryfront-cloud") {
       store = createVeryfrontCloudRagStore(resolvedConfig);
-    } else if (hostBridge) {
-      store = createHostRagStore(resolvedConfig, hostBridge);
     } else {
       store = createLocalJsonRagStore(resolvedConfig, projectDir);
     }
@@ -279,10 +290,13 @@ export function ragStore(config: RagStoreConfig): RagStore {
   };
 }
 
+function hasCloudProject(): boolean {
+  return isVeryfrontCloudEnabled() && Boolean(getVeryfrontCloudProjectSlug());
+}
+
 function resolveRagStoreConfig(config: RagStoreConfig): ResolvedRagStoreConfig {
   const { cloudModel: _cloudModel, ...rest } = config;
-  const model = config.model ??
-    (isVeryfrontCloudEnabled() && getVeryfrontCloudProjectSlug() ? config.cloudModel : undefined);
+  const model = config.model ?? (hasCloudProject() ? config.cloudModel : undefined);
   return {
     ...rest,
     model: resolveConfiguredEmbeddingModel(model),
@@ -314,16 +328,20 @@ function normalizeRagStoreBackend(
   }
 }
 
-function resolveRagStoreBackend(config: RagStoreConfig): Exclude<RagStoreBackend, "auto"> {
+/** The backend the project chose, or undefined when the runtime chooses. */
+function resolveExplicitRagStoreBackend(
+  config: RagStoreConfig,
+): Exclude<RagStoreBackend, "auto"> | undefined {
   const configured = normalizeRagStoreBackend(config.backend);
   if (configured && configured !== "auto") return configured;
 
   const envOverride = normalizeRagStoreBackend(getEnv("VERYFRONT_RAG_BACKEND"));
-  if (envOverride && envOverride !== "auto") return envOverride;
+  return envOverride === "auto" ? undefined : envOverride;
+}
 
-  return isVeryfrontCloudEnabled() && getVeryfrontCloudProjectSlug()
-    ? "veryfront-cloud"
-    : "local-json";
+function resolveRagStoreBackend(config: RagStoreConfig): Exclude<RagStoreBackend, "auto"> {
+  return resolveExplicitRagStoreBackend(config) ??
+    (hasCloudProject() ? "veryfront-cloud" : "local-json");
 }
 
 /**

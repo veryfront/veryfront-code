@@ -28,6 +28,9 @@ import {
   registerEmbeddingProvider,
 } from "#veryfront/embedding/resolve.ts";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
+import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { createFakeCloudRagApi } from "../../_helpers/fake-cloud-rag-api.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { fromFileUrl, join } from "#veryfront/compat/path";
 import { exists, mkdir, readTextFile, realPath } from "#veryfront/platform/compat/fs.ts";
@@ -329,6 +332,74 @@ describe("the local RAG store behind API routes in project workers", () => {
       assert(response !== null && response.status >= 500, "the store must be unavailable");
       await response.body?.cancel();
       assert(!(await exists(join(a, "data"))), "nothing may be written for a hosted project");
+    });
+  });
+
+  it("serves each hosted project from its own cloud store, with its own token", async () => {
+    await withTwoProjects(async ({ root, a }) => {
+      await enableApiIsolation();
+      const match = (title: string) => [{ documentId: title, title, text: `Text of ${title}` }];
+      const api = createFakeCloudRagApi({
+        matches: { "project-a": match("Alpha"), "project-b": match("Beta") },
+      });
+      const source = storeRouteSource(
+        `{ storagePath: "data/index.json", contentDir: "content" }`,
+        [
+          `export async function POST(request) {`,
+          `  const { title } = await request.json();`,
+          `  const results = await store.search(title, { topK: 1 });`,
+          `  return Response.json({ titles: results.map((result) => result.title) });`,
+          `}`,
+        ].join("\n"),
+      );
+      const search = async (projectSlug: string) => {
+        // A hosted runtime serves every project from one base directory.
+        const { handler, ctx } = await createRouteHandler({
+          projectId: projectSlug,
+          projectDir: a,
+          workerSource: source,
+          isLocalProject: false,
+        });
+        const response = await runWithRequestContext(
+          { projectSlug, token: `token-of-${projectSlug}` },
+          () => handleIn(projectSlug, handler, ctx, storeRequest("POST", "hours")),
+        );
+        return { status: response?.status, body: await response?.json() };
+      };
+      await withMockFetch(api.fetch, async () => {
+        assertEquals(await search("project-a"), { status: 200, body: { titles: ["Alpha"] } });
+        assertEquals(await search("project-b"), { status: 200, body: { titles: ["Beta"] } });
+      });
+      assertEquals(
+        api.requests.filter(({ path }) => path.endsWith("/search")).map((request) => [
+          request.path.split("/projects/")[1]!.split("/")[0],
+          request.credential,
+        ]),
+        [["project-a", "token-of-project-a"], ["project-b", "token-of-project-b"]],
+      );
+      assert(!(await exists(join(a, "data"))) && !(await exists(join(root, "data"))));
+    });
+  });
+
+  it("refuses a model that is not a cloud model for a hosted project", async () => {
+    await withTwoProjects(async ({ a }) => {
+      await enableApiIsolation();
+      const api = createFakeCloudRagApi();
+      const { handler, ctx } = await createRouteHandler({
+        projectId: "project-a",
+        projectDir: a,
+        workerSource: ingestRouteSource(`{ model: "openai/text-embedding-3-small" }`),
+        isLocalProject: false,
+      });
+      await withMockFetch(api.fetch, async () => {
+        const response = await runWithRequestContext(
+          { projectSlug: "project-a", token: "project-token" },
+          () => handleIn("project-a", handler, ctx, storeRequest("POST", "Hosted")),
+        );
+        assert(response !== null && response.status >= 400);
+        await response.body?.cancel();
+      });
+      assertEquals(api.requests, []);
     });
   });
 

@@ -32,6 +32,7 @@ import type {
   RagDocumentScope,
   RagRefreshOptions,
   RagSearchOptions,
+  RagSearchResult,
   RagSearchResults,
   RagStore,
   RagStoreConfig,
@@ -104,6 +105,8 @@ interface CloudStoreContext {
   environmentName?: string | null;
   hasRequestContext: boolean;
   releaseId?: string | null;
+  /** Ends the operation: no read continues and no mutation starts after it aborts. */
+  signal?: AbortSignal;
 }
 
 interface ChunkMutationInput {
@@ -248,13 +251,30 @@ function buildDocumentChunks(
   }));
 }
 
+/**
+ * The context for work that must finish although the caller is gone: cleaning
+ * up after a write that is committed, or whose outcome has to be found out.
+ */
+function withoutCancellation(context: CloudStoreContext): CloudStoreContext {
+  return { ...context, signal: undefined };
+}
+
+/**
+ * Cancellation ends a read at once. It stops a mutation only before it starts:
+ * ending one in flight does not undo it, and would leave its outcome unknown.
+ */
 async function requestJson<T>(
   context: CloudStoreContext,
   path: string,
   init?: RequestInit,
   options?: { allowNotFound?: boolean },
 ): Promise<T | null> {
-  const request = new Request(buildUrl(context.apiBaseUrl, path), init);
+  context.signal?.throwIfAborted();
+  const isRead = init?.method === undefined || init.method === "GET";
+  const request = new Request(buildUrl(context.apiBaseUrl, path), {
+    ...(isRead && context.signal ? { signal: context.signal } : {}),
+    ...init,
+  });
   const headers = new Headers(request.headers);
 
   if (request.method !== "GET" && request.method !== "HEAD") {
@@ -267,12 +287,11 @@ async function requestJson<T>(
   }
 
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
+    // The host can forward this error to project code. Only the status is public.
+    await response.body?.cancel().catch(() => {});
     throw INVALID_ARGUMENT.create({
       context: { upstreamStatus: response.status },
-      detail: `Veryfront Cloud RAG request failed (${response.status} ${response.statusText}): ${
-        body || path
-      }`,
+      detail: `Veryfront Cloud RAG request failed (${response.status}).`,
     });
   }
 
@@ -301,6 +320,7 @@ function getCloudStoreContext(config: RagStoreConfig): CloudStoreContext {
     environmentName: requestContext?.environmentName ?? null,
     hasRequestContext: requestContext !== null,
     releaseId: requestContext?.releaseId ?? null,
+    signal: currentRagStoreAbortSignal(),
   };
 }
 
@@ -662,9 +682,11 @@ async function refreshCloudDocument(
     { filePath, previousFilePaths, inheritedCleanupPaths, expectedRevision },
   );
 
+  // The replacement is committed, so its previous parts are retired regardless.
+  const cleanupContext = withoutCancellation(context);
   const cleanupFailures = await retireDocumentParts(
     pendingCleanupPaths,
-    (path) => deleteFileChunks(context, path),
+    (path) => deleteFileChunks(cleanupContext, path),
   );
   if (cleanupFailures.length > 0) throw cleanupFailures[0]!.error;
 }
@@ -713,7 +735,7 @@ async function writeDocumentContent(
     expectedRevision?: string;
   },
 ): Promise<string[]> {
-  const signal = currentRagStoreAbortSignal();
+  const { signal } = context;
   signal?.throwIfAborted();
   if (text.length > MAX_TEXT_LENGTH) {
     throw INVALID_ARGUMENT.create({
@@ -732,6 +754,7 @@ async function writeDocumentContent(
   const filePath = options?.filePath ?? buildDocumentFilePath(documentId, meta?.type);
   const embedder = createEmbedder(config);
   const vectors = await embedder.embedMany(chunkTexts, { signal });
+  signal?.throwIfAborted();
   const dimension = toSupportedDimension(vectors[0]?.length ?? 0);
   const chunkInputs = buildDocumentChunks(chunkParts, {
     kind: "rag-document",
@@ -785,8 +808,14 @@ async function writeDocumentContent(
       expectedRevision: options?.expectedRevision ?? null,
     });
   } catch (error) {
+    const cleanupContext = withoutCancellation(context);
     if (metadataWriteAttempted) {
-      const outcome = await inspectMetadataWriteOutcome(context, documentId, filePaths, error);
+      const outcome = await inspectMetadataWriteOutcome(
+        cleanupContext,
+        documentId,
+        filePaths,
+        error,
+      );
       if (outcome === "committed") return pendingCleanupPaths;
       if (outcome !== "rejected") {
         // Transport and gateway failures can leave the write in flight. Retain
@@ -795,7 +824,7 @@ async function writeDocumentContent(
       }
     }
     for (const cleanupPath of filePaths) {
-      await deleteFileChunks(context, cleanupPath).catch((cleanupError) =>
+      await deleteFileChunks(cleanupContext, cleanupPath).catch((cleanupError) =>
         serverLogger.debug("[rag-store/cloud] file chunk cleanup failed", {
           filePath: cleanupPath,
           error: cleanupError,
@@ -987,6 +1016,24 @@ async function readContentFile(
   return response?.content ?? "";
 }
 
+// Keep storage paths off the public search results and document metadata.
+const storeDocumentResults = new WeakMap<RagSearchResult, string>();
+const activeParts = new WeakMap<RagDocumentMeta, ReadonlySet<string>>();
+
+/** A refresh may replace the text without changing any public metadata. */
+export function isActiveDocumentPart(result: RagSearchResult, document: RagDocumentMeta): boolean {
+  const path = storeDocumentResults.get(result);
+  return !!path && activeParts.get(document)?.has(path) === true;
+}
+
+/**
+ * Whether a result of this store's `search` is text of a document the store
+ * wrote. Other content of the project has no entry in `listDocuments`.
+ */
+export function isStoreDocumentResult(result: RagSearchResult): boolean {
+  return storeDocumentResults.has(result);
+}
+
 export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig): RagStore {
   const contentDir = config.contentDir;
   const contentExtensions = new Set(config.contentExtensions ?? [".md", ".mdx", ".txt"]);
@@ -1017,7 +1064,9 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
       if (!query.trim()) return [];
       const context = getCloudStoreContext(config);
       const queryEmbedder = createEmbedder(config);
-      const vector = await queryEmbedder.embed(query);
+      const { signal } = context;
+      const vector = await queryEmbedder.embed(query, { signal });
+      signal?.throwIfAborted();
       const topK = options?.topK ?? DEFAULT_TOP_K;
       // Scope version 1 excludes manifests and padding before ranking.
       // Only unscoped responses need extra candidates for client-side filtering.
@@ -1031,6 +1080,7 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
         getSearchPath(context),
         {
           method: "POST",
+          signal,
           body: JSON.stringify(buildSearchRequestBody(
             vector,
             dimension,
@@ -1052,7 +1102,7 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
         .map((result) => {
           const metadata = isRecord(result.chunk.metadata) ? result.chunk.metadata : {};
 
-          return {
+          const match: RagSearchResult = {
             text: result.chunk.content,
             score: result.score,
             documentId: toStringValue(metadata.document_id, result.chunk.file_path),
@@ -1060,6 +1110,11 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
             source: toStringValue(metadata.source, result.chunk.file_path),
             type: toStringValue(metadata.type, ""),
           };
+          if (
+            typeof metadata.document_id === "string" ||
+            result.chunk.file_path.startsWith(`${DOCUMENTS_DIR}/`)
+          ) storeDocumentResults.set(match, result.chunk.file_path);
+          return match;
         })
         .slice(0, topK);
 
@@ -1073,11 +1128,15 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
     async listDocuments(): Promise<RagDocumentMeta[]> {
       const context = getCloudStoreContext(config);
       const documents = await listRetrievalDocuments(context);
-      return documents.map(toPublicRagDocumentMeta);
+      return documents.map((document) => {
+        const meta = toPublicRagDocumentMeta(document);
+        activeParts.set(meta, new Set(documentFilePaths(document)));
+        return meta;
+      });
     },
 
     async removeDocument(id: string): Promise<void> {
-      const context = getCloudStoreContext(config);
+      let context = getCloudStoreContext(config);
 
       // Fetch document metadata to find every file part for chunk cleanup.
       const documents = await listRetrievalDocuments(context);
@@ -1085,11 +1144,16 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
 
       // Preserve record-first deletion so a refresh starting during cleanup
       // cannot publish a replacement through a still-visible document.
-      if (target) await deleteRetrievalDocument(context, id, requireDocumentRevision(target));
+      if (target) {
+        await deleteRetrievalDocument(context, id, requireDocumentRevision(target));
+        // The removal is committed, so its parts are collected regardless.
+        context = withoutCancellation(context);
+      }
       // The file namespace also owns parts whose metadata acknowledgement was
       // lost. Read it after deletion, so a retry can collect them even when the
       // document record is already absent.
       const discovery = await listDocumentPartFiles(context, id);
+      context.signal?.throwIfAborted();
       const paths = [
         ...discovery.paths,
         ...(target ? documentFilePaths(target) : []),
