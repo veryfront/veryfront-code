@@ -50,6 +50,7 @@ import type { HandlerContext } from "#veryfront/types";
 import {
   getWorkerPool,
   isHostRealmApiExecution,
+  runWithRouteAgentDiscovery,
   WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import {
@@ -1181,7 +1182,7 @@ function agentAdmissionForRoute(
       return registration;
     };
   const check: WorkerHostServices[string] = (call, { signal }) =>
-    inRequest(async () => {
+    inRequest(runWithRouteAgentDiscovery, async () => {
       signal.throwIfAborted();
       const fields = getDataDescriptors(call);
       if (!fields) throw new Error("Invalid agent admission");
