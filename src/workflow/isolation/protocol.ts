@@ -139,6 +139,8 @@ export interface NodeConfigSkeleton {
   /** A registered agent by its id. */
   agent?: string;
   responseSchema?: SchemaReference;
+  /** What the reply of a step's agent must match. */
+  outputSchema?: SchemaReference;
   /** A nested workflow, or the id of one. */
   workflow?: string | DefinitionSkeleton;
   processor?: { kind: "node"; node: NodeSkeleton } | {

@@ -1,7 +1,10 @@
 import { signalFields } from "#veryfront/utils/legacy-signal.ts";
-import { readStructuredAgentOutput } from "#veryfront/agent/output-schema.ts";
+import {
+  keepWholeStructuredOutput,
+  readStructuredAgentOutput,
+} from "#veryfront/agent/output-schema.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Agent, AgentResponse } from "#veryfront/agent/types.ts";
+import type { Agent, AgentOutputSchema, AgentResponse } from "#veryfront/agent/types.ts";
 import { getAgentInvocationCalls } from "#veryfront/agent/request-calls.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import {
@@ -32,6 +35,7 @@ import {
   mayRetryWorkflowError,
   retryTelemetryErrorType,
 } from "./retry-policy.ts";
+import { assertStoredStepValue, generateWithStepSchema } from "./step-output-schema.ts";
 import {
   callProjectFunction,
   isInterruptedProjectCall,
@@ -234,7 +238,7 @@ function buildAgentStepOutput(fields: Record<string, unknown>): Record<string, u
 /**
  * The request a workflow step makes of an agent that declares `answers`: one of them, as `object.answer`, so a later
  * step or condition can read which. Only a step asks: the agent answers anyone else, in chat or by API, as it always
- * does. An agent with an `outputSchema` of its own keeps it.
+ * does. An agent with an `outputSchema` of its own keeps it, and a step with one does not use this.
  */
 function answersRequest(agent: Agent): { outputSchema?: Record<string, unknown> } {
   const answers = agent.config?.answers;
@@ -346,11 +350,12 @@ export class StepExecutor {
           if (!prepared && config.agent && this.config.runAgentNode) {
             delegatedRetryLoop = true;
             let entered = false;
+            const agentId = typeof config.agent === "string" ? config.agent : config.agent.id;
             const result = await this.config.runAgentNode({
               nodeId: node.id,
               executionPath,
               runId,
-              agentId: typeof config.agent === "string" ? config.agent : config.agent.id,
+              agentId,
               input: resolvedInput,
               signal: abortSignal,
               execute: async (signal) => {
@@ -382,6 +387,10 @@ export class StepExecutor {
                 }
               },
             });
+            // A result without an execution here comes from a child run that finished earlier.
+            if (!entered && result.success && config.outputSchema !== undefined) {
+              assertStoredStepValue(node.id, result.output);
+            }
             return { kind: "wrapped" as const, result };
           }
           await this.config.onStepStart?.(node.id, resolvedInput, runId, {
@@ -391,7 +400,8 @@ export class StepExecutor {
           });
 
           const output = await this.executeWithTimeout(
-            (attemptSignal) => this.executeStep(config, resolvedInput, context, attemptSignal),
+            (attemptSignal) =>
+              this.executeStep(config, resolvedInput, context, node.id, attemptSignal),
             timeout,
             node.id,
             abortSignal,
@@ -614,10 +624,19 @@ export class StepExecutor {
     config: StepNodeConfig,
     input: unknown,
     context: WorkflowContext,
+    nodeId: string,
     abortSignal?: AbortSignal,
   ): Promise<unknown> {
     abortSignal?.throwIfAborted();
-    if (config.agent) return this.executeAgent(config.agent, input, context, abortSignal);
+    if (config.agent) {
+      return this.executeAgent(
+        config.agent,
+        input,
+        context,
+        { nodeId, outputSchema: config.outputSchema },
+        abortSignal,
+      );
+    }
     if (config.tool) return this.executeTool(config.tool, input, context, abortSignal);
     throw INVALID_ARGUMENT.create({ detail: "Step must have either 'agent' or 'tool' specified" });
   }
@@ -626,36 +645,48 @@ export class StepExecutor {
     agent: string | Agent,
     input: unknown,
     context: WorkflowContext,
+    step: { nodeId: string; outputSchema: StepNodeConfig["outputSchema"] },
     abortSignal?: AbortSignal,
   ): Promise<unknown> {
     const resolvedAgent = typeof agent === "string" ? this.getAgent(agent) : agent;
     const agentInput = typeof input === "string" ? input : JSON.stringify(input);
 
     // A request with a schema types its response by that schema; the step stores whatever came back.
-    const response = (await callProjectFunction(
-      getAgentInvocationCalls(resolvedAgent)?.generate ?? resolvedAgent.generate,
-      resolvedAgent,
-      [{
-        input: agentInput,
-        context,
-        ...answersRequest(resolvedAgent),
-        ...signalFields(abortSignal),
-      }],
-      { signal: abortSignal },
-    )) as AgentResponse;
+    const generate = async (
+      request: { outputSchema?: AgentOutputSchema },
+    ): Promise<AgentResponse> => {
+      const response = (await callProjectFunction(
+        getAgentInvocationCalls(resolvedAgent)?.generate ?? resolvedAgent.generate,
+        resolvedAgent,
+        [{ input: agentInput, context, ...request, ...signalFields(abortSignal) }],
+        { signal: abortSignal },
+      )) as AgentResponse;
+      abortSignal?.throwIfAborted();
+      return response;
+    };
+    const { response, structured } = step.outputSchema === undefined
+      ? { response: await generate(answersRequest(resolvedAgent)), structured: undefined }
+      : await generateWithStepSchema({
+        nodeId: step.nodeId,
+        agentId: resolvedAgent.id,
+        outputSchema: step.outputSchema,
+        signal: abortSignal,
+      }, (outputSchema) => generate({ outputSchema }));
     abortSignal?.throwIfAborted();
 
     // `object` is the validated structured output from the agent's
     // `outputSchema`, already parsed by `generate()`. Omitting it here was
     // silent: a later step reading `context.<nodeId>.object` got `undefined`
     // with no error, making `outputSchema` unusable from inside a workflow.
-    return buildAgentStepOutput({
+    const output = buildAgentStepOutput({
       text: response.text,
       toolCalls: response.toolCalls,
       status: response.status,
       usage: response.usage,
-      ...readStructuredAgentOutput(response),
+      ...(structured ?? readStructuredAgentOutput(response)),
     });
+    // A later resume reads the accepted value back, because the schema does not run again.
+    return structured ? keepWholeStructuredOutput(output) : output;
   }
 
   private async executeTool(

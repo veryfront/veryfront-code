@@ -6,6 +6,19 @@ versions are listed at
 
 ## Unreleased
 
+### Added: Workflow agent steps accept an `outputSchema`
+
+`step()` and `agentStep()` accept an optional `outputSchema`. A reply that does
+not match fails that step, and the next step does not run. Existing workflows
+need no changes. See
+[Check an agent's reply](docs/guides/workflows.md#check-an-agents-reply).
+
+Affected exports
+
+- `./workflow#StepOptions changed` (new optional property)
+- `./workflow#toolStep changed` (the option is left out for tool steps)
+- `src/workflow/types#StepNodeConfig changed` (new optional property)
+
 ### Breaking: `veryfront/testing` exports only promised test helpers
 
 Replace imports of the 34 helpers below before you upgrade. Hosted projects

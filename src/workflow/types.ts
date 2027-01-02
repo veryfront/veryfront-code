@@ -5,7 +5,7 @@
  */
 
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
-import type { Agent } from "#veryfront/agent/types.ts";
+import type { Agent, AgentOutputSchema } from "#veryfront/agent/types.ts";
 import type { Tool } from "#veryfront/tool/types.ts";
 import type { ScheduleIntegrationRequirementConfig } from "#veryfront/schedule/types.ts";
 import type { BlobRef, BlobStorage } from "./blob/types.ts";
@@ -191,6 +191,8 @@ export interface StepNodeConfig extends BaseNodeConfig {
   agent?: string | Agent;
   tool?: string | Tool;
   input?: string | Record<string, unknown> | ((context: WorkflowContext) => unknown);
+  /** Schema the agent's reply must match. Only an agent step can have one. */
+  outputSchema?: AgentOutputSchema;
 }
 
 /**

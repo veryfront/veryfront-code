@@ -51,6 +51,7 @@ export function withCachedMaxStepsOutputParse(
 ): ResolvedAgentOutputSchema | undefined {
   if (!outputSchema || !parsedOutput.parsed) return outputSchema;
   return {
+    declaration: outputSchema.declaration,
     responseFormat: outputSchema.responseFormat,
     enforcement: outputSchema.enforcement,
     parseOutput(text: string): Promise<unknown> {

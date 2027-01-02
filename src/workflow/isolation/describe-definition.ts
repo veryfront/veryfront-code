@@ -1,12 +1,18 @@
 /** Describes a workflow definition as data and keeps the project code the description refers to. */
-import type { Agent } from "#veryfront/agent/types.ts";
+import type { Agent, AgentOutputSchema } from "#veryfront/agent/types.ts";
 import { NOT_SUPPORTED } from "#veryfront/errors";
-import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
+import type {
+  JsonSchema,
+  JsonSchemaValidationFunction,
+  Schema,
+} from "#veryfront/extensions/schema/index.ts";
 import {
+  compileJsonSchemaValidator,
   isOptionalSchema,
   schemaToInputJsonSchema,
   schemaToJsonSchema,
 } from "#veryfront/schemas/json-schema.ts";
+import { isContractSchema } from "#veryfront/schemas/schema-input.ts";
 import { schemaIdentitySha256 } from "#veryfront/schemas/schema-identity.ts";
 import { MAX_SCHEMA_VALIDATION_ERRORS } from "#veryfront/schemas/validation-errors.ts";
 import type { Tool } from "#veryfront/tool/types.ts";
@@ -95,6 +101,22 @@ function checkSchema(schema: Schema<unknown>, value: unknown): SchemaAnswer {
     ...(result.error instanceof Error
       ? { message: result.error.message.slice(0, MAX_ISSUE_TEXT_CODE_UNITS) }
       : {}),
+  };
+}
+
+async function checkJsonSchema(
+  validate: JsonSchemaValidationFunction,
+  value: unknown,
+): Promise<SchemaAnswer> {
+  const result = await validate(value);
+  if (result.success) return { success: true, data: result.value };
+  return {
+    success: false,
+    issues: result.errors.slice(0, MAX_SCHEMA_VALIDATION_ERRORS).map((issue) => ({
+      path: issue.instancePath.split("/").slice(1),
+      message: issue.message ?? `failed ${issue.keyword}`,
+      code: issue.keyword,
+    })),
   };
 }
 
@@ -210,6 +232,10 @@ class SkeletonWriter {
         field("input");
         if (config.agent !== undefined) skeleton.agent = this.#agent(node.id, config.agent);
         if (config.tool !== undefined) skeleton.tool = this.#tool(config.tool, `${path}tool`);
+        skeleton.outputSchema = this.#agentOutputSchema(
+          config.outputSchema,
+          `${path}outputSchema`,
+        );
         return;
       case "parallel":
         list("nodes", config.nodes);
@@ -329,6 +355,40 @@ class SkeletonWriter {
       optional: isOptionalSchema(schema),
       document: schemaDocument(() => schemaToJsonSchema(schema)),
       inputDocument: schemaDocument(() => schemaToInputJsonSchema(schema)),
+    };
+    this.#schemas.push(reference);
+    return reference;
+  }
+
+  /** Agents also accept a JSON Schema document, which is checked here like any other schema. */
+  #agentOutputSchema(
+    schema: AgentOutputSchema | undefined,
+    ref: string,
+  ): SchemaReference | undefined {
+    if (schema === undefined || isContractSchema(schema)) return this.#schema(schema, ref);
+    const document = schema as JsonSchema;
+    let validate: JsonSchemaValidationFunction;
+    try {
+      validate = compileJsonSchemaValidator(document);
+    } catch (cause) {
+      // Refused here, because a check comes after the agent ran its tools.
+      throw NOT_SUPPORTED.create({
+        detail: `Workflow field "${ref}" is a JSON Schema that cannot be compiled`,
+        cause,
+      });
+    }
+    this.callables.set(ref, {
+      call: "value",
+      mayBeAsync: true,
+      returnsSteps: false,
+      run: ([value]) => checkJsonSchema(validate, value),
+    });
+    const reference: SchemaReference = {
+      kind: "schema",
+      ref,
+      optional: false,
+      document,
+      inputDocument: document,
     };
     this.#schemas.push(reference);
     return reference;

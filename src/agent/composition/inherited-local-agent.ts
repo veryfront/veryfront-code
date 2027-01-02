@@ -1,12 +1,16 @@
 import { captureHostedAgentRuntimeContext } from "../runtime/run-runtime-context.ts";
 import { readSignal } from "#veryfront/utils/legacy-signal.ts";
-import { readStructuredAgentOutput } from "../output-schema.ts";
+import { isWholeStructuredOutputKept, readStructuredAgentOutput } from "../output-schema.ts";
 import type { createConnectedLocalPlatformTools } from "../ag-ui/connected-local-platform-tools.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { createLocalToolStream } from "../ag-ui/local-tool-stream.ts";
 import { bindToolCallStartOccurrence } from "#veryfront/runtime/tool-call-occurrence.ts";
 import type { AgentRunToolCallAdmissionReceipt } from "#veryfront/runtime/tool-call-admission-receipt.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
+import {
+  boundedJsonByteLength,
+  snapshotBoundedJsonValueWithByteLength,
+} from "#veryfront/schemas/json-value.ts";
 
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ownKeys = Reflect.ownKeys;
@@ -20,6 +24,10 @@ function terminalAgentText(output: unknown): string | undefined {
   const text = getOwnPropertyDescriptor(output, "text");
   const status = getOwnPropertyDescriptor(output, "status");
   const calls = getOwnPropertyDescriptor(output, "toolCalls");
+  // A workflow step built this output itself, whatever its agent returned.
+  if (isWholeStructuredOutputKept(output)) {
+    return text && "value" in text && typeof text.value === "string" ? text.value : "";
+  }
   // Only unwrap the framework-produced agent response, not arbitrary workflow data.
   if (
     !text || !("value" in text) || typeof text.value !== "string" ||
@@ -30,11 +38,38 @@ function terminalAgentText(output: unknown): string | undefined {
   return text.value;
 }
 
-/** @internal Resolve the durable output stored for an inherited child run. */
+/** A run stores at most this many bytes of JSON for its text and value together. */
+const RUN_OUTPUT_MAX_BYTES = 1024 * 1024;
+/** The JSON around the two: `{"text":,"data":}`. */
+const RUN_OUTPUT_ENVELOPE_BYTES = 32;
+
+/** The whole value as JSON, or nothing when it is not JSON or the run cannot store it. */
+function wholeStoredValue(text: string, value: unknown): { value: unknown } | undefined {
+  const snapshot = snapshotBoundedJsonValueWithByteLength(value);
+  const textBytes = boundedJsonByteLength(text);
+  if (!snapshot.success || textBytes === undefined) return undefined;
+  const bytes = snapshot.serializedBytes + textBytes + RUN_OUTPUT_ENVELOPE_BYTES;
+  return bytes <= RUN_OUTPUT_MAX_BYTES ? { value: snapshot.value } : undefined;
+}
+
+/**
+ * @internal Resolve the durable output stored for an inherited child run.
+ *
+ * A large structured value is stored as an excerpt. A value that `keepWholeStructuredOutput` marked
+ * is stored exactly, or as a note that it is missing, so that a resume never reads a changed value.
+ */
 export function terminalAgentOutput(output: unknown): unknown {
-  if (terminalAgentText(output) === undefined) return output;
+  const text = terminalAgentText(output);
+  if (text === undefined) return output;
   const structured = readStructuredAgentOutput(output);
-  return structured ? createMessageFinishObjectObservation(structured.data) : undefined;
+  if (!structured) return undefined;
+  if (!isWholeStructuredOutputKept(output)) {
+    return createMessageFinishObjectObservation(structured.data);
+  }
+  const whole = wholeStoredValue(text, structured.data);
+  return whole
+    ? whole.value
+    : { captureStatus: "partial", reasons: ["not_stored_whole"], value: null };
 }
 
 const localToolAdmissions = createPrivateWeakStore<
