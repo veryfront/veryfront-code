@@ -743,7 +743,7 @@ function runWithWorkerSourceIntegrationPolicy<T>(
 /** An agent request the route handed back to the host, ready to post. */
 type SerializedAgentHandoff = Pick<
   WorkerAgentHandoffResponse,
-  "agentId" | "request" | "context"
+  "agentId" | "request" | "context" | "beforeStream"
 >;
 
 /** What a route invocation produced: a response, whole or to stream, or an agent handoff. */
@@ -820,6 +820,7 @@ async function serializeAgentHandoff(
       body: stream === null ? null : await readHandoffRequestBody(stream),
     },
     ...(handoff.context === undefined ? {} : { context: handoff.context }),
+    ...(handoff.beforeStream === undefined ? {} : { beforeStream: handoff.beforeStream }),
   };
 }
 

@@ -1042,10 +1042,12 @@ function serveModuleByAddress(
             });
             return moduleRejected(method);
           }
-          const admissionManifest = await getReadyManifestForBrowserModuleAdmission(
-            options.releaseId,
-            { refreshCachedNull: true },
-          );
+          // Admission and dependency rewriting share one read, even when it fails.
+          const admissionManifest = releaseDependencyRewriteEnabled
+            ? releaseDependencyManifest
+            : await getReadyManifestForBrowserModuleAdmission(options.releaseId, {
+              refreshCachedNull: true,
+            });
           if (!admissionManifest) {
             logger.error("Production browser module manifest is unavailable", {
               modulePath,

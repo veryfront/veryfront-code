@@ -1,3 +1,4 @@
+import type { MemorySlotsConfig } from "#veryfront/agent/memory/slots.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 
@@ -247,7 +248,10 @@ export type ModelProvider = InferSchema<ReturnType<typeof getModelProviderSchema
 /** Public API contract for agent status. */
 export type AgentStatus = InferSchema<ReturnType<typeof getAgentStatusSchema>>;
 /** Configuration used by memory. */
-export type MemoryConfig = InferSchema<ReturnType<typeof getMemoryConfigSchema>>;
+export type MemoryConfig = InferSchema<ReturnType<typeof getMemoryConfigSchema>> & {
+  /** Optional in-process provider and hooks shared across conversations. */
+  slots?: MemorySlotsConfig;
+};
 /** Configuration used by edge. */
 export type EdgeConfig = InferSchema<ReturnType<typeof getEdgeConfigSchema>>;
 /** Tool-call message part that stores arguments. */

@@ -1,3 +1,4 @@
+import { InMemorySlotProvider, type MemorySlotsConfig } from "#veryfront/agent/memory/slots.ts";
 import { isTerminalRunControlError } from "#veryfront/agent/runtime/terminal-run-control.ts";
 import { registerTurnProviderRequestValidator } from "#veryfront/agent/middleware/turn-validation.ts";
 import { securityMiddleware } from "#veryfront/agent/middleware/security/validator.ts";
@@ -44,6 +45,7 @@ async function fixture(
   middleware?: AgentConfig["middleware"],
   resumeToolCall?: AgentRuntimeInternalOptions["resumeToolCall"],
   resolverToolCallId?: string,
+  slots?: MemorySlotsConfig,
 ) {
   const dispatched: string[] = [];
   const model = Object.assign(scriptedModel(turns, { modelId: "hosted/fail-run" }), {
@@ -80,7 +82,7 @@ async function fixture(
           ...(resolverToolCallId ? { toolCallId: resolverToolCallId } : {}),
         },
       }),
-      memory: { type: "buffer", enabled: true },
+      memory: { type: "buffer", enabled: true, slots },
       resolveModelTransport: async () => ({ model }),
       ...{
         __vfRemoteToolSources: [
@@ -526,6 +528,8 @@ describe("runtime finalize terminal control", () => {
   for (const streaming of [false, true]) {
     it(`passes finalize success through output middleware; stream=${streaming}`, async () => {
       let processed = 0;
+      const provider = new InMemorySlotProvider();
+      const scope = { type: "project", key: "reports" } as const;
       await fixture(
         [{ toolCalls: [{ ...failCall, input: { status: "completed", output: "secret" } }] }],
         async (runtime) => {
@@ -548,6 +552,7 @@ describe("runtime finalize terminal control", () => {
             );
           }
           assertEquals(processed, 1);
+          assertEquals(await provider.read(scope, "answer"), "REDACTED");
         },
         () => ({
           content: [],
@@ -562,6 +567,9 @@ describe("runtime finalize terminal control", () => {
           processed++;
           return { ...response, text: "REDACTED", data: "REDACTED", object: "REDACTED" };
         }],
+        undefined,
+        undefined,
+        { provider, scope, capture: ({ output }) => ({ name: "answer", value: output }) },
       );
     });
   }

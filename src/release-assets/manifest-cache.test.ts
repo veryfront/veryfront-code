@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { RESOURCE_NOT_FOUND } from "#veryfront/errors";
+import { API_CLIENT_ERROR, RESOURCE_NOT_FOUND } from "#veryfront/errors";
 import { assertEquals, assertExists, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
@@ -439,6 +439,95 @@ describe("release asset manifest fetcher ownership", () => {
     for (const releaseId of releases) {
       assertEquals((await getReadyManifestForRenderAsync(releaseId))?.manifestVersion, 1);
     }
+  });
+
+  it("reports a timed out refresh and lets the next readers share a new fetch", async () => {
+    using time = new FakeTime();
+    const releaseId = "release-timeout";
+    let reads = 0;
+    registerManifestFetcherForRelease(releaseId, () => {
+      if (++reads === 1) return Promise.resolve(null);
+      if (reads === 2) return new Promise(() => undefined);
+      return Promise.resolve(readyManifestResponse(releaseId, 1));
+    });
+    const read = () =>
+      getReadyManifestForBrowserModuleAdmission(releaseId, { refreshCachedNull: true });
+    assertEquals(await read(), null);
+    assertEquals(await read(), null);
+    assertEquals(reads, 1);
+
+    await time.tickAsync(5_000);
+    const records = await captureManifestLogs(async () => {
+      const refresh = read();
+      await time.tickAsync(10_000);
+      assertEquals(await refresh, null);
+    });
+    const warning = records.find((entry) => entry.level === "warn");
+    assertEquals(warning?.context?.releaseId, releaseId);
+    assertStringIncludes(String(warning?.context?.reason), "10000ms");
+    assertEquals(isManifestUnread(releaseId), true);
+    const [page, file] = await Promise.all([getReadyManifestForRenderAsync(releaseId), read()]);
+    assertEquals(page?.manifestVersion, 1);
+    assertEquals(file?.manifestVersion, 1);
+    assertEquals(reads, 3);
+  });
+
+  it("bounds fetches and warnings during an outage without treating failures as misses", async () => {
+    using time = new FakeTime();
+    for (const status of [503, 401, 403]) {
+      const releaseId = `outage-${status}`;
+      const failure = API_CLIENT_ERROR.create({ status });
+      let reads = 0;
+      let healthy = false;
+      registerManifestFetcherForRelease(releaseId, async () => {
+        reads++;
+        if (!healthy) throw failure;
+        return readyManifestResponse(releaseId, 1);
+      });
+      const read = () =>
+        getReadyManifestForBrowserModuleAdmission(releaseId, { refreshCachedNull: true });
+      const records = await captureManifestLogs(async () => {
+        for (let i = 0; i < 50; i++) assertEquals(await read(), null);
+      });
+      const attempts = status === 503 ? 2 : 1;
+      assertEquals(reads, attempts);
+      assertEquals(records.filter((entry) => entry.level === "warn").length, attempts);
+      assertEquals(isManifestUnread(releaseId), true);
+      healthy = true;
+      await time.tickAsync(999);
+      assertEquals(await read(), null);
+      assertEquals(reads, attempts);
+      await time.tickAsync(1);
+      assertEquals((await read())?.manifestVersion, 1);
+      assertEquals(reads, attempts + 1);
+    }
+  });
+
+  it("logs the API failure without its response body and keeps a 404 cached", async () => {
+    const releaseId = "release-api";
+    const unavailable = API_CLIENT_ERROR.create({
+      status: 503,
+      detail: "Service unavailable",
+      context: { details: { responseText: "private response" } },
+    });
+    const missing = RESOURCE_NOT_FOUND.create({ status: 404 });
+    let reads = 0;
+    registerManifestFetcherForRelease(releaseId, async () => {
+      if (++reads === 1) throw unavailable;
+      throw missing;
+    });
+    const records = await captureManifestLogs(async () => {
+      for (let i = 0; i < 3; i++) {
+        assertEquals(await getReadyManifestForRenderAsync(releaseId), null);
+      }
+    });
+    const warnings = records.filter((entry) => entry.level === "warn");
+    assertEquals(warnings.length, 1);
+    assertEquals(warnings[0]?.context?.status, 503);
+    assertStringIncludes(String(warnings[0]?.context?.reason), "Service unavailable");
+    assertEquals(JSON.stringify(warnings).includes("private response"), false);
+    assertEquals(reads, 2);
+    assertEquals(isManifestUnread(releaseId), false);
   });
 
   it("tells a failed read from a release without a usable manifest", async () => {

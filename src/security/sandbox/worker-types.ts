@@ -647,6 +647,8 @@ export interface WorkerAgentHandoffResponse {
   request: SerializedRequest;
   /** Handler context the worker resolved; structured data only. */
   context?: Record<string, unknown>;
+  /** What the route's `beforeStream` returned in the worker. The host checks it. */
+  beforeStream?: unknown;
 }
 
 /** Maximum UTF-16 code units in a handed-off agent id. */

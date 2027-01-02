@@ -320,6 +320,21 @@ Affected exports
 
 ### Added
 
+#### Share named memory slots across agent conversations
+
+Set `memory.slots` with a provider and scope to recall selected values across
+conversations. Use `capture` to choose what to save after each completed turn.
+Existing agents and workflows need no changes.
+
+Affected exports
+
+- `./agent#AgentConfig changed`
+- `./agent#MemoryConfig changed`
+- `./workflow#StepOptions changed`
+- `./workflow#toolStep changed`
+- `src/workflow/executor/step-executor#StepExecutorConfig changed`
+- `src/workflow/types#StepNodeConfig changed`
+
 #### Sandbox command results report workspace warnings
 
 `CommandResult`, `CommandStreamEvent` and `BackgroundCommandOutput` carry the

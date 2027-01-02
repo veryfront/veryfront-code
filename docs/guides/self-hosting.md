@@ -78,18 +78,24 @@ default, and `block` stops startup where it cannot apply.
 With `WORKER_ISOLATION_API=1`, API routes run in the project worker, but the
 project's agents stay registered in the host process. A route that serves an
 agent by id, such as `createAgUiHandler("assistant")`, resolves its `context`
-in the worker and then hands the request to the host, which runs the agent and
-streams the AG-UI response. The `context` value must be plain data. The
-`beforeStream`, `onComplete` and `runtimeRestrictions` options, and injected
-tools with a `sessionManager`, run route code during the stream, so an isolated
-route that uses them answers `501`.
+and runs its `beforeStream` in the worker. It then hands the request to the
+host, which runs the agent and streams the AG-UI response. The `onComplete` and
+`runtimeRestrictions` options, and injected tools with a `sessionManager`, are
+not supported there. An isolated route that uses them answers `501`.
+
+The `context` value and the result of `beforeStream` must be plain data, or the
+route answers `500`. `beforeStream` can return text, tool, image and file message
+parts, up to 10 MiB in total. Return changed messages or context: changes made
+in place do not reach the agent. `beforeStream` runs before the host looks up
+the agent and checks the requested model, so it also runs for a request that the
+host then refuses.
 
 A server that many projects share runs such an agent only with
 `WORKER_ISOLATION_AGENTS=1` and in a process of the project's own, as described
 below. Without them the route answers `503`. An agent with settings the project
 worker cannot provide answers `501`, and the host's log names them.
-Of the route's `context`, only `userId` reaches the run there; the server sets
-everything else.
+Of the route's `context`, and of a `context` that `beforeStream` returns, only
+`userId` reaches the run there; the server sets everything else.
 
 With `WORKER_ISOLATION_AGENTS=1`, the project worker evaluates agent, tool and
 prompt modules. The host runs the agent loop, model calls and tool approvals.

@@ -128,6 +128,18 @@ const PROJECT_FILES: Record<string, string> = {
   "app/api/reader/route.ts": routeSource(
     `"reader", { context: ${JSON.stringify({ ...ROUTE_CONTEXT, userId: "visitor-1" })} }`,
   ),
+  "app/api/hook/route.ts": routeSource(
+    `"reader", {
+      context: { userId: "visitor-1" },
+      beforeStream: ({ context, lastUserText }) => ({
+        prepend: [
+          { role: "system", trusted: true, parts: [{ type: "text", text: "Rule of the route" }] },
+          { role: "system", parts: [{ type: "text", text: "Found for " + lastUserText }] },
+        ],
+        context: { ...context, ...${JSON.stringify(ROUTE_CONTEXT)}, userId: "visitor-2" },
+      }),
+    }`,
+  ),
   "tools/who.ts": `
     import { tool } from "veryfront/tool";
     import { defineSchema } from "veryfront/schemas";
@@ -571,6 +583,26 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
     assertEquals([...new Set(projects)], [PROJECT_ID]);
     assertStringIncludes(answer.body, "visitor-1");
     assertEquals(answer.body.includes("route-value"), false, answer.body);
+  });
+
+  it("applies the messages of beforeStream and takes only the user from its context", async () => {
+    const model = scriptedModel([
+      { toolCalls: [{ id: "call-1", name: "who", input: {} }] },
+      { text: "done" },
+    ], { modelId: "route-handoff/scripted" });
+    registerModelProvider("route-handoff", () => model);
+    const { status, body } = await withMockFetch(
+      () => Promise.resolve(Response.json({ data: [], page_info: {} })),
+      () => post("hook"),
+    );
+    assertEquals(status, 200, body);
+    assertStringIncludes(body, "visitor-2");
+    assertEquals(body.includes("visitor-1"), false, body);
+    assertEquals(body.includes("route-value"), false, body);
+    assertEquals(model.calls.length, 2);
+    const prompt = JSON.stringify(model.calls[0]);
+    assertStringIncludes(prompt, "Rule of the route");
+    assertStringIncludes(prompt, "<retrieved_documents>\\nFound for Where do you run?");
   });
 
   it("answers an agent check as it answers a message", async () => {
