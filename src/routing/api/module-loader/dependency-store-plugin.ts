@@ -26,7 +26,7 @@ import {
   isApiImportRejection,
   remoteFetchMessage,
 } from "#veryfront/errors/api-import-rejection.ts";
-import type { Plugin } from "veryfront/extensions/bundler";
+import type { OnResolveArgs, Plugin } from "veryfront/extensions/bundler";
 import * as pathHelper from "#veryfront/compat/path";
 import { resolveBareSpecifier } from "#veryfront/transforms/esm/http-cache-helpers.ts";
 import { parseImports } from "#veryfront/transforms/esm/lexer.ts";
@@ -41,7 +41,7 @@ import { isAllowedRemoteHost, restrictedRuntimeModuleReason } from "./http-valid
 import { getLockfileEntryForBuild, type LockfileManager } from "#veryfront/utils";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import {
-  pickPackageExportEntry,
+  packageExportCondition,
   resolveContainedPackagePath,
   resolvePackageExportPath,
 } from "#veryfront/transforms/import-rewriter/package-resolution.ts";
@@ -275,34 +275,40 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     return present;
   }
 
-  const readInstalledModule = wrapWithCurrentContext(async (name: string, specifier: string) => {
-    const directory = pathHelper.join(projectDir, "node_modules", name);
-    const manifest = JSON.parse(
-      await sourceSnapshot.readTextFile(
-        pathHelper.join(directory, "package.json"),
-      ),
-    );
-    const subpath = specifier.slice(name.length);
-    let entry: unknown;
-    if (manifest.exports) {
-      entry = resolvePackageExportPath(manifest.exports, subpath ? `.${subpath}` : ".");
-      if (!entry && !subpath) entry = pickPackageExportEntry(manifest.exports);
-    } else {
-      entry = subpath ? `.${subpath}` : manifest.module ?? manifest.main ?? "./index.js";
-    }
-    const resolved = typeof entry === "string"
-      ? resolveContainedPackagePath(directory, entry)
-      : null;
-    if (!resolved) throw new Error(`Cannot resolve installed ${specifier}`);
-    // Export targets are exact. Legacy main entries and subpaths need file
-    // resolution here because esbuild takes a plugin's file path literally.
-    if (manifest.exports) return resolved;
-    const located = await sourceSnapshot.locate(resolved);
-    if (!located || !resolveContainedPackagePath(directory, located)) {
-      throw new Error(`Cannot resolve installed ${specifier}`);
-    }
-    return located;
-  });
+  const readInstalledModule = wrapWithCurrentContext(
+    async (name: string, args: OnResolveArgs) => {
+      const { path: specifier, kind } = args;
+      const directory = pathHelper.join(projectDir, "node_modules", name);
+      const manifest = JSON.parse(
+        await sourceSnapshot.readTextFile(
+          pathHelper.join(directory, "package.json"),
+        ),
+      );
+      const subpath = specifier.slice(name.length);
+      let entry: unknown;
+      if (manifest.exports) {
+        entry = resolvePackageExportPath(
+          manifest.exports,
+          subpath ? `.${subpath}` : ".",
+          packageExportCondition(kind),
+        );
+      } else {
+        entry = subpath ? `.${subpath}` : manifest.module ?? manifest.main ?? "./index.js";
+      }
+      const resolved = typeof entry === "string"
+        ? resolveContainedPackagePath(directory, entry)
+        : null;
+      if (!resolved) throw new Error(`Cannot resolve installed ${specifier}`);
+      // Export targets are exact. Legacy main entries and subpaths need file
+      // resolution here because esbuild takes a plugin's file path literally.
+      if (manifest.exports) return resolved;
+      const located = await sourceSnapshot.locate(resolved);
+      if (!located || !resolveContainedPackagePath(directory, located)) {
+        throw new Error(`Cannot resolve installed ${specifier}`);
+      }
+      return located;
+    },
+  );
 
   /** React and its renderer must select the same version. */
   let selectedReactVersion: Promise<string> | undefined;
@@ -463,7 +469,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
             const name = args.path.startsWith("react-dom") ? "react-dom" : "react";
             if (await isInstalled(name)) {
               return {
-                path: await readInstalledModule(name, args.path),
+                path: await readInstalledModule(name, args),
                 namespace: options.installedNamespace ?? "file",
               };
             }

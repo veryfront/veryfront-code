@@ -1,6 +1,6 @@
 import { SERVER_MARKER } from "#veryfront/transforms/shared/package-specifier.ts";
 import {
-  pickPackageExportEntry,
+  packageExportCondition,
   resolveContainedPackagePath,
   resolvePackageExportPath,
 } from "#veryfront/transforms/import-rewriter/package-resolution.ts";
@@ -2611,8 +2611,8 @@ async function resolveInstalledImport(
   if (!requireCall && manifest.exports !== undefined) {
     const subpath = specifier.slice(name.length);
     const exportKey = subpath ? `.${subpath}` : ".";
-    let entry = resolvePackageExportPath(manifest.exports, exportKey);
-    if (!entry && exportKey === ".") entry = pickPackageExportEntry(manifest.exports);
+    const entry = resolvePackageExportPath(manifest.exports, exportKey);
+    if (entry === null) throw new TypeError(`Package export is blocked: ${specifier}`);
     if (entry) return resolveContainedPackagePath(packageDir, entry);
   }
   return resolveNativePackagePath(importer, specifier);
@@ -2648,7 +2648,7 @@ function createInstalledDependencyPlugin(
         let target: string | null | undefined;
         if (args.path.startsWith("#")) {
           // Keep the importing package's scope and conditions without re-entering this plugin.
-          if (args.kind === "require-call") {
+          if (packageExportCondition(args.kind) === "require") {
             target = await resolveNativePackagePath(args.importer, args.path);
           } else {
             if (!build.resolve) throw new TypeError("Package imports require bundler resolution");
@@ -2667,7 +2667,7 @@ function createInstalledDependencyPlugin(
             root,
             args.importer,
             args.path,
-            args.kind === "require-call",
+            packageExportCondition(args.kind) === "require",
           );
         }
         if (!target) return projectBoundaryError(args.path, root);

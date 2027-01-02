@@ -323,6 +323,26 @@ describe("discovery/import-rewriter", () => {
     );
   });
 
+  it("does not cache a legacy fallback for a blocked package export", async () => {
+    const projectDir = await Deno.makeTempDir({ prefix: "vf-rewriter-test-" });
+    const pkg = `${projectDir}/node_modules/conditional`;
+    const code = 'import value from "conditional";';
+    const rewrite = () => rewriteDiscoveryImports(code, projectDir, createFileSystem(), projectDir);
+    try {
+      await Deno.mkdir(pkg, { recursive: true });
+      const manifest = `${pkg}/package.json`;
+      await Deno.writeTextFile(
+        manifest,
+        JSON.stringify({ main: "./legacy.js", exports: { node: { import: null } } }),
+      );
+      assertEquals(await rewrite(), code);
+      await Deno.writeTextFile(manifest, JSON.stringify({ exports: { node: "./active.js" } }));
+      assertStringIncludes(await rewrite(), "conditional/active.js");
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
   it("resolves bare-package subpath imports via package.json#exports in the Node discovery path", async () => {
     const projectDir = await Deno.makeTempDir({ prefix: "vf-rewriter-test-" });
     const reactDir = `${projectDir}/node_modules/react`;

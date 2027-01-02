@@ -6,7 +6,6 @@ import { resolveEarlierFrameworkImport } from "#veryfront/platform/compat/earlie
 import { isDeno, isNode } from "#veryfront/platform/compat/runtime.ts";
 import { rewriteNpmImports } from "#veryfront/transforms/npm-import-rewrites.ts";
 import {
-  pickPackageExportEntry,
   resolveContainedPackagePath,
   resolvePackageExportPath,
 } from "#veryfront/transforms/import-rewriter/package-resolution.ts";
@@ -233,10 +232,11 @@ export async function rewriteNodeExternalImports(
         continue;
       }
       const key = subpath ? `.${subpath}` : ".";
-      let entry: string | null;
+      let entry: string | undefined;
       if (manifest.exports !== undefined) {
-        entry = resolvePackageExportPath(manifest.exports, key);
-        if (!entry && key === ".") entry = pickPackageExportEntry(manifest.exports);
+        const target = resolvePackageExportPath(manifest.exports, key);
+        if (target === null) continue;
+        entry = target;
       } else {
         entry = subpath ? `.${subpath}` : manifest.module || manifest.main || "index.js";
       }

@@ -260,12 +260,30 @@ describe("package resolution core", () => {
     assertEquals(resolvePackageExportPath(exportsMap, "./debounce"), "./debounce.js");
   });
 
-  it("preserves node conditional preference and rejects unsupported conditions", () => {
+  it("matches the first active export condition in declaration order", () => {
+    const node = "./node.js";
+    const fallback = "./default.js";
+    const esm = "./esm.js";
+    assertEquals(pickPackageExportEntry({ node, import: esm, default: fallback }), node);
+    assertEquals(pickPackageExportEntry({ import: esm, node }), esm);
+    assertEquals(pickPackageExportEntry({ default: fallback, import: esm }), fallback);
+    assertEquals(pickPackageExportEntry({ browser: "./browser.js" }), undefined);
+    assertEquals(pickPackageExportEntry({ node: null, import: esm }), null);
+    assertEquals(resolvePackageExportPath({ "./*": { import: null } }, "./feature"), null);
+    assertEquals(resolvePackageExportPath({ require: "./require.cjs" }, "."), undefined);
     assertEquals(
-      pickPackageExportEntry({ node: "./node.js", default: "./default.js" }),
-      "./node.js",
+      resolvePackageExportPath({
+        "./*": { node: { require: "./require.cjs" }, import: "./*.mjs" },
+      }, "./feature"),
+      "./feature.mjs",
     );
-    assertEquals(pickPackageExportEntry({ browser: "./browser.js" }), null);
+  });
+
+  it("keeps checking array alternatives after empty and blocked targets", () => {
+    assertEquals(pickPackageExportEntry(["", "./index.js"]), "./index.js");
+    assertEquals(pickPackageExportEntry([{ node: null }, "./index.js"]), "./index.js");
+    assertEquals(pickPackageExportEntry({ node: [], import: "./inactive.js" }), null);
+    assertEquals(pickPackageExportEntry({ node: [null], import: "./inactive.js" }), null);
   });
 
   it("preserves literal dollar sequences in wildcard package exports", () => {
