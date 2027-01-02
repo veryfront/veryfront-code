@@ -4,6 +4,7 @@
  * @module rendering/orchestrator/isolated-render-blockers
  */
 
+import { appComponentBlocker } from "./app-component.ts";
 import { frontmatterLayoutBlocker, layoutFileBlocker, pageTypeBlocker } from "./content.ts";
 import { dependencyBlocker } from "./dependencies.ts";
 import { scriptPageBlocker } from "./script.ts";
@@ -18,6 +19,7 @@ const CHECKS: readonly IsolatedRenderBlockerCheck[] = [
   frontmatterLayoutBlocker,
   layoutFileBlocker,
   dependencyBlocker,
+  appComponentBlocker,
 ];
 
 /**

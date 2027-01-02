@@ -68,9 +68,10 @@ import {
 } from "./isolated-render-blockers/index.ts";
 import { loadProjectReact } from "../isolated-dependencies.ts";
 import { clientErrorBoundaryProps } from "../rsc/page-island.ts";
-import { resolveAppComponentPath } from "../layouts/utils/app-resolver.ts";
-import { resolveRouterModeForPage } from "../router-detection.ts";
-import { isDotPath } from "./path-helpers.ts";
+import {
+  findAppComponent,
+  unsupportedAppComponent,
+} from "./isolated-render-blockers/app-component.ts";
 import { findAppRouterComponents } from "./isolated-app-router.ts";
 import { errorBoundaryRendered, isSSRControlOutcome, resolveSSRFailure } from "../ssr-outcome.ts";
 import type { SSROrchestrator, SSRRenderingResult } from "./ssr-orchestrator.ts";
@@ -196,21 +197,6 @@ function pageFile(input: Pick<IsolatedPageRenderInput, "pageInfo" | "projectDir"
 
 function layoutFile(layout: LayoutItem): string {
   return (layout.kind === "tsx" ? layout.componentPath : layout.path)!;
-}
-
-/** The App component the host would put around the page: none for an App Router or a dot page. */
-async function findAppComponent(input: IsolatedPageModulesInput): Promise<string | undefined> {
-  const { adapter, config, pageInfo, projectDir } = input;
-  const { path: filePath, slug = "" } = pageInfo.entity;
-  const router = pageInfo.resolvedRouter ??
-    resolveRouterModeForPage(projectDir, filePath, config ?? {});
-  if (router === "app" || isDotPath({ slug, filePath, projectDir })) return undefined;
-  const appPath = await resolveAppComponentPath(projectDir, adapter, config) ?? undefined;
-  // The host compiles such a file unlike any other, so the worker's build could show another page.
-  if (appPath && isContentModulePath(appPath)) {
-    throw isolatedRenderUnsupported("an App component in Markdown or MDX");
-  }
-  return appPath;
 }
 
 /**
@@ -345,6 +331,9 @@ export async function prepareIsolatedPageModules(
     },
   );
   const appPath = await within(findAppComponent(input));
+  // A preview's file can change after the page was found to be supported.
+  const unsupportedApp = unsupportedAppComponent(appPath);
+  if (unsupportedApp !== undefined) throw isolatedRenderUnsupported(unsupportedApp);
   const prepare = input.prepareModule ?? ((modulePath, layoutPaths) =>
     prepareRenderModule({
       projectDir: input.projectDir,

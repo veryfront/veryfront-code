@@ -200,6 +200,13 @@ describe("App components in the project worker", () => {
     });
   }
 
+  it("refuses one in MDX before the data of the page runs", async () => {
+    const data = `export const getServerData = () => { throw new Error("the data ran"); };\n`;
+    const files = { "pages/index.tsx": data + PAGE, "components/app.mdx": "{props.children}\n" };
+    assertEquals((await documentOf({ files, shows: [] }, false, "production")).status, 500);
+    assertEquals((await documentOf({ files, shows: [] }, true, "production")).status, 503);
+  });
+
   for (
     const [name, files, app] of [
       ["throws", { "components/app.tsx": 'export default () => { throw new Error("no"); };\n' }],

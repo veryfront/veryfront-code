@@ -197,6 +197,22 @@ describe("the first isolated render blocker", () => {
     );
   });
 
+  for (
+    const [page, app, blocker] of [
+      ["pages/index.tsx", "app.mdx", "an App component in Markdown or MDX"],
+      ["pages/index.tsx", "app.md", "an App component in Markdown or MDX"],
+      ["pages/index.tsx", "app.tsx", undefined],
+      ["pages/.drafts/note.tsx", "app.mdx", undefined],
+      ["app/page.tsx", "app.mdx", undefined],
+    ] as const
+  ) {
+    it(`${blocker ? "refuses" : "accepts"} ${page} with components/${app}`, async () => {
+      const adapter = createMockAdapter();
+      adapter.fs.files.set(`/project/components/${app}`, "{props.children}");
+      assertEquals(await firstIsolatedRenderBlocker(input(page, { adapter })), blocker);
+    });
+  }
+
   it("stops at the first feature, without running the later checks", async () => {
     let reads = 0;
     const options = failingOptions(() => reads++);
