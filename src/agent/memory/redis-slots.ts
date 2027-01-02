@@ -69,14 +69,14 @@ export class RedisSlotProvider implements MemorySlotProvider {
 
   read(scope: MemorySlotScope, name: string): Promise<string | undefined> {
     return this.#run("read", async () => {
-      const value = await this.#eval(READ_SCRIPT, scope, encode(name, "Slot name"));
+      const value = await this.#runScript(READ_SCRIPT, scope, encode(name, "Slot name"));
       return value === null ? undefined : decode(value);
     });
   }
 
   write(scope: MemorySlotScope, { name, value }: MemorySlot): Promise<void> {
     return this.#run("write", async () => {
-      await this.#eval(
+      await this.#runScript(
         WRITE_SCRIPT,
         scope,
         encode(name, "Slot name"),
@@ -89,7 +89,7 @@ export class RedisSlotProvider implements MemorySlotProvider {
   /** Return the slots of a scope, sorted by name. */
   list(scope: MemorySlotScope): Promise<MemorySlot[]> {
     return this.#run("list", async () => {
-      const reply = await this.#eval(LIST_SCRIPT, scope);
+      const reply = await this.#runScript(LIST_SCRIPT, scope);
       if (!Array.isArray(reply) || reply.length % 2 !== 0) throw unreadable();
       const slots: MemorySlot[] = [];
       for (let index = 0; index < reply.length; index += 2) {
@@ -102,7 +102,7 @@ export class RedisSlotProvider implements MemorySlotProvider {
 
   delete(scope: MemorySlotScope, name: string): Promise<void> {
     return this.#run("delete", async () => {
-      await this.#eval(DELETE_SCRIPT, scope, encode(name, "Slot name"));
+      await this.#runScript(DELETE_SCRIPT, scope, encode(name, "Slot name"));
     });
   }
 
@@ -110,7 +110,7 @@ export class RedisSlotProvider implements MemorySlotProvider {
     return withSpan(`agent.memory.redis_slots.${operation}`, run, { "memory.type": "redis" });
   }
 
-  async #eval(script: string, scope: MemorySlotScope, ...args: string[]): Promise<unknown> {
+  async #runScript(script: string, scope: MemorySlotScope, ...args: string[]): Promise<unknown> {
     const key = `${this.#keyPrefix}[${encode(scope.type, "Scope type")},${
       encode(scope.key, "Scope key")
     }]`;
