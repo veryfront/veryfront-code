@@ -5,7 +5,8 @@
  * caches them under collision-free release/version tuple identities. Ready manifests are
  * cached for a bounded TTL (15 min) so superseded manifests are eventually
  * replaced; non-ready / missing results are cached for a short TTL so the
- * common "no manifest" case stays cheap.
+ * common "no manifest" case stays cheap. A failed read leaves the next
+ * caller free to fetch again.
  *
  * Most callers use the non-blocking read so fallback stays cheap. HTML shell
  * generation uses the awaited read so import maps, preload hints, CSS, and
@@ -19,6 +20,7 @@
  * @module release-assets/manifest-cache
  */
 
+import { sanitizeBoundedDiagnosticText } from "#veryfront/errors/diagnostic-policy.ts";
 import { isVeryfrontError } from "#veryfront/errors/http-error.ts";
 import { serverLogger } from "#veryfront/utils/logger/index.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
@@ -57,8 +59,6 @@ interface CacheEntry {
   expiresAt: number;
   /** Absolute timestamp after which ready entries should refresh in the background. */
   refreshAfter?: number;
-  /** True when the manifest could not be read, which says nothing about the release. */
-  isUnread?: boolean;
 }
 
 const manifestCache = new LRUCache<string, CacheEntry>({ maxEntries: MAX_CACHED_MANIFESTS });
@@ -400,7 +400,7 @@ export function isManifestUnread(releaseId: string): boolean {
   const active = fetcherRegistry.get(releaseId);
   if (!active) return false;
   const entry = manifestCache.get(cacheKey(releaseId));
-  return entry?.ownerToken !== active.token || entry.isUnread === true;
+  return entry?.ownerToken !== active.token;
 }
 
 function scheduleFetch(releaseId: string): void {
@@ -510,15 +510,23 @@ function fetchManifest(releaseId: string): Promise<ReleaseAssetManifest | null> 
       }
     } catch (error) {
       if (!isCurrentFetchOwner(releaseId, fetchGeneration, active.token)) return null;
-      logger.debug("Manifest fetch failed", {
-        releaseId,
-        error: error instanceof Error ? error.message : String(error),
-      });
       markManifestDecision("fetch_failed");
-      // An answer that says there is none, or that this version can't read, is an answer.
-      const isAnswer = (isVeryfrontError(error) && error.status === 404) ||
-        (error instanceof Error && error.name === "ZodError");
-      cacheNonReadyManifest(releaseId, active.token, !isAnswer);
+      const status = isVeryfrontError(error) ? error.status : undefined;
+      const invalid = error instanceof Error && error.name === "ZodError";
+      if (status === 404 || invalid) {
+        cacheNonReadyManifest(releaseId, active.token);
+      } else {
+        // A failed refresh also invalidates the previous negative answer.
+        manifestCache.delete(cacheKey(releaseId));
+      }
+      if (status !== 404) {
+        const message = error instanceof Error ? error.message : "Unknown error";
+        logger.warn("Manifest fetch failed", {
+          releaseId,
+          status,
+          reason: invalid ? "Invalid manifest response" : sanitizeBoundedDiagnosticText(message),
+        });
+      }
       return null;
     } finally {
       const current = inFlight.get(releaseId);
@@ -609,7 +617,6 @@ function normalizeManifestState(state: string): string {
 function cacheNonReadyManifest(
   releaseId: string,
   ownerToken: symbol,
-  isUnread = false,
 ): void {
   const now = Date.now();
   manifestCache.set(cacheKey(releaseId), {
@@ -618,7 +625,6 @@ function cacheNonReadyManifest(
     manifest: null,
     expiresAt: now + NON_READY_TTL_MS,
     refreshAfter: now + NON_READY_REVALIDATE_MS,
-    isUnread,
   });
 }
 
