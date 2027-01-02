@@ -8,6 +8,10 @@ import {
 import { NPM_DNT_COMPILER_OPTIONS } from "./dnt-compiler-options.ts";
 import { pruneUnreachableExtensionDirectories } from "./npm-extension-reachability.ts";
 import {
+  PREBUNDLED_EXTENSION_PACKAGES,
+  prebundleExtensionPackage,
+} from "./npm-extension-prebundle.ts";
+import {
   bareImportPackageNames,
   createExtensionPackageSpecs,
   createVeryfrontPeerTypeImportReplacements,
@@ -134,6 +138,17 @@ async function buildExtensionPackage(
           outDir,
           packageName: spec.packageName,
         });
+        if (PREBUNDLED_EXTENSION_PACKAGES.has(spec.packageName)) {
+          await prebundleExtensionPackage({
+            rootDir: options.rootDir,
+            manifestDir: spec.manifestDir,
+            outDir,
+            entryPoints: extensionPackageEntryPointPaths(pkg).filter((path) =>
+              path.endsWith(".js")
+            ),
+            dependencies: spec.manifestDependencies,
+          });
+        }
       },
     });
   } finally {

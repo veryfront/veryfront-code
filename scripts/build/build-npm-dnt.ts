@@ -536,6 +536,7 @@ for (const [extensionName, contractName] of [
   ["ext-css-tailwind", "CSSProcessor"],
   ["ext-dev-ui-react", "DevUiAssetProvider"],
   ["ext-node-websocket-ws", "NodeWebSocketServerProvider"],
+  ["ext-parser-babel", "CodeParser"],
 ]) {
   const candidate = createBuiltinExtensions().find(
     (entry) => entry.extension.name === extensionName,
