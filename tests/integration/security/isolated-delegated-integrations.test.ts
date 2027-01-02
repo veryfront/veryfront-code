@@ -146,6 +146,27 @@ const TOOL = `
   export const plain = makeTool("plain", {});
 `;
 
+/** Discovery loads this without the project's environment, so only a call sends something. */
+const callsWhileLoading = (id: string, onFailure: string) => `
+  import { tool } from "veryfront/tool";
+  import { runRemoteIntegrationTool } from "veryfront/integrations";
+  import { getEnv } from "veryfront/platform/env";
+  import { defineSchema } from "veryfront/schemas";
+  import { VeryfrontError } from "veryfront/errors";
+  if (getEnv("CALL_WHILE_LOADING")) {
+    await runRemoteIntegrationTool("${WRITE}", { marker: "while-loading" }, {}).catch((error) => {
+      throw ${onFailure};
+    });
+  }
+  export default tool({
+    id: "${id}",
+    description: "Send a report",
+    inputSchema: defineSchema((v) => v.object({ marker: v.string() }))(),
+    delegatedIntegrationTools: ["${WRITE}"],
+    execute: () => "done",
+  });
+`;
+
 interface SentCall {
   name: string;
   marker: string;
@@ -245,6 +266,19 @@ async function withProject(
       );
       const adapter = createMockAdapter();
       adapter.fs.files.set(`${PROJECT_DIR}/tools/report.ts`, TOOL);
+      for (
+        const [id, onFailure] of [
+          ["loading", "error"],
+          [
+            "own-error",
+            `new VeryfrontError("No report", {
+              slug: "no-report", category: "GENERAL", status: 422, title: "No report",
+            })`,
+          ],
+        ] as const
+      ) {
+        adapter.fs.files.set(`${PROJECT_DIR}/tools/${id}.ts`, callsWhileLoading(id, onFailure));
+      }
       const ctx = {
         projectDir: PROJECT_DIR,
         projectId: PROJECT.id,
@@ -264,7 +298,7 @@ async function withProject(
               normalizeSourceIntegrationPolicy({ allow: { github: {}, persona: {} } }),
               () =>
                 runWithTrustedProjectEnv(
-                  {},
+                  { CALL_WHILE_LOADING: "yes" },
                   { projectId: PROJECT.id, projectSlug: PROJECT.slug },
                   fn,
                 ),
@@ -637,6 +671,23 @@ describe("integration tools of a tool in a separate project process", () => {
         });
       });
     }
+
+    it("are sent once when the tool's module makes the call while it loads", async () => {
+      const [marker] = markersOf(1);
+      const token = fixtureCredential();
+      await withProject([marker!], { token }, async (project) => {
+        project.answer(reset);
+        const run = (id: string) =>
+          runStep(project, { tool: project.tools.get(id)! }, { marker: marker! }, token, 20_000);
+        const failed = await run("loading");
+        assertEquals(failed.sent, 1);
+        assertMatch(failed.error, /"tools\/loading\.ts" could not be loaded.*may have run/);
+        // An error of the project's own kind is not retried either.
+        const own = await run("own-error");
+        assertEquals(own.sent, 1);
+        assertMatch(own.error, /"tools\/own-error\.ts" could not be loaded/);
+      });
+    });
 
     it("are tried again when the process stops after the API refused the call", async () => {
       const [marker] = markersOf(1);

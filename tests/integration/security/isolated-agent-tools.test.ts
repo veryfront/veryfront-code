@@ -55,7 +55,11 @@ import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import { discoverAll, type DiscoveryResult } from "#veryfront/discovery";
 import { createMCPServer } from "#veryfront/mcp/server.ts";
 import { discoverEvals } from "#veryfront/eval/discovery.ts";
-import type { Logger } from "#veryfront/utils/logger/logger.ts";
+import {
+  __subscribeLogRecordEmitter,
+  type LogEntry,
+  type Logger,
+} from "#veryfront/utils/logger/logger.ts";
 import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 
 function it(name: string, fn: () => void | Promise<void>): void {
@@ -500,6 +504,68 @@ describe("agent tools in the project worker", () => {
     assert(counter);
     const call = () => inRun(() => Promise.resolve(counter.execute({ query: "count" }, {})));
     assertEquals([await call(), await call()], [1, 1]);
+  });
+
+  it("gives a fixed message when a tool's module does not load for a call", async () => {
+    const loadsWithoutRegion = `
+      import { getEnv } from "veryfront/platform/env";
+      const region = getEnv("REGION");
+      if (region) throw Object.assign(new TypeError("No data for " + region), { name: region });
+    `;
+    const { tools } = await discover(createSharedServerContext({
+      "tools/unloadable.ts": loadsWithoutRegion + toolSource("unloadable", `() => "ran"`),
+      [`tools/${"folder/".repeat(40)}far.ts`]: loadsWithoutRegion +
+        toolSource("far", `() => "ran"`),
+      "tools/deciding.ts": loadsWithoutRegion +
+        toolSource("deciding", `() => "ran"`, `approval: () => "not-required",`),
+      "tools/throwing.ts": toolSource("throwing", `() => { throw new Error("Tool says no"); }`),
+    }));
+    const call = async (id: string): Promise<Error> => {
+      try {
+        await inRun(async () => await tools.get(id)!.execute({ query: "a" }, {}));
+      } catch (error) {
+        if (error instanceof Error) return error;
+      }
+      throw new Error("The call did not fail");
+    };
+    const logged: LogEntry[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => logged.push(entry));
+    const failed = await call("unloadable").finally(unsubscribe);
+    assertStringIncludes(
+      failed.message,
+      `The project's module "tools/unloadable.ts" could not be loaded. Check that it loads ` +
+        "without errors and that the values it reads while loading are set.",
+    );
+    const record = JSON.stringify(
+      logged.filter(({ message }) => message.includes("did not load in its worker")),
+    );
+    assertStringIncludes(record, '"file":"tools/unloadable.ts"');
+    assertStringIncludes(record, '"errorType":"TypeError","compiledLine":');
+    assertEquals(JSON.stringify(logged).includes("north"), false);
+    const shown = [failed.message, failed.stack, JSON.stringify(failed), String(failed.cause)];
+    assertEquals(shown.filter((text) => text?.includes("north")), []);
+    const filesOf = (entries: LogEntry[]) =>
+      entries.filter(({ message }) => message.includes("did not load in its worker"))
+        .map(({ context }) => context?.file);
+    const later: LogEntry[] = [];
+    const stop = __subscribeLogRecordEmitter((entry) => later.push(entry));
+    try {
+      const shortened = (await call("far")).message.match(/module "(….*folder\/far\.ts)" could/);
+      assertEquals(shortened?.[1]?.length, 200);
+      // An approval function whose module does not load gives no answer, so the tool does not start.
+      const refused = await inRun(async () =>
+        await tools.get("deciding")!.execute({ query: "a" }, {
+          toolCallId: "call-1",
+        })
+      ) as { status?: string };
+      assertEquals(refused.status, "not_approved");
+      assertEquals(filesOf(later), [shortened?.[1], "tools/deciding.ts"]);
+    } finally {
+      stop();
+    }
+    assertEquals(JSON.stringify(later).includes("north"), false);
+    // The tool's own error stays as it is.
+    assertStringIncludes((await call("throwing")).message, "Tool says no");
   });
 
   it("runs an agent whose tools and prompt are the project's, without loading them here", async () => {

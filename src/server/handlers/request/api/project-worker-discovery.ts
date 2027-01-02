@@ -22,6 +22,7 @@ import {
   type ProjectWorkOptions,
   requestModuleDescription,
   type RunProjectWork,
+  toCallerError,
 } from "./project-work-runner.ts";
 
 /** A tool call may take minutes. Its run's own deadline usually ends it first. */
@@ -114,6 +115,10 @@ export function createProjectModuleLoader(
   };
 }
 
+function failForCaller(error: unknown): never {
+  throw toCallerError(error);
+}
+
 /** The module loader for the discovery of agents, tools, resources and prompts. */
 export function createProjectWorkerModuleLoader(
   ctx: HandlerContext,
@@ -128,12 +133,14 @@ export function createProjectWorkerModuleLoader(
         if (work.op === "resolve-mcp-values") {
           // Late in a listing, there is still time to wait for a worker.
           const runMs = Math.min(MCP_FUNCTIONS_RUN_TIMEOUT_MS, timeoutMs / 2);
-          return runWhenAdmitted(run, work, options, { waitMs: timeoutMs - runMs, runMs });
+          return runWhenAdmitted(run, work, options, { waitMs: timeoutMs - runMs, runMs })
+            .catch(failForCaller);
         }
         if (work.op === "decide-approval") {
-          return runWhenAdmitted(run, work, options, { waitMs: timeoutMs, runMs: timeoutMs });
+          return runWhenAdmitted(run, work, options, { waitMs: timeoutMs, runMs: timeoutMs })
+            .catch(failForCaller);
         }
-        return run(work, {
+        const output = run(work, {
           ...options,
           // Each of these owns its module state and background work.
           disposable: work.op === "call-tool" || work.op === "read-resource" ||
@@ -141,6 +148,7 @@ export function createProjectWorkerModuleLoader(
             work.op === "check-output",
           timeoutMs: work.op === "call-tool" ? TOOL_CALL_TIMEOUT_MS : timeoutMs,
         });
+        return output.catch(failForCaller);
       }),
   );
 }

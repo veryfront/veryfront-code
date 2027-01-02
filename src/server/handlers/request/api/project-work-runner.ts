@@ -10,8 +10,11 @@ import {
   PROJECT_EXECUTION_UNAVAILABLE,
   PROJECT_WORKER_RESTARTED,
   UNKNOWN_ERROR,
+  VeryfrontError,
 } from "#veryfront/errors";
-import { isAbsolute, join } from "#veryfront/compat/path";
+import { basename, isAbsolute, join } from "#veryfront/compat/path";
+import { sanitizeBoundedDiagnosticText } from "#veryfront/errors/diagnostic-policy.ts";
+import { INTEGRATION_TOOL_CALL_REFUSED } from "#veryfront/errors/integration-tool-call-refused.ts";
 import { prepareHandlerModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import { snapshotWorkerSemanticContext } from "#veryfront/routing/api/route-executor.ts";
 import { deserializeWorkerError } from "#veryfront/security/sandbox/worker-error-boundary.ts";
@@ -34,7 +37,10 @@ import {
 } from "#veryfront/server/project-env/storage.ts";
 import { isProjectEnvUnavailable } from "#veryfront/platform/compat/process/project-env-contract.ts";
 import { withoutServerOnlyVariables } from "#veryfront/security/sandbox/worker-project-env.ts";
+import { serverLogger } from "#veryfront/utils";
 import type { HandlerContext } from "../../types.ts";
+
+const logger = serverLogger.component("project-work");
 
 /** Describing a module and building a system prompt hold up the start of a run. */
 export const PREPARATION_TIMEOUT_MS = 60_000;
@@ -79,6 +85,88 @@ const reportedErrors = new WeakSet<Error>();
  */
 export function isReportedByProjectWork(error: unknown): error is Error {
   return error instanceof Error && reportedErrors.has(error);
+}
+
+/** What the server knows of a module that did not load, without the text of its error. */
+interface ModuleLoadFailure {
+  file: string;
+  errorType: string;
+  /** The place in the compiled module. */
+  compiledLine?: number;
+  compiledColumn?: number;
+}
+
+const moduleLoadFailures = new WeakMap<Error, ModuleLoadFailure>();
+const MAX_SHOWN_FILE_LENGTH = 200;
+const NATIVE_ERROR_TYPES: ReadonlySet<string> = new Set([
+  "AggregateError",
+  "EvalError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "TypeError",
+  "URIError",
+]);
+
+/** The module's path in its project, for a message. */
+function showProjectFile(projectDir: string, path: string): string {
+  const root = `${projectDir.replace(/\/+$/, "")}/`;
+  const own = path.startsWith(root)
+    ? path.slice(root.length)
+    : isAbsolute(path)
+    ? basename(path)
+    : path;
+  const shown = sanitizeBoundedDiagnosticText(own.replace(/[\p{Cc}\p{Cf}"]/gu, ""));
+  return shown.length > MAX_SHOWN_FILE_LENGTH
+    ? `…${shown.slice(1 - MAX_SHOWN_FILE_LENGTH)}`
+    : shown;
+}
+
+/** The project chooses the text, name and stack of its error, so only known names and numbers stay. */
+function describeLoadFailure(
+  error: Error,
+  name: string,
+  file: string,
+  sha256: string,
+): ModuleLoadFailure {
+  const place = error.stack?.match(/ at vf-api:([0-9a-f]{64}):(\d{1,6}):(\d{1,6})\)?$/);
+  const reported = isVeryfrontError(error) && error.slug !== UNKNOWN_ERROR.slug;
+  const native = NATIVE_ERROR_TYPES.has(name) ? name : "Error";
+  return {
+    file,
+    errorType: reported ? error.slug : native,
+    ...(place?.[1] === sha256
+      ? { compiledLine: Number(place[2]), compiledColumn: Number(place[3]) }
+      : {}),
+  };
+}
+
+/**
+ * What a caller may show of an error the worker answered with. The text of an error from loading
+ * the project's module is neither shown nor logged: it can repeat a value the module read.
+ */
+export function toCallerError(error: unknown): unknown {
+  const failure = error instanceof Error ? moduleLoadFailures.get(error) : undefined;
+  if (!failure) return error;
+  logger.warn("A module of the project did not load in its worker", { ...failure });
+  const refusedCall = isVeryfrontError(error) && error.slug === INTEGRATION_TOOL_CALL_REFUSED.slug;
+  const detail =
+    `The project's module "${failure.file}" could not be loaded. Check that it loads ` +
+    "without errors and that the values it reads while loading are set." +
+    (refusedCall ? " An integration call that it made while loading failed and may have run." : "");
+  // Retries depend on the kind and status of the error, so those stay what the worker reported.
+  const shown = isVeryfrontError(error)
+    ? new VeryfrontError(detail, {
+      slug: error.slug,
+      category: error.category,
+      status: error.status,
+      title: error.title,
+      suggestion: error.suggestion,
+      detail,
+    })
+    : new Error(detail);
+  reportedErrors.add(shown);
+  return shown;
 }
 
 /** Sends one JSON request to the handler of the module's kind of work. */
@@ -141,6 +229,17 @@ export async function prepareProjectWork(
     if (response.type === "error") {
       const error = deserializeWorkerError(response.error);
       reportedErrors.add(error);
+      if (response.moduleFailed) {
+        moduleLoadFailures.set(
+          error,
+          describeLoadFailure(
+            error,
+            response.error.name,
+            showProjectFile(projectDir, path),
+            module.sha256,
+          ),
+        );
+      }
       throw error;
     }
     if (response.type !== "work-result") {
