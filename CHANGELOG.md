@@ -6,19 +6,11 @@ versions are listed at
 
 ## Unreleased
 
-### Added: Sandbox command results report workspace warnings
+## 0.1.1303 - 2027-01-02
 
-`CommandResult`, `CommandStreamEvent` and `BackgroundCommandOutput` carry the
-optional `workspaceWarning` field when the sandbox reports high disk usage.
-Existing code and typed test fixtures need no changes.
+### Breaking
 
-Affected exports
-
-- `./sandbox#BackgroundCommandOutput changed`
-- `./sandbox#CommandResult changed`
-- `./sandbox#CommandStreamEvent changed`
-
-### Breaking: `veryfront/eval` exports only supported eval APIs
+#### `veryfront/eval` exports only supported eval APIs
 
 Replace imports of the 27 names below before you upgrade. Hosted projects
 can still import them. You can now rely on `isEvalDefinition` to check a
@@ -64,30 +56,7 @@ Affected exports
 - `./eval#getEvalTargetKindSchema export-removed`
 - `./eval#resolveEvalRunProvenance export-removed`
 
-### Added: Agents can limit output per model call
-
-Set `maxStepOutputTokens` in TypeScript or `max-step-output-tokens` in Markdown
-to cap each model call, including any thinking tokens the provider adds.
-Existing agents keep their current limits without any changes.
-
-Affected exports
-
-- `./agent#AgentConfig changed` (new optional property)
-
-### Added: Workflow agent steps accept an `outputSchema`
-
-`step()` and `agentStep()` accept an optional `outputSchema`. A reply that does
-not match fails that step, and the next step does not run. Existing workflows
-need no changes. See
-[Check an agent's reply](docs/guides/workflows.md#check-an-agents-reply).
-
-Affected exports
-
-- `./workflow#StepOptions changed` (new optional property)
-- `./workflow#toolStep changed` (the option is left out for tool steps)
-- `src/workflow/types#StepNodeConfig changed` (new optional property)
-
-### Breaking: `veryfront/testing` exports only promised test helpers
+#### `veryfront/testing` exports only promised test helpers
 
 Replace imports of the 34 helpers below before you upgrade. Hosted projects
 can still import them. The assertion and BDD subpaths stay the same.
@@ -138,6 +107,43 @@ Affected exports
 - `./testing#testDelay export-removed`
 - `./testing#writeFile export-removed`
 - `./testing#writeTextFile export-removed`
+
+### Added
+
+#### Sandbox command results report workspace warnings
+
+`CommandResult`, `CommandStreamEvent` and `BackgroundCommandOutput` carry the
+optional `workspaceWarning` field when the sandbox reports high disk usage.
+Existing code and typed test fixtures need no changes.
+
+Affected exports
+
+- `./sandbox#BackgroundCommandOutput changed`
+- `./sandbox#CommandResult changed`
+- `./sandbox#CommandStreamEvent changed`
+
+#### Agents can limit output per model call
+
+Set `maxStepOutputTokens` in TypeScript or `max-step-output-tokens` in Markdown
+to cap each model call, including any thinking tokens the provider adds.
+Existing agents keep their current limits without any changes.
+
+Affected exports
+
+- `./agent#AgentConfig changed` (new optional property)
+
+#### Workflow agent steps accept an `outputSchema`
+
+`step()` and `agentStep()` accept an optional `outputSchema`. A reply that does
+not match fails that step, and the next step does not run. Existing workflows
+need no changes. See
+[Check an agent's reply](docs/guides/workflows.md#check-an-agents-reply).
+
+Affected exports
+
+- `./workflow#StepOptions changed` (new optional property)
+- `./workflow#toolStep changed` (the option is left out for tool steps)
+- `src/workflow/types#StepNodeConfig changed` (new optional property)
 
 ## 0.1.1302 - 2027-01-02
 
