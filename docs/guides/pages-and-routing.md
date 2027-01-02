@@ -327,7 +327,8 @@ client layout below the async layout. File edits reload authored documents to
 refresh server-rendered layouts and data.
 
 With [React Server Components](./configuration.md#experimental-features) turned
-on, App Router components stay on the server unless their file starts with
+on, as in projects that `veryfront init` creates from a built-in template, App Router
+components stay on the server unless their file starts with
 `"use client"` or a client component imports them. Everything a client component
 imports is sent to the browser too. Add `"use client"` to components that use
 state, effects or event handlers:
@@ -343,8 +344,8 @@ export default function Counter() {
 }
 ```
 
-With server components turned off, which is the default, the browser runs App Router
-pages too. Anyone who can open the page can then read its code and the code of the
+With server components turned off, which is the default without that setting, the
+browser runs App Router pages too. Anyone who can open the page can then read its code and the code of the
 files it imports, also without `"use client"`. Keep secrets and private logic out of
 them. Load private data in [`getServerData`](./data-fetching.md), whose code stays on
 the server, or enable `experimental.rsc`. Veryfront warns when such a page is an

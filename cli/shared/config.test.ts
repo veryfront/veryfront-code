@@ -1124,8 +1124,18 @@ describe("resolveConfigWithAuthNoModule", () => {
       );
       const configPath = join(tempDir, STARTER_CONFIG_FILE);
 
+      // What `veryfront init` wrote before it kept page code on the server.
+      const earlierSource = `export default {
+  // Give root middleware one address for each page, so a check on /admin also covers /admin/.
+  middleware: { normalizeUrl: true },
+};
+`;
       for (
-        const source of [STARTER_CONFIG_SOURCE, STARTER_CONFIG_SOURCE.replaceAll("\n", "\r\n")]
+        const source of [
+          STARTER_CONFIG_SOURCE,
+          STARTER_CONFIG_SOURCE.replaceAll("\n", "\r\n"),
+          earlierSource,
+        ]
       ) {
         await Deno.writeTextFile(configPath, source);
         const config = await withoutTenantEnvironment(() =>
