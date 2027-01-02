@@ -1,3 +1,4 @@
+import { keepWholeStructuredOutput } from "../output-schema.ts";
 import "#veryfront/schemas/_test-setup.ts";
 /**
  * Composition globalThis hardening tests
@@ -678,6 +679,50 @@ describe("agentAsTool", () => {
     );
 
     assertEquals(result, { text: "ok", toolCalls: 0, status: "completed" });
+  });
+
+  it("stores a whole structured result only when marked and within the run's output limit", () => {
+    const stored = (text: string, data: unknown, whole = false) => {
+      const output = { text, data, object: data, toolCalls: 0, status: "completed" };
+      return terminalAgentOutput(whole ? keepWholeStructuredOutput(output) : output);
+    };
+    const isExcerpt = (output: unknown) =>
+      typeof output === "object" && output !== null && "captureStatus" in output;
+    const long = { ids: Array.from({ length: 300 }, (_, index) => index) };
+
+    assertEquals(isExcerpt(stored("{}", long)), true);
+    assertEquals(stored("{}", long, true), long);
+    assertEquals(stored("{}", { ok: true }, true), { ok: true });
+    // The run stores the text and the value together in at most 1 MiB of JSON.
+    const envelope = new TextEncoder().encode(JSON.stringify({ text: "", data: long })).length;
+    const room = 1024 * 1024 - envelope;
+    assertEquals(stored("x".repeat(room - 100), long, true), long);
+    assertEquals(isExcerpt(stored("x".repeat(room + 1), long, true)), true);
+  });
+
+  it("never stores a changed copy of a marked structured result", () => {
+    const missing = { captureStatus: "partial", reasons: ["not_stored_whole"], value: null };
+    const sparse: unknown[] = [1];
+    sparse[2] = 3;
+    for (
+      const data of [
+        { at: new Date(0) },
+        sparse,
+        { ok: true, [Symbol("hidden")]: 1 },
+        Object.defineProperty({ ok: true }, "hidden", { value: 1, enumerable: false }),
+        { text: "x".repeat(600 * 1024) },
+      ]
+    ) {
+      const text = "text" in data ? JSON.stringify(data) : "{}";
+      const output = { text, data, object: data, toolCalls: 0, status: "completed" };
+      assertEquals(terminalAgentOutput(keepWholeStructuredOutput(output)), missing);
+    }
+    // An agent object can leave out fields that the framework's own agents always return.
+    for (const fields of [{ status: "completed" }, { status: "idle", toolCalls: [] }]) {
+      const output = { text: '{"a":1}', data: { a: 1 }, object: { a: 1 }, ...fields };
+      assertEquals(terminalAgentOutput(keepWholeStructuredOutput(output)), { a: 1 });
+      assertEquals(terminalAgentOutput({ ...output }), output);
+    }
   });
 
   it("snapshots an explicit undefined structured result for inherited persistence", () => {

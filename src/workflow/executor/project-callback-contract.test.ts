@@ -68,6 +68,7 @@ const FIXTURE_COVERAGE = {
       input: ["flaky.input"],
       tool: ["flaky.tool", "each.tool", "inner.tool", "finish.tool"],
       agent: ["ask.agent"],
+      outputSchema: ["ask.outputSchema"],
     } satisfies FieldCoverage<StepNodeConfig>,
     parallel: { skip: ["together.skip"] } satisfies FieldCoverage<ParallelNodeConfig>,
     branch: {
@@ -112,6 +113,7 @@ const CALLS_UNTIL_APPROVAL = [
   "flaky.tool",
   "skipped.skip",
   "ask.agent",
+  "ask.outputSchema",
   "together.skip",
   "together.tool",
   "together.retryIf",

@@ -24,7 +24,8 @@ import {
  * - VERYFRONT_PROXY_ROUTED_ASSETS: Exact boolean routed asset handling switch (default false)
  * - VERYFRONT_PROXY_DENY_LEGACY_MANAGED_AGENT_ROUTES: Exact boolean cutover switch (default false)
  * - VERYFRONT_REQUIRE_DEDICATED_ROUTING: "assigned" serves a project that has a dedicated server
- *   from that server or answers 503; "true" also looks up the assignment on every request.
+ *   from that server or answers 503, once its first server has run; "true" looks up the
+ *   assignment on every request and also answers 503 while the first server starts.
  *   By default the shared server answers when a dedicated server cannot be used
  * - VERYFRONT_API_INTERNAL_URL: API URL for internal endpoints (falls back to VERYFRONT_PROXY_API_BASE_URL)
  * - VERYFRONT_API_INTERNAL_USER: Basic auth user for internal API

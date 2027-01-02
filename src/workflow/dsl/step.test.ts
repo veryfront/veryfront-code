@@ -54,6 +54,33 @@ describe("step()", () => {
     assertEquals(step("explicit", { agent: "test", checkpoint: false }).config.checkpoint, false);
   });
 
+  it("keeps the outputSchema of an agent step, and adds none of its own", () => {
+    const outputSchema = { type: "object" } as const;
+    assertEquals(
+      getConfig(step("a", { agent: "writer", outputSchema })).outputSchema,
+      outputSchema,
+    );
+    assertEquals(getConfig(agentStep("a", "writer", { outputSchema })).outputSchema, outputSchema);
+    assertEquals("outputSchema" in step("a", { agent: "writer" }).config, false);
+  });
+
+  it("refuses an outputSchema on a tool step", () => {
+    const options = { outputSchema: { type: "object" } } as const;
+    for (
+      const define of [
+        () => step("post", { tool: "post", ...options }),
+        // @ts-expect-error -- the type refuses it too
+        () => toolStep("post", "post", options),
+      ]
+    ) {
+      assertThrows(
+        define,
+        VeryfrontError,
+        "Step \"post\" runs a tool, and only an agent step can have an 'outputSchema'",
+      );
+    }
+  });
+
   it("should include retry config", () => {
     const node = step("with-retry", {
       agent: "test",
