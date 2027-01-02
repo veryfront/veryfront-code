@@ -89,6 +89,7 @@ import type { VerifiedFileListTicket } from "./file-list-access.ts";
 
 import {
   clearCachedReleaseAssetManifests,
+  clearProjectReleaseAssetManifests,
   registerManifestFetcherForRelease,
   type ReleaseAssetManifestFetcher,
   type ReleaseAssetManifestFetcherCleanup,
@@ -2426,7 +2427,9 @@ export class VeryfrontFSAdapter implements FSAdapter {
    * re-derives everything from the API rather than from a superseded listing.
    */
   private clearMemoryCaches(): void {
-    clearCachedReleaseAssetManifests();
+    const project = this.contentContext?.projectSlug;
+    if (project) clearProjectReleaseAssetManifests(project);
+    else clearCachedReleaseAssetManifests();
     // An accepted poke may clear memory before its debounced replacement
     // listing arrives. Advance the generation immediately so an older warmup
     // cannot repopulate the cache or answer a waiting read in that window.
@@ -3680,6 +3683,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       this.manifestFetcherCleanup = registerManifestFetcherForRelease(
         nextReleaseId,
         buildManifestFetcher(this.client),
+        context.projectSlug,
       );
     }
 

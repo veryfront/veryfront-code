@@ -793,6 +793,30 @@ describe("VeryfrontFSAdapter", () => {
       assertEquals(await manifest, null);
     });
 
+    it("should keep the release asset manifests of other projects when its caches are cleared", async () => {
+      const reads: string[] = [];
+      const ownedBy = (projectSlug: string) => {
+        const adapter = createAdapter();
+        const releaseId = `release-of-${projectSlug}`;
+        (adapter.getClient() as unknown as {
+          getReleaseAssetManifest: () => Promise<null>;
+        }).getReleaseAssetManifest = () => {
+          reads.push(projectSlug);
+          return Promise.resolve(null);
+        };
+        adapter.setContentContext({ sourceType: "release", projectSlug, releaseId });
+        return { adapter, read: () => getReadyManifestForRenderAsync(releaseId) };
+      };
+      const edited = ownedBy("edited");
+      const other = ownedBy("other");
+      await edited.read();
+      await other.read();
+      (edited.adapter as unknown as { clearMemoryCaches(): void }).clearMemoryCaches();
+      await edited.read();
+      await other.read();
+      assertEquals(reads, ["edited", "other", "edited"]);
+    });
+
     it("should register a release asset manifest fetcher when initialize resolves the release id", async () => {
       const releaseId = "release-env-initialize";
       const contentHash = "c".repeat(64);
