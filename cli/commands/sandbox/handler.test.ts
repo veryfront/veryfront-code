@@ -53,6 +53,10 @@ describe("sandbox run", () => {
     }
   });
 
+  it("explains how nested .gitignore rules affect uploads", () => {
+    assertEquals(COMMANDS.sandbox?.notes?.some((note) => note.includes("nested .gitignore")), true);
+  });
+
   it("documents the separator and preserves all remote arguments after it", () => {
     assertEquals(
       COMMANDS.sandbox?.usage,

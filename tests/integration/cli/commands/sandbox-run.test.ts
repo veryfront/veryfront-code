@@ -55,7 +55,48 @@ async function withCheckout(
   }
 }
 
+function commandStream(
+  sandbox: ReturnType<typeof fixture>,
+): Parameters<typeof runRemoteCommand>[0] {
+  return {
+    async *streamCommand(command: string) {
+      const result = await sandbox.runCommand(command);
+      yield { type: "stdout", data: result.stdout };
+      yield { type: "stderr", data: result.stderr };
+      yield { type: "exit", exitCode: result.exitCode };
+    },
+  };
+}
+
 describe("sandbox Git sync", () => {
+  it("runs with tracked files and local edits but excludes root and nested Git ignores", () =>
+    withCheckout(async (root, _remote, _cache, sync, sandbox) => {
+      await mkdir(join(root, "app/node_modules"), { recursive: true });
+      await writeFile(join(root, "tracked"), "original\n");
+      await writeFile(join(root, "app/edit"), "staged");
+      await writeFile(join(root, "app/.env"), "ignored");
+      const staged = await runCommand("git", {
+        cwd: root,
+        args: ["add", "-f", "tracked", "app/edit", "app/.env"],
+        capture: true,
+      });
+      assert(staged.success, staged.stderr);
+      await writeFile(join(root, "app/edit"), "uncommitted");
+      await writeFile(join(root, ".gitignore"), "node_modules/\n");
+      await writeFile(join(root, "app/.gitignore"), ".env\n");
+      await writeFile(join(root, "app/node_modules/build"), "ignored");
+
+      const output = { stdout: "", stderr: "" };
+      const code = await runRemoteCommand(
+        commandStream(sandbox),
+        { root, cwd: root, remote: await sync() },
+        ["sh", "-c", "LC_ALL=C ls -A app && cat tracked app/edit"],
+        (channel, data) => output[channel] += data,
+      );
+      assertEquals(code, 0, output.stderr);
+      assertEquals(output.stdout, ".gitignore\nedit\noriginal\nuncommitted");
+    }));
+
   it("stops with sync guidance instead of running in the root for an empty folder", () =>
     withCheckout(async (root, _remote, _cache, sync, sandbox) => {
       const cwd = join(root, "empty");
@@ -63,14 +104,7 @@ describe("sandbox Git sync", () => {
       await writeFile(join(root, "tracked.txt"), "root");
       const output = { stdout: "", stderr: "" };
       const code = await runRemoteCommand(
-        {
-          async *streamCommand(command: string) {
-            const result = await sandbox.runCommand(command);
-            yield { type: "stdout", data: result.stdout };
-            yield { type: "stderr", data: result.stderr };
-            yield { type: "exit", exitCode: result.exitCode };
-          },
-        },
+        commandStream(sandbox),
         { root, cwd, remote: await sync() },
         ["pwd"],
         (channel, data) => output[channel] += data,
