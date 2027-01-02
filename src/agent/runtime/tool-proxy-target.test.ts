@@ -33,7 +33,7 @@ const args = { name: definition.name, input: { value: "fixture" } };
 describe("tool proxy targets", () => {
   it("retains ordinary calls and projects the discovered name without changing the envelope", () => {
     assertEquals(discoveryExecutionCall(undefined), undefined);
-    const ordinary = { id: "call", name: "fixture_read", args } as ToolCall;
+    const ordinary: ToolCall = { id: "call", name: "fixture_read", args, status: "pending" };
     assertStrictEquals(discoveryExecutionCall(ordinary), ordinary);
     const proxy = { ...ordinary, name: TOOL_CALL_TOOL_NAME };
     assertEquals(discoveryExecutionCall(proxy), { ...proxy, name: definition.name });
