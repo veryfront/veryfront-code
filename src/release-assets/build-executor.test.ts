@@ -4723,6 +4723,45 @@ describe("release asset build executor", () => {
     assertCoverageFailure(result, rec, "module-rewrite-failed:pages/index.tsx");
   });
 
+  it("lists every uploaded framework module in the manifest, including transitive ones", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const fontsUrl = "/_vf_modules/_veryfront/react/fonts/index.js";
+    const files = [{
+      path: "pages/fonts.tsx",
+      content: 'import { FontHead } from "veryfront/fonts"; export default FontHead;',
+    }];
+    const transform = (_source: string, sourceFile: string) => {
+      if (sourceFile.endsWith("pages/fonts.tsx")) {
+        return Promise.resolve(`import { FontHead } from "${fontsUrl}"; export default FontHead;`);
+      }
+      if (sourceFile.endsWith("src/react/fonts/index.ts")) {
+        return Promise.resolve(
+          'import { InternalHead } from "../components/Head.js"; export const FontHead = InternalHead;',
+        );
+      }
+      return Promise.resolve("export function InternalHead() { return null; }");
+    };
+
+    const result = await runReleaseAssetBuild(
+      baseInput(makeClient(files, rec), transform),
+      await tmp(),
+    );
+
+    assertEquals(result.success, true);
+    const manifest = parseReleaseAssetManifest(rec.manifest);
+    assertExists(manifest);
+    assert(rec.uploads.some((upload) => upload.text.includes("InternalHead() { return null; }")));
+    // The API serves a protected release's file only when its manifest lists it.
+    const listed = new Set(
+      [
+        ...Object.values(manifest.modules),
+        ...Object.values(manifest.dependencies),
+        ...manifest.css,
+      ].map((entry) => entry.contentHash),
+    );
+    assertEquals(rec.uploads.filter((upload) => !listed.has(upload.hash)), []);
+  });
+
   it("rewrites transitive framework dependency imports to immutable assets", async () => {
     enableDependencyImportMap();
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
