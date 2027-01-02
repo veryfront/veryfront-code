@@ -1657,7 +1657,8 @@ function executePagesRouteIsolated(
             hostServices: withHostAgentModelService(
               {
                 [HOST_AGENT_ADMISSION]: admission.check,
-                ...(files ?? createProjectHostServices(projectDir, isLocalProject)),
+                ...files,
+                ...createProjectHostServices(projectDir, isLocalProject),
                 ...(mcpDiscoveryService
                   ? { [PROJECT_MCP_DISCOVERY_SERVICE]: mcpDiscoveryService }
                   : {}),

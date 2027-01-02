@@ -25,6 +25,7 @@ import {
   HOST_RAG_STORE_OPERATIONS,
   type HostRagStoreConfig,
   type HostRagStoreOperation,
+  type HostRagStoreRequest,
   ragDocumentFingerprint,
   runWithRagStoreAbortSignal,
 } from "./host-rag-store.ts";
@@ -40,7 +41,9 @@ export type HostRagStoreResult =
 
 const MAX_CONFIG_JSON_CHARS = 64 * 1024;
 const MAX_PATH_CHARS = 4_096;
-const MAX_SHORT_TEXT_CHARS = 4_096;
+export const MAX_SHORT_TEXT_CHARS = 4_096;
+/** An upstream error can quote a whole response body. */
+const MAX_ERROR_DETAIL_CHARS = 4_096;
 const MAX_CONTENT_EXTENSIONS = 64;
 const MAX_EVALUATED_DOCUMENTS = 100_000;
 const MAX_DOCUMENT_FINGERPRINT_CHARS = 32 * 1024;
@@ -58,24 +61,24 @@ const FORWARDED_ERROR_SLUGS: ReadonlySet<string> = new Set([
 
 const stores = new Map<string, RagStore>();
 
-function invalid(detail: string): Error {
+export function invalid(detail: string): Error {
   return INVALID_ARGUMENT.create({ detail });
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
+export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }
 
-function requireString(value: unknown, name: string, maxChars: number): string {
+export function requireString(value: unknown, name: string, maxChars: number): string {
   if (typeof value !== "string" || value.length > maxChars) {
     throw invalid(`RAG store ${name} must be a string of at most ${maxChars} characters`);
   }
   return value;
 }
 
-function optionalString(
+export function optionalString(
   record: Record<string, unknown>,
   key: string,
   maxChars: number,
@@ -190,7 +193,8 @@ function snapshotChunkOptions(value: unknown): ChunkOptions | undefined {
   };
 }
 
-function snapshotConfig(value: unknown): HostRagStoreConfig {
+/** Copy a configuration from a worker as bounded structured data. */
+export function snapshotConfigRecord(value: unknown): Record<string, unknown> {
   let json: string | undefined;
   try {
     json = JSON.stringify(value);
@@ -202,7 +206,28 @@ function snapshotConfig(value: unknown): HostRagStoreConfig {
   }
   const record: unknown = JSON.parse(json);
   if (!isPlainRecord(record)) throw invalid("RAG store configuration must be an object");
+  return record;
+}
 
+/** The backend, model and cloud model the project configured, when the worker sent them. */
+export function snapshotRequested(value: unknown): HostRagStoreRequest {
+  if (value === undefined) return { backend: "auto" };
+  if (!isPlainRecord(value)) throw invalid("RAG store request must be an object");
+  const { backend } = value;
+  if (backend !== "auto" && backend !== "local-json" && backend !== "veryfront-cloud") {
+    throw invalid("RAG store backend is invalid");
+  }
+  const model = optionalString(value, "model", MAX_SHORT_TEXT_CHARS);
+  const cloudModel = optionalString(value, "cloudModel", MAX_SHORT_TEXT_CHARS);
+  return {
+    backend,
+    ...(model === undefined ? {} : { model }),
+    ...(cloudModel === undefined ? {} : { cloudModel }),
+  };
+}
+
+/** Reduce a configuration record to the structured fields the host uses. */
+export function snapshotConfig(record: Record<string, unknown>): HostRagStoreConfig {
   const model = requireString(record.model, "model", MAX_SHORT_TEXT_CHARS);
   const storagePath = optionalString(record, "storagePath", MAX_PATH_CHARS);
   const contentDir = optionalString(record, "contentDir", MAX_PATH_CHARS);
@@ -293,7 +318,7 @@ function snapshotRefreshOptions(
   };
 }
 
-interface SearchOptionsSnapshot {
+export interface SearchOptionsSnapshot {
   options: RagSearchOptions | undefined;
   /** Whether the search carried the caller's document decisions. */
   filtered: boolean;
@@ -301,7 +326,7 @@ interface SearchOptionsSnapshot {
   documentsChanged: () => boolean;
 }
 
-function snapshotSearchOptions(value: unknown): SearchOptionsSnapshot {
+export function snapshotSearchOptions(value: unknown): SearchOptionsSnapshot {
   if (value === undefined) {
     return { options: undefined, filtered: false, documentsChanged: () => false };
   }
@@ -360,10 +385,28 @@ function requireOperation(value: unknown): HostRagStoreOperation {
   throw invalid("Unknown RAG store operation");
 }
 
+/** How a store answers a search. The cloud store handles more options than the local one. */
+export type RunHostRagSearch = (
+  store: RagStore,
+  query: string,
+  options: unknown,
+) => Promise<unknown>;
+
+async function searchLocalStore(
+  store: RagStore,
+  query: string,
+  options: unknown,
+): Promise<unknown> {
+  const search = snapshotSearchOptions(options);
+  const results = await store.search(query, search.options);
+  return search.filtered ? { results, documentsChanged: search.documentsChanged() } : results;
+}
+
 async function runOperation(
   store: RagStore,
   operation: HostRagStoreOperation,
   args: unknown[],
+  search: RunHostRagSearch,
 ): Promise<unknown> {
   // Text length is bounded by the store itself and by the worker protocol.
   const text = (value: unknown, name: string): string =>
@@ -384,14 +427,12 @@ async function runOperation(
         snapshotRefreshOptions(args[2]),
       );
       return null;
-    case "search": {
-      const search = snapshotSearchOptions(args[1]);
-      const results = await store.search(
+    case "search":
+      return await search(
+        store,
         requireString(args[0], "query", Number.MAX_SAFE_INTEGER),
-        search.options,
+        args[1],
       );
-      return search.filtered ? { results, documentsChanged: search.documentsChanged() } : results;
-    }
     case "listDocuments":
       return await store.listDocuments();
     case "removeDocument":
@@ -416,20 +457,50 @@ export async function runHostRagStoreCall(
   call: unknown,
   signal?: AbortSignal,
 ): Promise<HostRagStoreResult> {
+  return await answerHostRagStoreCall(call, signal, {
+    async resolveStore(config) {
+      if (!isAbsolute(projectDir)) throw invalid("RAG store project directory is not absolute");
+      if (snapshotRequested(config.requested).backend === "veryfront-cloud") {
+        throw invalid(
+          'RAG store backend "veryfront-cloud" is not available to a local project that runs in a worker',
+        );
+      }
+      return await resolveStore(projectDir, snapshotConfig(config));
+    },
+    search: searchLocalStore,
+    failureDetail: () =>
+      "RAG store operation could not be completed safely. Check storage and retry.",
+  });
+}
+
+/** The store one host service runs calls against. */
+export interface HostRagStoreTarget {
+  /** Validate the worker's configuration and return the store it names. */
+  resolveStore(config: Record<string, unknown>): RagStore | Promise<RagStore>;
+  search: RunHostRagSearch;
+  /** What the worker is told about a failure that is not a store error. */
+  failureDetail(error: unknown): string;
+}
+
+/** Validate one store call, run it, and turn a failure into an answer. */
+export async function answerHostRagStoreCall(
+  call: unknown,
+  signal: AbortSignal | undefined,
+  target: HostRagStoreTarget,
+): Promise<HostRagStoreResult> {
   try {
     signal?.throwIfAborted();
-    if (!isAbsolute(projectDir)) throw invalid("RAG store project directory is not absolute");
     if (!isPlainRecord(call)) throw invalid("RAG store call must be an object");
     const operation = requireOperation(call.operation);
     if (!Array.isArray(call.args) || call.args.length > 3) {
       throw invalid("RAG store call arguments are invalid");
     }
     const args = call.args;
-    const store = await resolveStore(projectDir, snapshotConfig(call.config));
+    const store = await target.resolveStore(snapshotConfigRecord(call.config));
     signal?.throwIfAborted();
     const value = await runWithRagStoreAbortSignal(
       signal,
-      () => runOperation(store, operation, args),
+      () => runOperation(store, operation, args, target.search),
     );
     return { ok: true, value };
   } catch (error) {
@@ -443,14 +514,15 @@ export async function runHostRagStoreCall(
       if (error.slug !== INVALID_ARGUMENT.slug) {
         serverLogger.warn("[rag-store] Store operation for a project worker failed", error);
       }
-      return { ok: false, error: { slug: error.slug, detail: error.detail ?? error.message } };
+      const detail = (error.detail ?? error.message).slice(0, MAX_ERROR_DETAIL_CHARS);
+      return { ok: false, error: { slug: error.slug, detail } };
     }
     serverLogger.error("[rag-store] Store operation for a project worker failed", error);
     return {
       ok: false,
       error: {
         slug: RAG_STORE_UNAVAILABLE.slug,
-        detail: "RAG store operation could not be completed safely. Check storage and retry.",
+        detail: target.failureDetail(error),
       },
     };
   }

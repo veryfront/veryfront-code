@@ -7,7 +7,9 @@
  */
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
-import { withMockHostTransport } from "#veryfront/testing/mock-fetch.ts";
+import { withMockFetch, withMockHostTransport } from "#veryfront/testing/mock-fetch.ts";
+import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import { createFakeCloudRagApi } from "../../_helpers/fake-cloud-rag-api.ts";
 import { afterEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { HandlerContext } from "#veryfront/types";
@@ -51,6 +53,7 @@ function it(name: string, fn: () => void | Promise<void>): void {
   bddIt(name, { ignore: !isDeno }, fn);
 }
 
+const EMBEDDING_MODULE_URL = new URL("../../../src/embedding/index.ts", import.meta.url).href;
 const AGENT_MODULE_URL = new URL("../../../src/agent/index.ts", import.meta.url).href;
 const REPOSITORY_ROOT = fromFileUrl(new URL("../../../", import.meta.url)).replace(/\/$/, "");
 /**
@@ -883,6 +886,51 @@ describe("agent-backed API routes in project workers", () => {
         first!.parts[0]!.text,
         found ? "[Handbook] (score: 0.90)\nOpen at nine." : "No relevant uploaded documents",
       );
+    });
+  }
+
+  for (const embeddingStatus of [undefined, 403]) {
+    const outcome = embeddingStatus ? "fails when embeddings are refused" : "answers";
+    it(`${outcome} on a hosted docs-agent starter with its own store`, async () => {
+      const fake = createFakeAgent("rag", "from the documents");
+      registerIn("project-a", fake.agent);
+      await enableApiIsolation();
+      const readStarter = (path: string) =>
+        readTextFile(`${REPOSITORY_ROOT}/templates/files/docs-agent/${path}`);
+      const route = (await readStarter("app/api/ag-ui/route.ts"))
+        .replace(`"veryfront/agent"`, JSON.stringify(AGENT_MODULE_URL))
+        .replace(`import { store } from "../../../store.ts";`, "");
+      const store = (await readStarter("store.ts"))
+        .replace(`"veryfront/embedding"`, JSON.stringify(EMBEDDING_MODULE_URL));
+      const { handler, ctx } = await createRouteHandler({
+        projectId: "project-a",
+        projectDir: PROJECT_DIR,
+        routeFile: "app/api/ag-ui/route.ts",
+        workerSource: `${store}\n${route}`,
+        hostModule: {},
+      });
+      const api = createFakeCloudRagApi({
+        matches: {
+          "project-a": [{ documentId: "doc-1", title: "Handbook", text: "Open at nine." }],
+        },
+        embeddingStatus,
+      });
+      await withMockFetch(api.fetch, async () => {
+        const response = await runWithRequestContext(
+          { projectSlug: "project-a", token: "project-token" },
+          () => handleIn("project-a", handler, { ...ctx, isLocalProject: false }, agUiRequest()),
+        );
+        assert(api.requests.some(({ path }) => path.includes("/ai/")));
+        const body = await response?.text();
+        assertEquals(response?.status, embeddingStatus ? 500 : 200, body);
+        if (embeddingStatus) {
+          assertEquals(fake.messages.length, 0);
+          return;
+        }
+        assertStringIncludes(body!, "from the documents");
+        const [first] = fake.messages[0] as Array<{ parts: { text: string }[] }>;
+        assertStringIncludes(first!.parts[0]!.text, "[Handbook] (score: 0.90)\nOpen at nine.");
+      });
     });
   }
 

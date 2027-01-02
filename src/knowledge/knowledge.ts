@@ -4,6 +4,7 @@ import { restrictExcerpts } from "./scoped-excerpts.ts";
 import { type ContentPassage, matchContent } from "./content-passages.ts";
 import { getHostedKnowledgeLookupScope } from "./verified-hosted-knowledge-context.ts";
 import { snapshotHostedKnowledgeSelector } from "./hosted-runtime-lookup.ts";
+import { markScopeFilter } from "#veryfront/embedding/host-rag-store.ts";
 import { ragStore } from "#veryfront/embedding/index.ts";
 import { CONFIG_INVALID, INPUT_VALIDATION_FAILED, PERMISSION_DENIED } from "#veryfront/errors";
 import { base64urlEncodeBytes } from "#veryfront/utils";
@@ -891,10 +892,12 @@ function createRagDocumentScopePredicate(
 ): ((document: RagDocumentMeta) => boolean) | undefined {
   if (config.scope === undefined) return optionPredicate;
   const isInScope = createKnowledgeScopeMatcher(config.scope);
-  return (document: RagDocumentMeta): boolean => {
+  const filter = (document: RagDocumentMeta): boolean => {
     if (!isInScope(getRagDocumentManifestPath(document, config))) return false;
     return optionPredicate === undefined || optionPredicate(document);
   };
+  if (optionPredicate === undefined) markScopeFilter(filter);
+  return filter;
 }
 
 function hostedContentDirectory(contentDir: string): string {

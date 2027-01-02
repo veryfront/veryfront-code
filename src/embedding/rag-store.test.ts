@@ -2423,11 +2423,12 @@ describe("ragStore", () => {
       );
     }, async () => {
       const store = ragStore({ model: "test/demo" });
-      await assertRejects(
+      const error = await assertRejects(
         () => store.removeDocument("fixture-document"),
         Error,
-        "Fixture probe failed",
+        "Veryfront Cloud RAG request failed (503)",
       );
+      assertEquals(String(error).includes("Fixture probe failed"), false);
       assertEquals(deleted, [`${prefix}failed.txt`, `${prefix}orphan.txt`]);
     });
   });
@@ -2769,11 +2770,12 @@ describe("ragStore", () => {
         const refresh = store.refreshDocument;
         assert(refresh);
 
-        await assertRejects(
+        const error = await assertRejects(
           () => refresh("doc-pptx", "# Better Deck\n\nBody text"),
           Error,
-          "embedding write failed",
+          "Veryfront Cloud RAG request failed (500)",
         );
+        assertEquals(String(error).includes("embedding write failed"), false);
 
         assertEquals(deletedFilePaths.includes(".veryfront/rag/documents/doc-pptx.pptx"), false);
         assertEquals(
