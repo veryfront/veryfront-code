@@ -1493,12 +1493,12 @@ function assertDurableOptions(
 /** Ask the route's `authorize` callback. Returns the answer for a refused request. */
 async function authorizeAgUiRequest(
   request: Request,
-  authorize: AgUiHandlerOptions["authorize"],
+  options: AgUiHandlerOptions | undefined,
 ): Promise<Response | undefined> {
-  if (!authorize) return undefined;
+  if (!options?.authorize) return undefined;
   const authorizationRequest = createApplicationRequest(request);
   try {
-    const authorized = await authorize(authorizationRequest);
+    const authorized = await options.authorize(authorizationRequest);
     if (isResponseLike(authorized)) return authorized;
     if (authorized === true) return undefined;
     return Response.json({ error: "Unauthorized" }, { status: 401 });
@@ -1508,6 +1508,34 @@ async function authorizeAgUiRequest(
   } finally {
     cancelUnusedRequestBody(authorizationRequest);
   }
+}
+
+/** The agent a route names by ID, or the app's agent when it names none. */
+async function resolveRouteAgent(
+  agentId: unknown,
+  request: Request,
+  options: AgUiHandlerOptions | undefined,
+): Promise<{ agent: Agent } | { response: Response }> {
+  const notFound = () => ({
+    response: Response.json({ error: "Agent not found" }, { status: 404 }),
+  });
+  let agent: Agent | undefined;
+  if (typeof agentId === "string") {
+    try {
+      agent = getAgent(agentId);
+    } catch {
+      return notFound();
+    }
+    if (!agent && isHostAgentHandoffEnabled()) {
+      return { response: await handOffAgUiRequestToHost(agentId, request, options) };
+    }
+  } else {
+    // The route names no agent: resolve the app's agent for this request.
+    const resolved = await resolveAppAgentForRequest(request, options);
+    if ("response" in resolved) return resolved;
+    agent = resolved.agent;
+  }
+  return agent ? { agent } : notFound();
 }
 
 function buildAgUiHandler(
@@ -1544,7 +1572,7 @@ function buildAgUiHandler(
       request = bounded;
     }
     const applicationRequest = createApplicationRequest(request);
-    const refusal = await authorizeAgUiRequest(applicationRequest, requestOptions?.authorize);
+    const refusal = await authorizeAgUiRequest(applicationRequest, requestOptions);
     if (refusal) return refusal;
 
     if (applicationRequest.headers.get(formAnswerHeader) === "1") {
@@ -1556,33 +1584,19 @@ function buildAgUiHandler(
       return await forwardFormAnswer(applicationRequest);
     }
 
-    let agent: Agent | undefined;
-
-    if (config) {
-      agent = config.agent;
-      options = config;
-    } else if (typeof agentIdOrConfig === "string") {
-      const agentId = agentIdOrConfig;
-      try {
-        agent = getAgent(agentId);
-      } catch {
-        return Response.json({ error: "Agent not found" }, { status: 404 });
-      }
-      if (!agent && isHostAgentHandoffEnabled()) {
-        return await handOffAgUiRequestToHost(agentId, applicationRequest, options);
-      }
-    } else {
-      // The route names no agent: resolve the app's agent for this request.
-      const resolved = await resolveAppAgentForRequest(applicationRequest, options);
-      if ("response" in resolved) return resolved.response;
-      agent = resolved.agent;
-    }
-
-    if (!agent) {
-      return Response.json({ error: "Agent not found" }, { status: 404 });
-    }
+    if (config) options = config;
+    const resolved = config
+      ? { agent: config.agent }
+      : await resolveRouteAgent(agentIdOrConfig, applicationRequest, options);
+    if ("response" in resolved) return resolved.response;
 
     const routeInput = routeContext ?? requestOrCtx;
-    return await answerAgUiRequest(audience, agent, applicationRequest, options, routeInput);
+    return await answerAgUiRequest(
+      audience,
+      resolved.agent,
+      applicationRequest,
+      options,
+      routeInput,
+    );
   };
 }
