@@ -1,0 +1,24 @@
+import type { CommandHelp } from "../../help/types.ts";
+
+export const sandboxHelp: CommandHelp = {
+  name: "sandbox",
+  category: "development",
+  description: "Run a command with your local Git changes in a running sandbox",
+  usage: "veryfront sandbox run [--sandbox <id>] -- <command...>",
+  subcommands: ["run"],
+  options: [
+    {
+      flag: "--sandbox <id>",
+      description:
+        "Select a running sandbox by ID. Defaults to the only running sandbox in your linked project.",
+    },
+  ],
+  examples: [
+    "veryfront sandbox run -- pnpm test",
+    "veryfront sandbox run --sandbox <id> -- sh -c 'pwd && ls'",
+  ],
+  notes: [
+    "Run from a Git checkout. The CLI sends changed tracked and untracked files from the repository root, excluding ignored files. Each checkout has its own sandbox folder.",
+    "Arguments after -- go to the remote command. Output streams to your terminal and the CLI returns the remote exit code.",
+  ],
+};

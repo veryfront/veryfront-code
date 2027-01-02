@@ -64,6 +64,7 @@ const commands: Record<string, CommandLoader> = {
   "projects": async () => (await import("./commands/project/index.ts")).handleProjectCommand,
   "uploads": async () => (await import("./commands/uploads/index.ts")).handleUploadsCommand,
   "files": async () => (await import("./commands/files/index.ts")).handleFilesCommand,
+  "sandbox": async () => (await import("./commands/sandbox/handler.ts")).handleSandboxCommand,
   "knowledge": async () => (await import("./commands/knowledge/index.ts")).handleKnowledgeCommand,
   "merge": async () => (await import("./commands/merge/handler.ts")).handleMergeCommand,
   "deploy": async () => (await import("./commands/deploy/handler.ts")).handleDeployCommand,
@@ -269,9 +270,10 @@ export async function routeCommand(args: ParsedArgs): Promise<void> {
   else if (args.quiet || args.q) setQuietMode(true);
 
   if (args.json || args.j) setJsonMode(true);
-  // The export owns the archive path, including when the router reports a JSON error.
-  if (args._[0] === "knowledge" && args._[1] === "export") setOutputPath(null);
-  else if (typeof args.output === "string") setOutputPath(args.output);
+  // Sandbox output belongs to the terminal and knowledge export owns its archive path.
+  if (args._[0] === "sandbox" || (args._[0] === "knowledge" && args._[1] === "export")) {
+    setOutputPath(null);
+  } else if (typeof args.output === "string") setOutputPath(args.output);
   else if (typeof args.o === "string") setOutputPath(args.o as string);
 
   const autoConfirm = args.yes === true || args.y === true;

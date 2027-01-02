@@ -29,6 +29,7 @@ import {
   resolveConfigWithAuthNoModule,
   resolveLinkedProjectConfigWithAuth,
   resolveManagementConfigNoModule,
+  resolveManagementSessionNoModule,
   resolveNamedProjectReference,
 } from "./config.ts";
 import type { ResolvedConfig } from "./config.ts";
@@ -1087,6 +1088,28 @@ describe("resolveConfigWithAuthNoModule", () => {
 
       assertEquals(config.projectSlug, "from-json");
     }, { prefix: "vf-no-module-json-" });
+  });
+
+  it("resolves a session for an explicit sandbox without requiring a project", async () => {
+    await withTempDir(async (tempDir) => {
+      await Deno.writeTextFile(
+        join(tempDir, "veryfront.config.ts"),
+        'throw new Error("Do not execute the project module");',
+      );
+      const session = await withoutTenantEnvironment(() =>
+        resolveManagementSessionNoModule(tempDir, noModuleEnv())
+      );
+      assertEquals(session.apiToken, "env-token");
+      assertEquals("projectSlug" in session, false);
+      await Deno.writeTextFile(
+        join(tempDir, "veryfront.json"),
+        JSON.stringify({ apiUrl: "https://untrusted.example" }),
+      );
+      const error = await assertRejects(() =>
+        resolveManagementSessionNoModule(tempDir, noModuleEnv())
+      );
+      assertEquals(isUntrustedApiUrlCredentialError(error), true);
+    });
   });
 
   it("refuses to infer a project when a skipped module config is the only reference", async () => {
