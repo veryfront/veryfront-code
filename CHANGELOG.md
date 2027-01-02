@@ -6,23 +6,11 @@ versions are listed at
 
 ## Unreleased
 
-### Changed: Six partial updates use PATCH
+## 0.1.1302 - 2027-01-02
 
-`updateAgent`, `updateTool`, `updatePrompt`, `updateSkill`,
-`updateProjectResource` and `updateUploadGrant` now send PATCH. Their arguments
-and return types stay the same. `updateUploadGrants` still uses PUT to replace
-the full list.
+### Breaking
 
-If you use a custom transport or proxy, allow PATCH for these routes and check
-your retry policy. With retries enabled, the default transport retries PATCH
-only on 429 unless the request has an idempotency key or is marked safe to
-replay. `createApiConfig` keeps automatic retries disabled.
-
-Affected exports
-
-- `src/api/contract/api.generated#operations changed` (declaration order only)
-
-### Breaking: Seven entry points export only promised names
+#### Seven entry points export only promised names
 
 `veryfront/chat`, `veryfront/integrations`, `veryfront/mcp`, `veryfront/oauth`,
 `veryfront/schedule`, `veryfront/task` and `veryfront/webhook` no longer export
@@ -121,7 +109,25 @@ Affected exports
 - `./webhook#WebhookDiscoveryOptions export-removed`
 - `./webhook#WebhookDiscoveryResult export-removed`
 
-### Changed: `createAgUiHandler` streams frames that AG-UI clients can read
+### Changed
+
+#### Six partial updates use PATCH
+
+`updateAgent`, `updateTool`, `updatePrompt`, `updateSkill`,
+`updateProjectResource` and `updateUploadGrant` now send PATCH. Their arguments
+and return types stay the same. `updateUploadGrants` still uses PUT to replace
+the full list.
+
+If you use a custom transport or proxy, allow PATCH for these routes and check
+your retry policy. With retries enabled, the default transport retries PATCH
+only on 429 unless the request has an idempotency key or is marked safe to
+replay. `createApiConfig` keeps automatic retries disabled.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed` (declaration order only)
+
+#### `createAgUiHandler` streams frames that AG-UI clients can read
 
 Each frame now carries the AG-UI `type` and the fields the protocol requires.
 SSE `event:` names stay the same, and Veryfront chat hooks need no change. Check
