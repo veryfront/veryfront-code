@@ -647,6 +647,10 @@ describe("workflow agent child protocol", () => {
           const resumed = await execute();
           const checked = { ...value, check: checksWhenCompleted };
           assertEquals(resumed.completed, resumes, resumed.error);
+          assertEquals(finished.map(({ status }) => status), [
+            "completed",
+            resumes ? "completed" : "failed",
+          ]);
           assertEquals(consumed, resumes ? [checked, checked] : [checked]);
           assertEquals(checks, checksWhenCompleted);
           if (!resumes) {

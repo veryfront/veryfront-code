@@ -309,8 +309,10 @@ reply.
 - It replaces the agent's own `outputSchema` and `answers` for this step.
 - The agent can still use its tools. Veryfront checks its last reply.
 - A tool step cannot have one.
-- An agent with `cacheMiddleware` can answer from its cache, also on a `retry`. The
-  step checks that answer too, and fails when it was given for another schema.
+- `cacheMiddleware` separates replies by the effective `outputSchema`, also on a
+  `retry`. A reply cached for another schema does not replace a new model call.
+  Reuse the same schema declaration to reuse its cached replies. If you wrap
+  `cacheMiddleware`, pass the original middleware context so it can identify the schema.
 - Whether you set `outputSchema` on the step or on the agent, a finished step
   keeps its checked value when a run resumes. Veryfront does not ask the agent or
   run the schema again. Return plain JSON from the schema, as for any step output.

@@ -165,6 +165,7 @@ export function createWorkflowAgentNodeRunner(binding: {
         (signal) => runWithWorkflowChildInference(child, signal, invocation.execute),
         invocation.signal,
       );
+      invocation.validateResult?.(result);
     } catch (error) {
       await finish({
         status: invocation.signal?.aborted ? "cancelled" : "failed",
