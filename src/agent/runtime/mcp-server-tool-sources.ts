@@ -68,9 +68,14 @@ import {
   getActiveRuntimeRemoteToolSources,
   isInlineMcpServersBlockedInContext,
 } from "./remote-tool-source-context.ts";
+import { isHostProjectRun } from "./host-project.ts";
+import { getMcpListLimits } from "./listing-limits.ts";
 import { runProjectAgentCode } from "./project-console.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
-import { withPlatformToolSchemaLimit } from "#veryfront/tool/remote-mcp.ts";
+import {
+  createRemoteMCPToolSourceWithListLimits,
+  withPlatformToolSchemaLimit,
+} from "#veryfront/tool/remote-mcp.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
@@ -358,11 +363,11 @@ function isHttpMcpServerConfig(server: AgentMcpServerConfig): server is AgentHtt
 }
 
 function createMcpServerToolSource(server: AgentHttpMcpServerConfig): RemoteToolSource {
-  const source = createRemoteMCPToolSource({
+  const source = createRemoteMCPToolSourceWithListLimits({
     id: server.id,
     endpoint: (context) => resolveValue(server.transport.url, context),
     headers: (context) => resolveHeaders(server.auth, context),
-  });
+  }, getMcpListLimits(server));
 
   return wrapRemoteToolSourceWithMcpPolicy(source, server.toolPolicy, {
     deniedDetail: (toolName) => `Tool "${toolName}" is not allowed for MCP server "${server.id}"`,
@@ -784,6 +789,12 @@ function createVeryfrontApiMcpServerToolSource(
     throw CONFIG_INVALID.create({
       detail: `Veryfront API MCP is missing ${missing} ` +
         "(token: VERYFRONT_API_KEY, VERYFRONT_API_TOKEN, VERYFRONT_API_TOKEN_FILE or veryfront login).",
+    });
+  }
+  if (!isHostProjectRun(projectId)) {
+    if (!requireIdentity) return undefined;
+    throw CONFIG_INVALID.create({
+      detail: "Veryfront API MCP on this server is set up for another project than the run's.",
     });
   }
 

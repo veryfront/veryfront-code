@@ -556,6 +556,9 @@ function createRuntimeAgentConfig(input: PreparedHostedRuntimeAgentOptions): Age
       ? {}
       : { parallelToolCalls: input.options.parallelToolCalls }),
     maxSteps: input.options.maxSteps ?? 50,
+    ...(input.options.maxStepOutputTokens === undefined
+      ? {}
+      : { maxStepOutputTokens: input.options.maxStepOutputTokens }),
     resolveModelTransport: ({ resolvedModel }) => {
       const thinking = input.options.thinking ??
         resolveVeryfrontCloudModelThinking(resolvedModel);

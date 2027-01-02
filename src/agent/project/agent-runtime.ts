@@ -385,6 +385,9 @@ export async function createRuntimeAgentDefinitionFromAgent(
       : { parallelToolCalls: config.parallelToolCalls }),
     ...(config.thinking === undefined ? {} : { thinking: config.thinking }),
     maxSteps: config.maxSteps,
+    ...(config.maxStepOutputTokens === undefined
+      ? {}
+      : { maxStepOutputTokens: config.maxStepOutputTokens }),
     ...(config.providerTools ? { providerTools: config.providerTools } : {}),
     ...(skills === undefined ? {} : { skills }),
     ...(toolNames === undefined ? {} : { tools: toolNames }),

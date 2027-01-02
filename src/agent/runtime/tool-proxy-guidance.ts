@@ -6,7 +6,7 @@ import { isRuntimeProviderSchemaHiddenTool } from "./local-tool.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import type { AgentSystem } from "../types.ts";
 import { isProxyDirectToolDefinition, type ToolExposurePlan } from "./tool-exposure.ts";
-import { withToolSignatures } from "./tool-signature.ts";
+import { withProxyToolInputs, withToolSignatures } from "./tool-signature.ts";
 import { privateTextCharCodeAt } from "#veryfront/security/private-text.ts";
 import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
 
@@ -72,9 +72,14 @@ export function withRestoredProxyTools(prompt: AgentSystem, plan: ToolExposurePl
 export function proxyInputGuidance(tool: ToolDefinition): string {
   const name = nameOf(tool);
   if (!name) return "The target input contract cannot be summarized.";
-  const signature = compactSignature(name, tool);
-  return signature
-    ? `Expected input: ${name}${signature}.`
+  const [match] = withProxyToolInputs(
+    [{ name, description: "", status: "available" as const }],
+    [tool],
+    [],
+  );
+  if (match?.signature) return `Expected input: ${name}${match.signature}.`;
+  return match?.inputs
+    ? `Expected input for ${name}: ${match.inputs}.`
     : "The target requires its full server-side input contract; no compact signature is available.";
 }
 

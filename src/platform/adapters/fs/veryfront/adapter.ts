@@ -89,6 +89,7 @@ import type { VerifiedFileListTicket } from "./file-list-access.ts";
 
 import {
   clearCachedReleaseAssetManifests,
+  clearProjectReleaseAssetManifests,
   registerManifestFetcherForRelease,
   type ReleaseAssetManifestFetcher,
   type ReleaseAssetManifestFetcherCleanup,
@@ -2426,7 +2427,9 @@ export class VeryfrontFSAdapter implements FSAdapter {
    * re-derives everything from the API rather than from a superseded listing.
    */
   private clearMemoryCaches(): void {
-    clearCachedReleaseAssetManifests();
+    const projectNames = this.#projectNames(this.contentContext);
+    if (projectNames.length > 0) clearProjectReleaseAssetManifests(projectNames);
+    else clearCachedReleaseAssetManifests();
     // An accepted poke may clear memory before its debounced replacement
     // listing arrives. Advance the generation immediately so an older warmup
     // cannot repopulate the cache or answer a waiting read in that window.
@@ -3651,6 +3654,17 @@ export class VeryfrontFSAdapter implements FSAdapter {
     this.syncClientContext();
   }
 
+  /** Adapters can know the same project by different slugs. */
+  #projectNames(context: ResolvedContentContext | null): string[] {
+    let projectId: string | undefined;
+    try {
+      projectId = this.client.getProjectId();
+    } catch {
+      // expected: the id is unknown until the client is initialized
+    }
+    return [projectId, context?.projectSlug].filter((name): name is string => !!name);
+  }
+
   setContentContext(context: ResolvedContentContext): void {
     const oldContext = this.contentContext;
     const contextChanged = hasContentContextChanged(oldContext, context);
@@ -3680,6 +3694,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       this.manifestFetcherCleanup = registerManifestFetcherForRelease(
         nextReleaseId,
         buildManifestFetcher(this.client),
+        () => this.#projectNames(context),
       );
     }
 

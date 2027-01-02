@@ -96,93 +96,7 @@
       "status": "beta"
     },
     "./eval": {
-      "status": "stable",
-      "stableExports": [
-        "compareEvalModelReports",
-        "compareEvalReports",
-        "createEvalReport",
-        "datasets",
-        "evalAgent",
-        "EvalAgentAdapter",
-        "EvalAgentAdapterContext",
-        "EvalAgentAdapterResult",
-        "EvalAgentInput",
-        "EvalAnswerGroundednessMetricOptions",
-        "EvalBudgetDeltaSummary",
-        "EvalCheckContext",
-        "EvalCitation",
-        "evalDataset",
-        "EvalDataset",
-        "EvalDatasetInput",
-        "EvalDatasetLoadContext",
-        "EvalDefinition",
-        "EvalDurationSummary",
-        "EvalExample",
-        "EvalExampleInput",
-        "EvalExpect",
-        "EvalExpectation",
-        "EvalFailedExampleSummary",
-        "EvalFlakeSummary",
-        "EvalGateFailureSummary",
-        "EvalKnowledgeCitationMetricOptions",
-        "EvalKnowledgeExpectedSource",
-        "EvalKnowledgeMrrMetricOptions",
-        "EvalKnowledgeRetrievalMetricOptions",
-        "EvalLlmGroundednessJudgeOptions",
-        "EvalLlmRubricJudgeOptions",
-        "EvalMetric",
-        "EvalMetricContext",
-        "EvalMetricDeltaSummary",
-        "EvalMetricFamily",
-        "EvalMetricResult",
-        "EvalMetricSummary",
-        "EvalMetricThreshold",
-        "EvalMockTools",
-        "EvalMockToolsResolver",
-        "EvalMockToolsResolverContext",
-        "EvalModelCandidateComparison",
-        "EvalModelComparison",
-        "EvalModelComparisonConstraint",
-        "EvalModelComparisonDecision",
-        "EvalModelComparisonMetricName",
-        "EvalModelComparisonObjective",
-        "EvalModelComparisonOptions",
-        "EvalModelReportSummary",
-        "EvalProgressEvent",
-        "EvalRecord",
-        "EvalReport",
-        "EvalReportComparison",
-        "EvalReportComparisonPolicy",
-        "EvalReportDatasetMetadata",
-        "EvalReportExportConfig",
-        "EvalReportMetadata",
-        "EvalReportSummary",
-        "EvalRetrievedContext",
-        "EvalRunProvenance",
-        "EvalSeverity",
-        "EvalSource",
-        "EvalTargetKind",
-        "evalTool",
-        "EvalToolAdapter",
-        "EvalToolAdapterContext",
-        "EvalToolAdapterResult",
-        "EvalToolCall",
-        "EvalToolCallCountOptions",
-        "EvalToolCallMatchOptions",
-        "EvalToolCallStatus",
-        "EvalToolInput",
-        "EvalToolInputContext",
-        "EvalToolInputMatchMode",
-        "EvalTrace",
-        "EvalUsage",
-        "EvalUsageSummary",
-        "exportEvalReport",
-        "judges",
-        "LocalEvalReport",
-        "metrics",
-        "runEval",
-        "RunEvalOptions"
-      ]
+      "status": "stable"
     },
     "./metrics": {
       "status": "stable"
@@ -517,17 +431,7 @@
       "status": "stable"
     },
     "./provider": {
-      "status": "stable",
-      "stableExports": [
-        "clearModelProviders",
-        "getRegisteredModelProviders",
-        "hasModelProvider",
-        "ModelProviderFactory",
-        "ModelProviderRegistrationDisposer",
-        "ModelRuntime",
-        "registerModelProvider",
-        "resolveModel"
-      ]
+      "status": "stable"
     },
     "./fs": {
       "status": "stable"
@@ -737,6 +641,9 @@
       "status": "internal"
     },
     "./internal/security": {
+      "status": "internal"
+    },
+    "./internal/eval": {
       "status": "internal"
     }
   }

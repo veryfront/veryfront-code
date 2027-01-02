@@ -2598,9 +2598,11 @@ it("child platform denials respect owner-qualified project short names", () => {
   }
 });
 
-it("invoke_agent retains authored child batching controls through actual provider dispatch", async () => {
+it("invoke_agent retains child batching and output limits through provider dispatch", async () => {
   const provider = "child-batching-fixture";
-  const seen: Array<{ value: unknown; present: boolean; toolChoice: unknown }> = [];
+  const seen: Array<
+    { value: unknown; present: boolean; toolChoice: unknown; maxOutputTokens: unknown }
+  > = [];
   const unregister = registerModelProvider(
     provider,
     () => ({
@@ -2611,6 +2613,7 @@ it("invoke_agent retains authored child batching controls through actual provide
         if (!options || typeof options !== "object") throw new Error("Expected model options");
         seen.push({
           value: "parallelToolCalls" in options ? options.parallelToolCalls : undefined,
+          maxOutputTokens: "maxOutputTokens" in options ? options.maxOutputTokens : undefined,
           present: Object.hasOwn(options, "parallelToolCalls"),
           toolChoice: "toolChoice" in options ? options.toolChoice : undefined,
         });
@@ -2643,6 +2646,7 @@ it("invoke_agent retains authored child batching controls through actual provide
                 system: "Child instructions.",
                 model: `${provider}/model`,
                 parallelToolCalls: value,
+                maxStepOutputTokens: 512,
                 toolNames: [],
                 availableSkillIds: [],
               }),
@@ -2664,7 +2668,12 @@ it("invoke_agent retains authored child batching controls through actual provide
         { toolCallId: "fixture-call" },
       );
       assertEquals("success" in result && result.success, true);
-      assertEquals(seen.at(-1), { value, present: value !== undefined, toolChoice: undefined });
+      assertEquals(seen.at(-1), {
+        value,
+        present: value !== undefined,
+        toolChoice: undefined,
+        maxOutputTokens: 512,
+      });
     }
     assertEquals(seen.length, 3);
   } finally {

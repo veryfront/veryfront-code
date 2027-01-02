@@ -90,6 +90,8 @@ export type StreamProtocolEvent =
     toolCallId: string;
     toolName: string;
     reason: "invalid" | "malformed" | "unavailable";
+    /** A completed local call can carry a terminal error for model replay. */
+    errorText?: string;
   }
   | {
     type: "provider_tool_start";

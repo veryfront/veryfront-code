@@ -2,6 +2,11 @@
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
 import { logger } from "#veryfront/utils";
+import {
+  resolveHostOwnedApiBaseUrl,
+  resolveHostOwnedSourceApiBaseUrl,
+} from "#veryfront/config/host-api-base.ts";
+import { enclosingToolCall } from "#veryfront/tool/registered-mcp-server.ts";
 import { privateTextTrim } from "#veryfront/security/private-text.ts";
 import {
   INTEGRATION_REQUEST_TIMEOUT_MS,
@@ -138,6 +143,33 @@ export async function readBoundedResponseJson(
   }
 }
 
+/**
+ * @internal The `X-Veryfront-Enclosing-Tool-Call` value for a request to `target` that a project
+ * worker sends for the running tool call. Undefined unless it runs an integration tool.
+ */
+export function nameEnclosingToolCall(target: URL): string | undefined {
+  const route = /^(.*)\/integration-tools\/([^/]+)\/run$/.exec(target.pathname);
+  if (!route) return undefined;
+  const [, prefix = "", segment = ""] = route;
+  let toolName: string;
+  try {
+    const isHostApi = [resolveHostOwnedApiBaseUrl(), resolveHostOwnedSourceApiBaseUrl()]
+      .some((value) => {
+        const base = new URL(value);
+        // The API also answers at the root of its origin and below `/api`.
+        const prefixes = ["", "/api", base.pathname.replace(/\/+$/, "")];
+        return base.origin === target.origin && prefixes.includes(prefix);
+      });
+    if (!isHostApi) return undefined;
+    toolName = decodeURIComponent(segment);
+  } catch {
+    // Without a valid API address or tool name there is no call to name.
+    return undefined;
+  }
+  const call = enclosingToolCall(toolName);
+  return call && encodeURIComponent(JSON.stringify(call));
+}
+
 /** @internal Dispatch exactly one guarded integration request without adding retries. */
 export async function dispatchIntegrationApiRequest(input: {
   requestUrl: string;
@@ -153,6 +185,8 @@ export async function dispatchIntegrationApiRequest(input: {
   redirect?: "error";
   /** Called once the host transport sends the request, after every pre-send check passed. */
   onRequestDispatched?: () => void;
+  /** Sends the request in place of the host transport. */
+  fetch?: typeof fetch;
 }): Promise<Response> {
   const {
     requestUrl,
@@ -174,7 +208,9 @@ export async function dispatchIntegrationApiRequest(input: {
   //
   // Host-configured HTTP APIs may resolve to private addresses. The API-bound
   // transport admits only the approved origin and rejects redirects.
-  return await createVeryfrontApiOriginBoundOutboundFetch(requestUrl, onRequestDispatched)(
+  const send = input.fetch ??
+    createVeryfrontApiOriginBoundOutboundFetch(requestUrl, onRequestDispatched);
+  return await send(
     requestUrl,
     {
       method,

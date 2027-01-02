@@ -19,6 +19,7 @@ import { runProjectAgentCode } from "#veryfront/agent/runtime/project-console.ts
 import type { AgentOutputSchema, AgentResponse } from "#veryfront/agent/types.ts";
 import { AGENT_ERROR, INVALID_ARGUMENT, ORCHESTRATION_ERROR } from "#veryfront/errors";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
+import { UncompilableOutputSchemaValidationError } from "#veryfront/schemas/validation-errors.ts";
 import { remoteSchemaDocuments } from "#veryfront/schemas/schema-identity.ts";
 import { callProjectFunction, isInterruptedProjectCall } from "./project-callback.ts";
 
@@ -76,7 +77,7 @@ class StepReplyChecker {
         // The schema itself threw, which refuses the value as it does in this process.
       }
       return { success: false, message: "the value does not match" };
-    });
+    }, schema);
   }
 
   /** Run `work`, and report a reply it refuses without repeating the reply. */
@@ -85,6 +86,12 @@ class StepReplyChecker {
       const result = await work();
       if (!this.#unanswered) return result;
     } catch (error) {
+      if (error instanceof UncompilableOutputSchemaValidationError) {
+        throw new UncompilableOutputSchemaValidationError(
+          `Agent "${this.step.agentId}" outputSchema compilation failed for step "${this.step.nodeId}"`,
+          { cause: error },
+        );
+      }
       const rejection = outputSchemaRejectionOf(error);
       if (!this.#unanswered) {
         throw rejection ? replyError(this.step, REJECTION_REASONS[rejection]) : error;
@@ -125,14 +132,19 @@ export async function generateWithStepSchema(
 }
 
 /**
- * Refuse the stored output of a finished child run that has no whole value.
+ * Refuse a stored excerpt or a missing value required by a step's own schema.
  *
  * The schema does not run again here. It is project code, and a transform can give another value
  * each time, so the step would silently get a value that differs from the one it accepted.
  */
-export function assertStoredStepValue(nodeId: string, output: unknown): void {
-  const object = readStructuredAgentOutput(output)?.object;
-  if (object !== undefined && !isPartialStructuredOutput(object)) return;
+export function assertStoredStepValue(
+  nodeId: string,
+  output: unknown,
+  { required }: { required: boolean },
+): void {
+  const structured = readStructuredAgentOutput(output);
+  if (!structured && !required) return;
+  if (structured?.object !== undefined && !isPartialStructuredOutput(structured.object)) return;
   throw ORCHESTRATION_ERROR.create({
     detail:
       `The agent of step "${nodeId}" finished before this run resumed, but the value its outputSchema accepted was not stored in full. Start a new run`,

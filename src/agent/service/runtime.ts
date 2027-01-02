@@ -307,6 +307,9 @@ export function createAgentServiceRuntime<
         ? {}
         : { parallelToolCalls: agentConfig.parallelToolCalls }),
       maxSteps: agentConfig.maxSteps,
+      ...(agentConfig.maxStepOutputTokens === undefined
+        ? {}
+        : { maxStepOutputTokens: agentConfig.maxStepOutputTokens }),
       providerTools: normalizeAgentServiceProviderTools(
         agentConfig.providerTools,
         agentConfig.deniedTools,

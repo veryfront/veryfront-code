@@ -1051,6 +1051,11 @@ function collectFrontmatter(
     .sort(compareFrontmatterFields);
 }
 
+function readKnowledgeFrontmatter(content: string): Record<string, unknown> {
+  const source = content.startsWith("\uFEFF") ? content.slice(1) : content;
+  return extract<Record<string, unknown>>(source).attrs;
+}
+
 function sanitizeFrontmatter(frontmatter: Record<string, unknown>): {
   frontmatter: KnowledgeLookupFrontmatterField[];
   searchableFrontmatter: KnowledgeLookupFrontmatterField[];
@@ -1259,7 +1264,7 @@ async function getKnowledgeManifest(
     let content: string | undefined;
     try {
       content = await readTextFile(file);
-      parsedFrontmatter = extract<Record<string, unknown>>(content).attrs;
+      parsedFrontmatter = readKnowledgeFrontmatter(content);
       manifest.push({
         contentRoot,
         path: buildManifestPath(config, file),
@@ -1387,7 +1392,7 @@ function buildHostedKnowledgeManifest(
 
     let parsedFrontmatter: Record<string, unknown> = {};
     try {
-      parsedFrontmatter = extract<Record<string, unknown>>(file.content).attrs;
+      parsedFrontmatter = readKnowledgeFrontmatter(file.content);
     } catch {
       parsedFrontmatter = {};
     }

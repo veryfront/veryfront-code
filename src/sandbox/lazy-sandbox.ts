@@ -320,6 +320,7 @@ export class LazySandbox {
     let stdout = "";
     let stderr = "";
     let exitCode = 1;
+    let workspaceWarning: string | undefined;
 
     for await (const event of this.streamCommand(command, options)) {
       switch (event.type) {
@@ -331,11 +332,17 @@ export class LazySandbox {
           break;
         case "exit":
           exitCode = event.exitCode ?? 1;
+          workspaceWarning = event.workspaceWarning;
           break;
       }
     }
 
-    return { stdout, stderr, exitCode };
+    return {
+      stdout,
+      stderr,
+      exitCode,
+      ...(workspaceWarning !== undefined ? { workspaceWarning } : {}),
+    };
   }
 
   async *streamCommand(

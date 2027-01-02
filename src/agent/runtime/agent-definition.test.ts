@@ -19,6 +19,7 @@ avatar-url: https://cdn.example.com/agents/support.svg
 temperature: 0.2
 thinking: 1200
 max-steps: 8
+max-step-output-tokens: 16384
 provider-tools:
   - web_search
   - web_fetch
@@ -37,6 +38,7 @@ Follow the support runbook.
     temperature: 0.2,
     thinking: { enabled: true, budgetTokens: 1200 },
     maxSteps: 8,
+    maxStepOutputTokens: 16_384,
     providerTools: ["web_search", "web_fetch"],
     instructions: "Follow the support runbook.",
   });

@@ -1,3 +1,4 @@
+import { hasTerminalToolResult } from "#veryfront/agent/streaming/lifecycle/live-adapter.ts";
 import {
   everyPrivateArray,
   filterPrivateArray,
@@ -158,20 +159,11 @@ function equalToolInputs(
   return true;
 }
 
-const PROVIDER_TERMINAL_TOOL_PHASES = createPrivateSet([
-  "succeeded",
-  "failed",
-  "denied",
-  "cancelled",
-]);
-
 function equalToolResults(
   legacy: readonly StreamingToolResult[],
   tools: readonly StreamToolSnapshot[],
 ): boolean {
-  const terminal = filterPrivateArray(tools, (tool) =>
-    tool.providerExecuted === true &&
-    PROVIDER_TERMINAL_TOOL_PHASES.has(tool.phase));
+  const terminal = filterPrivateArray(tools, hasTerminalToolResult);
   if (legacy.length !== terminal.length) return false;
   const legacyById = createPrivateMap<string, StreamingToolResult>();
   for (let index = 0; index < legacy.length; index++) {
@@ -188,10 +180,10 @@ function equalToolResult(
   tool: StreamToolSnapshot,
 ): boolean {
   if (legacy.toolName !== tool.name) return false;
-  if (legacy.providerExecuted !== true) return false;
+  if ((legacy.providerExecuted === true) !== (tool.providerExecuted === true)) return false;
   if (legacy.dynamic !== tool.dynamic) return false;
   if (legacy.preliminary !== tool.preliminary) return false;
-  if (tool.phase === "failed") {
+  if (tool.phase === "failed" || tool.phase === "input_rejected") {
     return legacy.output === undefined &&
       deepEqualUnknown(legacy.error, tool.error);
   }

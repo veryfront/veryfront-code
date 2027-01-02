@@ -37,6 +37,7 @@ type OpenAICompatibleProviderKind = "openai" | "mistral" | "moonshotai";
 type OpenAIChatStreamContext = {
   providerKind?: OpenAICompatibleProviderKind;
   providerLabel?: string;
+  recoverTruncatedToolInputs?: boolean;
 };
 
 type OpenAIStreamToolCallState = {
@@ -641,7 +642,10 @@ export async function* streamOpenAICompatibleParts(
         input,
       };
     }
-  } else if (toolCalls.size > 0) {
+  } else if (
+    toolCalls.size > 0 && !(context.recoverTruncatedToolInputs &&
+      finishReason === "length" && Array.from(toolCalls.values()).every((call) => call.started))
+  ) {
     throw invalidOpenAIStream(context, "stream ended with unfinished tool calls");
   }
 

@@ -7,6 +7,11 @@ import {
   VeryfrontError,
 } from "#veryfront/errors";
 import { OutboundRequestBlockedError } from "#veryfront/security/http/outbound-fetch.ts";
+import {
+  getWorkerEgressFetch,
+  WorkerEgressBlockedError,
+  WorkerEgressFailedError,
+} from "#veryfront/security/sandbox/worker-egress-guard.ts";
 import { createVeryfrontApiRequestUrlResolver } from "#veryfront/platform/adapters/veryfront-api-url.ts";
 import { requireHostPrivateApiHttps } from "#veryfront/config/host-api-base.ts";
 import {
@@ -325,7 +330,10 @@ function throwIntegrationRequestError(
 ): never {
   if (error instanceof IntegrationApiError) throw error;
   // Keep the egress policy refusal and dispatch uncertainty distinct.
-  if (error instanceof OutboundRequestBlockedError) {
+  if (
+    error instanceof OutboundRequestBlockedError ||
+    (error instanceof WorkerEgressBlockedError && !(error instanceof WorkerEgressFailedError))
+  ) {
     throw new IntegrationApiError("egress_blocked", undefined, outcomeUnknown);
   }
   if (signal.aborted) {
@@ -421,6 +429,8 @@ export async function createIntegrationClient(
         signal: scope.signal,
         method,
         redirect: "error",
+        // A project worker reaches the network only through its server.
+        fetch: getWorkerEgressFetch(),
       });
       if (!response.ok) {
         let condition: IntegrationFailureCondition | undefined;

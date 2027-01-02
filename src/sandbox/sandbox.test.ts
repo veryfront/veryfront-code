@@ -4092,7 +4092,7 @@ describe("Sandbox", () => {
       }
     });
 
-    it("waits for explicit runtime endpoint readiness even when the session is already running", async () => {
+    it("waits for explicit runtime endpoint readiness even when the session is already running and preserves a workspace warning", async () => {
       setEnv("KUBERNETES_SERVICE_HOST", "kubernetes.default.svc");
       mockTimers({ advanceTimeByMs: true });
       mockFetch([
@@ -4110,7 +4110,7 @@ describe("Sandbox", () => {
         jsonResponse({ ok: true }),
         ndjsonResponse([
           { type: "stdout", data: "ok\n" },
-          { type: "exit", exitCode: 0 },
+          { type: "exit", exitCode: 0, workspace_warning: "Workspace disk: 87% used" },
         ]),
         jsonResponse({ ok: true }),
       ]);
@@ -4128,6 +4128,7 @@ describe("Sandbox", () => {
           stdout: "ok\n",
           stderr: "",
           exitCode: 0,
+          workspaceWarning: "Workspace disk: 87% used",
         });
 
         assertEquals(fetchCalls.map((call) => call.url), [
@@ -6031,13 +6032,15 @@ describe("Sandbox", () => {
     });
   }
 
-  it("preserves true and false foreground truncation flags on eager and lazy proxies", async () => {
+  it("preserves true and false foreground truncation flags and workspace warnings on eager and lazy proxies", async () => {
+    const warning = "Workspace disk: 3.5 GiB of 4 GiB used (87%). Temporary files can be lost.";
     const receipt = {
       stdout: "partial",
       stderr: "",
       exit_code: 0,
       stdout_truncated: true,
       stderr_truncated: false,
+      workspace_warning: warning,
     };
     mockFetch([jsonResponse(receipt), jsonResponse({ ok: true }), jsonResponse(receipt)]);
     const options = { authToken: "token", apiUrl: "https://api.test.com" };
@@ -6053,6 +6056,7 @@ describe("Sandbox", () => {
       exitCode: 0,
       stdoutTruncated: true,
       stderrTruncated: false,
+      workspaceWarning: warning,
     };
     try {
       assertEquals(await eager.runCommand("echo test"), expected);
@@ -6083,7 +6087,8 @@ describe("Sandbox", () => {
     });
   });
 
-  it("preserves reported truncation in canonical eager and lazy output", async () => {
+  it("preserves reported truncation and workspace warnings in canonical eager and lazy output", async () => {
+    const warning = "Workspace disk: 3.5 GiB of 4 GiB used (87%). Temporary files can be lost.";
     const receipt = {
       command_id: "command-1",
       command: "echo test",
@@ -6100,6 +6105,7 @@ describe("Sandbox", () => {
       stderr: "",
       stdout_truncated: true,
       stderr_truncated: false,
+      workspace_warning: warning,
     };
     mockFetch([jsonResponse(receipt), jsonResponse({ ok: true }), jsonResponse(receipt)]);
     const eager = Sandbox.attach({
@@ -6115,8 +6121,12 @@ describe("Sandbox", () => {
       apiUrl: "https://api.test.com",
     });
     try {
-      assertEquals((await eager.getBackgroundCommandOutput("command-1")).stdoutTruncated, true);
-      assertEquals((await lazy.getBackgroundCommandOutput("command-1")).stdoutTruncated, true);
+      const eagerOutput = await eager.getBackgroundCommandOutput("command-1");
+      const lazyOutput = await lazy.getBackgroundCommandOutput("command-1");
+      assertEquals(eagerOutput.stdoutTruncated, true);
+      assertEquals(lazyOutput.stdoutTruncated, true);
+      assertEquals(eagerOutput.workspaceWarning, warning);
+      assertEquals(lazyOutput.workspaceWarning, warning);
     } finally {
       await lazy.close();
     }

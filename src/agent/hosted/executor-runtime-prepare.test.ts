@@ -308,6 +308,31 @@ describe("executor runtime preparation", () => {
 
   beforeEach(seedServedCatalogForTests);
   afterEach(__resetVeryfrontCloudCatalogForTests);
+  it("retains an authored step output ceiling through executor preparation", async () => {
+    const outputLimits: Array<number | undefined> = [];
+    const f = fixture({
+      config: { maxStepOutputTokens: 100 },
+      facades: {
+        resolveModelRuntime: () => ({
+          ...model,
+          doStream(options) {
+            outputLimits.push((options as ModelRuntimeCallOptions).maxOutputTokens);
+            return finishStream(undefined, {}, "Bounded.");
+          },
+        }),
+      },
+    });
+    try {
+      const events = await Array.fromAsync(
+        await preparedStream(f, { agentId: "coder", maxOutputTokens: 180 }),
+      );
+      assertCleanCompletion(events);
+      assertEquals(outputLimits, [100]);
+    } finally {
+      await f.owner.close();
+    }
+  });
+
   it("accepts rules skill selector policies in serialized steering", () => {
     const steering = parseRuntimePreparationData(getExecutorRuntimeSteeringSchema(), {
       agent: {

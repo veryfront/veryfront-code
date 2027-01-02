@@ -32,6 +32,31 @@ it("proxy input failures offer a signature without schema values", () => {
     "The target requires its full server-side input contract; no compact signature is available.",
   );
 });
+it("a refused number is answered with the range the tool takes", () => {
+  const seconds = { type: "integer", minimum: 1, maximum: 55 } as const;
+  const run = (properties: Record<string, unknown>) =>
+    proxyInputGuidance({
+      ...definition("run_command"),
+      parameters: {
+        type: "object",
+        properties: { command: { type: "string" }, ...properties },
+        required: ["command"],
+      } as ToolDefinition["parameters"],
+    });
+  assertEquals(
+    run({ timeout_seconds: seconds }),
+    "Expected input: run_command(command: string, timeout_seconds?: integer 1..55).",
+  );
+  assertEquals(
+    run({
+      [`x${"y".repeat(120)}`]: { type: "string" },
+      [`z${"y".repeat(120)}`]: seconds,
+      limits: { type: "array", items: seconds },
+    })
+      .includes("limits?: array<integer 1..55>"),
+    true,
+  );
+});
 it("proxy typo suggestions rank only current discoverable names and require discovery", () => {
   const hidden = definition("read_markr");
   inheritRuntimeProviderSchemaHiddenTool(

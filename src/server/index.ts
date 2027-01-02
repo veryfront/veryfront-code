@@ -22,6 +22,7 @@
  * @see docs/security.md
  */
 
+import { recordServedProjects } from "#veryfront/agent/runtime/host-project.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { claimCacheSpaces, separateCacheStorage } from "#veryfront/security/cache-storage.ts";
 import {
@@ -292,10 +293,10 @@ export async function createHandler(
       { own: true },
       () => bootstrapProd(projectDir, adapter),
     );
-    if (
-      bootstrap.config.fs?.veryfront?.proxyMode === true ||
-      isSharedProjectRuntime({ adapter: bootstrap.adapter })
-    ) cacheSpaces.requireProject();
+    const servesManyProjects = bootstrap.config.fs?.veryfront?.proxyMode === true ||
+      isSharedProjectRuntime({ adapter: bootstrap.adapter });
+    recordServedProjects(servesManyProjects ? "many" : "one");
+    if (servesManyProjects) cacheSpaces.requireProject();
     const internalHandler = createVeryfrontHandler(projectDir, bootstrap.adapter, { projectDir });
     const handler = async (req: Request, info?: unknown) => {
       recordHandlerRequestPeer(req, info);

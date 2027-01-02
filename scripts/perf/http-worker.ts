@@ -9,7 +9,7 @@ import { encodeMessage, readMessages } from "./protocol.ts";
 
 if (Deno.args[0] === "--check-only") Deno.exit(0);
 
-const [scenario, durationText, profilePath] = Deno.args;
+const [scenario, durationText, concurrencyText, profilePath] = Deno.args;
 const root = new URL("../../", import.meta.url);
 const fixture = new URL(`.cache/perf/runtime-${Deno.pid}/`, root);
 const project = new URL("project/", fixture);
@@ -59,6 +59,13 @@ const timeout = setTimeout(() => {
     child?.kill("SIGKILL");
   } catch { /* Already exited. */ }
 }, 100000);
+/** Heap in use after a full collection, so growth is what requests left behind. */
+function liveHeapBytes(): number {
+  const { gc } = globalThis as { gc?: () => void };
+  if (!gc) throw new Error("The HTTP worker needs --v8-flags=--expose-gc");
+  gc();
+  return Deno.memoryUsage().heapUsed;
+}
 const session = new Session();
 const post = (method: string) =>
   new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -114,6 +121,7 @@ try {
       `http://127.0.0.1:${port}`,
       scenario!,
       durationText!,
+      concurrencyText!,
     ],
     env: {},
     clearEnv: true,
@@ -123,9 +131,11 @@ try {
   }).spawn();
   const writer = child.stdin.getWriter();
   let cpuStart = cpuUsage();
+  let heapStart = 0;
   let measurement: Record<string, unknown> | undefined;
   for await (const message of readMessages(child.stdout, deadline.signal)) {
     if (message.stage === "ready") {
+      heapStart = liveHeapBytes();
       cpuStart = cpuUsage();
       await writer.write(encodeMessage({ stage: "measure" }));
     } else if (message.stage === "measured") {
@@ -135,6 +145,8 @@ try {
         cpuUsPerOperation: (cpu.user + cpu.system) /
           message.measurement.operations,
         rssBytes: Deno.memoryUsage().rss,
+        heapGrowthBytesPerOperation: (liveHeapBytes() - heapStart) /
+          message.measurement.operations,
         startupMs,
       };
       if (profilePath) {
