@@ -50,7 +50,10 @@ import {
   type PageMetadataContext,
   readIsolatedPageMetadata,
 } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
-import { getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  getWorkerPool,
+  isProvisionalWorkerStarted,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import type { GiveWay } from "../spare-build.ts";
 import type { ProvisionalRender } from "#veryfront/security/sandbox/provisional-render.ts";
 import { collectHeadFromWorkerRegistrations } from "#veryfront/react/head-collector.ts";
@@ -418,6 +421,22 @@ export function buildForLaterVisits(
     });
     if (modules.errorPath) await modules.build(modules.errorPath);
   };
+}
+
+/** Whether a try of the page will probably find the project's worker started. */
+export async function isPageWorkerStarted(
+  input: Pick<
+    IsolatedPageRenderInput,
+    "pageInfo" | "projectDir" | "workerScope" | "sourceGeneration"
+  >,
+): Promise<boolean> {
+  const { projectDir, sourceGeneration, workerScope } = input;
+  const modulePath = pageFile(input);
+  const { workerId } = await resolveDataWorkerAdmission(
+    { modulePath, projectDir, workerScope, sourceGeneration },
+    "ssr",
+  );
+  return isProvisionalWorkerStarted(workerId);
 }
 
 /**

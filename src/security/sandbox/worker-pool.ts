@@ -1703,6 +1703,17 @@ export class WorkerPool {
     if (entry?.starting !== undefined) throw new WorkerStartingError(entry.starting);
   }
 
+  /**
+   * Whether a provisional render finds its worker started. Only a forecast:
+   * the worker can end before the render asks for it.
+   */
+  hasStartedWorkerForProvisional(callerId: string): boolean {
+    const key = this.requestWorkerKey(`${callerId}${PROVISIONAL_KEY_SUFFIX}`, "render");
+    const entry = this.pool.get(key);
+    return entry !== undefined && entry.starting === undefined && !entry.retirementRequested &&
+      !this.isTerminal(entry) && !this.shouldRecycle(entry);
+  }
+
   /** Whether the worker answers. One that does not is retired, unless something else ended it. */
   private async finishStart(entry: PoolEntry): Promise<boolean> {
     const answers = await this.waitForAnswer(entry);
@@ -4180,6 +4191,14 @@ function getHostPoolLimits(maxPoolSize: number): Partial<WorkerPoolLimitConfig> 
 
 /** Lazy singleton — created on first use when isolation is enabled */
 let _pool: WorkerPool | null = null;
+
+/**
+ * Whether a provisional render will probably find its worker started. Asking
+ * creates no pool, whose timers would keep running.
+ */
+export function isProvisionalWorkerStarted(callerId: string): boolean {
+  return _pool?.hasStartedWorkerForProvisional(callerId) === true;
+}
 
 export function getWorkerPool(): WorkerPool {
   if (!_pool) {
