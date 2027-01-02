@@ -17,7 +17,7 @@ import {
 } from "#veryfront/agent/output-schema.ts";
 import { runProjectAgentCode } from "#veryfront/agent/runtime/project-console.ts";
 import type { AgentOutputSchema, AgentResponse } from "#veryfront/agent/types.ts";
-import { AGENT_ERROR, INVALID_ARGUMENT } from "#veryfront/errors";
+import { AGENT_ERROR, INVALID_ARGUMENT, ORCHESTRATION_ERROR } from "#veryfront/errors";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
 import { remoteSchemaDocuments } from "#veryfront/schemas/schema-identity.ts";
 import { callProjectFunction, isInterruptedProjectCall } from "./project-callback.ts";
@@ -125,17 +125,16 @@ export async function generateWithStepSchema(
 }
 
 /**
- * Restore the output of an agent step that a finished child run stored.
+ * Refuse the stored output of a finished child run that has no whole value.
  *
- * A child run keeps the whole reply text, but only an excerpt of a large value, and none when it
- * ran without a schema. The value is then read from the text again.
+ * The schema does not run again here. It is project code, and a transform can give another value
+ * each time, so the step would silently get a value that differs from the one it accepted.
  */
-export async function restoreStepSchemaOutput(step: StepSchema, output: unknown): Promise<unknown> {
+export function assertStoredStepValue(nodeId: string, output: unknown): void {
   const object = readStructuredAgentOutput(output)?.object;
-  if (object !== undefined && !isPartialStructuredOutput(object)) return output;
-  const stored = typeof output === "object" && output !== null ? output : {};
-  const text = "text" in stored && typeof stored.text === "string" ? stored.text : "";
-  const value = await new StepReplyChecker(step).parse(text);
-  if (value === undefined) throw replyError(step, "the schema returned no value");
-  return { ...stored, data: value, object: value };
+  if (object !== undefined && !isPartialStructuredOutput(object)) return;
+  throw ORCHESTRATION_ERROR.create({
+    detail:
+      `The agent of step "${nodeId}" finished before this run resumed, but the value its outputSchema accepted was not stored in full. Start a new run`,
+  });
 }

@@ -324,6 +324,20 @@ export function readStructuredAgentOutput(
   return { data: value, object: value };
 }
 
+const wholeStructuredOutputs = new WeakMap<object, true>();
+
+/** @internal Ask a durable run to store the structured value of `output` whole, not as an excerpt. */
+export function keepWholeStructuredOutput<T extends object>(output: T): T {
+  weakMapWrite(wholeStructuredOutputs, output, true);
+  return output;
+}
+
+/** @internal Whether {@link keepWholeStructuredOutput} marked `output`. */
+export function isWholeStructuredOutputKept(output: unknown): boolean {
+  return typeof output === "object" && output !== null &&
+    weakMapRead(wholeStructuredOutputs, output) === true;
+}
+
 /** Keep one canonical structured result on JSON wire boundaries; readers restore `object`. */
 export function structuredAgentOutputForWire<T>(value: T): T {
   if (typeof value !== "object" || value === null) return value;

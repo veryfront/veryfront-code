@@ -509,14 +509,19 @@ describe("workflow agent child protocol", () => {
     });
   }
 
-  for (const matches of [true, false]) {
+  for (
+    const { reply, matches, items, resumes } of [
+      { reply: "matches", matches: true, items: 300, resumes: true },
+      { reply: "is too large to store", matches: true, items: 90_000, resumes: false },
+      { reply: "does not match", matches: false, items: 0, resumes: false },
+    ]
+  ) {
     it(
-      `checks a step's outputSchema in the child run when the reply ${
-        matches ? "matches" : "does not match"
-      }`,
+      `checks a step's outputSchema in the child run when the reply ${reply}`,
       async () => {
-        // A child run stores an excerpt of a value this long, next to the whole reply text.
-        const value = { included: Array.from({ length: 300 }, (_, index) => 12000 + index) };
+        const value = { included: Array.from({ length: items }, (_, index) => 120_000 + index) };
+        // Gives another value each time it runs, like a schema that adds a time or an id.
+        let checks = 0;
         const text = matches ? JSON.stringify(value) : '{"included":[12137,121_sentinel]}';
         const model = Object.assign(scriptedModel([{ text }], { only: "generate" }), {
           runtimeCapabilities: { structuredOutput: true },
@@ -532,14 +537,19 @@ describe("workflow agent child protocol", () => {
               resolveModelTransport: () => ({ model }),
             }),
             input: "List",
-            outputSchema: defineSchema((v) => v.object({ included: v.array(v.number()) }))(),
+            outputSchema: defineSchema((v) =>
+              v.object({ included: v.array(v.number()) })
+                .transform((report) => ({ ...report, check: ++checks }))
+            )(),
           }),
           {
             ...step("consume", {
               tool: tool({
                 id: "consume",
                 description: "Consume the numbers",
-                inputSchema: defineSchema((v) => v.object({ included: v.array(v.number()) }))(),
+                inputSchema: defineSchema((v) =>
+                  v.object({ included: v.array(v.number()), check: v.number() })
+                )(),
                 execute: (input) => {
                   consumed.push(input);
                   return input;
@@ -619,12 +629,22 @@ describe("workflow agent child protocol", () => {
         assertEquals(outcome.completed, matches, outcome.error);
         if (matches) {
           assertEquals(terminal?.status, "completed");
-          assertStringIncludes(JSON.stringify(terminal), '"captureStatus":"partial"');
+          assertEquals(JSON.stringify(terminal).includes('"captureStatus":"partial"'), !resumes);
           assertEquals(finished.map(({ status }) => status), ["completed"]);
-          // A resumed workflow reads the finished child run and does not ask the agent again.
+          // A resumed workflow reads the finished child run. It does not ask the agent or run the
+          // schema again.
+          const checksWhenCompleted = checks;
           const resumed = await execute();
-          assertEquals(resumed.completed, true, resumed.error);
-          assertEquals(consumed, [value, value]);
+          const checked = { ...value, check: checksWhenCompleted };
+          assertEquals(resumed.completed, resumes, resumed.error);
+          assertEquals(consumed, resumes ? [checked, checked] : [checked]);
+          assertEquals(checks, checksWhenCompleted);
+          if (!resumes) {
+            assertStringIncludes(
+              resumed.nodeStates.research?.error ?? "",
+              "the value its outputSchema accepted was not stored in full",
+            );
+          }
         } else {
           const message =
             'The reply of agent "coordinator" did not match the outputSchema of step "research": the reply is not valid JSON';

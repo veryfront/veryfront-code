@@ -1,5 +1,8 @@
 import { signalFields } from "#veryfront/utils/legacy-signal.ts";
-import { readStructuredAgentOutput } from "#veryfront/agent/output-schema.ts";
+import {
+  keepWholeStructuredOutput,
+  readStructuredAgentOutput,
+} from "#veryfront/agent/output-schema.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Agent, AgentOutputSchema, AgentResponse } from "#veryfront/agent/types.ts";
 import { getAgentInvocationCalls } from "#veryfront/agent/request-calls.ts";
@@ -32,7 +35,7 @@ import {
   mayRetryWorkflowError,
   retryTelemetryErrorType,
 } from "./retry-policy.ts";
-import { generateWithStepSchema, restoreStepSchemaOutput } from "./step-output-schema.ts";
+import { assertStoredStepValue, generateWithStepSchema } from "./step-output-schema.ts";
 import {
   callProjectFunction,
   isInterruptedProjectCall,
@@ -386,19 +389,7 @@ export class StepExecutor {
             });
             // A result without an execution here comes from a child run that finished earlier.
             if (!entered && result.success && config.outputSchema !== undefined) {
-              const { outputSchema } = config;
-              const output = await this.executeWithTimeout(
-                (signal) =>
-                  restoreStepSchemaOutput(
-                    { nodeId: node.id, agentId, outputSchema, signal },
-                    result.output,
-                  ),
-                timeout,
-                node.id,
-                abortSignal,
-                runId,
-              );
-              return { kind: "wrapped" as const, result: { ...result, output } };
+              assertStoredStepValue(node.id, result.output);
             }
             return { kind: "wrapped" as const, result };
           }
@@ -687,13 +678,15 @@ export class StepExecutor {
     // `outputSchema`, already parsed by `generate()`. Omitting it here was
     // silent: a later step reading `context.<nodeId>.object` got `undefined`
     // with no error, making `outputSchema` unusable from inside a workflow.
-    return buildAgentStepOutput({
+    const output = buildAgentStepOutput({
       text: response.text,
       toolCalls: response.toolCalls,
       status: response.status,
       usage: response.usage,
       ...(structured ?? readStructuredAgentOutput(response)),
     });
+    // A later resume reads the accepted value back, because the schema does not run again.
+    return structured ? keepWholeStructuredOutput(output) : output;
   }
 
   private async executeTool(

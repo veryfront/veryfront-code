@@ -306,16 +306,19 @@ describe("a workflow agent step with an outputSchema", () => {
     const stored = (output: unknown): StepExecutorConfig => ({
       runAgentNode: () => Promise.resolve({ success: true, output, executionTime: 0 }),
     });
-    const textOnly = { text: MANGLED, status: "completed" };
+    const textOnly = { text: MATCHING, status: "completed" };
+    const excerpt = { captureStatus: "partial", reasons: ["array_truncated"], value: {} };
 
-    assertRefused(
-      await run(node(getReportSchema()), stored(textOnly)),
-      "the reply is not valid JSON",
-    );
-    assertRefused(
-      await run(node(getReportSchema()), stored({ result: 42 })),
-      "the reply is not valid JSON",
-    );
+    for (
+      const output of [textOnly, { text: MATCHING, data: excerpt, object: excerpt }, { result: 42 }]
+    ) {
+      const result = await run(node(getReportSchema()), stored(output));
+      assertEquals(result.success, false);
+      assertStringIncludes(
+        result.error ?? "",
+        'The agent of step "write" finished before this run resumed, but the value its outputSchema accepted was not stored in full',
+      );
+    }
 
     assertEquals((await run(node(), stored(textOnly))).output, textOnly);
     const whole = { text: MATCHING, data: { included: [1] }, object: { included: [1] } };
@@ -428,31 +431,6 @@ describe("a step outputSchema whose project code runs in another process", () =>
       assertEquals(model.callCount, 1);
     });
   }
-
-  it("limits the check of a stored reply to the step's timeout", async () => {
-    const invoker = await WorkflowInvoker.create({
-      id: "report",
-      steps: [step("write", { agent: "writer", timeout: 5, outputSchema: getReportSchema() })],
-    });
-    let stopped = false;
-    const built = await createHostWorkflowDefinition(
-      invoker.description,
-      (_request, { signal }) =>
-        new Promise((_, reject) => {
-          signal?.addEventListener("abort", () => {
-            stopped = true;
-            reject(new Error("The check was stopped"));
-          }, { once: true });
-        }),
-    );
-    assert(Array.isArray(built.steps));
-    const result = await run(built.steps[0]!, {
-      runAgentNode: () =>
-        Promise.resolve({ success: true, output: { text: MATCHING }, executionTime: 0 }),
-    });
-    assertEquals([result.success, stopped], [false, true]);
-    assertStringIncludes(result.error ?? "", 'Step "write" timed out after 5ms');
-  });
 
   it("keeps the schema when a steps function builds the step", async () => {
     const invoker = await WorkflowInvoker.create({
