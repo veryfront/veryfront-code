@@ -119,7 +119,6 @@ import { privateJsonParse, privateJsonStringify } from "#veryfront/security/priv
 import {
   createPrivateReadableStream,
   enqueuePrivateStream,
-  getPrivateStreamReader,
 } from "#veryfront/security/private-stream.ts";
 
 import { chainPrivatePromise, createPrivateDeferred } from "#veryfront/security/private-promise.ts";
