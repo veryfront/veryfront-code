@@ -494,12 +494,14 @@ describe("a layout that renders its own document", () => {
 });
 
 describe("page data with layout documents", () => {
-  async function pageDataNavigation(on: boolean, layout: string): Promise<boolean | undefined> {
+  const ordinary = "export default function About() { return <main>About</main>; }";
+  const document = 'export default () => <html lang="de"><body>About</body></html>';
+
+  async function navigation(
+    on: boolean,
+    files: Record<string, string>,
+  ): Promise<boolean | undefined> {
     return await withTestContext("layout-documents-page-data", async ({ projectDir }) => {
-      const files: Record<string, string> = {
-        "app/layout.tsx": `export default function RootLayout({ children }) { return ${layout}; }`,
-        "app/about/page.tsx": "export default function About() { return <main>About</main>; }",
-      };
       for (const [path, source] of Object.entries(files)) {
         await mkdir(dirname(join(projectDir, path)), { recursive: true });
         await writeTextFile(join(projectDir, path), source);
@@ -515,6 +517,34 @@ describe("page data with layout documents", () => {
       });
     });
   }
+
+  function pageDataNavigation(on: boolean, layout: string) {
+    return navigation(on, {
+      "app/layout.tsx": `export default function RootLayout({ children }) { return ${layout}; }`,
+      "app/about/page.tsx": ordinary,
+    });
+  }
+
+  it("loads a document for a page with no layout or a pass-through layout", async () => {
+    assertEquals(await navigation(true, { "pages/about.tsx": ordinary }), undefined);
+    assertEquals(await navigation(true, { "pages/about.tsx": document }), true);
+    assertEquals(
+      await navigation(true, {
+        "app/layout.tsx": "export default ({ children }) => <>{children}</>",
+        "app/about/page.tsx": document,
+      }),
+      true,
+    );
+  });
+
+  it("loads a document for a Pages Router App but ignores it for App Router pages", async () => {
+    const wrapper = {
+      "components/app.tsx": "export default ({ children }) => <html><body>{children}</body></html>",
+    };
+    assertEquals(await navigation(true, { ...wrapper, "pages/about.tsx": ordinary }), true);
+    assertEquals(await navigation(false, { ...wrapper, "pages/about.tsx": ordinary }), undefined);
+    assertEquals(await navigation(true, { ...wrapper, "app/about/page.tsx": ordinary }), undefined);
+  });
 
   it("keeps ordinary layouts on the same document", async () => {
     assertEquals(await pageDataNavigation(true, "<>{children}</>"), undefined);

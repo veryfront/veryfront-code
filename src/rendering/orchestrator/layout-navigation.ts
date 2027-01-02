@@ -1,12 +1,18 @@
 import { resolve } from "#veryfront/extensions/contracts.ts";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
 import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts";
-import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
-import type { LayoutItem } from "#veryfront/types";
-import { throwIfAborted } from "#veryfront/utils/abort.ts";
+import { isContentModulePath } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
+import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
+import { findAppComponent } from "./isolated-render-blockers/app-component.ts";
+import type { IsolatedRenderSupportInput } from "./isolated-render-blockers/types.ts";
 
-// Parsing runs on the request thread. Larger layouts take the document path.
-const MAX_LAYOUT_LENGTH = 20_000;
+type Destination = Pick<
+  IsolatedRenderSupportInput,
+  "pageInfo" | "nestedLayouts" | "projectDir" | "adapter" | "config"
+>;
+
+// Parsing runs on the request thread. Larger components take the document path.
+const MAX_COMPONENT_LENGTH = 20_000;
 
 function isFragment(node: ASTNode, props?: ASTNode): boolean {
   switch (node.type) {
@@ -85,27 +91,36 @@ function returnsFragment(ast: ASTNode): boolean {
   return false;
 }
 
+async function isOrdinaryRoot(
+  parser: CodeParser,
+  filePath: string,
+  code: string,
+): Promise<boolean> {
+  return !isContentModulePath(filePath) && code.length <= MAX_COMPONENT_LENGTH &&
+    returnsFragment(await parser.parse({ code, filePath }));
+}
+
 /** Decide before middleware, without importing or rendering project code. */
-export async function layoutNeedsDocument(
-  layouts: readonly LayoutItem[],
-  fs: FileSystemAdapter,
+export async function destinationNeedsDocument(
+  destination: Destination,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  if (!layouts.length) return false;
+  const { pageInfo: { entity }, nestedLayouts, adapter: { fs } } = destination;
   try {
+    throwIfAborted(signal);
     await ensureDefaultParserContracts();
     const parser = resolve<CodeParser>("CodeParser");
-    for (const layout of layouts) {
+    if (!await isOrdinaryRoot(parser, entity.path, entity.content)) return true;
+
+    for (const layout of nestedLayouts) {
       const filePath = layout.componentPath ?? layout.path;
       if (!filePath || layout.kind !== "tsx") return true;
-      const code = await fs.readFile(filePath, { signal });
-      if (
-        code.length > MAX_LAYOUT_LENGTH || !returnsFragment(await parser.parse({ code, filePath }))
-      ) {
+      if (!await isOrdinaryRoot(parser, filePath, await fs.readFile(filePath, { signal }))) {
         return true;
       }
     }
-    return false;
+    const app = await awaitAbortable(findAppComponent(destination), signal);
+    return !!app && !await isOrdinaryRoot(parser, app, await fs.readFile(app, { signal }));
   } catch {
     throwIfAborted(signal);
     return true;

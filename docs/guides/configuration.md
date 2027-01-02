@@ -153,14 +153,15 @@ the server, not from `veryfront.config.ts`. With it on:
   over the layout, and the layout over Veryfront's defaults.
 - Rendered pages are cached apart from pages rendered with the setting off, so
   servers with different settings can share a cache.
-- A link to or from a layout that renders `<html>` loads the whole document.
-  That keeps its attributes, scripts and stylesheets on the right pages.
-  Routes without layouts and layouts that return ordinary markup such as
-  `<main>{children}</main>` keep their usual navigation.
-- The server checks the destination before it runs project code. When it cannot
-  tell what a layout returns, it loads the whole document. This includes MDX
-  layouts, layouts that delegate their root to another component and layout
-  files longer than 20,000 characters.
+- A link to or from a page that renders its own `<html>` loads the whole
+  document. This keeps its attributes, scripts and stylesheets on the right
+  pages. Pages that return ordinary markup such as `<main>` keep their usual
+  navigation when their wrappers also return ordinary markup.
+- The server checks the destination page, its layouts and the Pages Router
+  App component before running project code. If it cannot tell what a component
+  returns, it loads the whole document. Examples include Markdown and MDX,
+  components that delegate their root to another component, early returns
+  inside branches and files longer than 20,000 characters.
 
 Two limits apply to a layout that also runs in the browser:
 

@@ -145,7 +145,7 @@ import { clearSSRModuleCacheForProject } from "#veryfront/modules/react-loader/i
 import { setupSSRGlobals } from "../ssr-globals.ts";
 import { resolveAppComponentPath } from "../layouts/utils/app-resolver.ts";
 import { isLayoutDocumentsEnabled } from "../layout-documents-setting.ts";
-import { layoutNeedsDocument } from "./layout-navigation.ts";
+import { destinationNeedsDocument } from "./layout-navigation.ts";
 import {
   type ProgressTimeoutControl,
   TimeoutError,
@@ -2243,12 +2243,17 @@ export class RenderPipeline {
   private async requiresDocument(
     plan: ClientPageIslandPlan | null,
     clientBoundaries: boolean,
-    layouts: LayoutItem[],
+    pageInfo: EntityInfo,
+    nestedLayouts: LayoutItem[],
     signal?: AbortSignal,
   ): Promise<boolean> {
-    return Boolean(plan?.loadsDocument) || clientBoundaries ||
-      (isLayoutDocumentsEnabled() &&
-        await layoutNeedsDocument(layouts, this.config.adapter.fs, signal));
+    if (plan?.loadsDocument || clientBoundaries) return true;
+    if (!isLayoutDocumentsEnabled()) return false;
+    const { projectDir, adapter, config } = this.config;
+    return await destinationNeedsDocument(
+      { pageInfo, nestedLayouts, projectDir, adapter, config },
+      signal,
+    );
   }
 
   /** Resolve page data for SPA client-side navigation without rendering HTML. */
@@ -2280,6 +2285,7 @@ export class RenderPipeline {
     return await this.requiresDocument(
       plan,
       await this.usesServerClientBoundaries(pageInfo, nestedLayouts),
+      pageInfo,
       nestedLayouts,
       signal,
     );
@@ -2458,6 +2464,7 @@ export class RenderPipeline {
     const requiresFullDocumentNavigation = await this.requiresDocument(
       pageIslandPlan,
       clientBoundaries,
+      pageInfo,
       layoutResult.nestedLayouts,
       options.abortSignal,
     ) || undefined;
