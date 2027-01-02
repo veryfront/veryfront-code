@@ -314,7 +314,9 @@ reply.
 - When a run resumes after the agent has finished, the step gets the same checked
   value again. Veryfront does not ask the agent or run the schema again. This needs
   a checked value that is plain JSON and at most 1 MiB together with the reply text.
-  Otherwise the step fails when the run resumes, and you start a new run.
+  Otherwise the step fails when the run resumes, and you start a new run. The same
+  happens to an object with exactly the fields `captureStatus`, `reasons` and
+  `value`, which Veryfront uses to mark a shortened value.
 
 Veryfront checks the reply after the agent's tools have run, so a failed step does
 not undo what they did. Veryfront does not ask the agent again unless you set

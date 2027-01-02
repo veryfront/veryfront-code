@@ -307,6 +307,7 @@ describe("a workflow agent step with an outputSchema", () => {
       runAgentNode: () => Promise.resolve({ success: true, output, executionTime: 0 }),
     });
     const textOnly = { text: MATCHING, status: "completed" };
+    // A reply can have this shape too. A resume cannot tell the two apart, so it refuses both.
     const excerpt = { captureStatus: "partial", reasons: ["array_truncated"], value: {} };
 
     for (
