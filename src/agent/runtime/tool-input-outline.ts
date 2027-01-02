@@ -84,6 +84,8 @@ function typeOutline(schema: BoundedJsonValue | undefined, depth: number): strin
   return typeof type === "string" && PRIMITIVES.has(type) ? type : "unknown";
 }
 
+// Only where the schema says so, as in the compact signature: most schemas leave it unsaid, and inviting other fields
+// there would have the model make them up.
 function takesOtherFields(schema: JsonRecord): boolean {
   const { additionalProperties, unevaluatedProperties, patternProperties } = schema;
   return (additionalProperties !== undefined && additionalProperties !== false) ||
