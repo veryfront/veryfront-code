@@ -807,6 +807,161 @@ describe("TypeScript source execution selection", () => {
 });
 
 describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, () => {
+  describe("loader dependency root", () => {
+    denoIt("loads legacy CommonJS entries and preserves guarded missing imports", async () => {
+      const projectDir = await makeTempDir();
+      const dependencyRoot = await makeTempDir();
+      try {
+        await fs.writeTextFile(
+          join(projectDir, "package.json"),
+          JSON.stringify({ dependencies: { legacy: "1", missing: "1" } }),
+        );
+        const pkg = join(dependencyRoot, "node_modules", "legacy");
+        await fs.mkdir(join(pkg, "lib"), { recursive: true });
+        await fs.writeTextFile(join(pkg, "lib", "index.js"), 'module.exports = "legacy";');
+        const modulePath = join(projectDir, "handler.ts");
+        await fs.writeTextFile(
+          modulePath,
+          'import value from "legacy"; export const GET = async () => { try { await import("missing"); } catch {} return new Response(value); };',
+        );
+        for (
+          const manifest of [{ main: "lib" }, { main: "lib/index" }, {
+            exports: { require: "./lib/index.js" },
+          }]
+        ) {
+          await fs.writeTextFile(
+            join(pkg, "package.json"),
+            JSON.stringify({ name: "legacy", ...manifest }),
+          );
+          const reader = await createProjectSourceSnapshot(dependencyRoot, adapter);
+          const rewritten = await rewriteNodeExternalImports(
+            'import value from "legacy"; const missing = () => import("missing");',
+            projectDir,
+            reader,
+            new Map([["legacy", "1"], ["missing", "1"]]),
+            { dependencyRoot },
+          );
+          assertEquals(rewritten.includes(toFileUrl(join(pkg, "lib", "index.js")).href), true);
+          assertEquals(rewritten.includes('import("missing")'), true);
+          assertEquals(
+            await getText(
+              await loadHandlerModule({ projectDir, modulePath, adapter, dependencyRoot }),
+            ),
+            "legacy",
+          );
+        }
+      } finally {
+        await fs.remove(projectDir, { recursive: true });
+        await fs.remove(dependencyRoot, { recursive: true });
+      }
+    });
+    denoIt(
+      "bundles installed React and its relative files through the dependency boundary",
+      async () => {
+        const projectDir = await makeTempDir();
+        const dependencyRoot = await makeTempDir();
+        try {
+          await fs.writeTextFile(
+            join(projectDir, "package.json"),
+            JSON.stringify({ dependencies: { react: "1" } }),
+          );
+          const pkg = join(dependencyRoot, "node_modules", "react");
+          await fs.mkdir(pkg, { recursive: true });
+          await fs.writeTextFile(
+            join(pkg, "package.json"),
+            JSON.stringify({ name: "react", type: "module", main: "index.js" }),
+          );
+          await fs.writeTextFile(join(pkg, "index.js"), 'export { default } from "./value.js";');
+          await fs.mkdir(join(pkg, "node_modules", "scheduler"), { recursive: true });
+          await fs.writeTextFile(
+            join(pkg, "node_modules", "scheduler", "package.json"),
+            JSON.stringify({
+              name: "scheduler",
+              type: "module",
+              exports: { import: "./index.js" },
+            }),
+          );
+          await fs.writeTextFile(
+            join(pkg, "node_modules", "scheduler", "index.js"),
+            'export default "dependency-react";',
+          );
+          await fs.writeTextFile(join(pkg, "value.js"), 'export { default } from "scheduler";');
+          const modulePath = join(projectDir, "handler.ts");
+          await fs.writeTextFile(
+            modulePath,
+            'import value from "react"; export const GET = () => new Response(value);',
+          );
+          assertEquals(
+            await getText(
+              await loadHandlerModule({ projectDir, modulePath, adapter, dependencyRoot }),
+            ),
+            "dependency-react",
+          );
+          await fs.writeTextFile(
+            join(pkg, "value.js"),
+            'import "node:vm"; export default "blocked";',
+          );
+          const forbidden = join(projectDir, "forbidden.ts");
+          await fs.writeTextFile(
+            forbidden,
+            'import value from "react"; export const GET = () => new Response(value);',
+          );
+          await assertRejects(() =>
+            loadHandlerModule({ projectDir, modulePath: forbidden, adapter, dependencyRoot })
+          );
+          await fs.remove(join(pkg, "value.js"));
+          const outside = join(projectDir, "outside.js");
+          await fs.writeTextFile(outside, 'export default "outside";');
+          await Deno.symlink(outside, join(pkg, "value.js"));
+          const escaping = join(projectDir, "escaping.ts");
+          await fs.writeTextFile(
+            escaping,
+            'import value from "react"; export const GET = () => new Response(value);',
+          );
+          await assertRejects(() =>
+            loadHandlerModule({ projectDir, modulePath: escaping, adapter, dependencyRoot })
+          );
+        } finally {
+          await fs.remove(projectDir, { recursive: true });
+          await fs.remove(dependencyRoot, { recursive: true });
+        }
+      },
+    );
+    denoIt("loads root-only packages and separates cached builds by root", async () => {
+      const projectDir = await makeTempDir();
+      const roots = [await makeTempDir(), await makeTempDir()];
+      try {
+        await fs.writeTextFile(
+          join(projectDir, "package.json"),
+          JSON.stringify({ dependencies: { "root-only": "1.0.0" } }),
+        );
+        const modulePath = join(projectDir, "handler.ts");
+        await fs.writeTextFile(
+          modulePath,
+          'import value from "root-only"; export const GET = () => new Response(value);',
+        );
+        for (const [i, dependencyRoot] of roots.entries()) {
+          const pkg = join(dependencyRoot, "node_modules", "root-only");
+          await fs.mkdir(pkg, { recursive: true });
+          await fs.writeTextFile(
+            join(pkg, "package.json"),
+            JSON.stringify({ name: "root-only", version: "1.0.0", main: "index.cjs" }),
+          );
+          await fs.writeTextFile(join(pkg, "index.cjs"), `module.exports = "root-${i}";`);
+          assertEquals(
+            await getText(
+              await loadHandlerModule({ projectDir, modulePath, adapter, dependencyRoot }),
+            ),
+            `root-${i}`,
+          );
+        }
+      } finally {
+        await fs.remove(projectDir, { recursive: true });
+        for (const root of roots) await fs.remove(root, { recursive: true });
+      }
+    });
+  });
+
   afterAll(async () => {
     await __resetPoolForTests();
     const { stop } = await import("veryfront/extensions/bundler");
@@ -7795,42 +7950,6 @@ describe("separate dependency root", () => {
       }
     });
   }
-});
-
-describe("loader dependency root", { sanitizeResources: false, sanitizeOps: false }, () => {
-  denoIt("loads root-only packages and separates cached builds by root", async () => {
-    const projectDir = await makeTempDir();
-    const roots = [await makeTempDir(), await makeTempDir()];
-    try {
-      await fs.writeTextFile(
-        join(projectDir, "package.json"),
-        JSON.stringify({ dependencies: { "root-only": "1.0.0" } }),
-      );
-      const modulePath = join(projectDir, "handler.ts");
-      await fs.writeTextFile(
-        modulePath,
-        'import value from "root-only"; export const GET = () => new Response(value);',
-      );
-      for (const [i, dependencyRoot] of roots.entries()) {
-        const pkg = join(dependencyRoot, "node_modules", "root-only");
-        await fs.mkdir(pkg, { recursive: true });
-        await fs.writeTextFile(
-          join(pkg, "package.json"),
-          JSON.stringify({ name: "root-only", version: "1.0.0", main: "index.cjs" }),
-        );
-        await fs.writeTextFile(join(pkg, "index.cjs"), `module.exports = "root-${i}";`);
-        assertEquals(
-          await getText(
-            await loadHandlerModule({ projectDir, modulePath, adapter, dependencyRoot }),
-          ),
-          `root-${i}`,
-        );
-      }
-    } finally {
-      await fs.remove(projectDir, { recursive: true });
-      for (const root of roots) await fs.remove(root, { recursive: true });
-    }
-  });
 });
 
 describe("compiled dependency-root ESM containment", () => {

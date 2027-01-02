@@ -1,6 +1,6 @@
 import { isCompiledBinary, serverLogger } from "#veryfront/utils";
 import { redactedErrorMessage } from "./path-redaction.ts";
-import type { FileSystem } from "#veryfront/platform/compat/fs.ts";
+import { type FileSystem, realPath } from "#veryfront/platform/compat/fs.ts";
 import * as pathHelper from "#veryfront/compat/path";
 import { resolveEarlierFrameworkImport } from "#veryfront/platform/compat/earlier-package-exports.ts";
 import { isDeno, isNode } from "#veryfront/platform/compat/runtime.ts";
@@ -216,9 +216,13 @@ export async function rewriteNodeExternalImports(
     const subpath = specifierPath.slice(pkg.length);
     if (options.dependencyRoot !== undefined) {
       const packageDir = pathHelper.resolve(dependencyRoot, "node_modules", pkg);
-      const manifest = JSON.parse(
-        await fs.readTextFile(pathHelper.join(packageDir, "package.json")),
-      );
+      let manifest;
+      try {
+        manifest = JSON.parse(await fs.readTextFile(pathHelper.join(packageDir, "package.json")));
+      } catch (error) {
+        rethrowProjectBoundaryViolation(error);
+        continue;
+      }
       const key = subpath ? `.${subpath}` : ".";
       let entry: string | null;
       if (manifest.exports !== undefined) {
@@ -227,11 +231,55 @@ export async function rewriteNodeExternalImports(
       } else {
         entry = subpath ? `.${subpath}` : manifest.module || manifest.main || "index.js";
       }
-      if (!entry) throw new TypeError(`Package does not export ${key}: ${pkg}`);
+      if (!entry || manifest.exports === undefined) {
+        try {
+          const { createRequire } = await import("node:module");
+          const require = createRequire(pathHelper.join(dependencyRoot, "package.json"));
+          const resolved = require.resolve(specifierPath);
+          await fs.readTextFile(resolved);
+          const canonicalRoot = await realPath(dependencyRoot);
+          const logical = pathHelper.resolve(
+            dependencyRoot,
+            pathHelper.relative(canonicalRoot, resolved),
+          );
+          await fs.readTextFile(logical);
+          replacements.set(specifier, `${pathToFileURL(logical).href}${suffix}`);
+          continue;
+        } catch (error) {
+          rethrowProjectBoundaryViolation(error);
+          if (!entry) continue;
+        }
+      }
+      if (!entry) continue;
       const target = resolveContainedPackagePath(packageDir, entry);
       if (!target) throw new ProjectBoundaryViolationError("Import escapes the project directory");
-      await fs.readTextFile(target);
-      replacements.set(specifier, `${pathToFileURL(target).href}${suffix}`);
+      let resolved = target;
+      if (manifest.exports === undefined) {
+        const candidates = [
+          target,
+          `${target}.js`,
+          `${target}.cjs`,
+          `${target}.mjs`,
+          pathHelper.join(target, "index.js"),
+          pathHelper.join(target, "index.cjs"),
+          pathHelper.join(target, "index.mjs"),
+        ];
+        let found = false;
+        for (const candidate of candidates) {
+          try {
+            await fs.readTextFile(candidate);
+            resolved = candidate;
+            found = true;
+            break;
+          } catch (error) {
+            rethrowProjectBoundaryViolation(error);
+          }
+        }
+        if (!found) continue;
+      } else {
+        await fs.readTextFile(target);
+      }
+      replacements.set(specifier, `${pathToFileURL(resolved).href}${suffix}`);
       continue;
     }
     if (subpath) {
