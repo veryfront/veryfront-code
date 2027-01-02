@@ -294,6 +294,29 @@ export default function About() {
     });
   });
 
+  it("puts the App component around every page but those in a dot folder", async () => {
+    await withTestContext("isolated-render-app", async (context) => {
+      await writePagesProject(context.projectDir, {
+        "pages/index.tsx": "export default () => <p>open</p>;",
+        "pages/.drafts/note.tsx": "export default () => <p>draft</p>;",
+        "components/app.tsx": `${REALM_PROBE}
+export default ({ children }) => <div id="app" data-realm={realm()}>{children}</div>;`,
+      });
+      const renderer = await createRenderer({
+        projectDir: context.projectDir,
+        mode: "production",
+      });
+      for (const realm of ["host", "worker"]) {
+        if (realm === "worker") await enableSsrIsolation();
+        const open = await render(renderer, "");
+        assertStringIncludes(open.html, `<div id="app" data-realm="${realm}"><p>open</p></div>`);
+        const draft = await render(renderer, ".drafts/note");
+        assertStringIncludes(draft.html, "<p>draft</p>");
+        assertEquals(draft.html.includes('id="app"'), false);
+      }
+    });
+  });
+
   it("renders a page and layout that export their component by name", async () => {
     await withTestContext("isolated-render-named", async (context) => {
       await enableSsrIsolation();

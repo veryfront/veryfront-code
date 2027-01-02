@@ -376,10 +376,9 @@ export interface CreateEvalReportInput {
 /**
  * Create a JSON-serializable eval report from executed records.
  *
- * Dataset metadata from {@link createEvalDatasetMetadata} always carries a content hash, so
- * passing it returns a {@link LocalEvalReport} whose `dataset.hash` stays required. Callers
- * holding the wider {@link EvalReportDatasetMetadata}, whose hash a sanitized export can omit,
- * still get an {@link EvalReport}.
+ * Supply a unique string for `runId`. You can omit `dataset` or pass dataset metadata
+ * with a content hash to get a {@link LocalEvalReport}. If you pass metadata without
+ * a hash, as in a sanitized export, you get an {@link EvalReport}.
  */
 export function createEvalReport(
   input: CreateEvalReportInput & { dataset?: EvalReportDatasetMetadata & { hash: string } },

@@ -30,6 +30,18 @@ import { UncompilableOutputSchemaValidationError } from "#veryfront/schemas/vali
 
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const isSameValue = Object.is;
+const objectFreeze = Object.freeze;
+const reflectApply = Reflect.apply;
+const weakMapGet = WeakMap.prototype.get;
+const weakMapSet = WeakMap.prototype.set;
+
+function weakMapRead<K extends WeakKey, V>(map: WeakMap<K, V>, key: K): V | undefined {
+  return reflectApply(weakMapGet, map, [key]) as V | undefined;
+}
+
+function weakMapWrite<K extends WeakKey, V>(map: WeakMap<K, V>, key: K, value: V): void {
+  reflectApply(weakMapSet, map, [key, value]);
+}
 
 /**
  * Response-format name sent to providers that require one.
@@ -48,6 +60,8 @@ export interface ResolvedAgentOutputSchema {
    * before calling the model.
    */
   readonly enforcement: "enforced" | "schema_uncompilable";
+  /** The schema as the agent or the request declared it. */
+  readonly declaration?: unknown;
   /** Parse and validate model text, or throw naming the failure. */
   parseOutput(text: string): Promise<unknown>;
 }
@@ -58,8 +72,50 @@ type OutputSchemaParserHost = {
   [OUTPUT_SCHEMA_PARSER]?: unknown;
 };
 
-function outputSchemaError(agentId: string, message: string): never {
-  throw AGENT_ERROR.create({ detail: `Agent "${agentId}" ${message}` });
+/** The schema each attached parser enforces, to tell a response checked by another one apart. */
+const parserDeclarations = new WeakMap<object, unknown>();
+
+/** Why a reply was refused. Unlike the error's message, it holds nothing of the reply. */
+export type OutputSchemaRejection = "invalid-json" | "mismatch";
+
+const rejections = new WeakMap<object, OutputSchemaRejection>();
+
+/** Why `error` refused a reply, or undefined when it reports something else. */
+export function outputSchemaRejectionOf(error: unknown): OutputSchemaRejection | undefined {
+  return typeof error === "object" && error !== null ? weakMapRead(rejections, error) : undefined;
+}
+
+/** What a check outside the agent runtime answered. */
+export type ExternalOutputSchemaAnswer =
+  | { success: true; data: unknown }
+  | { success: false; message: string };
+
+type CheckExternalOutput = (value: unknown) => Promise<ExternalOutputSchemaAnswer>;
+
+const externalChecks = new WeakMap<object, CheckExternalOutput>();
+
+/**
+ * An `outputSchema` whose document goes to the model and whose check runs somewhere else.
+ *
+ * An error that `check` throws is not an answer, so it reaches the caller unchanged.
+ */
+export function createExternalOutputSchema(
+  document: JsonSchema,
+  check: CheckExternalOutput,
+): JsonSchema {
+  const schema = objectFreeze({ ...document }) as JsonSchema;
+  weakMapWrite(externalChecks, schema as object, check);
+  return schema;
+}
+
+function outputSchemaError(
+  agentId: string,
+  message: string,
+  rejection?: OutputSchemaRejection,
+): never {
+  const error = AGENT_ERROR.create({ detail: `Agent "${agentId}" ${message}` });
+  if (rejection) weakMapWrite(rejections, error, rejection);
+  throw error;
 }
 
 export function attachOutputSchemaParser<TResponse extends object>(
@@ -67,8 +123,10 @@ export function attachOutputSchemaParser<TResponse extends object>(
   outputSchema: ResolvedAgentOutputSchema | undefined,
 ): TResponse {
   if (!outputSchema) return response;
+  const parser = outputSchema.parseOutput.bind(outputSchema);
+  weakMapWrite(parserDeclarations, parser, outputSchema.declaration);
   Object.defineProperty(response, OUTPUT_SCHEMA_PARSER, {
-    value: outputSchema.parseOutput.bind(outputSchema),
+    value: parser,
     enumerable: false,
     configurable: false,
   });
@@ -81,6 +139,12 @@ export function getOutputSchemaParser(
   if (typeof response !== "object" || response === null) return undefined;
   const value = (response as OutputSchemaParserHost)[OUTPUT_SCHEMA_PARSER];
   return typeof value === "function" ? value as (text: string) => Promise<unknown> : undefined;
+}
+
+/** Whether the agent runtime checked `response` against exactly this declared schema. */
+export function isResponseCheckedBy(response: unknown, declaration: unknown): boolean {
+  const parser = getOutputSchemaParser(response);
+  return parser !== undefined && weakMapRead(parserDeclarations, parser) === declaration;
 }
 
 /** Retain schema validation when middleware adds response metadata. */
@@ -114,6 +178,7 @@ function parseOutputJson(text: string, agentId: string): unknown {
     outputSchemaError(
       agentId,
       `returned output that is not valid JSON for its outputSchema: ${getErrorMessage(error)}`,
+      "invalid-json",
     );
   }
 }
@@ -131,6 +196,26 @@ export function resolveAgentOutputSchema(
 ): ResolvedAgentOutputSchema | undefined {
   if (outputSchema === undefined || outputSchema === null) return undefined;
 
+  const checkExternal = typeof outputSchema === "object"
+    ? weakMapRead(externalChecks, outputSchema)
+    : undefined;
+  if (checkExternal) {
+    return {
+      declaration: outputSchema,
+      responseFormat: buildResponseFormat(outputSchema as JsonSchema),
+      enforcement: "enforced",
+      async parseOutput(text: string): Promise<unknown> {
+        const answer = await checkExternal(parseOutputJson(text, agentId));
+        if (answer.success) return answer.data;
+        outputSchemaError(
+          agentId,
+          `returned output that failed outputSchema validation: ${answer.message}`,
+          "mismatch",
+        );
+      },
+    };
+  }
+
   if (isContractSchema(outputSchema)) {
     const schema = outputSchema;
     const parse = schema.parse;
@@ -141,6 +226,7 @@ export function resolveAgentOutputSchema(
       outputSchemaError(agentId, `outputSchema conversion failed: ${getErrorMessage(error)}`);
     }
     return {
+      declaration: outputSchema,
       responseFormat: buildResponseFormat(jsonSchema),
       enforcement: "enforced",
       async parseOutput(text: string): Promise<unknown> {
@@ -151,6 +237,7 @@ export function resolveAgentOutputSchema(
           outputSchemaError(
             agentId,
             `returned output that failed outputSchema validation: ${getErrorMessage(error)}`,
+            "mismatch",
           );
         }
       },
@@ -174,6 +261,7 @@ export function resolveAgentOutputSchema(
       );
     }
     return {
+      declaration: outputSchema,
       responseFormat: buildResponseFormat(jsonSchema),
       enforcement: "enforced",
       async parseOutput(text: string): Promise<unknown> {
@@ -185,6 +273,7 @@ export function resolveAgentOutputSchema(
           `returned output that failed outputSchema validation: ${
             formatValidationIssues(result.errors)
           }`,
+          "mismatch",
         );
       },
     };
@@ -233,6 +322,20 @@ export function readStructuredAgentOutput(
   }
   const value = data ? data.value : object!.value;
   return { data: value, object: value };
+}
+
+const wholeStructuredOutputs = new WeakMap<object, true>();
+
+/** @internal Ask a durable run to store the structured value of `output` whole, not as an excerpt. */
+export function keepWholeStructuredOutput<T extends object>(output: T): T {
+  weakMapWrite(wholeStructuredOutputs, output, true);
+  return output;
+}
+
+/** @internal Whether {@link keepWholeStructuredOutput} marked `output`. */
+export function isWholeStructuredOutputKept(output: unknown): boolean {
+  return typeof output === "object" && output !== null &&
+    weakMapRead(wholeStructuredOutputs, output) === true;
 }
 
 /** Keep one canonical structured result on JSON wire boundaries; readers restore `object`. */

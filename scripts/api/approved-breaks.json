@@ -76,6 +76,21 @@
     }
   },
   {
+    "reason": "A workflow agent step can declare an optional outputSchema, so a reply that does not match fails that step. Steps without it behave as before. toolStep leaves the option out, because a tool has no reply to check.",
+    "migration": "None. Existing step, agentStep and toolStep calls need no changes.",
+    "compatible": true,
+    "breaks": [
+      "./workflow#StepOptions changed",
+      "./workflow#toolStep changed",
+      "src/workflow/types#StepNodeConfig changed"
+    ],
+    "digests": {
+      "./workflow#StepOptions changed": "3086d3c41bbb",
+      "./workflow#toolStep changed": "589937cae1d1",
+      "src/workflow/types#StepNodeConfig changed": "a2b0ea46f20b"
+    }
+  },
+  {
     "reason": "Keep discovery, Studio schemas and low-level reporting helpers out of the stable eval API.",
     "migration": "List definitions with veryfront eval --list. Use runEval for execution and report metadata, compareEvalModelReports for comparison data and summarizeEvalRecords for totals. Studio source documents and schema builders have no public replacement.",
     "breaks": [

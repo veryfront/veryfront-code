@@ -2,21 +2,17 @@ import { legacyCharges } from "#veryfront/testing/legacy-usage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { schemaToJsonSchema } from "#veryfront/schemas/index.ts";
-import { getEvalRunUsageSummarySchema } from "./studio.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { datasets, evalAgent, evalDataset, evalTool, metrics } from "veryfront/eval";
+import type { DiscoveredEval } from "./discovery.ts";
 import {
   createEvalSourceDocument,
-  datasets,
-  type DiscoveredEval,
-  evalAgent,
-  evalDataset,
   type EvalRun,
-  evalTool,
   getEvalRunSchema,
+  getEvalRunUsageSummarySchema,
   getEvalSourceDocumentSchema,
   getEvalSourcePatchSchema,
-  metrics,
-} from "veryfront/eval";
+} from "./studio.ts";
 
 describe("eval/studio", () => {
   it("preserves expected outcomes through source documents and patches", () => {

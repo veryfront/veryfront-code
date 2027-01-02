@@ -8,8 +8,8 @@
  * imported in the host realm on this path.
  *
  * It supports TSX/JSX pages, client pages included, Markdown and MDX pages with
- * the metadata they export, the layouts of either kind, the App Router's
- * `loading` and `error` components, the framework's React components,
+ * the metadata they export, the layouts of either kind, the Pages Router's App
+ * component, the App Router's `loading` and `error` components, the framework's React components,
  * `react-dom` and npm packages that need no React of their own. Anything else
  * is refused with a typed 503 naming the missing feature: a page is never
  * rendered on the host instead.
@@ -68,6 +68,10 @@ import {
 } from "./isolated-render-blockers/index.ts";
 import { loadProjectReact } from "../isolated-dependencies.ts";
 import { clientErrorBoundaryProps } from "../rsc/page-island.ts";
+import {
+  findAppComponent,
+  unsupportedAppComponent,
+} from "./isolated-render-blockers/app-component.ts";
 import { findAppRouterComponents } from "./isolated-app-router.ts";
 import { errorBoundaryRendered, isSSRControlOutcome, resolveSSRFailure } from "../ssr-outcome.ts";
 import type { SSROrchestrator, SSRRenderingResult } from "./ssr-orchestrator.ts";
@@ -326,11 +330,16 @@ export async function prepareIsolatedPageModules(
       givesWay: input.giveWay !== undefined || input.checkedSources !== undefined,
     },
   );
+  const appPath = await within(findAppComponent(input));
+  // A preview's file can change after the page was found to be supported.
+  const unsupportedApp = unsupportedAppComponent(appPath);
+  if (unsupportedApp !== undefined) throw isolatedRenderUnsupported(unsupportedApp);
   const prepare = input.prepareModule ?? ((modulePath, layoutPaths) =>
     prepareRenderModule({
       projectDir: input.projectDir,
       modulePath,
       layoutPaths,
+      appPath,
       adapter: input.adapter,
       config: input.config,
       dependencies: input.options.dependencyPinningDependencies,

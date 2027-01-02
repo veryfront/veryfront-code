@@ -14,7 +14,9 @@ loaded definition and `summarizeEvalRecords` to recalculate report totals.
 
 - Run `veryfront eval --list` to find eval IDs. In application code, import
   your definition directly and pass it to `runEval`.
-- Read the run ID, dataset metadata and schema version from the report.
+- Use `runEval` to generate the run ID and dataset metadata. If you call
+  `createEvalReport` directly, supply a unique string for `runId`. You can
+  omit `dataset`. Read the schema version from the report.
   Read provenance from `report.metadata?.provenance` when available.
   Use `compareEvalModelReports` for comparison data and format it yourself.
 - Edit definitions in Studio or in the source file. The Studio document
@@ -49,6 +51,19 @@ Affected exports
 - `./eval#getEvalStudioCapabilitySchema export-removed`
 - `./eval#getEvalTargetKindSchema export-removed`
 - `./eval#resolveEvalRunProvenance export-removed`
+
+### Added: Workflow agent steps accept an `outputSchema`
+
+`step()` and `agentStep()` accept an optional `outputSchema`. A reply that does
+not match fails that step, and the next step does not run. Existing workflows
+need no changes. See
+[Check an agent's reply](docs/guides/workflows.md#check-an-agents-reply).
+
+Affected exports
+
+- `./workflow#StepOptions changed` (new optional property)
+- `./workflow#toolStep changed` (the option is left out for tool steps)
+- `src/workflow/types#StepNodeConfig changed` (new optional property)
 
 ### Breaking: `veryfront/testing` exports only promised test helpers
 

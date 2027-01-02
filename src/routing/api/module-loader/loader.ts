@@ -309,6 +309,8 @@ export function prepareRenderModule(
   options: RenderModuleOptions & {
     /** The page's layouts, innermost first, bundled into the same graph. */
     layoutPaths?: readonly string[];
+    /** The project's App component, around the page and its layouts. */
+    appPath?: string;
     /** How the page's Markdown and MDX modules compile. */
     content?: ReadonlyMap<string, ContentCompileInput>;
     clientBoundaries?: boolean;
@@ -321,6 +323,7 @@ export function prepareRenderModule(
   for (const layoutPath of options.layoutPaths ?? []) {
     validateModulePath(layoutPath, options.projectDir);
   }
+  if (options.appPath !== undefined) validateModulePath(options.appPath, options.projectDir);
   const stylesheets: CSSImportReference[] = [];
   return prepareWorkerModule(options, "render", {
     background: options.background,
@@ -330,6 +333,7 @@ export function prepareRenderModule(
     onBuildTime: options.onBuildTime,
     onUnfinished: options.onUnfinished,
     renderLayoutPaths: options.layoutPaths ?? [],
+    renderAppPath: options.appPath,
     renderContent: options.content,
     renderStylesheets: stylesheets,
     renderSources: options.sources,
@@ -406,6 +410,7 @@ interface RenderBuildOptions {
   onBuildTime?: RenderModuleOptions["onBuildTime"];
   onUnfinished?: RenderModuleOptions["onUnfinished"];
   renderLayoutPaths?: readonly string[];
+  renderAppPath?: string;
   expectedSource?: string;
   renderContent?: ReadonlyMap<string, ContentCompileInput>;
   renderStylesheets?: CSSImportReference[];
@@ -2754,6 +2759,8 @@ function buildTranspiledModuleSourceUncached(options: {
    * module graph instead of the page alone (worker render modules only).
    */
   renderLayoutPaths?: readonly string[];
+  /** The App component around them. */
+  renderAppPath?: string;
   expectedSource?: string;
   /** How a worker render module's Markdown and MDX files compile. */
   renderContent?: ReadonlyMap<string, ContentCompileInput>;
@@ -2860,6 +2867,10 @@ function buildTranspiledModuleSourceUncached(options: {
         source = createIsolatedPageEntrySource(
           relativeImportSpecifier(resolvedPath, resolvedPath),
           renderLayoutPaths.map((layoutPath) => relativeImportSpecifier(resolvedPath, layoutPath)),
+          options.renderAppPath === undefined ? undefined : relativeImportSpecifier(
+            resolvedPath,
+            pathHelper.resolve(options.renderAppPath),
+          ),
         );
       } else if (moduleSource && inertComponentImports) {
         // Tree shaking happens after the bundler follows relative UI imports.
@@ -3701,6 +3712,7 @@ function reusedBuildScope(options: TranspiledModuleOptions, isPage: boolean): st
     options.renderReactVersion ?? "built-in-react",
     options.acceptVariableKeys === true ? "variable-keys" : "checked-keys",
     frameKeyParts((options.renderLayoutPaths ?? []).map((path) => pathHelper.resolve(path))),
+    options.renderAppPath === undefined ? "no-app" : pathHelper.resolve(options.renderAppPath),
     contentKey,
     // A request must not get the failure of a build that reads less.
     ...(options.background && !isPage ? ["background"] : []),

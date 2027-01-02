@@ -4,7 +4,8 @@
  * Resolves an environment ID to a dedicated server origin. Control-plane
  * failures use the shared pool by default. With `requireAssignment`, no
  * assignment is distinguished from an unavailable or unknown one, which is
- * refused. `cacheAssignments` also caches those answers and keeps the last
+ * refused. With `cacheAssignments`, an environment whose first server has never
+ * run still uses the shared pool. `cacheAssignments` also caches those answers and keeps the last
  * confirmed one for use while lookups fail.
  */
 
@@ -52,6 +53,8 @@ interface CacheEntry {
   /** True when a server is assigned but must not be used now. */
   readonly refused: boolean;
   readonly expiresAt: number;
+  /** How long this answer is used before the next lookup. */
+  readonly ttlMs: number;
   /** Until when this answer may be used after a failed lookup. */
   readonly reusableUntil: number;
 }
@@ -269,7 +272,11 @@ function parseTargetUrl(value: unknown): LookupResult {
     : { targetUrl: null, assignedNotRunning: true };
 }
 
-function parseResponse(value: unknown, requireAssignment: boolean): LookupResult {
+function parseResponse(
+  value: unknown,
+  requireAssignment: boolean,
+  cacheAssignments: boolean,
+): LookupResult {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new TypeError("Dedicated server API returned an invalid response");
   }
@@ -284,6 +291,11 @@ function parseResponse(value: unknown, requireAssignment: boolean): LookupResult
     const assignment = ownDataValue(descriptors, "assignment");
     if (assignment === "none" && server === null) {
       return { targetUrl: null, assignedNotRunning: false };
+    }
+    // The environment's first server has never run, so the shared pool still
+    // serves it. Strict routing has no such grace period and refuses.
+    if (cacheAssignments && assignment === "starting" && server === null) {
+      return { targetUrl: null, assignedNotRunning: true };
     }
     if (assignment === "unavailable") throw new DedicatedServerLookupUnavailable();
     if (assignment !== "running" || server === null) {
@@ -677,7 +689,7 @@ export class ServerResolver {
         MAX_RESPONSE_BYTES,
         controller.signal,
       );
-      return parseResponse(body, this.requireAssignment);
+      return parseResponse(body, this.requireAssignment, this.cacheAssignments);
     } catch (error) {
       if (controller.signal.aborted) throw abortReason(controller.signal);
       // The API answered in full, but not with an assignment this proxy can
@@ -734,13 +746,14 @@ export class ServerResolver {
   }
 
   /**
-   * Serve the last confirmed assignment for another cache period, so a slow
-   * failing lookup does not delay every request.
+   * Serve the last confirmed assignment for another period of its own length, so
+   * a slow failing lookup does not delay every request. A server that is about
+   * to start is looked up again just as soon as before the failure.
    */
   private postponeLookup(environmentId: string): void {
     const known = this.cache.get(environmentId);
     if (!known) return;
-    const expiresAt = Math.min(this.readClock() + this.cacheTtlMs, known.reusableUntil);
+    const expiresAt = Math.min(this.readClock() + known.ttlMs, known.reusableUntil);
     this.cache.set(environmentId, Object.freeze({ ...known, expiresAt }));
   }
 
@@ -772,6 +785,7 @@ export class ServerResolver {
         targetUrl,
         refused,
         expiresAt,
+        ttlMs,
         reusableUntil,
       }),
     );

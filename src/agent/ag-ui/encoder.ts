@@ -1029,6 +1029,14 @@ function readMessageFinishObjectObservation(input: unknown): MessageFinishObject
   }
 }
 
+/**
+ * @internal Whether a stored structured result is an excerpt that
+ * {@link createMessageFinishObjectObservation} made. Authored data can have the same shape.
+ */
+export function isPartialStructuredOutput(object: unknown): boolean {
+  return readMessageFinishObjectObservation(object) !== null;
+}
+
 /** @internal Snapshot a structured agent result for durable run output. */
 export function createMessageFinishObjectObservation(
   object: unknown,

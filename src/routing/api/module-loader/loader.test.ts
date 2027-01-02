@@ -1429,6 +1429,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
           background?: boolean;
           config?: VeryfrontConfig;
           nodePositions?: boolean;
+          appPath?: string;
         } = {},
       ) =>
         prepareRenderModule({
@@ -1437,6 +1438,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
           adapter: counted,
           config: more.config,
           layoutPaths,
+          appPath: more.appPath,
           background: more.background,
           nodePositions: more.nodePositions,
           content: new Map([[modulePath, { frontmatter, studioEmbed: more.studioEmbed }]]),
@@ -1455,6 +1457,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       // Each of these can compile or compose to something else.
       const changed: Parameters<typeof prepare>[] = [
         [[layout], { title: "one", day }, { nodePositions: true }],
+        [[layout], { title: "one", day }, { appPath: other }],
         [[layout], { title: "two", day }],
         [[layout], { title: "one", day, hidden: undefined }],
         [[layout], { title: "one", day: new Date(1) }],

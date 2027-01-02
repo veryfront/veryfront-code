@@ -35,6 +35,7 @@ const getInputSchema = defineSchema((v) =>
 );
 const getOutputSchema = defineSchema((v) => v.object({ total: v.number(), answer: v.string() }));
 const getAnswerSchema = defineSchema((v) => v.object({ choice: v.string().min(2) }));
+const getAskSchema = defineSchema((v) => v.object({ answer: v.string() }));
 const getNestedInputSchema = defineSchema((v) => v.object({ value: v.string() }));
 const getNestedOutputSchema = defineSchema((v) => v.object({ value: v.string() }));
 const getAnySchema = defineSchema((v) => v.object({}).passthrough());
@@ -75,7 +76,7 @@ function recordingAgent(record: RecordProjectCall, name: string): Agent {
     generate: ({ input, context, signal }: AgentGenerateInput): Promise<AgentResponse> => {
       record(name, [input, context, { abortable: signal instanceof AbortSignal }]);
       return Promise.resolve({
-        text: `answered ${String(input)}`,
+        text: JSON.stringify({ answer: String(input) }),
         messages: [],
         toolCalls: [],
         status: "completed",
@@ -163,6 +164,7 @@ export function everyCallbackWorkflow(record: RecordProjectCall): WorkflowDefini
       step("ask", {
         agent: recordingAgent(record, "ask.agent"),
         input: "question",
+        outputSchema: recordingSchema(record, "ask.outputSchema", getAskSchema()),
         checkpoint: false,
       }),
       parallel("together", [

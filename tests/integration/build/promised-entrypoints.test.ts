@@ -123,10 +123,21 @@ const UNPROMISED: Record<string, readonly string[]> = {
 
 describe("entry points that export only promised names", () => {
   it("veryfront/eval supports checking definitions and summarizing saved records", async () => {
-    const { isEvalDefinition, summarizeEvalRecords } = await import(
-      new URL(exports["./eval"], root).href
-    );
+    const { datasets, evalDataset, isEvalDefinition, metrics, runEval, summarizeEvalRecords } =
+      await import(
+        new URL(exports["./eval"], root).href
+      );
+    const definition = evalDataset({
+      id: "eval:answers",
+      dataset: datasets.inline([{ id: "a", input: "yes" }, { id: "b", input: "no" }]),
+      metrics: [metrics.answer.contains({ text: "yes" }).gate()],
+    });
+    assertEquals(isEvalDefinition(definition), true);
     assertEquals(isEvalDefinition(null), false);
+    const report = await runEval(definition, { adapters: {} });
+    const summary = summarizeEvalRecords(report.records);
+    assertEquals(summary.passed, 1);
+    assertEquals(summary.failed, 1);
     assertEquals(summarizeEvalRecords([]).records, 0);
   });
 
