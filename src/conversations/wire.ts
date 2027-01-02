@@ -180,6 +180,7 @@ export function toListConversationsQuery(
     participant_ids: params.participantIds?.length ? params.participantIds.join(",") : undefined,
     agent_id: params.agentId,
     user_id: params.userId,
+    app_user_id: params.appUserId,
     search: params.search,
     sort_by: params.sortBy,
     sort_order: params.sortOrder,

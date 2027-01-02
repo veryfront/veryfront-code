@@ -85,7 +85,7 @@ export function isDevApprovalGateInstalled(): boolean {
  */
 export function devApprovalGateFor(
   request: Request,
-  run: { runId: string; threadId?: string },
+  run: { runId: string; threadId?: string; signal?: AbortSignal },
 ): ToolApprovalGate | undefined {
   // A project chat route sees a detached copy of the request, so the verdict taken on the
   // transport request at the detach boundary counts too.
@@ -97,7 +97,8 @@ export function devApprovalGateFor(
     ? run.threadId.toLowerCase()
     : crypto.randomUUID();
   // A call waits only as long as the chat request: when the developer stops the chat, it is withdrawn.
-  const chatSignal = request.signal;
+  // The run of a saved chat outlives the request and brings its own signal.
+  const chatSignal = run.signal ?? request.signal;
   return (toolRequest, signal) => {
     // The dev server stopped after this run took the gate: nobody can answer any more.
     if (installed !== pending) return Promise.resolve({ approved: false, outcome: "withdrawn" });

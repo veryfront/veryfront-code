@@ -24,10 +24,14 @@ function describe(error: unknown): string {
   }
 }
 
-/** Create the recording for a run, or one that records nothing when the run has no mirror. */
+/**
+ * Create the recording for a run, or one that records nothing when the run has no mirror.
+ * `onLost` runs once the run takes no more events, for example because another server stopped it.
+ */
 export function createAgUiRunEventRecording(
   runId: string,
   createMirror: (() => ConversationRunChunkMirror) | undefined,
+  onLost?: () => void,
 ): AgUiRunEventRecording {
   let mirror: ConversationRunChunkMirror | undefined;
   let failed = false;
@@ -38,6 +42,7 @@ export function createAgUiRunEventRecording(
       runId,
       error: describe(error),
     });
+    onLost?.();
   };
   try {
     mirror = createMirror?.();
@@ -51,7 +56,13 @@ export function createAgUiRunEventRecording(
     record(chunk) {
       if (!mirror || failed) return;
       const target = mirror;
-      tail = tail.then(() => failed ? undefined : target.handleChunk(chunk)).catch(fail);
+      tail = tail.then(async () => {
+        if (failed) return;
+        await target.handleChunk(chunk);
+        if (!onLost) return;
+        const { disabled, disableReason } = target.getSnapshot();
+        if (disabled) fail(new Error(disableReason ?? "the run takes no more events"));
+      }).catch(fail);
     },
     settle() {
       settled ??= (async () => {

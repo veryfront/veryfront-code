@@ -282,6 +282,35 @@ function fixture(
 }
 
 describe("connected local execution", () => {
+  it("answers a message of a saved chat without storing it again", async () => {
+    const f = fixture({ requireExactClaim: false });
+    const stored = { conversationId: "conversation-0", messageId: "stored-message" };
+    const run = await f.runtime.admit({
+      agentId: "assistant",
+      threadId: stored.conversationId,
+      messages: [{ role: "user", parts: [{ type: "text", text: "hello" }] }],
+      signal: new AbortController().signal,
+      stored,
+    });
+    try {
+      assertEquals(f.requests.map(({ path }) => path), ["/runs"]);
+      const [{ body }] = f.requests as [typeof f.requests[number]];
+      assertEquals(body.conversation_id, stored.conversationId);
+      assertEquals(
+        (body.config as { agent_admission: Record<string, unknown> }).agent_admission
+          .input_message_id,
+        stored.messageId,
+      );
+      await f.runtime.stopRun("another-run");
+      assertEquals(f.completed, []);
+      await f.runtime.stopRun(run.runId);
+      assertEquals(f.completed, ["cancelled"]);
+      assertEquals(run.signal.aborted, true);
+    } finally {
+      await f.runtime.dispose();
+    }
+  });
+
   it("uses the private claim helper only for framework requests of this run", async () => {
     const f = fixture({
       trustedClaim: true,

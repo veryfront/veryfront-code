@@ -118,6 +118,30 @@ describe("host application inference admission", () => {
       undefined,
     );
   });
+  it("keeps admitting the agents of a saved reply after the browser leaves", async () => {
+    const browser = new AbortController();
+    const admit = createHostApplicationInferenceAdmission(
+      new Request("https://synthetic.example.test/api/ag-ui", { signal: browser.signal }),
+      { ...context(), proxyToken: "synthetic-project-token" },
+      {
+        getHostEnv: hostEnv(HOST_ENV),
+        createOriginBoundFetch: () => async (input, init) => {
+          init?.signal?.throwIfAborted();
+          const body = await readJsonBody(new Request(input, init));
+          return Response.json({
+            ...encryptedAdmission(body),
+            encryptedRunEventToken: sealedRunEventToken(body, "run_event"),
+          });
+        },
+      },
+    )!;
+    await admit("assistant");
+    browser.abort();
+    await assertRejects(() => admit("assistant"));
+    await admit("assistant", { appUserId: "ada", conversationId: RUN_ID, messageId: RUN_ID });
+    assertEquals((await admit("helper")).runId, RUN_ID);
+  });
+
   it("fails closed when host admission credentials are missing", async () => {
     const admit = createHostApplicationInferenceAdmission(
       new Request("https://synthetic.example.test/api/ag-ui"),

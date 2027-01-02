@@ -649,6 +649,8 @@ export interface WorkerAgentHandoffResponse {
   context?: Record<string, unknown>;
   /** What the route's `beforeStream` returned in the worker. The host checks it. */
   beforeStream?: unknown;
+  /** The route saves its chats, which the host does. */
+  durable?: true;
 }
 
 /** Maximum UTF-16 code units in a handed-off agent id. */

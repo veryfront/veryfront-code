@@ -115,6 +115,25 @@ describe("dev tool approval gate", () => {
     assertEquals(devApprovalGateFor(after, { runId: "run-1" }), undefined);
   });
 
+  it("keeps a call of a saved chat waiting after its request ends", async () => {
+    dispose = installDevApprovalGate();
+    const browser = new AbortController();
+    const run = new AbortController();
+    const gate = devApprovalGateFor(chatRequest("127.0.0.1", { signal: browser.signal }), {
+      runId: "run-1",
+      threadId: THREAD,
+      signal: run.signal,
+    });
+    assertExists(gate);
+    let settled = false;
+    const decision = gate(call([])).finally(() => settled = true);
+    browser.abort();
+    await settle();
+    assertEquals(settled, false);
+    run.abort();
+    assertEquals((await decision).outcome, "withdrawn");
+  });
+
   it("waits for the developer's answer and announces the call as an approval card with a decision url", async () => {
     dispose = installDevApprovalGate();
     const gate = devApprovalGateFor(chatRequest("127.0.0.1"), { runId: "run-1", threadId: THREAD });

@@ -362,6 +362,56 @@ disconnects before the stream finishes. A rejected callback is caught and logged
 rather than rethrown. For `createAgUiRuntimeHandler`, the same finalized
 `messages` (and full `response`) arrive on the `onFinish` lifecycle context.
 
+### Saving chats on the server
+
+Set `durable` to save the chats of a route and to finish each reply even when the browser leaves.
+Export the same handler for all three methods:
+
+```ts title="app/api/ag-ui/route.ts"
+import { createAgUiHandler } from "veryfront/agent";
+
+const chat = createAgUiHandler("assistant", { durable: true });
+
+export const POST = chat;
+export const GET = chat;
+export const DELETE = chat;
+```
+
+This works in a production deployment on Veryfront Cloud, and in `veryfront dev` with a linked
+project. In `veryfront dev`, your agent runs on your computer, and the chats and runs appear in
+Studio. Those chats do not move to the deployed app. Any other server answers HTTP 501 and does not
+run the agent.
+
+Name the agent by its ID, as above. A deployed app cannot save the chats of an agent object that the
+route creates. A reply of a deployed app can take up to five minutes.
+
+The server takes only the new user message from a request and reads the earlier messages from the
+saved chat. Give each chat its own `threadId`:
+
+```tsx
+const chat = useChat({ body: { threadId } });
+```
+
+`useChat` does not load saved messages yet. Read them from the route:
+
+| Request             | Answer                                                                       |
+| ------------------- | ---------------------------------------------------------------------------- |
+| `GET`               | The chats. Continue a long list with `cursor`.                               |
+| `GET ?threadId=`    | One chat with its messages, and `activeRunId` while a reply runs.            |
+| `GET ?runId=`       | The events of a reply from its start, or after the event in `Last-Event-ID`. |
+| `DELETE ?runId=`    | Stops a reply. Closing the page does not stop it.                            |
+| `DELETE ?threadId=` | Stops the reply and deletes the chat.                                        |
+
+These requests use the `threadId` from the list, which Veryfront creates. A `POST` also accepts the
+ID that your page chose. A chat answers one message at a time. A `POST` during a reply gets HTTP
+409 with the `runId` of that reply.
+
+Each signed-in user of your app can reach only their own chats. Without a sign-in, a random
+cookie gives each browser its own chats. They are lost when the visitor deletes the cookie.
+
+`durable` cannot be combined with `beforeStream` or with tools from the browser. If you wrap the
+handler, pass it both arguments of your route, because the second one carries the signed-in user.
+
 ### Client-side consumption
 
 The `useChat` hook handles the streaming protocol automatically:

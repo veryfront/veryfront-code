@@ -41,6 +41,8 @@ export interface HostAgentHandoff {
   readonly context?: Record<string, unknown>;
   /** What the route's `beforeStream` returned, when it has one. */
   readonly beforeStream?: HostAgentBeforeStream;
+  /** The route saves its chats, which the host does. */
+  readonly durable?: true;
 }
 
 let handoffEnabled = false;
@@ -70,6 +72,7 @@ export function createHostAgentHandoffResponse(handoff: HostAgentHandoff): Respo
       request: handoff.request,
       ...(handoff.context === undefined ? {} : { context: handoff.context }),
       ...(handoff.beforeStream === undefined ? {} : { beforeStream: handoff.beforeStream }),
+      ...(handoff.durable ? { durable: true as const } : {}),
     }),
   ]);
   return response;
