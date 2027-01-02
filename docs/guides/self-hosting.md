@@ -104,9 +104,15 @@ to `WORKER_STREAM_CANCEL_GRACE_MS` to finish cleanup before the worker stops.
 
 An agent run fails with an error that names the setting when the agent,
 one of its tools or an agent it delegates to
-uses something the worker cannot provide yet: agent hooks and middleware,
-`mcpServers`, `memory`, `sandbox`, `outputSchema`, a tool `approval` function or
-delegated integration tools.
+uses something the worker cannot provide yet: agent hooks and middleware, a
+server in `mcpServers`, `sandbox`, `outputSchema`, a tool `approval` function or
+delegated integration tools. An empty `mcpServers` list works and turns the
+default Veryfront API tools off.
+
+`memory`, `edge`, `projectContext` and `environmentContext` work when their
+values are valid plain data. The run fails with the same error for any other
+value, such as an unknown `memory` type.
+
 If an agent names an unknown tool, check the server log for the available tool
 names. Visitors receive a general configuration error in the AG-UI stream.
 

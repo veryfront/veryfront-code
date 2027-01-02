@@ -313,13 +313,15 @@ reply.
   `retry`. A reply cached for another schema does not replace a new model call.
   Reuse the same schema declaration to reuse its cached replies. If you wrap
   `cacheMiddleware`, pass the original middleware context so it can identify the schema.
-- When a run resumes, a finished step keeps its checked value. Veryfront does not
-  ask the agent or run the schema again. Return plain JSON from the schema, as for
-  any step output.
+- Whether you set `outputSchema` on the step or on the agent, a finished step
+  keeps its checked value when a run resumes. Veryfront does not ask the agent or
+  run the schema again. Return plain JSON from the schema, as for any step output.
 - If the run stopped after the agent finished but before the step was saved,
   Veryfront reads the value from the agent's own run. The step then fails, and you
   start a new run, when the value is not plain JSON, is over 1 MiB together with the
   reply text, or has exactly the fields `captureStatus`, `reasons` and `value`.
+  If an older run stored only an excerpt, the step also fails. The error names
+  the step and explains why you need to start a new run.
 
 Veryfront checks the reply after the agent's tools have run, so a failed step does
 not undo what they did. Veryfront does not ask the agent again unless you set

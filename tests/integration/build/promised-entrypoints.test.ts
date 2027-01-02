@@ -9,6 +9,25 @@ const { entries } = JSON.parse(
 
 /** Helpers that the package does not promise, and that hosted projects can still import. */
 const UNPROMISED: Record<string, readonly string[]> = {
+  eval: [
+    "EVAL_REPORT_SCHEMA_VERSION",
+    "createEvalDatasetMetadata",
+    "createEvalModelComparisonMarkdown",
+    "createEvalRunId",
+    "createEvalRunProvenance",
+    "createEvalSourceDocument",
+    "deriveEvalId",
+    "discoverEvals",
+    "findEvalById",
+    "getEvalEditableFieldSchema",
+    "getEvalRunSchema",
+    "getEvalSourceDocumentSchema",
+    "getEvalSourcePatchSchema",
+    "getEvalSourceReferenceSchema",
+    "getEvalStudioCapabilitySchema",
+    "getEvalTargetKindSchema",
+    "resolveEvalRunProvenance",
+  ],
   integrations: [
     "createIntegrationErrorContext",
     "EnvVarSchema",
@@ -103,6 +122,25 @@ const UNPROMISED: Record<string, readonly string[]> = {
 };
 
 describe("entry points that export only promised names", () => {
+  it("veryfront/eval supports checking definitions and summarizing saved records", async () => {
+    const { datasets, evalDataset, isEvalDefinition, metrics, runEval, summarizeEvalRecords } =
+      await import(
+        new URL(exports["./eval"], root).href
+      );
+    const definition = evalDataset({
+      id: "eval:answers",
+      dataset: datasets.inline([{ id: "a", input: "yes" }, { id: "b", input: "no" }]),
+      metrics: [metrics.answer.contains({ text: "yes" }).gate()],
+    });
+    assertEquals(isEvalDefinition(definition), true);
+    assertEquals(isEvalDefinition(null), false);
+    const report = await runEval(definition, { adapters: {} });
+    const summary = summarizeEvalRecords(report.records);
+    assertEquals(summary.passed, 1);
+    assertEquals(summary.failed, 1);
+    assertEquals(summarizeEvalRecords([]).records, 0);
+  });
+
   for (const [name, unpromised] of Object.entries(UNPROMISED)) {
     it(`veryfront/${name} keeps its helpers out of the package`, async () => {
       assertEquals(entries[`./${name}`], { status: "stable" });

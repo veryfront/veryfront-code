@@ -370,6 +370,31 @@ describe("a workflow agent step with an outputSchema", () => {
     assertEquals(outcome.nodeStates.write?.output, write.output);
   });
 
+  it("refuses an older excerpt from an agent with its own outputSchema", async () => {
+    const { agent, model } = writer([{ text: MATCHING }], { outputSchema: getReportSchema() });
+    const data = {
+      captureStatus: "partial",
+      reasons: ["array_truncated"],
+      value: { included: [12137, "[truncated 89900 items]"] },
+    };
+    const replay = (output: unknown): StepExecutorConfig => ({
+      agentRegistry: { get: () => agent },
+      runAgentNode: () => Promise.resolve({ success: true, output, executionTime: 0 }),
+    });
+    for (const target of [agent, agent.id]) {
+      const node = step("write", { agent: target });
+      const result = await run(node, replay({ text: MATCHING, data, object: data }));
+      assertEquals([result.success, result.output], [false, undefined]);
+      assertStringIncludes(
+        result.error ?? "",
+        'The agent of step "write" finished before this run resumed, but the value its outputSchema accepted was not stored in full',
+      );
+      const whole = { text: MATCHING, data: { included: [12137, 12136] } };
+      assertEquals((await run(node, replay(whole))).output, whole);
+    }
+    assertEquals(model.callCount, 0);
+  });
+
   it("does not complete from a stored result without a value", async () => {
     const node = (outputSchema?: AgentOutputSchema) =>
       step("write", { agent: writer([{ text: MATCHING }]).agent, outputSchema });

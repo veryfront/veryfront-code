@@ -272,7 +272,7 @@ export function createLifecycleAgUiAdapter(input: {
             event: "ToolCallResult",
             payload: {
               toolCallId: event.toolCallId,
-              content: { error: "Tool input was rejected before handoff" },
+              content: { error: event.errorText ?? "Tool input was rejected before handoff" },
               isError: true,
             },
           },

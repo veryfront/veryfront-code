@@ -1,5 +1,4 @@
 import { parseExecutorDataEvent } from "./streaming/executor-data-schema.ts";
-import { readStructuredAgentOutput } from "./output-schema.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assert,
@@ -29,6 +28,7 @@ import {
   bindOutputSchemaCacheKey,
   createExternalOutputSchema,
   outputSchemaCacheKey,
+  readStructuredAgentOutput,
   resolveAgentOutputSchema,
 } from "./output-schema.ts";
 import { UncompilableOutputSchemaValidationError } from "#veryfront/schemas/validation-errors.ts";

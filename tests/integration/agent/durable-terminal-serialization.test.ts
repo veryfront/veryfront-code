@@ -1,5 +1,9 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { finalizeConversationAgentRun } from "#veryfront/agent/conversation/durable.ts";
+import {
+  JSON_VALUE_MAX_DEPTH,
+  JSON_VALUE_MAX_SERIALIZED_BYTES,
+} from "#veryfront/schemas/json-value.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { observeFetchRequestInit } from "#veryfront/testing/mock-fetch.ts";
@@ -52,6 +56,27 @@ describe("durable terminal serialization", () => {
     }
     return JSON.parse(String(body));
   }
+
+  it("preserves nested output at and beyond the step depth limit", async () => {
+    for (const depth of [JSON_VALUE_MAX_DEPTH, JSON_VALUE_MAX_DEPTH * 2]) {
+      let output: unknown = "leaf";
+      for (let i = 0; i < depth; i++) output = { child: output };
+      assertEquals(await finalize(output), { status: "completed", output });
+    }
+  });
+
+  it("keeps the terminal envelope outside the project output byte limit", async () => {
+    const output = "x".repeat(JSON_VALUE_MAX_SERIALIZED_BYTES - 2);
+    assertEquals(await finalize(output), { status: "completed", output });
+  });
+
+  it("omits unset fields on completed chat tool parts", async () => {
+    const part = { type: "tool-result", output: "done", errorText: undefined };
+    assertEquals(await finalize({ parts: [part] }), {
+      status: "completed",
+      output: { parts: [{ type: "tool-result", output: "done" }] },
+    });
+  });
 
   it("sends large terminal arrays without truncating them", async () => {
     const output = { included: Array(120_000).fill(1) };

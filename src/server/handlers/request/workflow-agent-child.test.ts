@@ -510,14 +510,22 @@ describe("workflow agent child protocol", () => {
   }
 
   for (
-    const { reply, matches, items, resumes } of [
+    const { reply, matches, items, resumes, onAgent } of [
       { reply: "matches", matches: true, items: 300, resumes: true },
       { reply: "is too large to store", matches: true, items: 90_000, resumes: false },
       { reply: "does not match", matches: false, items: 0, resumes: false },
+      { reply: "matches", matches: true, items: 300, resumes: true, onAgent: true },
+      {
+        reply: "is too large to store",
+        matches: true,
+        items: 90_000,
+        resumes: false,
+        onAgent: true,
+      },
     ]
   ) {
     it(
-      `checks a step's outputSchema in the child run when the reply ${reply}`,
+      `checks the ${onAgent ? "agent" : "step"}'s outputSchema when the reply ${reply}`,
       async () => {
         const value = { included: Array.from({ length: items }, (_, index) => 120_000 + index) };
         // Gives another value each time it runs, like a schema that adds a time or an id.
@@ -526,6 +534,10 @@ describe("workflow agent child protocol", () => {
         const model = Object.assign(scriptedModel([{ text }], { only: "generate" }), {
           runtimeCapabilities: { structuredOutput: true },
         });
+        const outputSchema = defineSchema((v) =>
+          v.object({ included: v.array(v.number()) })
+            .transform((report) => ({ ...report, check: ++checks }))
+        )();
         const consumed: unknown[] = [];
         const nodes: WorkflowNode[] = [
           step("research", {
@@ -534,13 +546,11 @@ describe("workflow agent child protocol", () => {
               model: "test/workflow",
               system: "List the numbers",
               skills: false,
+              outputSchema: onAgent ? outputSchema : undefined,
               resolveModelTransport: () => ({ model }),
             }),
             input: "List",
-            outputSchema: defineSchema((v) =>
-              v.object({ included: v.array(v.number()) })
-                .transform((report) => ({ ...report, check: ++checks }))
-            )(),
+            outputSchema: onAgent ? undefined : outputSchema,
           }),
           {
             ...step("consume", {
@@ -666,6 +676,94 @@ describe("workflow agent child protocol", () => {
       },
     );
   }
+
+  it("replays a text-only result when an agent with an outputSchema reaches its step limit", async () => {
+    const text = "Partial prose";
+    let lookups = 0;
+    const model = Object.assign(
+      scriptedModel([{
+        content: [{ type: "text", text }, {
+          type: "tool-call",
+          toolCallId: "lookup-call",
+          toolName: "stepLimitLookup",
+          input: "{}",
+        }],
+        finishReason: "tool-calls",
+      }], { only: "generate" }),
+      { runtimeCapabilities: { structuredOutput: true } },
+    );
+    const node = step("research", {
+      agent: agent({
+        id: "coordinator",
+        model: "test/workflow",
+        system: "Look up a fact",
+        skills: false,
+        maxSteps: 1,
+        outputSchema: defineSchema((v) => v.object({ fact: v.string() }))(),
+        resolveModelTransport: () => ({ model }),
+        tools: {
+          stepLimitLookup: tool({
+            id: "stepLimitLookup",
+            description: "Look up a fact",
+            inputSchema: defineSchema((v) => v.object({}))(),
+            execute: () => {
+              lookups++;
+              return "found";
+            },
+          }),
+        },
+      }),
+      input: "Find a fact",
+    });
+    let terminal: Record<string, unknown> | undefined;
+    let cursor = 0;
+    const send: typeof fetch = (url, init) => {
+      const path = new URL(String(url)).pathname;
+      const body = requestJsonBody(init);
+      if (path === `/runs/${parentId}/events`) return Promise.resolve(json({}));
+      if (path === "/runs") {
+        return Promise.resolve(
+          terminal
+            ? admission(
+              "completed",
+              { text: terminal.final_text },
+              childId,
+              "run_child",
+              parentId,
+              "text-data-v1",
+            )
+            : admission(),
+        );
+      }
+      if (path.endsWith("/events")) {
+        cursor += body.events.length;
+        return Promise.resolve(json({
+          run_id: childId,
+          latest_event_id: cursor,
+          latest_external_event_sequence: cursor,
+          appended_count: body.events.length,
+        }));
+      }
+      terminal = body;
+      return Promise.resolve(json({ id: childId, status: body.status }));
+    };
+    const execute = () =>
+      new StepExecutor({ runAgentNode: runner(send) }).execute(
+        node,
+        { input: {} },
+        undefined,
+        "run_parent",
+      );
+
+    const fresh = await execute();
+    assertEquals(fresh.success, true, fresh.error);
+    assertEquals(terminal, { status: "completed", final_text: text });
+
+    const resumed = await execute();
+    assertEquals(resumed.success, true, resumed.error);
+    assertEquals(resumed.output, { text, status: "completed" });
+    assertEquals([model.callCount, lookups], [1, 1]);
+  });
 
   it("keeps repeated local agent nodes distinct across composite owners and loop iterations with stable replay", async () => {
     const model = scriptedModel([

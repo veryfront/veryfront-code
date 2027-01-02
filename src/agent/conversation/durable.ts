@@ -1685,6 +1685,9 @@ export class ControlPlaneResponseError extends VeryfrontError {
   }
 }
 
+// Each output node consumes at least one byte. Allow the envelope, status and final text too.
+const TERMINAL_BODY_MAX_NODES = JSON_VALUE_MAX_SERIALIZED_BYTES + 3;
+
 async function controlPlaneJson<T>(input: {
   authToken: string;
   url: string;
@@ -1712,10 +1715,15 @@ async function controlPlaneJson<T>(input: {
         "Content-Type": "application/json",
         ...input.headers,
       },
-      // Each output value consumes at least one byte, including the brackets of empty arrays.
       ...(input.body !== undefined
         ? {
-          body: privateJsonStringify(input.body, null, undefined, JSON_VALUE_MAX_SERIALIZED_BYTES),
+          body: privateJsonStringify(
+            input.body,
+            null,
+            undefined,
+            TERMINAL_BODY_MAX_NODES,
+            TERMINAL_BODY_MAX_NODES,
+          ),
         }
         : {}),
       signal: timedAbort.signal,

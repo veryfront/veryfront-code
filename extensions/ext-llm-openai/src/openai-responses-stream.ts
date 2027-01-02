@@ -171,15 +171,17 @@ function mergeOpenAIResponsesUsage(
   return merged && Object.keys(merged).length > 0 ? merged : undefined;
 }
 
-function assertFunctionCallInput(
+function readFunctionCallInput(
   state: OpenAIResponsesStreamFunctionCallState,
   context: OpenAIResponsesStreamContext,
-): string {
+  status: unknown,
+): string | undefined {
   const argumentsText = joinOpenAIStreamToolArguments(state.argumentChunks);
-  if (!state.toolCallId || !state.name || !argumentsText) {
+  if (!state.toolCallId || !state.name || (!argumentsText && status === "incomplete")) {
     throw invalidOpenAIResponsesStream(context, "function call was incomplete");
   }
   if (!isJsonObjectText(argumentsText)) {
+    if (status !== "incomplete") return undefined;
     throw invalidOpenAIResponsesStream(
       context,
       "function call arguments were not valid JSON object text",
@@ -303,6 +305,7 @@ export async function* streamOpenAIResponsesParts(
   let finishReason: string | { unified: string; raw: string } | null = null;
   let usage: RuntimeUsage | undefined;
   let reasoningCounter = 0;
+  let sawInvalidArguments = false;
   let sawTerminalEvent = false;
   let sawFailedTerminalEvent = false;
   let sawDone = false;
@@ -1613,7 +1616,26 @@ export async function* streamOpenAIResponsesParts(
           appendFunctionCallArgument(state, item.arguments);
         }
         state.argumentsDone = true;
-        const input = assertFunctionCallInput(state, context);
+        const input = readFunctionCallInput(state, context, item.status);
+        if (input === undefined) {
+          // Keep the call ID for replay, but never dispatch a substitute input.
+          sawInvalidArguments = true;
+          retainCompletedOutputItem(outputItem, { ...item, arguments: "{}" });
+          functionCalls.delete(itemId);
+          outputItems.delete(itemId);
+          yield {
+            type: "tool-result",
+            toolCallId: state.toolCallId,
+            toolName: state.name,
+            providerExecuted: false,
+            result: {
+              type: "invalid-tool-input",
+              error: "Invalid tool arguments. Retry the call with a valid JSON object.",
+            },
+            isError: true,
+          };
+          return;
+        }
         if (!state.emittedStart) {
           yield {
             type: "tool-input-start",
@@ -1779,6 +1801,10 @@ export async function* streamOpenAIResponsesParts(
         responseRecord.status,
         responseRecord.incomplete_details,
       );
+      // A local error result needs a model turn even when no executable call remains.
+      if (sawInvalidArguments && type === "response.completed") {
+        finishReason = { unified: "tool-calls", raw: "completed" };
+      }
       usage = mergeOpenAIResponsesUsage(usage, record);
       sawTerminalEvent = true;
       sawFailedTerminalEvent = type === "response.failed";

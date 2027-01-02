@@ -7,6 +7,7 @@ export const REMOVED_NAMES = {
   "veryfront": "sanitizeData",
   "veryfront/index.client": "sanitizeData",
   "veryfront/agent": "bootstrapConversationAgentRun",
+  "veryfront/eval": "discoverEvals",
   "veryfront/integrations": "executeRemoteIntegrationTool",
   "veryfront/mcp": "getMCPRegistry",
   "veryfront/oauth": "OAuthTokensSchema",

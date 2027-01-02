@@ -36,6 +36,7 @@ import {
   __resetPoolForTests,
   getWorkerPool,
   isDataIsolationEnabled,
+  isProvisionalWorkerStarted,
   isSSRIsolationEnabled,
   isWorkerIsolationEnabled,
   runWithImmediateWorkerAdmission,
@@ -4508,6 +4509,23 @@ describe("worker pool defaults", () => {
 describe("worker pool test reset", () => {
   afterEach(async () => {
     await __resetPoolForTests();
+  });
+
+  it("creates no pool to say whether a provisional render finds its worker", async () => {
+    await __resetPoolForTests();
+    const { setInterval } = globalThis;
+    let timers = 0;
+    globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => {
+      timers++;
+      return setInterval(...args);
+    }) as typeof setInterval;
+    try {
+      assertEquals([isProvisionalWorkerStarted("project"), timers], [false, 0]);
+      getWorkerPool();
+      assertEquals([isProvisionalWorkerStarted("project"), timers > 0], [false, true]);
+    } finally {
+      globalThis.setInterval = setInterval;
+    }
   });
 
   it("does not resolve before the detached singleton is quiescent", async () => {
