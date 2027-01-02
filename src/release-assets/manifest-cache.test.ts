@@ -331,6 +331,21 @@ describe("release asset manifest fetcher ownership", () => {
     );
   });
 
+  it("does not follow a replacement across a clear of its project", async () => {
+    registerManifestFetcherForRelease("release-1", () => new Promise(() => undefined));
+    const pending = getReadyManifestForBrowserModuleAdmission("release-1");
+    clearProjectReleaseAssetManifests([]);
+    registerManifestFetcherForRelease(
+      "release-1",
+      () => Promise.resolve(readyManifestResponse("release-1", 2)),
+    );
+    assertEquals(await pending, null);
+    assertEquals(
+      (await getReadyManifestForBrowserModuleAdmission("release-1"))?.manifestVersion,
+      2,
+    );
+  });
+
   it("aborts a pending fetch when its cache generation is cleared", async () => {
     let signal: AbortSignal | undefined;
     let markStarted: (() => void) | undefined;
@@ -391,6 +406,12 @@ describe("release asset manifest fetcher ownership", () => {
     const pending = releases.map((releaseId) => getReadyManifestForRenderAsync(releaseId));
     await allStarted.promise;
     clearProjectReleaseAssetManifests(["a"]);
+    // Clears of many other releases don't make the ended reads current again.
+    for (let i = 0; i < 10_001; i++) {
+      const unregister = registerManifestFetcherForRelease("c", () => Promise.resolve(null));
+      clearProjectReleaseAssetManifests(["c"]);
+      unregister();
+    }
     assertEquals(releases.map((id) => signals.get(id)?.aborted), [true, true, false]);
     answer.resolve();
     const read = await Promise.all(pending);
