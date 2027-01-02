@@ -27,8 +27,18 @@ export const OBJECT_STORE_CONFIGURATION_ERROR = defineError({
   suggestion: "Set every object storage variable of the dependency store, or none of them.",
 });
 
+/** A host API build cannot link explicitly versioned stored code. */
+export const HOST_STORED_DEPENDENCY_ERROR = defineError({
+  slug: "host-stored-dependency-not-linked",
+  category: "MODULE",
+  status: 500,
+  title: "Stored dependency code is not linked into the host process",
+  suggestion: "Install the package and import it by name, or use a worker build.",
+});
+
 /** Registry fragment for the dependency store's errors (slug → definition). */
 export const DEPENDENCY_STORE_REGISTRY = {
+  "host-stored-dependency-not-linked": HOST_STORED_DEPENDENCY_ERROR,
   "dependency-integrity-mismatch": DEPENDENCY_INTEGRITY_ERROR,
   "dependency-unavailable": DEPENDENCY_UNAVAILABLE_ERROR,
   "dependency-store-misconfigured": OBJECT_STORE_CONFIGURATION_ERROR,

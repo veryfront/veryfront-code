@@ -447,6 +447,14 @@ Lockfile could not be read safely.
 - **HTTP status:** 500
 - **What to do:** Check file access or restore a valid lockfile before retrying
 
+### host-stored-dependency-not-linked
+
+Stored dependency code is not linked into the host process, except for framework-managed React packages.
+The builder exposes this named error. A route-load failure returns HTTP 500.
+
+- **HTTP status:** 500
+- **What to do:** Install the package and import it by name, or use a worker build.
+
 ### dependency-integrity-mismatch
 
 A stored dependency does not match its recorded hash.

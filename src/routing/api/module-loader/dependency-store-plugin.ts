@@ -24,8 +24,11 @@
 import {
   createApiImportRejection,
   isApiImportRejection,
+  markApiImportRejection,
   remoteFetchMessage,
 } from "#veryfront/errors/api-import-rejection.ts";
+import { HOST_STORED_DEPENDENCY_ERROR } from "#veryfront/errors/error-registry/dependency-store.ts";
+import { VeryfrontError } from "#veryfront/errors/types.ts";
 import type { OnResolveArgs, Plugin } from "veryfront/extensions/bundler";
 import * as pathHelper from "#veryfront/compat/path";
 import { resolveBareSpecifier } from "#veryfront/transforms/esm/http-cache-helpers.ts";
@@ -60,6 +63,16 @@ import {
 
 /** The namespace of a module linked from the dependency store. */
 export const DEPENDENCY_NAMESPACE = "vf-dependency-store";
+
+/** Create the named refusal and classify it as a caller-facing build error. */
+export function hostStoredDependencyError(message?: string): VeryfrontError {
+  return markApiImportRejection(HOST_STORED_DEPENDENCY_ERROR.create({ message }));
+}
+
+export function isHostStoredDependencyError(error: unknown): error is VeryfrontError {
+  return error instanceof VeryfrontError && error.slug === HOST_STORED_DEPENDENCY_ERROR.slug;
+}
+
 const HTTP_URL_NAMESPACE = "http-url";
 const ESM_SH_URL = /^https?:\/\/esm\.sh\//i;
 /**
@@ -196,6 +209,8 @@ export interface DependencyStorePluginOptions {
   lockfile?: LockfileManager;
   /** Limit store linking to these packages, preserving installed project copies. */
   packages?: ReadonlySet<string>;
+  /** Refuse explicit versioned store imports in a host API build. */
+  hostExecution?: boolean;
   /** Bundle the project's zod instead of relying on host framework linkage. */
   linkZod?: boolean;
   /** What this build may take from the store. */
@@ -357,6 +372,9 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     const parsed = parseEsmShUrl(resolveBareSpecifier(bare, EMPTY_IMPORT_MAP));
     if (parsed === null || !NPM_PACKAGE_NAME.test(parsed.packageName)) return null;
     const name = parsed.packageName;
+    if (options.hostExecution && !options.packages?.has(name) && bare.startsWith(`${name}@`)) {
+      throw hostStoredDependencyError();
+    }
     if (isFrameworkLinked(name, options.linkZod === true)) return null;
     if (options.packages && !options.packages.has(name)) return null;
     if (options.packages && await isInstalled(name)) return null;
