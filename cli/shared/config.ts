@@ -1333,6 +1333,13 @@ export const resolveConfigWithAuthNoModule = createConfigResolver(true, false);
 /** Management credential precedence without local code execution or a second login flow. */
 export const resolveManagementConfigNoModule = createConfigResolver(true, false, false);
 
+/** Resolve an existing CLI session and retain whether the project was only inferred. */
+export function resolveManagementConfigDetailsNoModule(
+  projectDir: string,
+): Promise<ResolvedConfigDetails> {
+  return resolveConfigByMode(projectDir, undefined, true, false, false);
+}
+
 export function resolveConfigWithAuthDetails(
   projectDir?: string,
   env?: EnvironmentConfig,

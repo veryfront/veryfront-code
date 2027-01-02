@@ -62,6 +62,7 @@ Run `veryfront <command> --help` for options:
 | `pull` / `push` | Sync with remote                     |
 | `uploads`       | List, pull, put, and delete uploads  |
 | `files`         | List, get, put, and delete files     |
+| `sandbox run`   | Run Git changes in a sandbox         |
 | `knowledge`     | Ingest and export project knowledge  |
 | `skills`        | Manage agent skills                  |
 | `task`          | Run project tasks                    |
@@ -80,6 +81,14 @@ Use `veryfront knowledge export --output knowledge.tar` to download readable kno
 
 Use one or more `uploads/...` paths for remote project-upload references in `veryfront knowledge ingest`; use `./uploads/...` or `/workspace/uploads/...` to force a local sandbox path.
 `veryfront knowledge ingest` parses PDF, Office, EPUB, HTML, and RTF sources through the Kreuzberg document extension. The standalone binary includes it. The `veryfront` npm package does not: install `@veryfront/ext-document-kreuzberg` at the same version as `veryfront` with your project's package manager, or the same way as a global `veryfront`. For npx, see [CLI knowledge ingestion](../docs/guides/cli-knowledge-ingestion.md). Plain text, Markdown, JSON, CSV, TSV, and common code files are converted directly by the CLI.
+
+## Run a command in a sandbox
+
+Sign in with `veryfront login`. In a Git checkout linked to a project with one running sandbox, run `veryfront sandbox run -- pnpm test`. To choose a running sandbox, use `veryfront sandbox run --sandbox <id> -- pnpm test`. The command never creates, starts or resizes a sandbox.
+
+The CLI sends changed regular files from the Git root, including uncommitted changes and untracked files. Git ignore rules apply even to tracked files. Symbolic links and submodule contents stay local. Each checkout has a separate remote folder. The CLI caches hashes outside the checkout and removes previously synced files from the sandbox when you delete or ignore them locally.
+
+The command runs at the remote checkout root. Your terminal receives stdout, stderr and the exit code. Use `veryfront sandbox run -- sh -c 'pwd && ls'` for shell expressions. Remote changes stay in the sandbox.
 
 ## Adding a New Command
 
