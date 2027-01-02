@@ -13,6 +13,7 @@ export interface FakeMatch {
   documentId: string;
   title: string;
   text: string;
+  filePath?: string;
   /** Source of the indexed text, when it differs from the listed document's. */
   source?: string;
   /** Content indexed outside the store: searchable, but no store document. */
@@ -74,7 +75,7 @@ function toSearchHit(match: FakeMatch): Record<string, unknown> {
       content: match.text,
       file_path: match.unlisted
         ? match.documentId
-        : `.veryfront/rag/documents/${match.documentId}.txt`,
+        : match.filePath ?? `.veryfront/rag/documents/${match.documentId}.txt`,
       metadata: {
         ...(match.unlisted ? {} : { document_id: match.documentId }),
         title: match.title,

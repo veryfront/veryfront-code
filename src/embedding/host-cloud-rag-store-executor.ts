@@ -36,6 +36,7 @@ import { AUTO_EMBEDDING_MODEL, normalizeEmbeddingModelConfig } from "./model-res
 import type { RagDocumentMeta, RagDocumentScope, RagSearchResult, RagStore } from "./types.ts";
 import {
   createVeryfrontCloudRagStore,
+  isActiveDocumentPart,
   isStoreDocumentResult,
 } from "./veryfront-cloud/rag-store.ts";
 
@@ -142,7 +143,8 @@ function snapshotDocumentScope(value: unknown): RagDocumentScope | undefined {
 
 /** Whether a match was indexed from the document as it is listed now. */
 function isCurrentText(result: RagSearchResult, document: RagDocumentMeta): boolean {
-  return result.title.trim() === document.title.trim() &&
+  return isActiveDocumentPart(result, document) &&
+    result.title.trim() === document.title.trim() &&
     result.source === (document.source ?? "") && result.type === (document.type ?? "");
 }
 

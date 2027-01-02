@@ -290,6 +290,34 @@ describe("cloud RAG store for hosted project workers", () => {
       const guide = documentScope ? ["Guide"] : [];
       const scoped = documentScope ? " with a scope" : "";
 
+      it(`keeps only active parts when a refresh preserves the metadata${scoped}`, async () => {
+        const part = ".veryfront/rag/documents/doc-1.refresh-new.part-2.txt";
+        const matches: FakeMatch[] = [
+          { documentId: "doc-1", title: "Handbook", text: "Old." },
+        ];
+        await withHostedStore(
+          {
+            matches: { "project-a": matches },
+            onRequest: ({ path }, documents) => {
+              if (!path.endsWith("/search") || matches.length > 1) return;
+              matches.push({ ...matches[0]!, text: "Current.", filePath: part });
+              documents.get("project-a")![0]!.metadata = {
+                filePaths: [".veryfront/rag/documents/doc-1.refresh-new.txt", part],
+                cleanupFilePaths: [".veryfront/rag/documents/doc-1.txt"],
+              };
+            },
+          },
+          {},
+          async (store) => {
+            const results = await store.search("hours", {
+              filterDocument: isPublic,
+              documentScope,
+            });
+            assertEquals(results.map(({ text }) => text), ["Current."]);
+          },
+        );
+      });
+
       it(`evaluates a refreshed document again${scoped}`, async () => {
         const outcome = await searchDuring((matches, documents) => {
           matches[0] = { documentId: "doc-1", title: "Private plan", text: "Secret." };

@@ -1017,7 +1017,15 @@ async function readContentFile(
   return response?.content ?? "";
 }
 
-const storeDocumentResults = new WeakSet<RagSearchResult>();
+// Keep storage paths off the public search results and document metadata.
+const storeDocumentResults = new WeakMap<RagSearchResult, string>();
+const activeParts = new WeakMap<RagDocumentMeta, ReadonlySet<string>>();
+
+/** A refresh may replace the text without changing any public metadata. */
+export function isActiveDocumentPart(result: RagSearchResult, document: RagDocumentMeta): boolean {
+  const path = storeDocumentResults.get(result);
+  return !!path && activeParts.get(document)?.has(path) === true;
+}
 
 /**
  * Whether a result of this store's `search` is text of a document the store
@@ -1106,7 +1114,7 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
           if (
             typeof metadata.document_id === "string" ||
             result.chunk.file_path.startsWith(`${DOCUMENTS_DIR}/`)
-          ) storeDocumentResults.add(match);
+          ) storeDocumentResults.set(match, result.chunk.file_path);
           return match;
         })
         .slice(0, topK);
@@ -1121,7 +1129,11 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
     async listDocuments(): Promise<RagDocumentMeta[]> {
       const context = getCloudStoreContext(config);
       const documents = await listRetrievalDocuments(context);
-      return documents.map(toPublicRagDocumentMeta);
+      return documents.map((document) => {
+        const meta = toPublicRagDocumentMeta(document);
+        activeParts.set(meta, new Set(documentFilePaths(document)));
+        return meta;
+      });
     },
 
     async removeDocument(id: string): Promise<void> {
