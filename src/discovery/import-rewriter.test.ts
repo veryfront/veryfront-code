@@ -3,6 +3,7 @@ import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { relative } from "#veryfront/compat/path/index.ts";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { rewriteDiscoveryImports, rewriteForDeno } from "./import-rewriter.ts";
 
 describe("discovery/import-rewriter", () => {
@@ -321,6 +322,24 @@ describe("discovery/import-rewriter", () => {
       false,
       "no parent-relative specifier may survive the Deno rewrite",
     );
+  });
+
+  it("does not cache a legacy fallback for a blocked package export", async () => {
+    await withTempDir(async (projectDir) => {
+      const pkg = `${projectDir}/node_modules/conditional`;
+      const code = 'import value from "conditional";';
+      const rewrite = () =>
+        rewriteDiscoveryImports(code, projectDir, createFileSystem(), projectDir);
+      await Deno.mkdir(pkg, { recursive: true });
+      const manifest = `${pkg}/package.json`;
+      await Deno.writeTextFile(
+        manifest,
+        JSON.stringify({ main: "./legacy.js", exports: { node: { import: null } } }),
+      );
+      assertEquals(await rewrite(), code);
+      await Deno.writeTextFile(manifest, JSON.stringify({ exports: { node: "./active.js" } }));
+      assertStringIncludes(await rewrite(), "conditional/active.js");
+    });
   });
 
   it("resolves bare-package subpath imports via package.json#exports in the Node discovery path", async () => {

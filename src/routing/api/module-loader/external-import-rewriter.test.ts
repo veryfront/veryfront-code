@@ -283,6 +283,41 @@ describe("external-import-rewriter", () => {
     });
   });
 
+  describe("installed package entry points", () => {
+    for (
+      const [shape, exports, entry] of [
+        ["explicit root", { ".": { node: "./node.mjs", import: "./esm.mjs" } }, "node.mjs"],
+        ["root conditions", { node: "./node.mjs", import: "./esm.mjs" }, "node.mjs"],
+        ["blocked root", { ".": { node: { import: null }, import: "./esm.mjs" } }, null],
+      ] as const
+    ) {
+      const fs = createFakeFileSystem({
+        "/srv/app/node_modules/pkg/package.json": JSON.stringify({
+          type: "module",
+          exports,
+          module: "./legacy.mjs",
+          main: "./main.js",
+        }),
+        "/srv/app/node_modules/pkg/node.mjs": "",
+      });
+      const deps = new Map([["pkg", "1.0.0"]]);
+      const url = entry && `file:///srv/app/node_modules/pkg/${entry}`;
+      const code = 'import value from "pkg";';
+      for (const dependencyRoot of [undefined, "/srv/app"]) {
+        it(`resolves ${shape} on Node with dependencyRoot=${dependencyRoot}`, async () => {
+          const out = await rewriteNodeExternalImports(code, "/srv/app", fs, deps, {
+            dependencyRoot,
+          });
+          assertEquals(out, url ? `import value from "${url}";` : code);
+        });
+      }
+      it(`resolves ${shape} for compiled ESM`, async () => {
+        const esm = await resolveEsmUserDependencies("/srv/app", fs, deps);
+        assertEquals(esm.get("pkg")?.entryUrl ?? null, url);
+      });
+    }
+  });
+
   describe("resolveEsmUserDependencies", () => {
     it("resolves type=module dependencies to contained file URLs", async () => {
       const fs = createFakeFileSystem({
@@ -381,6 +416,51 @@ describe("external-import-rewriter", () => {
   });
 
   describe("Deno Veryfront package imports", () => {
+    it("respects declared order and explicit blocks in both Veryfront copies", async () => {
+      const exports = {
+        "./entry": { node: "./node.mjs", import: "./esm.mjs" },
+        "./blocked": { node: { import: null }, import: "./inactive.mjs" },
+      };
+      const runningPackage = { ...reducedPackage, exports };
+      assertEquals(
+        resolveVeryfrontPackageExport("veryfront/entry", runningPackage),
+        "file:///opt/host/node_modules/veryfront/node.mjs",
+      );
+      assertThrows(
+        () => resolveVeryfrontPackageExport("veryfront/blocked", runningPackage),
+        TypeError,
+      );
+      const fs = createFakeFileSystem({
+        "/srv/app/node_modules/veryfront/package.json": JSON.stringify({ exports }),
+      });
+      const out = await rewriteNodeImports(
+        'import "veryfront/entry"; import "veryfront/blocked";',
+        "/srv/app",
+        fs,
+        { loadRunningPackage: () => Promise.resolve(null) },
+      );
+      assertEquals(
+        out,
+        'import "file:///srv/app/node_modules/veryfront/node.mjs"; import "veryfront/blocked";',
+      );
+    });
+
+    it("does not bypass a blocked running export with the project copy", async () => {
+      const fs = createFakeFileSystem({
+        "/srv/app/node_modules/veryfront/package.json": JSON.stringify({
+          exports: { "./blocked": { import: "./inactive.mjs" } },
+        }),
+      });
+      const runningPackage = { ...reducedPackage, exports: { "./blocked": { node: null } } };
+      const code = 'import "veryfront/blocked";';
+      assertEquals(
+        await rewriteNodeImports(code, "/srv/app", fs, {
+          loadRunningPackage: () => Promise.resolve(runningPackage),
+        }),
+        code,
+      );
+    });
+
     it("resolves packaged Veryfront exports inside the running package", () => {
       const runningPackage = {
         packageUrl: new URL("file:///opt/veryfront/package.json"),

@@ -2,11 +2,8 @@ import type { FileSystem } from "#veryfront/platform/compat/fs.ts";
 import * as pathHelper from "#veryfront/compat/path";
 import { serverLogger } from "#veryfront/utils";
 import { parseImports, replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
-import { resolveContainedPackagePath } from "./package-resolution.ts";
+import { resolveContainedPackagePath, resolvePackageRoot } from "./package-resolution.ts";
 import { isWithinDirectory } from "#veryfront/security/path-validation.ts";
-import {
-  resolveExportEntry as resolveRouteExportEntry,
-} from "#veryfront/routing/api/module-loader/loader-helpers.ts";
 import { rethrowProjectBoundaryViolation } from "#veryfront/routing/api/module-loader/project-source-snapshot.ts";
 
 const logger = serverLogger.component("api");
@@ -102,27 +99,6 @@ function isEsmPackage(pkgJson: Record<string, unknown>, entry: string): boolean 
 }
 
 /**
- * Resolve a package's ESM entry point, preferring the conditional `import`
- * export, then the `module` field, then `main`.
- */
-function resolveEsmEntry(pkgJson: Record<string, unknown>): string | undefined {
-  const exportsField = pkgJson.exports;
-  if (exportsField && typeof exportsField === "object") {
-    const dot = (exportsField as Record<string, unknown>)["."];
-    const fromExports = resolveRouteExportEntry(dot ?? exportsField);
-    if (fromExports) return fromExports;
-  } else if (typeof exportsField === "string") {
-    return exportsField;
-  }
-
-  const moduleField = pkgJson.module;
-  if (typeof moduleField === "string") return moduleField;
-  const mainField = pkgJson.main;
-  if (typeof mainField === "string") return mainField;
-  return "index.js";
-}
-
-/**
  * Identify the subset of user dependencies that are ESM-only and resolve each
  * to file:// URLs so the compiled-binary loader can import them as real ES
  * modules instead of transpiling them to CommonJS. CJS dependencies are omitted
@@ -142,7 +118,7 @@ export async function resolveEsmUserDependenciesForRoute(
         await fs.readTextFile(pathHelper.join(packageDir, "package.json")),
       ) as Record<string, unknown>;
 
-      const entry = resolveEsmEntry(pkgJson);
+      const entry = resolvePackageRoot(pkgJson);
       if (!entry || !isEsmPackage(pkgJson, entry)) continue;
 
       // The entry path comes from the dependency's own package.json, which is

@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import process from "node:process";
 import { register, tryResolve, unregister } from "#veryfront/extensions/contracts.ts";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
 import type { CodeParser, NodePath } from "#veryfront/extensions/parser/index.ts";
@@ -260,12 +261,44 @@ describe("package resolution core", () => {
     assertEquals(resolvePackageExportPath(exportsMap, "./debounce"), "./debounce.js");
   });
 
-  it("preserves node conditional preference and rejects unsupported conditions", () => {
+  it("matches the first active export condition in declaration order", () => {
+    const node = "./node.js";
+    const fallback = "./default.js";
+    const esm = "./esm.js";
+    assertEquals(pickPackageExportEntry({ node, import: esm, default: fallback }), node);
+    assertEquals(pickPackageExportEntry({ import: esm, node }), esm);
+    assertEquals(pickPackageExportEntry({ default: fallback, import: esm }), fallback);
+    assertEquals(pickPackageExportEntry({ browser: "./browser.js" }), undefined);
+    assertEquals(pickPackageExportEntry({ default: { default: "./nested.js" } }), "./nested.js");
+    assertEquals(pickPackageExportEntry({ node: null, import: esm }), null);
+    assertEquals(resolvePackageExportPath({ "./*": { import: null } }, "./feature"), null);
+    assertEquals(resolvePackageExportPath({ require: "./require.cjs" }, "."), undefined);
     assertEquals(
-      pickPackageExportEntry({ node: "./node.js", default: "./default.js" }),
-      "./node.js",
+      resolvePackageExportPath({
+        "./*": { node: { require: "./require.cjs" }, import: "./*.mjs" },
+      }, "./feature"),
+      "./feature.mjs",
     );
-    assertEquals(pickPackageExportEntry({ browser: "./browser.js" }), null);
+  });
+
+  it("matches module-sync only when the runtime supports synchronous ESM", () => {
+    const sync = "./sync.mjs";
+    const targets = { "module-sync": sync, import: "./import.mjs", require: "./require.cjs" };
+    const enabled = process.features?.require_module === true;
+    for (const mode of ["import", "require"] as const) {
+      assertEquals(resolvePackageExportPath(targets, ".", mode), enabled ? sync : targets[mode]);
+      assertEquals(
+        pickPackageExportEntry({ default: "./default.js", ...targets }, mode),
+        "./default.js",
+      );
+    }
+  });
+
+  it("keeps checking array alternatives after empty and blocked targets", () => {
+    assertEquals(pickPackageExportEntry(["", "./index.js"]), "./index.js");
+    assertEquals(pickPackageExportEntry([{ node: null }, "./index.js"]), "./index.js");
+    assertEquals(pickPackageExportEntry({ node: [], import: "./inactive.js" }), null);
+    assertEquals(pickPackageExportEntry({ node: [null], import: "./inactive.js" }), null);
   });
 
   it("preserves literal dollar sequences in wildcard package exports", () => {
