@@ -166,7 +166,7 @@ export function resolveGenAiProviderName(modelId: string | null | undefined): st
  *
  * The internal-agent path (src/internal-agents/run-stream.ts, span `agent.run`)
  * already used {@link buildRuntimeUsageTraceAttributes}; the hosted path (span
- * `invoke_agent <agentName>`) had a parallel token-only copy, so two spans describing
+ * `invoke_agent`) had a parallel token-only copy, so two spans describing
  * the same kind of work carried different attribute sets. Delegating keeps token
  * naming identical and gives hosted runs the `agent.usage.*` billing attributes.
  *
