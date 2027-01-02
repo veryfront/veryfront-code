@@ -54,6 +54,7 @@ import { deserializeWorkerError } from "./worker-error-boundary.ts";
 import { isRouteStreamMessageType, RouteRequestStream } from "./route-request-stream.ts";
 import type {
   IsolatedHeadRegistration,
+  NameToolCall,
   PreparedReactRenderer,
   RouteStreamBreach,
   RouteStreamLimits,
@@ -370,6 +371,7 @@ interface PendingRequest {
   ssr?: SSRWireState;
   /** Services this request's project code may call; absent means none. */
   hostServices?: WorkerHostServices;
+  nameToolCall?: NameToolCall;
   /** Host service calls of this request that have not settled. */
   activeHostCalls: number;
   /** Ends the host service work this request started; set by its first call. */
@@ -406,6 +408,8 @@ export interface ProjectWorkerExecuteOptions {
   /** The render that this `render-ssr` request is part of, if it is provisional. */
   provisional?: ProvisionalRender;
   hostServices?: WorkerHostServices;
+  /** Names the tool call this request runs. Only used in a worker that runs nothing else. */
+  nameToolCall?: NameToolCall;
   /**
    * Cancels an API route or work request: the worker is told to stop that request and
    * is replaced only if it does not answer in time. Other request kinds
@@ -834,6 +838,7 @@ export class ProjectWorker {
           runnerProcess ? "unix" : "tcp",
           runnerProcess?.reserveSocketDirectory(),
           this.renderGate,
+          (target) => this.nameToolCall(target),
         );
       } catch (error) {
         runnerProcess?.terminate();
@@ -1025,6 +1030,7 @@ export class ProjectWorker {
               : undefined,
             ssr,
             hostServices: options.hostServices,
+            nameToolCall: options.nameToolCall,
             activeHostCalls: 0,
           };
           if (isCancellableRequest(request)) {
@@ -1732,6 +1738,18 @@ export class ProjectWorker {
         reply(false);
       }
     })();
+  }
+
+  /**
+   * A network request does not say which call it is part of. It is certain only while the
+   * worker runs its first and only request.
+   */
+  private nameToolCall(target: URL): string | undefined {
+    if (this._requestCount !== 1) return undefined;
+    for (const { route, nameToolCall } of this.pending.values()) {
+      return route?.isCancelled ? undefined : nameToolCall?.(target);
+    }
+    return undefined;
   }
 
   private handleSSRWireMessage(message: SSRWireMessage): void {
