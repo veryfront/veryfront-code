@@ -11,7 +11,7 @@ import { getTrustedProjectEnvIdentity } from "#veryfront/server/project-env/stor
 let served: Readonly<{ many: boolean; hostProjectId?: string }> | undefined;
 
 function readHostProjectId(): string | undefined {
-  return getHostEnv("VERYFRONT_PROJECT_ID")?.trim() || undefined;
+  return getHostEnv("VERYFRONT_PROJECT_ID")?.trim();
 }
 
 /**
